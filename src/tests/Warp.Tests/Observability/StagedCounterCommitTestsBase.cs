@@ -70,9 +70,18 @@ public abstract class StagedCounterCommitTestsBase : IntegrationTestBase
         barrier.CanFinish.Release();
         await server.WaitForJobState(jobId, State.Completed);
 
-        var afterCommit = server.CounterBuffer.Drain().Select(x => x.Key).ToList();
-        afterCommit.ShouldContain(
-            "stats:succeeded",
-            "a committed job must hand its staged increments to the buffer");
+        // The row reads Completed as soon as the finalization commits, and the increments reach the buffer
+        // only after that commit (#364), so the drain waits for them rather than reading once. A
+        // finalization that never hands them over still fails here, on the timeout.
+        var afterCommit = new List<string>();
+        await WarpTestServer.WaitUntil(
+            "a committed job handing stats:succeeded to the buffer",
+            () =>
+            {
+                afterCommit.AddRange(server.CounterBuffer.Drain().Select(x => x.Key));
+
+                return Task.FromResult(afterCommit.Contains("stats:succeeded", StringComparer.Ordinal));
+            },
+            TimeSpan.FromSeconds(3));
     }
 }
