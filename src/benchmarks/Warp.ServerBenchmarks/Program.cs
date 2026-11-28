@@ -153,21 +153,21 @@ else if (args.Length > 0 && string.Equals(args[0], "idle-attribution", StringCom
 {
     // Which task issues an idle server's statements (#353), e.g.
     //   idle-attribution --servers=2 --push --sqlserver --settle=60 --window=120
-    int Value1(string name, int fallback) => args
+    int IntArg(string name, int fallback) => args
         .Where(x => x.StartsWith($"--{name}=", StringComparison.OrdinalIgnoreCase))
         .Select(x => int.Parse(x[(name.Length + 3)..], CultureInfo.InvariantCulture))
         .DefaultIfEmpty(fallback)
         .Last();
-    bool flag(string name) => args.Any(x => string.Equals(x, $"--{name}", StringComparison.OrdinalIgnoreCase));
+    bool HasFlag(string name) => args.Any(x => string.Equals(x, $"--{name}", StringComparison.OrdinalIgnoreCase));
 
     await IdleAttributionProbe.RunAsync(
-        sqlServer: flag("sqlserver"),
-        servers: Value1("servers", 1),
-        push: flag("push"),
-        useDispatcher: !flag("single-worker"),
-        workerCount: Value1("workers", 10),
-        settle: TimeSpan.FromSeconds(Value1("settle", 60)),
-        window: TimeSpan.FromSeconds(Value1("window", 120)));
+        sqlServer: HasFlag("sqlserver"),
+        servers: IntArg("servers", 1),
+        push: HasFlag("push"),
+        useDispatcher: !HasFlag("single-worker"),
+        workerCount: IntArg("workers", 10),
+        settle: TimeSpan.FromSeconds(IntArg("settle", 60)),
+        window: TimeSpan.FromSeconds(IntArg("window", 120)));
 }
 else if (args.Length > 0 && string.Equals(args[0], "startup-models", StringComparison.OrdinalIgnoreCase))
 {
