@@ -12,7 +12,7 @@ Warp runs background jobs, pub/sub messages and in-process requests for .NET 10 
 ## Why Warp
 
 - **Jobs commit with your data.** Warp writes to your `DbContext`, so a job and the row it belongs to are saved together or not at all.
-- **Light on the database.** Jobs are claimed in batches and completed in batches (dispatcher mode, the default since 8.0): about 0.22 statements per job.
+- **Light on the database.** Jobs are claimed in batches and completed in batches (dispatcher mode, the default since 8.0): as few as 0.22 statements per empty job with prefetch, about 0.46 with the default of no prefetch.
 - **One library, four kinds of work.** Jobs, messages, requests and streams share one handler model and one pipeline.
 - **A dashboard that explains what happened.** State history, live handler logs, error groups, queue wait, SLOs and traces across jobs.
 - **Nothing to register.** A source generator finds your handlers at build time and dispatches to them without reflection.
@@ -21,11 +21,11 @@ Not sure it fits? [When another tool fits better](https://moberghr.github.io/war
 
 ## Performance
 
-The queue shares your database, so it should not crowd it. The same 20,000 jobs on the same PostgreSQL server, 1 server × 10 workers, Warp 8.0 against Hangfire 1.8 (median of 3 runs):
+The queue shares your database, so it should not crowd it. The same 20,000 jobs on the same PostgreSQL server, 1 server × 10 workers, Warp 8.0 (with prefetch) against Hangfire 1.8 (median of 3 runs):
 
 ![Time to drain a queue, Warp against Hangfire](https://raw.githubusercontent.com/moberghr/warp/main/website/static/img/readme/performance.svg)
 
-| Per empty job | Warp (dispatcher, default) | Warp (single-worker) | Hangfire |
+| Per empty job | Warp (dispatcher, prefetch) | Warp (single-worker) | Hangfire |
 |---|---|---|---|
 | Database statements | **0.22** | 7.03 | 40.03 |
 | Database time | **0.061 ms** | 0.726 ms | 3.444 ms |

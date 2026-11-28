@@ -334,7 +334,7 @@ function Performance() {
         </h2>
         <p className={styles.lede}>
           The same 20,000 jobs on the same PostgreSQL server, one server with
-          10 workers, Warp&nbsp;8.0 against Hangfire&nbsp;1.8.
+          10 workers, Warp&nbsp;8.0 (with prefetch) against Hangfire&nbsp;1.8. With the default of no prefetch an empty job costs about 0.46 statements.
         </p>
         <div className={styles.perf}>
           <div>
