@@ -64,7 +64,7 @@ paths:
   - **One way to execute a task: `ServerTaskRunner`** (transaction, `OnCommittedAsync` after commit, no hook on a throw; in-memory work taken for a pass is given back when the scope is disposed without the hook).
   - **Every time is the database's own**; a server's clock only decides how long it sleeps.
   - **An idle run writes nothing, except on a task with signals** (`Orchestrator`, `MessageRouter`), which writes its completion after every run to free the lease — only while another server is alive (`ClusterTaskClaims.OtherServersAlive`). Do not remove that release, and do not add it to tasks without signals.
-  - **Due times sit on a grid**; a renewal only ever extends a lease. The claim is sent only when a task is due (`Entry.DueAt`).
+  - **Due times sit on a grid**; a renewal only ever extends a lease. The claim is sent only when a task is due (`Entry.DueAt`). **Only work, a rerun or a run request moves the next run, so only those reset `DueAt`**: a completion that only records an idle run or ends a hold wakes nobody (#353, it cost ~12 empty claims a minute; guard `RunningTask_IdleRunThatOnlyRecordsItself_DoesNotWakeTheLoop`).
   - **A long run renews its lease every third of its interval; a renewal that finds another holder cancels the run.** A failed renewal is retried at the next one (catch inside the loop).
   - **Signals** claim the task at once (`RequestClusterTaskRunAsync`) or set `RunRequestedAt` for the holder's completion; a signal arriving while a run finishes, or whose request failed, is put back, never lost.
   - **No startup delay.**

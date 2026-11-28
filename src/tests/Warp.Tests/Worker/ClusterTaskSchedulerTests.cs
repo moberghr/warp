@@ -100,8 +100,8 @@ public abstract class ClusterTaskSchedulerTestsBase : IAsyncLifetime
     public async Task RunningTask_IdleRunThatWritesNothing_DoesNotWakeTheLoop()
     {
         // A run that wrote no completion still holds its lease, so a pass right after it could claim
-        // nothing; waking for one doubled the idle claim statements. The first idle run records itself
-        // (a completion, so a wake); the next within a minute writes nothing.
+        // nothing; waking for one doubled the idle claim statements. The first idle run records itself, and
+        // the next within a minute writes nothing.
         var task = new IdleTask(TimeSpan.FromSeconds(10));
         using var scheduler = await BuildAsync(task);
         await RunOnceAsync(scheduler, IdleTask.TaskName);
@@ -114,6 +114,28 @@ public abstract class ClusterTaskSchedulerTestsBase : IAsyncLifetime
         // Assert
         task.Runs.ShouldBe(2);
         scheduler.Wakes.ShouldBe(before);
+    }
+
+    [TimedFact]
+    public async Task RunningTask_IdleRunThatOnlyRecordsItself_DoesNotWakeTheLoop()
+    {
+        // An idle run records itself on the row once a minute (here: the first run). That completion frees
+        // the lease but leaves the next run where the claim put it, so a claim right after it found nothing:
+        // about twelve empty claims a minute on an idle server, one per task at the minute's tick (#353).
+        var task = new IdleTask(TimeSpan.FromSeconds(10));
+        using var scheduler = await BuildAsync(task);
+        var before = scheduler.Wakes;
+
+        // Act
+        await RunOnceAsync(scheduler, IdleTask.TaskName);
+
+        // Assert: recorded, not woken, and the next pass sleeps until the next tick without asking again.
+        task.Runs.ShouldBe(1);
+        var row = await ReadAsync(IdleTask.TaskName);
+        row.LastRunAt.ShouldNotBeNull();
+        row.LeaseUntil.ShouldBeNull();
+        scheduler.Wakes.ShouldBe(before);
+        (await scheduler.PassAsync(Ct)).ShouldBeGreaterThan(TimeSpan.FromSeconds(4), "the pass after it should sleep until the next tick");
     }
 
     [TimedFact]
