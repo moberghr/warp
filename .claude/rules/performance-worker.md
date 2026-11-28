@@ -15,7 +15,7 @@ paths:
   - ".github/scripts/**"
 ---
 
-# Performance — worker internals (§6.9–§6.26)
+# Performance — worker internals (§6.9–§6.27)
 
 > Loaded only when touching the paths above. Rules only — rationale, history, measurements and full rot-guard lists live in `.claude/references/design-notes/<section>-*.md`; **read the note before changing a section's area**.
 
@@ -27,6 +27,7 @@ paths:
 - **§6.19** **A dispatcher whose group is full waits for a worker to free a slot; it does not poll** (`DispatcherWorkerAvailability.WaitForFreeSlotAsync`, 1 s backstop). Before sizing a claim it **settles** (yields while free capacity keeps growing, at most 8 yields). The claim is still capped at the free capacity. Guard: `DispatcherWorkerAvailabilityTests.WaitForFreeSlotAsync_*`.
 - **§6.20** **The dispatcher claims on a no-tracking context** (`WarpDispatcher.FetchAndDistribute`); nothing writes claimed jobs back through EF. Single-worker mode still tracks (it finalizes through EF). Dispatcher tests that mock the claim use `InMemoryServerContext`. Guard: `ConcurrentClaimTests.ClaimEnqueuedJobs_OnANoTrackingContext_ReturnsTheClaimedRowsUntracked`.
 - **§6.21** **PostgreSQL job claims turn `enable_sort` off for their own command** (`PostgresWarpSqlQueries.ClaimPlanGuard`: a `DO` block calling `set_config('enable_sort', 'off', true)`, prepended to both claim forms). **Not `SET LOCAL`** (it warns outside a transaction block, one server-log line per claim) and it must not return a result set before the claim's own. Changes the plan, never the result. Guards: `ClaimPlanStabilityTests` (`..._BurstIntoAQueueTheStatisticsSayIsEmpty_UsesTheClaimIndexWithoutSorting`, `..._EmptyQueue_RaisesNoServerNotice`, `SetLocalInAMultiStatementCommand_LastsForThatCommandOnly`).
+- **§6.27** **SQL Server job claims are compiled for a limit of one** (`OPTION (OPTIMIZE FOR (@p3 = 1))` on both claim forms, `@p3` being the limit). Compiled for the limit and size of a small table, the claim was a clustered scan + Sort, which U-locks every enqueued row of the queue before `TOP` picks: concurrent `READPAST` claimers skip them all (four claims of 25 took 50 of 100 rows), and the cached plan served every later claim. Changes the plan, never the result; no index name. Guard: `ConcurrentClaimTests.ClaimEnqueuedJobs_BatchLimit_MultipleClaimersPartitionTheWork` (each test of the class recompiles on fresh statistics; fails on every run without the hint).
 
 ## Running and finalizing jobs
 

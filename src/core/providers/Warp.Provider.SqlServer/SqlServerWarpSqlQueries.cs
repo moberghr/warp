@@ -71,6 +71,16 @@ public sealed class SqlServerWarpSqlQueries<TContext> : IWarpSqlQueries<TContext
         // The mechanism is a cost-model one, not a PostgreSQL quirk, and SQL Server picks plans
         // from estimates the same way; the shapes are kept identical so the two providers cannot
         // drift. The SQL Server numbers themselves are NOT measured — see docs/perf-results.md.
+        //
+        // OPTIMIZE FOR a limit of 1 (@p3 is the limit, EF names FromSqlRaw's arguments p0..pN) is
+        // SQL Server's counterpart of PostgreSQL's ClaimPlanGuard (rule 6.21, #364). Costed for the
+        // limit it was compiled with on a small table (100 rows, TOP 25), the claim was a clustered
+        // scan + Sort instead of the claim index read in schedule order, and that plan U-locks every
+        // enqueued row of the queue before TOP picks any: concurrent claimers READPAST all of them,
+        // so four claims of 25 took 50 of 100 rows. The plan is cached, so every later claim of any
+        // size kept it. With the row goal of one row only the ordered seek is cheap; the hint
+        // changes the plan, never the result, and needs no index name (a host without the claim
+        // index still gets a plan).
         _claimEnqueuedJobsSql = $@"
             WITH candidates AS (
                 SELECT TOP ({{3}}) *
@@ -85,7 +95,8 @@ public sealed class SqlServerWarpSqlQueries<TContext> : IWarpSqlQueries<TContext
                 [{_n.CurrentWorkerId}] = {{0}},
                 [{_n.LastKeepAlive}] = {{1}},
                 [{_n.RunId}] = NEWID()
-            OUTPUT INSERTED.*";
+            OUTPUT INSERTED.*
+            OPTION (OPTIMIZE FOR (@p3 = 1))";
 
         // The same claim starting at a watermark (rule 6.16): the index range scan begins at that
         // schedule time, past the dead entries earlier claims left at the head of the queue.
@@ -104,7 +115,8 @@ public sealed class SqlServerWarpSqlQueries<TContext> : IWarpSqlQueries<TContext
                 [{_n.CurrentWorkerId}] = {{0}},
                 [{_n.LastKeepAlive}] = {{1}},
                 [{_n.RunId}] = NEWID()
-            OUTPUT INSERTED.*";
+            OUTPUT INSERTED.*
+            OPTION (OPTIMIZE FOR (@p3 = 1))";
 
         // Atomic batch-claim for the message router. Mirrors _claimEnqueuedJobsSql shape: a CTE
         // picks up to N eligible message rows under ROWLOCK+UPDLOCK+READPAST, the UPDATE flips

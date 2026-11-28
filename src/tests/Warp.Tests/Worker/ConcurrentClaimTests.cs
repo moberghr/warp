@@ -24,7 +24,22 @@ public abstract class ConcurrentClaimTestsBase : IAsyncLifetime
 
     protected ConcurrentClaimTestsBase(IDatabaseFixture fixture) => _fixture = fixture;
 
-    public async ValueTask InitializeAsync() => await _fixture.ResetAsync();
+    public async ValueTask InitializeAsync()
+    {
+        await _fixture.ResetAsync();
+
+        // Each test compiles its own claim plan, against statistics of the empty table as a new database
+        // has them (#364). The class shares one database, so on SQL Server whichever test ran first chose
+        // the plan every later test reused, from statistics the earlier tests left: the batch test (100
+        // rows, TOP 25) compiled a scan + Sort that made concurrent claimers skip each other's rows, the
+        // no-tracking test (3 rows) an ordered seek that hid it. Reset this way, the batch test fails on
+        // every run without the claim's OPTIMIZE FOR hint.
+        await using var ctx = _fixture.CreateContext();
+        if (ctx.Database.ProviderName?.Contains("SqlServer", StringComparison.OrdinalIgnoreCase) == true)
+        {
+            await ctx.Database.ExecuteSqlRawAsync("EXEC sp_updatestats; ALTER DATABASE SCOPED CONFIGURATION CLEAR PROCEDURE_CACHE", Xunit.TestContext.Current.CancellationToken);
+        }
+    }
 
     public ValueTask DisposeAsync() => ValueTask.CompletedTask;
 
