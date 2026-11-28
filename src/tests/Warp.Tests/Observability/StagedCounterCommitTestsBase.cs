@@ -9,12 +9,13 @@ namespace Warp.Tests.Observability;
 /// <summary>
 /// A completed job must hand its staged counter increments to the shared buffer.
 /// <para>
-/// The worker stages increments on itself during a job and moves them across in
-/// <c>CommitStagedCounters</c> after each commit. Every finalization arm — success, failure and
-/// graceful cancel — has to make that call, and a new arm that forgets it loses every counter the job
-/// emitted with nothing to notice it by: the job still completes, the rows are simply never written.
-/// §8.33 records the dispatcher path being missed once for exactly this class of omission, and this
-/// is the single-worker half of that lockstep.
+/// Each worker mode stages increments during a job and hands them over only after its own commit:
+/// single-worker mode in <c>WarpWorkerService.CommitStagedCounters</c>, dispatcher mode in
+/// <c>CompletionBatch</c> once the completion statement has committed. Every finalization arm — success,
+/// failure and graceful cancel — has to make that hand-off, and a new arm that forgets it loses every
+/// counter the job emitted with nothing to notice it by: the job still completes, the rows are simply
+/// never written. §8.33 records the dispatcher path being missed once for exactly this class of
+/// omission, so the success arm is checked in BOTH modes here (worker lockstep, §8.33).
 /// </para>
 /// <para>
 /// <b>What this does NOT prove.</b> It does not show that a ROLLED-BACK attempt contributes nothing.
@@ -41,6 +42,16 @@ public abstract class StagedCounterCommitTestsBase : IntegrationTestBase
 
     [TimedFact]
     public async Task FinalizationCounters_OfACompletedJob_AreHandedToTheBuffer()
+        => await AssertCompletedJobHandsItsCountersToTheBuffer(useDispatcher: true);
+
+    // Single-worker mode (UseDispatcher = false) finalizes through its own path, WarpWorkerService's
+    // CommitFinalizationAsync, which hands the increments over separately from the dispatcher's
+    // CompletionBatch: the lockstep (§8.33) needs both arms checked, not only the default mode.
+    [TimedFact]
+    public async Task FinalizationCounters_OfACompletedJobInSingleWorkerMode_AreHandedToTheBuffer()
+        => await AssertCompletedJobHandsItsCountersToTheBuffer(useDispatcher: false);
+
+    private async Task AssertCompletedJobHandsItsCountersToTheBuffer(bool useDispatcher)
     {
         var barrier = new BarrierSignal();
 
@@ -49,6 +60,7 @@ public abstract class StagedCounterCommitTestsBase : IntegrationTestBase
             config =>
             {
                 config.WorkerCount = 1;
+                config.UseDispatcher = useDispatcher;
 
                 // The background flusher would otherwise drain the buffer out from under the
                 // assertion on its 2s default, leaving nothing to read and failing intermittently.
