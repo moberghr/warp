@@ -124,6 +124,10 @@ public sealed class SqlServerWarpSqlQueries<TContext> : IWarpSqlQueries<TContext
         // rows back as tracked entities. Replaces the older one-at-a-time LockNextEnqueuedMessage
         // — that path required per-message commit (otherwise the next select would re-fetch the
         // same uncommitted row), so it could not scale beyond ~commit-RTT messages per second.
+        //
+        // OPTIMIZE FOR a limit of 1 (@p0 is the limit) for the job claim's reason (rule 6.27, #364): compiled
+        // on a small table it was a scan + Sort that U-locks every enqueued message before TOP picks, and the
+        // router holds them for its whole transaction, so a second claim found nothing to take.
         _claimEnqueuedMessagesSql = $@"
             WITH candidates AS (
                 SELECT TOP ({{0}}) *
@@ -134,7 +138,8 @@ public sealed class SqlServerWarpSqlQueries<TContext> : IWarpSqlQueries<TContext
             )
             UPDATE candidates
             SET [{_n.CurrentState}] = {(int)State.Processing}
-            OUTPUT INSERTED.*";
+            OUTPUT INSERTED.*
+            OPTION (OPTIMIZE FOR (@p0 = 1))";
 
         // The batched completion (rule 6.13): every finished job of a flush and its log rows in one
         // batch of two set-based statements, fed by two JSON documents (SQL Server has no array
