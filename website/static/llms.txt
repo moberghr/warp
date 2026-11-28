@@ -9,6 +9,8 @@ Facts an agent should get right:
 - Register with `AddWarpServer<TContext>(opt => { opt.UsePostgreSql(); })` in a process that runs jobs, `AddWarp<TContext>` in one that only publishes. `AddWarpWorker` no longer exists.
 - Contracts and handlers: `IJob` / `IJobHandler<T>`, `IMessage` / `IMessageHandler<T>`, `IRequest<TResponse>` / `IRequestHandler<T, TResponse>`, `IStreamRequest<TResponse>` / `IStreamRequestHandler<T, TResponse>`. A source generator registers handlers; there is nothing to register by hand.
 - Publish with `IPublisher` (`Enqueue`, `Schedule`, `Publish`), then call `SaveChangesAsync` on the same DbContext: the job commits with your data.
+- Webhook deliveries are ordinary jobs on your `DefaultQueue` (or `w.Queue` / `WebhookSend.Queue`); isolate them with your own `AddWorkerGroup`.
+- The dashboard and admin services (`IJobQueryService`, `IJobCommandService`, ...) run on Warp's own context, so they do not join your transaction; `IPublisher` stays on yours.
 - Requires .NET 10 and PostgreSQL 17/18 or SQL Server 2022/2025.
 - Source: https://github.com/moberghr/warp. Every page below is plain Markdown; any docs URL also works with `.md` appended.
 
@@ -53,7 +55,7 @@ Facts an agent should get right:
 
 - [HTTP Endpoints](https://moberghr.github.io/warp/docs/features/http.md): Expose IRequest<T> / IStreamRequest<T> handlers as ASP.NET endpoints via [WarpHttp...] attributes (inbound)
 - [Outbound Adapters](https://moberghr.github.io/warp/docs/features/adapters.md): Observe outbound calls to other services, cluster-shared rate limiting, capture on failure (AddAdapters)
-- [Durable Webhooks](https://moberghr.github.io/warp/docs/features/webhooks.md): Durable outbound webhook delivery: retries, signing, redelivery, exhaustion (built into Core, always on)
+- [Durable Webhooks](https://moberghr.github.io/warp/docs/features/webhooks.md): Durable outbound webhook delivery: queue isolation, retries, attempt limits, public-address guard, signing, endpoint health, redelivery, exhaustion (built into Core, always on)
 
 ## Observability
 
@@ -74,9 +76,10 @@ Facts an agent should get right:
 
 - [Configuration](https://moberghr.github.io/warp/docs/operations/configuration.md): Workers, polling, retention, dispatcher mode, worker groups, schema, naming conventions
 - [EF Core Integration](https://moberghr.github.io/warp/docs/operations/ef-core-integration.md): DbContext setup, the server-internal context, migrations, naming conventions
-- [Connection Pooling](https://moberghr.github.io/warp/docs/operations/connection-pooling.md): Which lock shapes need a session-mode connection; transaction-mode poolers (Neon -pooler, Supabase 6543, Azure 6432)
+- [Connection Pooling](https://moberghr.github.io/warp/docs/operations/connection-pooling.md): Which lock shapes need a session-mode connection; transaction-mode poolers (Neon -pooler, Supabase 6543, Azure 6432); Warp's own `:warp-server` pool
 - [Crash Recovery](https://moberghr.github.io/warp/docs/operations/crash-recovery.md): Sliding invisibility timeout, keep-alive, stale job recovery
-- [Dashboard Auth](https://moberghr.github.io/warp/docs/operations/dashboard-auth.md): MapWarpDashboard + RequireAuthorization, built-in cookie login, localhost-only
+- [Dashboard Auth](https://moberghr.github.io/warp/docs/operations/dashboard-auth.md): MapWarpDashboard + RequireAuthorization, built-in cookie login, localhost-only, the X-Warp-Request header and login throttling
+- [Testing Apps That Use Warp](https://moberghr.github.io/warp/docs/operations/testing-apps.md): RemoveWarpHostedServices() for WebApplicationFactory tests, RequireDatabaseAtStartup, tests that need a real database
 - [Multi-Project Source Generation](https://moberghr.github.io/warp/docs/operations/multi-project-source-gen.md): How the source generators find handlers across several projects
 
 ## Upgrading and migrating

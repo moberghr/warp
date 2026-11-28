@@ -968,7 +968,7 @@ Both must return `t`. A `f` on the unlock means the connection is transaction-po
 
 If Warp does run behind a session-mode pooler, size `default_pool_size` for its long-lived connections: the worker pool, the server context, the lock connections, and the `LISTEN` connection under push. Under-sizing surfaces as client-login timeouts, not lock errors.
 
-**Three Npgsql pools per process (PostgreSQL).** Besides your `DbContext`'s pool, Warp opens a lock pool (`Application Name` suffixed `:warp-locks`) and, since 8.0, a server-work pool (`:warp-server`). Each sizes to its own demand, so budget `max_connections` for the sum of their peaks, not for one shared pool. A host that registers its `DbContext` with an `NpgsqlDataSource` (Aspire, Managed Identity, client certificates) does not get the separate lock pool automatically: build a second data source configured like the first and pass it as `opt.UsePostgreSql(lockDataSource)`. SQL Server is unaffected.
+**Three Npgsql pools per process (PostgreSQL).** Besides your `DbContext`'s pool, Warp opens a lock pool (`Application Name` suffixed `:warp-locks`) and, since 8.0, a pool for its own context (`:warp-server`): the worker and server tasks use it, and since 8.2 so do the dashboard's query and command services and the admin managers, in every process that calls `AddWarp` (in a dashboard-only or publisher-only process it opens on first use and keeps no idle connections). Each sizes to its own demand, so budget `max_connections` for the sum of their peaks, not for one shared pool. A host that registers its `DbContext` with an `NpgsqlDataSource` (Aspire, Managed Identity, client certificates) does not get the separate lock pool automatically: build a second data source configured like the first and pass it as `opt.UsePostgreSql(lockDataSource)`. SQL Server is unaffected.
 
 Scale-to-zero Postgres (Neon autosuspend, 5 min default) terminates sessions, dropping held session locks and `LISTEN` registrations. A continuously running server stays inside the window; an idling publisher/dashboard host can see release warnings after a suspend.
 
@@ -1188,6 +1188,16 @@ endpoints with literal routes still win). RoutePrefix is normalized ('/' + trim(
 root is rejected. Every API response carries an `X-Warp-Api` header so the SPA can distinguish a genuine API
 answer from a sign-in redirect it followed.
 
+### Cross-site protections (8.1)
+
+Every dashboard API request other than GET/HEAD/OPTIONS/TRACE (login and logout included) must carry the
+`X-Warp-Request` header or gets 400; the dashboard UI and the extension `api` client send it, so scripts and
+extensions that call the API with their own `fetch` must add `X-Warp-Request: 1`. The realtime hub refuses a
+cross-origin `Origin` (403). `RequireLocalRequests()` requires a loopback connection AND a loopback `Host`
+(`localhost`, `127.0.0.1`, `[::1]`). The built-in login throttles by IP and by username (429 + `Retry-After`)
+and its cookie is always `Secure` (plain-HTTP access other than `localhost` cannot sign in). None of these has
+an opt-out. Detail: https://moberghr.github.io/warp/docs/operations/dashboard-auth.md
+
 ---
 
 ## Job Retention
@@ -1393,7 +1403,7 @@ Observes calls your app **makes to** other services — the mirror of the inboun
 
 **Seeing a shared-limit refusal.** `AdapterRateLimitOverflow` (from 1): `Wait` (default — wait up to `maxWait`, then throw `AdapterRateLimitedException`), `FailFast` (throw immediately), `Respond429` (wait like `Wait`, then answer the call with a synthetic `429 Too Many Requests` carrying `Retry-After` + `x-warp-retry-after-ms` — no request is sent, no throw). `Respond429` exists because **Refit wraps every exception escaping the `HttpClient` pipeline in `ApiRequestException`**, so `catch (AdapterRateLimitedException)` never fires on a Refit-bound adapter and an `ApiResponse<T>` method never throws at all; a status-classifying client sees `429` instead. The synthetic response is produced at the **outermost** Warp handler, after your own handlers, so a resilience handler never retries Warp's own self-throttle back into the limiter; inside the pipeline the refusal is the same throw the other modes raise. It is recognised **by type, not status**, so it records `Throttled` while a real vendor 429 keeps recording `Failed`. `AdapterRateLimitedException.RetryAfter` carries the window remainder, and `ex.IsAdapterRateLimited()` / `GetAdapterRetryAfter()` / `FindAdapterRateLimited()` (in `Warp.Core.Adapters`) walk `InnerException` and every `AggregateException` branch for callers staying on the throwing modes.
 
-**Capture is opt-in and PII-owned:** metadata always; request bodies, response bodies, and headers each independently `None` / `OnFailure` / `Always`, truncated (`MaxCapturedBodySize` 8 KB / `MaxCapturedHeaderSize` 4 KB) and passed through the user-owned `RedactedHeaders` denylist (prepopulated with `Authorization`/`Cookie`/`X-Api-Key`/etc., fully overridable). Enums from 1: `CallRecording { All, FailuresOnly }`, `CaptureMode { None, OnFailure, Always }`, `AdapterCallOutcome { Success, Failed, Throttled, CircuitOpen }`.
+**Capture is opt-in and PII-owned:** metadata always; request bodies, response bodies, and headers each independently `None` / `OnFailure` / `Always`, truncated (`MaxCapturedBodySize` 8 KB / `MaxCapturedHeaderSize` 4 KB) and passed through the user-owned `RedactedHeaders` denylist (prepopulated with `Authorization`/`Cookie`/`X-Api-Key`/etc., fully overridable). Capture is bounded: a request body is captured as the transport sends it (the first `MaxCapturedBodySize` bytes), so a large or streamed request body is never buffered (8.2); a response body is read only up to the cap, and streaming media types (`text/event-stream`, NDJSON, gRPC) are not captured (8.1). Enums from 1: `CallRecording { All, FailuresOnly }`, `CaptureMode { None, OnFailure, Always }`, `AdapterCallOutcome { Success, Failed, Throttled, CircuitOpen }`.
 
 ```csharp
 services.AddWarp<AppDb>(opt =>
@@ -1415,17 +1425,38 @@ services.AddWarp<AppDb>(opt =>
 
 ## Durable Webhooks (built into Moberg.Warp.Core)
 
-Durable outbound webhook *delivery* is part of Core (`Warp.Core.Webhooks`) and **always on** — no package, no opt-in. `AddWarp` wires the dispatcher/executor/signer/redelivery-enqueuer and every `AddWarpServer` worker drains the `warp:webhooks` queue, so a delivery staged by any process is executed by any server (no per-process opt-in). `opt.AddWebhooks(...)` is optional config only (custom `IWebhookSigner`, exhausted-handler). Per-attempt `AdapterCallLog` rows require `AddAdapters()`; the delivery state machine works without it. **Boundary:** the host owns subscriptions, fan-out, payload building, and endpoint enable/disable; Warp owns everything after `IWebhookDispatcher.SendAsync(WebhookSend)` — delivery lifecycle, retry scheduling, signing, redelivery, exhaustion, dashboard.
+Durable outbound webhook *delivery* is part of Core (`Warp.Core.Webhooks`) and **always on** — no package, no opt-in. `AddWarp` wires the dispatcher/executor/signer/redelivery-enqueuer. `opt.AddWebhooks(...)` is optional config only (custom `IWebhookSigner`, exhausted-handler, queue, `PublicAddressesOnly`, endpoint health, deduplication). Per-attempt `AdapterCallLog` rows require `AddAdapters()`; the delivery state machine works without it. **Boundary:** the host owns subscriptions, fan-out, payload building, and endpoint enable/disable; Warp owns everything after `IWebhookDispatcher.SendAsync(WebhookSend)` — delivery lifecycle, retry scheduling, signing, redelivery, exhaustion, dashboard.
 
-**The delivery, not the job, is the state machine.** The executor (an ordinary source-gen job on queue `warp:webhooks`) always completes; every attempt exception is caught and recorded as an attempt failure — webhook failures never surface as failed jobs. State lives on the always-in-schema `WebhookDelivery` row: `WebhookDeliveryStatus { Pending, Delivered, Exhausted }`. The row is self-contained (URL, headers, payload, schedule, success codes, signing mode + secret) stamped at `SendAsync` time, so a later config deploy never reshapes an in-flight delivery. `SendAsync` persists `Pending` + enqueues the first attempt in the caller's transaction (outbox) and returns the delivery id.
+**Deliveries are ordinary jobs on an ordinary queue.** Each attempt is an executor job on the sending process's `DefaultQueue`, unless `WebhookSend.Queue` (per send) or `opt.AddWebhooks(w => w.Queue = "...")` (per process) names another; the send's queue wins, then the process's, then `DefaultQueue`. The queue is stored on the delivery, so its retries, redeliveries and recoveries stay on it. A server runs deliveries only if its `Queues` (or one of its worker groups) drain that queue; a delivery on a queue nobody drains stays `Pending`. To keep slow receivers away from your job workers, put webhooks on their own queue and drain it with your own worker group:
 
-**Attempts are adapter calls** through the auto-registered `warp-webhooks` adapter (group = endpoint, operation = event type, `CorrelationId` = delivery id; response bodies always captured, request bodies never — the payload is already on the row). The attempt timeline is `AdapterCallLog WHERE CorrelationId = deliveryId` — no separate attempt table.
+```csharp
+services.AddWarpServer<AppDbContext>(opt =>
+{
+    opt.AddWebhooks(w => w.Queue = "webhooks");
+    opt.AddWorkerGroup(g =>
+    {
+        g.Queues = ["webhooks"];
+        g.WorkerCount = 4;      // also the most attempts this server runs at once
+        g.PrefetchCount = 0;    // attempts are slow; do not claim ahead of the workers
+    });
+});
+```
+
+**The delivery, not the job, is the state machine.** The executor job always completes; every attempt exception is caught and recorded as an attempt failure — webhook failures never surface as failed jobs. State lives on the always-in-schema `WebhookDelivery` row: `WebhookDeliveryStatus { Pending, Delivered, Exhausted, Parked, Cancelled }`. The row is self-contained (URL, headers, payload, schedule, success codes, signing mode + secret, queue) stamped at `SendAsync` time, so a later config deploy never reshapes an in-flight delivery. `SendAsync` persists `Pending` + enqueues the first attempt in the caller's transaction (outbox) and returns the delivery id. Each row also carries its last attempt's outcome: `LastStatusCode`, `LastFailureReason` (`WebhookFailureReason`: `Timeout`, `DnsFailure`, `ConnectionRefused`, `TlsError`, `ConnectionFailed`, `AddressNotPublic`, `UnsuccessfulStatus`, `Other`) and `LastAttemptAt`.
+
+**Attempts are adapter calls** through the auto-registered `warp-webhooks` adapter (group = endpoint, operation = event type, `CorrelationId` = delivery id; response bodies captured, request bodies never — the payload is already on the row). The attempt timeline is `AdapterCallLog WHERE CorrelationId = deliveryId` — no separate attempt table.
+
+**Attempt limits.** `WebhookAttemptTimeout` (on `WarpConfiguration`, default 30 s) bounds the send, the response headers and the capture read; a timeout is an ordinary failed attempt. The response body is never buffered (`ResponseHeadersRead`; only the captured prefix is read). Redirects are not followed: a `3xx` is a failed attempt under the default success codes (any `2xx`; pin `SuccessCodes` to narrow).
+
+**Public addresses only, on by default** (`PublicAddressesOnly = true`, every process): the client connects only to publicly routable addresses (checked at connect time, so DNS rebinding cannot pass); `SendAsync` rejects non-public IP literals and `localhost` up front. Turn it off only for local development and tests that stub the client. A `warp-webhooks` primary handler that is not a `SocketsHttpHandler` fails every attempt closed while the guard is on; configure the client with `UseSocketsHttpHandler(...)` instead.
 
 **No timers/scans:** each retry is a fresh executor job in `State.Scheduled` at `now + schedule[N]` riding `ScheduledJobActivation`. `RetrySchedule` is per-send `IReadOnlyList<TimeSpan>?`: `null` = built-in `[1m, 10m, 1h, 6h]`, `[]` = single attempt then `Exhausted`. Cadence is delay + up to ~5s activation + worker pickup — a backoff, not a precision scheduler.
 
-**Signing** (`WebhookSigning { None, StandardWebhooks, Custom }`): `StandardWebhooks` = HMAC-SHA256 over `{id}.{timestamp}.{payload}` with `webhook-id`/`webhook-timestamp`/`webhook-signature` headers; `Custom` = a registered `IWebhookSigner` via `w.UseCustomSigner<T>()` (declaring `Custom` without a signer throws at `AddWebhooks` time). Secrets are stored on the row for self-containment but redacted on every read surface. `IWebhookCommandService.Redeliver(id)` requeues a settled delivery. Exhaustion invokes the host's `IWebhookDeliveryExhaustedHandler` at-least-once, post-commit. Retention: age (`WebhookDeliveryRetention`, default 30d) + count (`WebhookDeliveryRetentionCount`).
+**Endpoint health (opt-in, `w.TrackEndpointHealth = true`, stamped per delivery at `SendAsync`).** An endpoint is a delivery's `Group`; deliveries without a group are not tracked. A tracked delivery that runs out of retries is `Parked` (no live job, no exhausted callback, kept by retention) and its group turns `Failing`. The `WebhookEndpointMonitor` server task probes each failing group every `WebhookEndpointProbeInterval` (5 min) by re-sending its oldest parked delivery; any success (probe, retry or new delivery) recovers the group and releases its parked deliveries to `Pending` with a fresh attempt budget, oldest first. `IWebhookCommandService.ProbeEndpoint(group)` (dashboard **Retry now**) probes at once. Changes are reported through `IWebhookEndpointHealthHandler` (`w.OnEndpointHealthChanged<T>()`) and the operational events `WebhookEndpointFailing`, `WebhookEndpointRecovered`, `WebhookEndpointStillFailing` (after `WebhookEndpointStillFailingAfter`, 30 days). Warp never disables anything itself.
 
-**Prerequisite:** a Warp server (worker) must run somewhere to drain `warp:webhooks` — coexists with another job system. `IWebhookQueryService` / `IWebhookCommandService` resolve in any `AddWarp` process. Dashboard: `/warp/webhooks`.
+**Signing** (`WebhookSigning { None, StandardWebhooks, Custom }`): `StandardWebhooks` = HMAC-SHA256 over `{id}.{timestamp}.{payload}` with `webhook-id`/`webhook-timestamp`/`webhook-signature` headers; `Custom` = a registered `IWebhookSigner` via `w.UseCustomSigner<T>()` (declaring `Custom` without a signer throws at `AddWebhooks` time). Secrets are stored on the row for self-containment but redacted on every read surface. `IWebhookCommandService.Redeliver(id)` requeues a settled delivery (optionally with a rotated secret); `Cancel(id)` / `CancelGroup(group)` cancel `Pending` and `Parked` deliveries. `w.DeduplicateByEventId = true` makes a second send of the same `EventId` to the same `Url` return the existing delivery id. Exhaustion invokes the host's `IWebhookDeliveryExhaustedHandler` at-least-once, post-commit. Retention: age (`WebhookDeliveryRetention`, default 30d) + count (`WebhookDeliveryRetentionCount`).
+
+**Prerequisite:** a Warp server must run somewhere and drain the webhook queue — coexists with another job system. `IWebhookQueryService` / `IWebhookCommandService` resolve in any `AddWarp` process. Dashboard: `/warp/webhooks`. Detail: https://moberghr.github.io/warp/docs/features/webhooks.md
 
 ```csharp
 opt.AddWebhooks(w => w.OnDeliveryExhausted<MyExhaustedHandler>());
@@ -1433,6 +1464,7 @@ opt.AddWebhooks(w => w.OnDeliveryExhausted<MyExhaustedHandler>());
 var id = await dispatcher.SendAsync(new WebhookSend
 {
     Url = endpoint.Url, EventType = "order.created", Payload = json,
+    Group = endpoint.Name,   // the endpoint, for grouping and endpoint health
     Signing = WebhookSigning.StandardWebhooks, Secret = endpoint.Secret,
     RetrySchedule = null,   // built-in backoff
 });
@@ -1539,6 +1571,8 @@ The source generator registers handlers in the project that defines them and `Ad
 
 `Warp.Core.Testing.InMemoryPublisher` implements `IPublisher` and `IBatchPublisher` without a database and records what was staged (`Published`, `Batches`, `SaveChangesCount`). Detail: https://moberghr.github.io/warp/docs/operations/ef-core-integration.md
 
+**Testing an app that calls `AddWarp` / `AddWarpServer`** (8.1). Tests that boot the app through `WebApplicationFactory` but do not exercise Warp call `services.RemoveWarpHostedServices()` (`Warp.Core.Testing`) in `ConfigureTestServices`: it removes every hosted service from a Warp package (workers, server tasks, registration, heartbeat, flushers, seeders, startup checks), so the app starts with no database or on EF Core in-memory. `IMediator` still works and publishing still stages `Job` rows on the app's context; nothing runs them. Alternatively `RequireDatabaseAtStartup = false` (Core setting, default `true`) lets the host start while the database is unreachable: Warp logs one Warning and its server waits in the background until it can register (needs a relational provider). Tests that need jobs to run use a real database. Detail: https://moberghr.github.io/warp/docs/operations/testing-apps.md
+
 ## Upgrading to 8.0
 
 The changes that need action when coming from 7.7:
@@ -1551,6 +1585,17 @@ The changes that need action when coming from 7.7:
 6. **SQL Server with `UseDatabasePush()`**: the login needs `CREATE QUEUE` and `CREATE SERVICE`.
 
 Full list, including the rolling-deploy notes: https://moberghr.github.io/warp/docs/operations/upgrading-to-8.md
+
+## Upgrading to 8.1 and 8.2
+
+Both are additive: one migration each (generate with `dotnet ef migrations add`, apply before the new version starts), no breaking source change.
+
+- **8.1 webhooks:** attempts are bounded by `WebhookAttemptTimeout` (30 s), redirects are not followed, and `PublicAddressesOnly` is on by default (turn it off for local receivers and stubbed-client tests). New opt-ins: endpoint health, deduplication, cancel.
+- **8.1 security:** dashboard API writes need `X-Warp-Request`; `RequireLocalRequests()` also checks the `Host`; the login cookie is always `Secure`. `MapWarpHttp()` now returns a convention builder (rebuild libraries compiled against 8.0) and `[Authorize]` on a base handler class applies.
+- **8.2 webhooks:** deliveries run on `DefaultQueue` (or `w.Queue` / `WebhookSend.Queue`); a server runs them only if it drains that queue. Isolate them with your own `AddWorkerGroup`.
+- **8.2 dashboard and admin services** (`IJobQueryService`, `IJobCommandService`, `IRecurringJobService`, `IWebhookCommandService`, `IConcurrencyLimitManager`, `IRateLimitManager` and the rest) run on Warp's own context, not yours: they do not take part in your transaction (commit first, then call them; do not call them inside a `TransactionScope`), and your context's interceptors and execution strategy do not apply. `IPublisher`, `IBatchPublisher`, `IRecurringJobPublisher` and `IWebhookDispatcher` stay on your context. On EF Core in-memory or SQLite they fall back to your context.
+
+Release notes: https://moberghr.github.io/warp/docs/releases.md
 
 ---
 
@@ -1799,7 +1844,7 @@ opt.AddBackgroundService<T>();               // register a WarpBackgroundService
 opt.DisableWorker();                         // service-only server (no job worker)
 opt.AddAdapters();                           // gate outbound-adapter DB recording
 opt.AddAdapter(name, Action<WarpAdapterOptions>);
-opt.AddWebhooks(Action<WarpWebhookOptions>); // OPTIONAL webhook config (custom signer / exhausted-handler); delivery is always on
+opt.AddWebhooks(Action<WarpWebhookOptions>); // OPTIONAL webhook config (signer, exhausted-handler, Queue, endpoint health, dedupe); delivery is always on
 opt.AddEndpointObservability(Action<WarpEndpointObservabilityOptions>); // inbound endpoint observability
 opt.ExcludeHandlersFromAssembly(Assembly);   // multi-host opt-out — see Multi-Project page
 opt.AddSlo(...);                             // SLO evaluation
