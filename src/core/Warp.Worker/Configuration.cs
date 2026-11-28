@@ -1,5 +1,4 @@
 using Warp.Core;
-using Warp.Core.Webhooks;
 
 namespace Warp.Worker;
 
@@ -450,19 +449,12 @@ public class WarpServerConfiguration : WarpConfiguration
         // value so the substitution follows the queue publishes actually land on.
         var baseQueues = _queuesExplicitlySet ? Queues : [resolvedDefaultQueue ?? DefaultQueue];
 
-        // Webhook delivery is a Core feature (§8.20): the implicit default group always subscribes to the
-        // dedicated warp:webhooks queue so any server with a worker drains deliveries — no per-process opt-in
-        // to forget. Deduped so an explicit Queues that already lists it stays single.
-        var defaultQueues = baseQueues.Contains(WebhookConstants.Queue, StringComparer.Ordinal)
-            ? baseQueues
-            : [.. baseQueues, WebhookConstants.Queue];
-
         var groups = new List<WorkerGroupConfiguration>
         {
             new()
             {
                 WorkerCount = WorkerCount,
-                Queues = defaultQueues,
+                Queues = baseQueues,
                 PollingInterval = PollingInterval,
                 MaxPollingInterval = MaxPollingInterval,
                 PollingIntervalFactor = PollingIntervalFactor,
@@ -471,6 +463,7 @@ public class WarpServerConfiguration : WarpConfiguration
         };
 
         groups.AddRange(ExplicitWorkerGroups);
+
         return groups;
     }
 
@@ -490,5 +483,5 @@ public class WarpServerConfiguration : WarpConfiguration
     /// <summary>
     /// Total number of workers across all groups.
     /// </summary>
-    internal int TotalWorkerCount => GetEffectiveWorkerGroups().Sum(g => g.WorkerCount);
+    internal int TotalWorkerCount => GetEffectiveWorkerGroups().Sum(x => x.WorkerCount);
 }

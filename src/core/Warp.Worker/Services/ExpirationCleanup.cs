@@ -2,12 +2,14 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 using Warp.Core;
+using Warp.Core.Adapters;
 using Warp.Core.BackgroundServices;
 using Warp.Core.Data.Entities;
 using Warp.Core.Entities;
 using Warp.Core.Enums;
 using Warp.Core.Logging;
 using Warp.Core.Notifiers;
+using Warp.Core.RateLimit;
 
 namespace Warp.Worker.Services;
 
@@ -73,6 +75,7 @@ public sealed class ExpirationCleanup<TContext> : IServerTask
         await CleanupErrorGroupsByCountAsync(ct);
         await CleanupOrphanErrorOccurrencesAsync(ct);
         await CleanupStaleMetricInstrumentsAsync(ct);
+        await CleanupStaleRateLimitBucketsAsync(ct);
 
         var total = timeExpired + countCleaned;
         if (total == 0)
@@ -390,6 +393,8 @@ public sealed class ExpirationCleanup<TContext> : IServerTask
     // negative retention would let the flusher's live INSERTs requalify mid-loop — the cap converts that
     // into bounded work per tick instead of an endless chase.
     private const int MaxSweepBatchesPerTick = 100;
+
+    private static TimeSpan StaleRateLimitBucketAge => TimeSpan.FromSeconds(RateLimitAttribute.MaxWindowSeconds) + TimeSpan.FromDays(1);
 
     internal async Task<int> CleanupExpiredAdapterCallLogsAsync(CancellationToken ct)
     {
@@ -787,6 +792,44 @@ public sealed class ExpirationCleanup<TContext> : IServerTask
         return total;
     }
 
+    // A job's rate-limit key is often per tenant or per user, so the RateLimitBucket table gained a row for every
+    // key ever used and never lost one. A bucket idle for longer than any job window can be is equivalent to no
+    // row at all: Fixed has rolled into a new window, Sliding's timestamps have all aged out, and a TokenBucket
+    // has refilled to capacity, which is exactly how each style treats a missing row. Windows are capped at
+    // RateLimitAttribute.MaxWindowSeconds (7 days) on every entry point; a day of margin covers clock skew
+    // between the writers' clocks and the database's. A row whose Wait-mode cursor (NextSlotUtc) is still ahead
+    // is kept regardless. Adapter buckets (warp:adapter:{name}) are left alone: one per adapter, named in code,
+    // so they cannot grow, and an adapter's window has no 7-day cap. The predicate and the delete are one statement,
+    // so a bucket written meanwhile cannot be caught between a read and a delete. Batched + MaxSweepBatchesPerTick-capped like
+    // the other sweeps.
+    internal async Task<int> CleanupStaleRateLimitBucketsAsync(CancellationToken ct)
+    {
+        var now = _time.GetUtcNow().UtcDateTime;
+        var cutoff = now - StaleRateLimitBucketAge;
+        var batchSize = _configuration.ExpirationBatchSize;
+        var batches = 0;
+        var total = 0;
+
+        while (!ct.IsCancellationRequested && batches < MaxSweepBatchesPerTick)
+        {
+            batches++;
+
+            // One statement per batch, served by the index on UpdatedAt: a separate SELECT of the names would
+            // read it a second time.
+            var deleted = await StaleRateLimitBuckets(cutoff, now)
+                .Take(batchSize)
+                .ExecuteDeleteAsync(ct);
+            total += deleted;
+
+            if (deleted < batchSize)
+            {
+                break;
+            }
+        }
+
+        return total;
+    }
+
     // Count cap for AdapterCallLog: keep at most N rows per adapter (per-adapter override persisted on
     // AdapterDefinition.CallLogRetentionCount, else the global AdapterCallLogRetentionCount), deleting the
     // oldest by Timestamp beyond the cap. Complements the age sweep — a hot adapter is bounded by row count
@@ -1087,7 +1130,8 @@ public sealed class ExpirationCleanup<TContext> : IServerTask
     // history, not an audit trail (§8.2 stance) — the dispatcher stamps ExpireAt from WebhookDeliveryRetention
     // and this sweep drops anything expired. Pending deliveries are excluded: an in-flight delivery whose
     // ExpireAt elapses mid-schedule (a long backoff can outrun retention) must never vanish underneath its
-    // own scheduled executor job — only Delivered/Exhausted rows are eligible. The WebhookDelivery table is
+    // own scheduled executor job — and so are Parked ones (8.1), which wait for their endpoint to recover and
+    // would otherwise be lost silently; only Delivered/Exhausted/Cancelled rows are eligible. The WebhookDelivery table is
     // always in the schema (§2.11), like AdapterCallLog, so no model guard is needed. Attempt rows
     // (AdapterCallLog) expire independently on their own retention. A volume table (a row per send), so
     // the delete runs in ExpirationBatchSize id batches like the call-log sweep — same honest scope:
@@ -1104,6 +1148,7 @@ public sealed class ExpirationCleanup<TContext> : IServerTask
             batches++;
             var ids = await _context.Set<WebhookDelivery>()
                 .Where(x => x.Status != WebhookDeliveryStatus.Pending)
+                .Where(x => x.Status != WebhookDeliveryStatus.Parked)
                 .Where(x => x.ExpireAt != null)
                 .Where(x => x.ExpireAt < now)
                 .Select(x => x.Id)
@@ -1130,7 +1175,7 @@ public sealed class ExpirationCleanup<TContext> : IServerTask
 
     // Count cap for WebhookDelivery: keep at most N settled (non-Pending) rows globally
     // (WebhookDeliveryRetentionCount), deleting the oldest by CreatedAt beyond the cap. Complements the age
-    // sweep. Pending deliveries are never count-trimmed — they still own live scheduled work. Batched,
+    // sweep. Pending and Parked deliveries are never count-trimmed — they still own live or waiting work. Batched,
     // capped by MaxSweepBatchesPerTick.
     internal async Task<int> CleanupWebhookDeliveriesByCountAsync(CancellationToken ct)
     {
@@ -1149,6 +1194,7 @@ public sealed class ExpirationCleanup<TContext> : IServerTask
             batches++;
             var count = await _context.Set<WebhookDelivery>()
                 .Where(x => x.Status != WebhookDeliveryStatus.Pending)
+                .Where(x => x.Status != WebhookDeliveryStatus.Parked)
                 .CountAsync(ct);
 
             if (count <= cap.Value)
@@ -1159,6 +1205,7 @@ public sealed class ExpirationCleanup<TContext> : IServerTask
             var toDelete = Math.Min(count - cap.Value, batchSize);
             var ids = await _context.Set<WebhookDelivery>()
                 .Where(x => x.Status != WebhookDeliveryStatus.Pending)
+                .Where(x => x.Status != WebhookDeliveryStatus.Parked)
                 .OrderBy(x => x.CreatedAt)
                 .ThenBy(x => x.Id)
                 .Select(x => x.Id)
@@ -1195,4 +1242,10 @@ public sealed class ExpirationCleanup<TContext> : IServerTask
                 .Any(y => y.ServiceName == x.Name))
             .ExecuteDeleteAsync(ct);
     }
+
+    private IQueryable<RateLimitBucket> StaleRateLimitBuckets(DateTime cutoff, DateTime now)
+        => _context.Set<RateLimitBucket>()
+            .Where(x => x.UpdatedAt < cutoff)
+            .Where(x => x.NextSlotUtc == null || x.NextSlotUtc <= now)
+            .Where(x => !x.Name.StartsWith(AdapterSharedPolicy.BucketKeyPrefix));
 }

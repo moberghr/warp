@@ -71,7 +71,7 @@ public abstract class FullStackObservabilityTestsBase : IAsyncLifetime
     {
         var startedAt = DateTime.UtcNow.AddSeconds(-1);
         await using var app = await StartAppAsync();
-        var client = app.GetTestClient();
+        var client = app.GetDashboardTestClient();
 
         // ---- Drive: one direct inbound request, one job (→ outbound adapter call), one webhook. ----
         using (var inbound = new StringContent("{\"src\":\"inbound\"}", System.Text.Encoding.UTF8, "application/json"))
@@ -536,6 +536,10 @@ public abstract class FullStackObservabilityTestsBase : IAsyncLifetime
             opt.ApplicationEnvironment = AppEnvironment;
 
             opt.AddAdapters();
+
+            // The webhook leg loops back to this app on localhost; the public-address guard (on by default since 8.1)
+            // would refuse it.
+            opt.AddWebhooks(w => w.PublicAddressesOnly = false);
             opt.AddEndpointObservability(o =>
             {
                 o.CaptureRequestBodies = CaptureMode.Always;

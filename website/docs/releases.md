@@ -4,6 +4,246 @@ sidebar_position: 6
 
 # Releases
 
+## 8.2.0
+
+*2026-11-28*
+
+Webhook deliveries are now **ordinary jobs on an ordinary queue** (your `DefaultQueue` unless `w.Queue` or `WebhookSend.Queue` names another), so you isolate them with your own `AddWorkerGroup`; executor jobs waiting on the old queue are moved automatically. The **dashboard and admin services run on Warp's own context** instead of yours. Adapter **request-body capture is bounded** and no longer buffers the request. **One migration** (additive: a nullable column on the webhook delivery table, see [Migration](#migration-82)) and no breaking API change; **behaviour changes** for webhook routing, for application code that calls the dashboard and admin services inside its own transaction, and for streamed adapter request bodies, each marked *Behaviour change* below.
+
+### Webhook deliveries run on an ordinary queue
+
+A webhook delivery's executor job is now an ordinary job on an ordinary queue: by default your `DefaultQueue`, drained by the workers that already run your jobs. Choose another queue for a process with `opt.AddWebhooks(w => w.Queue = "webhooks")`, or for one send with `WebhookSend.Queue`; the send's queue wins, then the process's, then `DefaultQueue`. The queue is stored on the delivery, so its retries, redeliveries and recoveries stay on it for life.
+
+To keep slow or hanging receivers away from your job workers, put webhooks on their own queue and drain it with a worker group of its own:
+
+```csharp
+services.AddWarpServer<AppDbContext>(opt =>
+{
+    opt.AddWebhooks(w => w.Queue = "webhooks");
+    opt.AddWorkerGroup(g =>
+    {
+        g.Queues = ["webhooks"];
+        g.WorkerCount = 4;
+        g.PrefetchCount = 0; // attempts are slow; do not hold claimed ones behind them
+    });
+});
+```
+
+The group's worker count is also the most attempts that server runs at once. See [Isolating webhook delivery](features/webhooks.md#isolating-webhook-delivery).
+
+**Behaviour change.** Before 8.2 every server ran webhook deliveries whatever its `Queues` listed. Now they are ordinary jobs on `DefaultQueue` (or the queue `w.Queue` names), so a server whose `Queues` leave that queue out no longer runs them, and if no server drains it, deliveries stay `Pending`. **Fix:** include the webhook queue in `Queues` or in an `AddWorkerGroup` group on at least one server.
+
+### Migration (8.2)
+
+**One migration**, additive: a nullable `Queue` column (string) on the webhook delivery table. Generate it with `dotnet ef migrations add <Name>` and apply it before any 8.2 process starts. Deliveries sent before 8.2 have no queue and run on the webhook queue of the server that enqueues their next attempt.
+
+### Upgrading
+
+Executor jobs waiting on the `warp:webhooks` queue (first attempts not yet run, retries scheduled for later) are moved automatically: every 8.2 server's crash-recovery task moves them to its webhook queue once they are due to run, so nothing is stranded.
+
+### Adapters: request-body capture is bounded
+
+With `CaptureRequestBodies` on (or a forced capture), the adapter no longer reads the whole outgoing request body into memory before sending it. It keeps the first `MaxCapturedBodySize` bytes as the transport sends them, so a large upload is not buffered and a streamed request body still streams. In-memory bodies (`StringContent`, `ByteArrayContent`) are captured as before. See [Capture and PII](features/adapters.md#capture-and-pii--your-data-your-responsibility) (#365).
+
+**Behaviour change.** A streamed body the transport never sent (the call failed before the send) is no longer captured, and a non-seekable streamed body is no longer made retryable by capture's buffering, so it behaves the same with capture on as with capture off.
+
+### Dashboard and admin services run on Warp's own context
+
+The dashboard's query and command services and the admin managers no longer use your `DbContext`. `AddWarp` now registers Warp's own context in every process (dashboard-only and publisher-only hosts included), the same runtime-only mirror of Warp's tables the server already uses, and these services run on it: `IJobQueryService`, `IJobLogQueryService`, `IJobGroupQueryService`, `IDashboardStatsService`, `IBackgroundServiceQueryService`, `IAdapterQueryService`, `IApplicationQueryService`, `IApplicationDeployQueryService`, `IEndpointQueryService`, `IClientEventQueryService`, `ITraceQueryService`, `IErrorGroupQueryService`, `ISloQueryService`, `IMetricQueryService`, `IMetricBoardQueryService`, `IMetricAnnotationQueryService`, `IWebhookQueryService`, `ISagaQueryService`, `IJobCommandService`, `IRecurringJobService`, `IServerCommandService`, `IErrorGroupCommandService`, `ISloCommandService`, `IMetricBoardCommandService`, `IMetricAnnotationCommandService`, `IWebhookCommandService`, `ISagaCommandService`, `IConcurrencyLimitManager` and `IRateLimitManager`. `IPublisher`, `IBatchPublisher`, `IRecurringJobPublisher` and `IWebhookDispatcher` stay on your context: staging rows in your transaction is their point. No API change and no migration. Table and column names are read from your context's model, so naming conventions keep working.
+
+**Behaviour changes** for application code that calls these services itself:
+
+- **They no longer take part in your transaction.** They open their own connection, so a call made inside your `BeginTransaction` neither commits nor rolls back with it, and does not see rows you have saved but not committed. On SQL Server without read-committed snapshot, a read of rows your open transaction has locked waits for that transaction. Commit first, then call the service.
+- **Inside a `TransactionScope`** the second connection enlists in the scope, which escalates it to a distributed transaction. That fails on Linux and needs MSDTC on Windows. Call these services outside the scope.
+- **Your context's configuration no longer applies to them:** its interceptors, its logging, its execution strategy (`EnableRetryOnFailure`) and its query-splitting setting. Their SQL logs at `Debug`, like the server's, unless `EnableServerCommandLogging` is set. Your context's **command timeout is carried over**.
+- **PostgreSQL with a connection string:** a dashboard-only or publisher-only process now also opens Warp's own pool (`Application Name` ending in `:warp-server`), when one of these services is first used. It holds no idle connections at rest, and the dashboard's connections leave your pool rather than adding to it. A host that configures its context with an `NpgsqlDataSource`, and SQL Server, keep a single pool. See [Connection pooling](operations/connection-pooling.md).
+- **Webhook redelivery and endpoint probes** stage the executor job on Warp's context, in the same transaction as the delivery's reset, instead of through `IPublisher`. A host that registers its own `IWebhookRedeliveryEnqueuer` is still called, but its job no longer commits in that transaction.
+
+Your tests are not affected: when your context runs on a provider Warp does not support for its own context (EF Core in-memory or SQLite, as in [Testing apps that use Warp](operations/testing-apps.md)), these services keep using your context, so a test still reads back what it published.
+
+The public constructors that take your context are unchanged: a service you construct yourself runs on the context you pass.
+
+## 8.1.0
+
+*2026-11-27*
+
+Outbound webhook hardening and **webhook endpoint health**: endpoints that go down hold their deliveries and catch up by themselves once they are back. **One migration** (additive: five columns on the webhook delivery table, one new table and four indexes, see [Migration](#migration-81)), one binary-breaking API change (`MapWarpHttp()` returns a convention builder, so a library compiled against 8.0 that calls it must be rebuilt; see [Security hardening](#security-hardening)) and otherwise no breaking API change; **three behaviour changes for webhooks** (see below), each marked *Behaviour change* with its one-line way back. Applications can also boot their own test hosts without Warp getting in the way (`RemoveWarpHostedServices()`, `RequireDatabaseAtStartup = false`). Also **security hardening** of the dashboard, `Warp.Http`, adapters and concurrency locks, with several behaviour changes of its own; see [Security hardening](#security-hardening).
+
+### Webhooks: bounded attempts
+
+- **The response body is no longer buffered.** Attempts are sent with `HttpCompletionOption.ResponseHeadersRead`; only the captured prefix of the body is read (8 KiB by default, nothing when body capture is off) and the rest is never drained. Before, the whole body was buffered (up to 2 GB) before the bounded capture read.
+- **New `WebhookAttemptTimeout`** on `WarpConfiguration` (default **30 seconds**) bounds the send, the response headers and the capture read. An attempt whose response headers do not arrive in time is an ordinary failed attempt, retried per the delivery's `RetrySchedule`; if only the body capture runs out of time, the status code still decides (a `2xx` stays `Delivered`). It is a cancellation token, not `HttpClient.Timeout`, so a `warp-webhooks` client you configure keeps its settings. **Behaviour change:** before, an attempt could run for the client's 100 s `Timeout`; a receiver that legitimately takes longer than 30 s now fails its attempts, so raise the setting for it. See [Attempt limits](features/webhooks.md#attempt-limits).
+
+**Behaviour change — to go back:** `opt.WebhookAttemptTimeout = TimeSpan.FromSeconds(100)` (the old effective limit: the client's own 100 s `Timeout`).
+
+### Webhooks: redirects are no longer followed
+
+**Behaviour change.** The `warp-webhooks` client's default primary handler is now a `SocketsHttpHandler` with `AllowAutoRedirect = false`. A `3xx` response is the attempt's result: under the default success codes it is a failed attempt, retried per the schedule. Before, the client followed up to 50 redirects. Reasons: a `301`/`302`/`303` turns the POST into a GET, so the payload is silently dropped, and the signature headers would be re-sent to whatever host the redirect names. Point subscriptions at their final URL; a receiver that really needs redirects can turn them back on with `UseSocketsHttpHandler((handler, _) => handler.AllowAutoRedirect = true)`. A primary handler you register yourself keeps its own setting. See [Redirects are not followed](features/webhooks.md#redirects-are-not-followed).
+
+**To go back:** configure the client with `UseSocketsHttpHandler((handler, _) => handler.AllowAutoRedirect = true)`. Do this (or, better, point the subscription at the final URL) for **any receiver behind a `307`/`308`**: it delivered before and now fails every attempt.
+
+### Webhooks: public addresses only, on by default
+
+**Behaviour change.** `PublicAddressesOnly` is now **on by default** in every process (before: off). A tenant-chosen webhook URL could make your servers POST to `10.x`, `localhost` or `169.254.169.254`; now the `warp-webhooks` client connects only to public addresses, and `SendAsync` throws `ArgumentException` for a URL whose host is a non-public IP literal or `localhost`. Turn it off for local development with `opt.AddWebhooks(w => w.PublicAddressesOnly = false)`. **Tests that stub the `warp-webhooks` client** with `ConfigurePrimaryHttpMessageHandler` must turn it off too: with the guard on, a non-`SocketsHttpHandler` primary handler cannot be guarded, so every attempt through it fails closed.
+
+**Check before upgrading: a `warp-webhooks` client configured with `ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { … })`** (a proxy, client certificates for mTLS) cannot carry the guard. Warp keeps your handler — the proxy and certificates are never dropped — but **every webhook attempt fails closed** with an error naming the fix, logged once at Warning when a server with a worker starts. Move those settings into `UseSocketsHttpHandler((handler, _) => { handler.Proxy = …; handler.SslOptions.ClientCertificates = …; })`, which the guard keeps, or set `PublicAddressesOnly = false`. See [Public addresses only](features/webhooks.md#public-addresses-only).
+
+**To go back:** `opt.AddWebhooks(w => w.PublicAddressesOnly = false)` (local development; in production prefer moving a proxy or certificate into `UseSocketsHttpHandler`).
+
+### An enqueue wakes only the groups that drain its queue
+
+A newly enqueued job now wakes only the local worker groups whose queues include the job's queue, in-process and on a cross-process push alike. Before, it woke every group, so with a second worker group every job a handler enqueued also sent that group to claim from its empty queue: in the handler-staged benchmark about one extra statement, command and transaction per job (fan-out stays at 8.0.0's 10.6 statements per job). A wake that names no queue, such as the push listener's reconnect drain, still wakes every group.
+
+For code that hooks the wake: `ServerTaskSignals.SignalJobEnqueued(string? queue = null)` takes the queue, `ServerTaskSignals.SubscribeJobEnqueued(queues, wake)` subscribes to some queues only (the existing `Subscribe(ServerTaskSignal.JobEnqueued, ...)` still hears every queue), and `IDispatcherWake` gains `Signal(string? queue)`, a default method that calls `SignalAll()`, so existing implementations still compile.
+
+### Webhooks: public-address guard details
+
+The guard makes the `warp-webhooks` client connect only to publicly routable addresses: it resolves the host itself, drops loopback, private, link-local (cloud metadata), shared, documentation, multicast and reserved addresses, and connects to exactly the addresses that passed, so DNS rebinding and redirects cannot get around it. A refused host fails the attempt with `WebhookAddressNotPublicException`. It applies in the process that runs the attempt, so keep it on in every server that runs a worker. With an HTTP proxy the guard checks the proxy, so the proxy must enforce the policy. A `SocketsHttpHandler` you configure gets the guard and keeps its settings; any other primary handler you registered is kept, and every attempt through it fails closed with the fix in the error (and one Warning at startup). See [Public addresses only](features/webhooks.md#public-addresses-only).
+
+### Webhooks: redeliver with a rotated secret
+
+`IWebhookCommandService.Redeliver(deliveryId, new WebhookRedeliveryOptions { Secret = ... }, ct)` replaces the delivery's stamped signing secret in the same atomic settled→`Pending` flip, so a redelivery after a key rotation is signed with the new key. The new overload has a default implementation, so your own `IWebhookCommandService` implementations keep compiling (with a secret, the default throws `NotSupportedException` rather than signing with the old key). The dashboard's Redeliver is unchanged. See [Redelivery](features/webhooks.md#redelivery).
+
+### Webhooks: endpoint health (opt-in)
+
+`opt.AddWebhooks(w => w.TrackEndpointHealth = true)` tracks the health of each endpoint, where an endpoint is a delivery's `Group` (one group never marks another healthy, even on the same URL; deliveries without a group are not tracked). The choice is stamped on each delivery at `SendAsync`.
+
+- A tracked delivery that runs out of retries is **`Parked`** (new `WebhookDeliveryStatus` value 4) instead of `Exhausted`, and the first one marks its group **Failing** (the Failing signal is the alert; the exhausted callback does not fire for parked deliveries). While the group fails, deliveries are still sent and retried; those that run out park too.
+- The new `WebhookEndpointMonitor` server task probes each failing group every `WebhookEndpointProbeInterval` (5 min) by re-sending its oldest parked delivery once. Any success (the probe, a retry, a new delivery) recovers the group, and the monitor releases its parked deliveries back to `Pending`, oldest first, through the normal queue.
+- Host callbacks through the new `IWebhookEndpointHealthHandler` (`w.OnEndpointHealthChanged<T>()`) and new operational events `WebhookEndpointFailing`, `WebhookEndpointRecovered` and `WebhookEndpointStillFailing` (after `WebhookEndpointStillFailingAfter`, 30 days). Warp never disables anything itself.
+- "Retry now": `IWebhookCommandService.ProbeEndpoint(group)`, `POST {prefix}/api/webhooks/groups/retry?group=…` and a dashboard button.
+- New settings `WebhookEndpointMonitorInterval` (30 s), `WebhookEndpointProbeInterval` (5 min), `WebhookEndpointStillFailingAfter` (30 days).
+
+See [Endpoint health](features/webhooks.md#endpoint-health).
+
+### Webhooks: cancel, dedupe, last attempt
+
+- **Cancel** a `Pending` or `Parked` delivery, or all of a group's: `IWebhookCommandService.Cancel(id)` / `CancelGroup(group)`, `POST {prefix}/api/webhooks/{id}/cancel`, `POST {prefix}/api/webhooks/groups/cancel?group=…`, and dashboard buttons. New status **`Cancelled`** (value 5). See [Cancelling deliveries](features/webhooks.md#cancelling-deliveries).
+- **Dedupe** (opt-in, `w.DeduplicateByEventId = true`): `SendAsync` returns the existing delivery for the same `EventId` and `Url` while it is retained. See [Deduplication](features/webhooks.md#deduplication).
+- **Last attempt** (#357): `LastStatusCode`, `LastFailureReason` (`WebhookFailureReason`) and `LastAttemptAt` on every delivery, in `IWebhookQueryService`, the REST list and detail, and the dashboard. See [Last attempt](features/webhooks.md#last-attempt).
+
+`IWebhookCommandService` gains `Cancel`, `CancelGroup` and `ProbeEndpoint` as default interface members, so an implementation of your own keeps compiling (they throw `NotSupportedException` until you implement them). **If you `switch` over `WebhookDeliveryStatus`, handle `Parked` and `Cancelled`.** `Redeliver` also accepts `Parked` and `Cancelled` deliveries (anything but `Pending`). The retention sweeps skip `Parked` deliveries, like `Pending` ones.
+
+### Webhooks: dashboard
+
+The endpoint table on the Webhooks page is now **Endpoint health**: state, failing since, parked count, last success and failure, success rate and p95 send-to-delivered time over 24 hours, with **Retry now** and **Cancel all**. The delivery list and detail show `Parked` / `Cancelled`, the last attempt's result, and **Cancel**.
+
+### SLO: webhook delivery latency
+
+New objective kind `WebhookDeliveryLatency` (value 12): at least `Percentile`% of an endpoint's deliveries delivered within `TargetValue` minutes of being sent, `Dimension` = the group or `*`. Builder: `o.AddWebhookDeliveryLatency(group, minutes, percentile: 99)`. Read from the delivery rows, so keep the window within `WebhookDeliveryRetention`. See [Webhook delivery latency](features/slo-error-budget.md#webhook-delivery-latency).
+
+### `RemoveWarpHostedServices()` for an application's own tests
+
+Controller and API tests that boot the app through `WebApplicationFactory` but do not exercise Warp can now start it with no database, or on EF Core in-memory: call `services.RemoveWarpHostedServices()` (`Warp.Core.Testing`) in `ConfigureTestServices`. It removes every hosted service that belongs to a Warp package (workers, server tasks, server registration, heartbeat, background-service host, flushers, seeders, dashboard push, startup checks) and keeps the app's own. Warp's hosted services are recognised by an assembly marker every Warp package carries, not by a list, so new ones are covered. Everything else stays registered: `IMediator` works, and publishing still stages `Job` rows on the app's context; nothing runs them.
+
+If you wrote your own helper that removes hosted services whose assembly name starts with `Warp.`, replace it: a same-named extension method in scope makes the call ambiguous once you import `Warp.Core.Testing`.
+
+See [Testing apps that use Warp](operations/testing-apps.md), which also covers tests that need jobs to run (a real database in a container).
+
+### Starting without the database: `RequireDatabaseAtStartup`
+
+New Core setting, default `true` (unchanged: the host refuses to start while Warp cannot reach the database). Set it to `false` and a startup step that fails because the database is unreachable (server registration, the PostgreSQL version check, the SQL Server compatibility-level check, a non-server process's instance registration) logs one Warning and the host starts. The steps retry in the background with backoff, checks first, logging at Debug; until the server is registered no worker, server task, background service, counter flush, notification listener or SLO / metric-board seeding runs, and after it registers everything starts as usual. Any other startup failure (an unsupported server version, an authentication error) still fails startup. Shutdown while waiting is clean. See [Starting without the database](operations/configuration.md#starting-without-the-database).
+
+The provider packages coordinate this through a new public type, `WarpStartupGate` (Core); applications do not use it. `IDatabaseExceptionClassifier` gains `IsConnectionFailure` with a default implementation, so a custom provider keeps compiling. The hosts whose constructors take the gate keep their 8.0 constructors.
+
+### Startup checks stand down on a non-relational context
+
+The PostgreSQL time-column and server-version checks, the SQL Server compatibility-level check and the storage-type check on Warp's columns now skip, with a `Debug` log, when the application's context runs on another provider (EF in-memory in a test, for example). Before, the PostgreSQL time-column check failed the host with `Relational-specific methods can only be used when the context is using a relational database provider.`
+
+### Migration (8.1)
+
+Generate it with your normal `dotnet ef migrations add <Name>` and apply it before any 8.1 process starts (an 8.1 server reads and writes the new columns). It contains, all additive:
+
+- On the webhook delivery table: `LastStatusCode` (int, null), `LastFailureReason` (int, null), `LastAttemptAt` (timestamp, null), `TrackEndpointHealth` (bool, not null, default false), `DedupeKey` (string(64), null), a unique index on `DedupeKey` (filtered to non-null values on SQL Server; PostgreSQL treats nulls as distinct), and an index on `(GroupName, Status, CreatedAt)`.
+- An index on the rate-limit bucket table's `UpdatedAt` (for the stale-bucket sweep).
+- A new table for `WebhookEndpoint` (key `Name`, string(200); `State`, `FailingSince`, `LastSuccessAt`, `LastFailureAt`, `NextProbeAt`, `StillFailingNotifiedAt`, `CreatedAt`) with an index on `(State, NextProbeAt)`.
+
+A rolling deploy from 8.0 is safe after the migration: an 8.0 server ignores the new columns and never parks, and 8.0 deliveries carry `TrackEndpointHealth = false`. While 8.0 servers still run, their retention sweep treats `Parked` as settled and may delete a parked delivery once its `ExpireAt` passes (30 days after it was sent by default). Do not roll back to 8.0 while deliveries are `Parked` or `Cancelled`: 8.0 does not know those statuses.
+
+### Security hardening
+
+Fixes for things a caller outside your application could reach. They need no migration beyond the release's own.
+Several change behaviour (marked **Behaviour change**); read those before you deploy.
+
+#### Dashboard
+
+- **Behaviour change: state-changing dashboard API calls need the `X-Warp-Request` header.** Every request to
+  `{prefix}/api/...` other than `GET`, `HEAD`, `OPTIONS` and `TRACE`, built-in login and logout included, is
+  answered `400` without it. This stops cross-site request forgery: a page on another site could make a signed-in
+  browser (or any browser, against a loopback-only dashboard) post to delete-by-type, requeue, pause, cancel or
+  redeliver endpoints. The dashboard UI and the `api` client handed to dashboard extensions send it; **scripts or
+  tools that call the dashboard API directly must add `X-Warp-Request: 1`**, and so must an extension that calls
+  the API with its own `fetch`. See [Cross-site request forgery](operations/dashboard-auth.md#cross-site-request-forgery).
+- **Behaviour change: `RequireLocalRequests()` also checks the host name.** A request must come over loopback
+  *and* address the dashboard as `localhost`, `127.0.0.1` or `[::1]` (any port), which defeats DNS rebinding.
+  Reaching a local dashboard by machine name or a LAN address now gets 403. Also documented: behind a reverse
+  proxy on the same machine that does not forward the client address, every request looks local.
+- **Login throttling.** The built-in login counts attempts per IP address and per username; after 5 it locks that
+  IP or username out for 30 seconds, doubling per further attempt up to 15 minutes, and answers `429` with
+  `Retry-After`. A successful sign-in clears the count. In memory and per process; tune or disable it with
+  `AddBuiltInLogin<T>(o => o.Throttling...)`. Like any lockout, the per-username one lets an anonymous caller
+  keep a known username locked out by failing on purpose; sign-in for other usernames is unaffected. IPv6 callers
+  are counted per /64. A successful sign-in clears the username's count but takes back only its own attempt from
+  the IP's, and an attempt refused for its username does not count against its IP. The tracking table is bounded (10,000 keys each) and never forgets a lockout to make room;
+  when it is full of lockouts, new callers go untracked in that table rather than being refused. Usernames over
+  256 characters (or passwords over 1,024) get `400`. See [Login throttling](operations/dashboard-auth.md#login-throttling).
+- **Behaviour change: the login cookie is always `Secure`,** with no opt-out. Browsers treat `http://localhost`
+  as a secure context, so local development works as before; a built-in-login dashboard reached over plain HTTP
+  at any other address can no longer sign in and must be served over HTTPS.
+- A login request whose body is not a form now gets `400` instead of `500`.
+- **Behaviour change: the realtime hub refuses other origins.** A hub request (negotiate or WebSocket connect)
+  whose `Origin` names another host, or another port of the same host (a `Host` without a port means the
+  default one), gets `403`. A browser applies no CORS to a
+  WebSocket, so any page the user had open could read the live stream of a loopback-only dashboard. Requests
+  without `Origin` (non-browser clients) are unaffected. Behind a reverse proxy, forward the original `Host`.
+
+#### Warp.Http and adapters
+
+- **`[Authorize]` / `[AllowAnonymous]` on a base handler class now apply.** Handler attributes are read with
+  inheritance; before, an `[Authorize]` on an abstract base handler was dropped and the endpoint was open.
+  Every `[Authorize]` in the hierarchy applies; `[AllowAnonymous]` counts only on the nearest class that declares
+  any authorization attribute, so a handler's own `[Authorize]` is never opened by an `[AllowAnonymous]` on its
+  base. Other attributes are still read from the handler class only. If you relied on a base class's
+  authorization attribute *not* applying, move it.
+- **`MapWarpHttp()` returns a convention builder** (`WarpHttpEndpointConventionBuilder`), so
+  `app.MapWarpHttp().RequireAuthorization()` works. It is also an `IEndpointRouteBuilder`, so source that used
+  the old return type still compiles. **Binary-breaking:** an assembly compiled against 8.0 that calls
+  `MapWarpHttp` throws `MissingMethodException` until it is rebuilt against 8.1.
+- **`WarpHttpOptions.ValidateAntiforgeryOnFormEndpoints`** keeps ASP.NET's antiforgery validation on form
+  endpoints (default unchanged: off). `[RequireAntiforgeryToken]` on a handler class now decides for its endpoint
+  either way; before, Warp's own `DisableAntiforgery()` overrode it. `AddWarpHttp(o => ...)` now applies every
+  call's options to one instance; before, a second call's options were silently dropped.
+- Client observability ingest truncated caller-supplied strings in quadratic time; it is linear now.
+- Adapter response capture reads only the capture cap (plus one byte) instead of buffering the whole response
+  first, so a huge or endless response no longer exhausts memory. With capture on, a `ResponseHeadersRead`
+  caller still waits for that much of the body (or its end). Streaming media types (`text/event-stream`,
+  newline-delimited JSON, `application/grpc*`, `multipart/x-mixed-replace`) are no longer captured at all, so
+  those feeds are not held back; leave capture off for other long-poll endpoints.
+
+#### Core
+
+- **Mutex and semaphore lock names no longer overlap.** A key at a limit above 1 now uses the semaphore name
+  `warp:concurrency-semaphore:{key}` (was `warp:concurrency:{key}`, which a limit-1 key still uses). On PostgreSQL
+  `[Mutex("tenantA:0")]` used to take slot 0 of `[Semaphore("tenantA", N)]`; on SQL Server `[Mutex("k")]` and
+  `[Semaphore("k", N)]` shared one ticket pool. Both are independent on both databases now. Slot names never
+  collided across semaphore keys (PostgreSQL slots are `{name}:{index}`; SQL Server's tickets carry a hash of the
+  full name), so `[Semaphore("t1", 2)]` never took slots of `[Semaphore("t", 12)]`; 8.1 adds tests on both
+  databases that pin this.
+
+  **Rolling upgrade:** mutex lock names are unchanged, so a `[Mutex]` key stays exclusive throughout. A semaphore
+  key does not: an 8.0 server takes slots of the old name and an 8.1 server slots of the new one, so while both
+  run, a `[Semaphore("k", N)]` key can run up to 2 × N jobs at once. **If a semaphore limit must hold exactly,
+  stop every 8.0 server, or drain jobs that carry a semaphore key, before any 8.1 server processes them.** After
+  the upgrade, changing a key's admin limit between 1 and more than 1 moves it to the other lock name, so jobs
+  already running under the old limit are not counted against the new one until they finish.
+- **Stale rate-limit buckets are deleted.** `RateLimitBucket` rows were never removed, so per-tenant or per-user
+  keys grew the table forever. `ExpirationCleanup` now deletes rows idle for 8 days with no Wait-mode cursor ahead
+  (batched, capped per tick) through the index on `RateLimitBucket.UpdatedAt` that this release's
+  [migration](#migration-81) adds. Adapter buckets are kept. A key whose window is longer than 7 days, possible only
+  through `WithRateLimit` on 8.0 or a host-registered `IRateLimitManager`, can be reset after 8 idle days.
+- **Behaviour change: `WithRateLimit(...)` rejects a window over 7 days**, as `[RateLimit]` always has. The
+  cleanup above relies on that cap.
+
 ## 8.0.0
 
 *2026-11-25*

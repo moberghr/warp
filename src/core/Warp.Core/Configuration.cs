@@ -36,6 +36,28 @@ public class WarpConfiguration
     public bool WarnOnUnsavedStagedJobs { get; set; } = true;
 
     /// <summary>
+    /// Whether the host refuses to start when Warp cannot reach the database at startup. Default <c>true</c>:
+    /// server registration, the application-instance registration and the provider's server checks throw from
+    /// <c>StartAsync</c>, as before.
+    /// <para>
+    /// <c>false</c>: a startup step that fails because the database is unreachable (a connection, socket or
+    /// timeout failure) logs one Warning with the exception and the host starts. The steps are retried in the
+    /// background with backoff, the provider checks first, then the server registration; repeats log at Debug.
+    /// Until the server is registered, Warp's server does not run (workers, server tasks, background services, the
+    /// counter flusher, the notification listener, the SLO and metric-board seeders); once it is, everything starts
+    /// as if startup had succeeded. Whether a failure means "unreachable" is decided by SQLSTATE on PostgreSQL and
+    /// by error number on SQL Server (<see cref="Data.IDatabaseExceptionClassifier.IsConnectionFailure"/>). Any other failure (a server version Warp does not support, a failed check) still throws at
+    /// startup, and once found by a background retry it is logged at Error and the server stays stopped.
+    /// </para>
+    /// <para>
+    /// For hosts that must come up while their database does not: controller tests that do not exercise Warp,
+    /// or services started before the database in a container group. Publishing is unaffected: it writes on the
+    /// application's own context when the application saves.
+    /// </para>
+    /// </summary>
+    public bool RequireDatabaseAtStartup { get; set; } = true;
+
+    /// <summary>
     /// How long completed and deleted jobs are retained before cleanup.
     /// Failed jobs are never auto-expired.
     /// </summary>
@@ -348,4 +370,39 @@ public class WarpConfiguration
     /// attempt claim serialises but which still costs an extra (at-least-once) attempt.
     /// </summary>
     public TimeSpan WebhookStuckDeliveryGrace { get; set; } = TimeSpan.FromMinutes(10);
+
+    /// <summary>
+    /// The budget for one webhook attempt: sending the request, receiving the response headers and reading
+    /// the captured prefix of the body. An attempt whose headers do not arrive in time is cancelled and
+    /// counts as a failed attempt (retried per the delivery's <c>RetrySchedule</c>); running out during the
+    /// body capture only cuts the capture short, the status code still decides the outcome. Enforced with a cancellation token, not
+    /// <c>HttpClient.Timeout</c>, so a host-configured <c>warp-webhooks</c> client keeps its own settings —
+    /// which also means that client's <c>Timeout</c> (100 s by default) still applies to the send, so raise
+    /// it too before setting this above 100 s. Must be at least 1 ms, or
+    /// <see cref="System.Threading.Timeout.InfiniteTimeSpan"/> to disable. Default 30 seconds.
+    /// </summary>
+    public TimeSpan WebhookAttemptTimeout { get; set; } = TimeSpan.FromSeconds(30);
+
+    /// <summary>
+    /// How often the <c>WebhookEndpointMonitor</c> server task runs (8.1): it releases the parked deliveries of
+    /// recovered endpoints, probes failing endpoints that are due, and raises the "still failing" alert. Only
+    /// deliveries sent with endpoint health tracking create work for it; with none it reads one small table and
+    /// stops. <c>null</c> disables the task (parked deliveries then wait until it is turned back on). Default 30 seconds.
+    /// </summary>
+    public TimeSpan? WebhookEndpointMonitorInterval { get; set; } = TimeSpan.FromSeconds(30);
+
+    /// <summary>
+    /// How long a failing webhook endpoint waits between probes (8.1). A probe re-sends the endpoint's oldest parked
+    /// delivery once; success recovers the endpoint and releases its parked deliveries. "Retry now" on the dashboard
+    /// probes at once. Must be greater than zero. Default 5 minutes.
+    /// </summary>
+    public TimeSpan WebhookEndpointProbeInterval { get; set; } = TimeSpan.FromMinutes(5);
+
+    /// <summary>
+    /// How long a webhook endpoint must have been failing before the <c>WebhookEndpointStillFailing</c> alert and
+    /// the <c>IWebhookEndpointHealthHandler.OnEndpointStillFailingAsync</c> callback fire, once per failing period
+    /// (8.1). Warp never disables anything itself; this is the host's cue to act on its subscription. Must be greater
+    /// than zero. Default 30 days.
+    /// </summary>
+    public TimeSpan WebhookEndpointStillFailingAfter { get; set; } = TimeSpan.FromDays(30);
 }

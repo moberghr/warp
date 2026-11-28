@@ -81,6 +81,8 @@ public static class ServiceConfiguration
             WarpConfigurationMerge.ApplyCoreSettings(builder, registered.Value);
         }
 
+        WebhookConfigurationValidation.Validate(registered?.Value ?? builder);
+
         var configured = CreateWarpServices<TContext>(services);
 
         // Non-server application heartbeat host — registered ONLY when this process opted into
@@ -125,6 +127,8 @@ public static class ServiceConfiguration
         WarpGeneratedHandlerRegistry.ApplyAll(services);
         RemoveExcludedHandlerRegistrations(services);
 
+        AddWarpContext<TContext>(services);
+
         services.AddScoped<IPublisher>(x => new Publisher<TContext>(
             x.GetRequiredService<TContext>(),
             x.GetRequiredService<IOptions<WarpConfiguration>>(),
@@ -142,13 +146,13 @@ public static class ServiceConfiguration
 
         services.AddScoped<IRecurringJobPublisher>(x =>
             new RecurringJobPublisher<TContext>(x.GetRequiredService<TContext>(), x.GetRequiredService<TimeProvider>(), x.GetRequiredService<IWarpLockProvider>()));
-        services.AddScoped<IJobQueryService>(x => new JobQueryService<TContext>(x.GetRequiredService<TContext>(), x.GetRequiredService<TimeProvider>()));
-        services.AddScoped<IJobLogQueryService>(x => new JobLogQueryService<TContext>(x.GetRequiredService<TContext>()));
-        services.AddScoped<IJobCommandService>(x => new JobCommandService<TContext>(x.GetRequiredService<TContext>(), x.GetRequiredService<TimeProvider>(), x.GetRequiredService<IOptions<WarpConfiguration>>(), x.GetRequiredService<IWarpNotificationTransport>(), x.GetRequiredService<IWarpSqlQueries<TContext>>(), x.GetRequiredService<ServerTaskSignals<TContext>>()));
-        services.AddScoped<IJobGroupQueryService>(x => new JobGroupQueryService<TContext>(x.GetRequiredService<TContext>()));
-        services.AddScoped<IRecurringJobService>(x => new RecurringJobService<TContext>(x.GetRequiredService<TContext>(), x.GetRequiredService<TimeProvider>(), x.GetRequiredService<IWarpNotificationTransport>(), x.GetRequiredService<ServerTaskSignals<TContext>>()));
-        services.AddScoped<IDashboardStatsService>(x => new DashboardStatsService<TContext>(x.GetRequiredService<TContext>(), x.GetRequiredService<TimeProvider>()));
-        services.AddScoped<IServerCommandService>(x => new ServerCommandService<TContext>(x.GetRequiredService<TContext>(), x.GetRequiredService<TimeProvider>()));
+        services.AddScoped<IJobQueryService>(x => new JobQueryService<TContext>(x.GetRequiredService<IWarpContext>().Context, x.GetRequiredService<TimeProvider>()));
+        services.AddScoped<IJobLogQueryService>(x => new JobLogQueryService<TContext>(x.GetRequiredService<IWarpContext>().Context));
+        services.AddScoped<IJobCommandService>(x => new JobCommandService<TContext>(x.GetRequiredService<IWarpContext>().Context, x.GetRequiredService<TimeProvider>(), x.GetRequiredService<IOptions<WarpConfiguration>>(), x.GetRequiredService<IWarpNotificationTransport>(), x.GetRequiredService<IWarpSqlQueries<TContext>>(), x.GetRequiredService<ServerTaskSignals<TContext>>()));
+        services.AddScoped<IJobGroupQueryService>(x => new JobGroupQueryService<TContext>(x.GetRequiredService<IWarpContext>().Context));
+        services.AddScoped<IRecurringJobService>(x => new RecurringJobService<TContext>(x.GetRequiredService<IWarpContext>().Context, x.GetRequiredService<TimeProvider>(), x.GetRequiredService<IWarpNotificationTransport>(), x.GetRequiredService<ServerTaskSignals<TContext>>()));
+        services.AddScoped<IDashboardStatsService>(x => new DashboardStatsService<TContext>(x.GetRequiredService<IWarpContext>().Context, x.GetRequiredService<TimeProvider>()));
+        services.AddScoped<IServerCommandService>(x => new ServerCommandService<TContext>(x.GetRequiredService<IWarpContext>().Context, x.GetRequiredService<TimeProvider>()));
         services.AddScoped<IBatchPublisher>(x => new BatchPublisher<TContext>(
             x.GetRequiredService<TContext>(),
             x.GetRequiredService<IOptions<WarpConfiguration>>(),
@@ -181,28 +185,28 @@ public static class ServiceConfiguration
 
         // Background-services dashboard read service. Registered in AddWarp (not AddWarpServer)
         // so dashboard-only / publisher-only processes that call AddWarp without AddWarpServer
-        // can still serve the /api/services endpoints. Only depends on TContext.
-        services.TryAddScoped<IBackgroundServiceQueryService, BackgroundServiceQueryService<TContext>>();
+        // can still serve the /api/services endpoints. Runs on the Warp context (§2.14).
+        services.TryAddScoped<IBackgroundServiceQueryService>(x => new BackgroundServiceQueryService<TContext>(x.GetRequiredService<IWarpContext>().Context));
 
         // Adapters dashboard read service. Registered in AddWarp (not AddAdapters) so dashboard-only /
         // publisher-only processes that never call AddAdapters() can still serve the /api/adapters
-        // endpoints (§2.14 stays-on-TContext). Only depends on TContext. The adapter tables are always
+        // endpoints (on the Warp context, §2.14). The adapter tables are always
         // in the schema (§2.11); AddAdapters() gates recording services + the addons flag only.
-        services.TryAddScoped<IAdapterQueryService, AdapterQueryService<TContext>>();
+        services.TryAddScoped<IAdapterQueryService>(x => new AdapterQueryService<TContext>(x.GetRequiredService<IWarpContext>().Context));
 
         // Applications dashboard read service (§8.19 multi-app observability). Registered in AddWarp (not
         // gated on ApplicationName) so dashboard-only / publisher-only processes serve /api/applications
         // without running a server — it unifies the Server + ApplicationInstance tables (both always in the
-        // schema §2.11) into one roster and resolves on TContext (§2.14 stays-on-TContext).
+        // schema §2.11) into one roster and runs on the Warp context (§2.14).
         services.TryAddScoped<IApplicationQueryService>(x => new ApplicationQueryService<TContext>(
-            x.GetRequiredService<TContext>(),
+            x.GetRequiredService<IWarpContext>().Context,
             x.GetRequiredService<TimeProvider>(),
             x.GetRequiredService<IOptions<WarpConfiguration>>()));
 
         // Deploy history (#325) on its own interface: a host that registered its own IApplicationQueryService before
         // AddWarp (the TryAdd seam) keeps compiling, and still gets Warp's DB-backed deploy reads here.
         services.TryAddScoped<IApplicationDeployQueryService>(x => new ApplicationQueryService<TContext>(
-            x.GetRequiredService<TContext>(),
+            x.GetRequiredService<IWarpContext>().Context,
             x.GetRequiredService<TimeProvider>(),
             x.GetRequiredService<IOptions<WarpConfiguration>>()));
 
@@ -219,38 +223,45 @@ public static class ServiceConfiguration
         // AddEndpointObservability) so dashboard-only / publisher-only processes can serve /api/endpoints
         // without running the middleware. The EndpointCallLog table is always in the schema (§2.11), so
         // AddEndpointObservability() gates only the recorder/flusher/middleware plus the addons flag.
-        services.TryAddScoped<IEndpointQueryService, EndpointQueryService<TContext>>();
+        services.TryAddScoped<IEndpointQueryService>(x => new EndpointQueryService<TContext>(x.GetRequiredService<IWarpContext>().Context));
 
         // Client (browser) observability read service — registered by AddWarp (like IEndpointQueryService) so
         // dashboard-only / publisher-only processes serve /api/client without running the ingest endpoint. The
         // ClientEventLog table is always in the schema (§2.11); AddClientObservability() gates only the
         // recorder/flusher/ingest endpoint plus the addons flag (§8.27).
-        services.TryAddScoped<IClientEventQueryService, ClientEventQueryService<TContext>>();
+        services.TryAddScoped<IClientEventQueryService>(x => new ClientEventQueryService<TContext>(x.GetRequiredService<IWarpContext>().Context));
 
         // Unified trace view (§8.28) — one screen for a trace id, unioned from the rows Warp already persists
         // (client request + endpoint call + jobs + adapter calls). Registered by AddWarp so dashboard-only
         // processes resolve it; no new storage or span collector.
-        services.TryAddScoped<ITraceQueryService, TraceQueryService<TContext>>();
+        services.TryAddScoped<ITraceQueryService>(x => new TraceQueryService<TContext>(x.GetRequiredService<IWarpContext>().Context));
 
         // Error grouping / Issues read + command services (§8.29). Registered by AddWarp (like the other
         // observability read services) so dashboard-only / publisher-only processes serve /api/issues without
         // running a server. The ErrorGroup table is always in the schema (§2.11); the aggregator server task
         // (which does the folding) runs only on a server.
         services.TryAddScoped<IErrorGroupQueryService>(x => new ErrorGroupQueryService<TContext>(
-            x.GetRequiredService<TContext>(),
+            x.GetRequiredService<IWarpContext>().Context,
             x.GetRequiredService<TimeProvider>()));
-        services.TryAddScoped<IErrorGroupCommandService, ErrorGroupCommandService<TContext>>();
+        services.TryAddScoped<IErrorGroupCommandService>(x => new ErrorGroupCommandService<TContext>(
+            x.GetRequiredService<IWarpContext>().Context,
+            x.GetRequiredService<TimeProvider>(),
+            x.GetRequiredService<ILogger<ErrorGroupCommandService<TContext>>>()));
 
         // SLO objectives read/command (§8.31). Registered in AddWarp so dashboard-only hosts resolve them; the
         // SloDefinition/SloEvaluation tables are always in the schema (§2.11), the evaluator runs on a server.
-        services.TryAddScoped<ISloQueryService>(x => new SloQueryService<TContext>(x.GetRequiredService<TContext>()));
-        services.TryAddScoped<ISloCommandService, SloCommandService<TContext>>();
+        services.TryAddScoped<ISloQueryService>(x => new SloQueryService<TContext>(x.GetRequiredService<IWarpContext>().Context));
+        services.TryAddScoped<ISloCommandService>(x => new SloCommandService<TContext>(
+            x.GetRequiredService<IWarpContext>().Context,
+            x.GetRequiredService<TimeProvider>(),
+            x.GetRequiredService<ILogger<SloCommandService<TContext>>>(),
+            x.GetService<IWarpSqlQueries<TContext>>()));
 
         // Collected application metrics read service. Registered in AddWarp (not AddMetrics) so dashboard-only
         // hosts resolve it; the metric_point/metric_instrument tables are always in the schema (§2.11), and
         // AddMetrics() gates only the collector, the flusher and the addons flag.
         services.TryAddScoped<IMetricQueryService>(x => new MetricQueryService<TContext>(
-            x.GetRequiredService<TContext>(),
+            x.GetRequiredService<IWarpContext>().Context,
             x.GetRequiredService<IOptions<WarpConfiguration>>(),
             x.GetRequiredService<TimeProvider>()));
 
@@ -258,11 +269,15 @@ public static class ServiceConfiguration
         // dashboard-only host serves the board without the collector; the metric_board_tile table is always in the
         // schema (§2.11), AddMetricBoard() only seeds tiles from code.
         services.TryAddScoped<IMetricBoardQueryService>(x => new MetricBoardQueryService<TContext>(
-            x.GetRequiredService<TContext>(),
+            x.GetRequiredService<IWarpContext>().Context,
             x.GetRequiredService<IOptions<WarpConfiguration>>(),
             x.GetRequiredService<TimeProvider>(),
             x.GetRequiredService<ISloQueryService>()));
-        services.TryAddScoped<IMetricBoardCommandService, MetricBoardCommandService<TContext>>();
+        services.TryAddScoped<IMetricBoardCommandService>(x => new MetricBoardCommandService<TContext>(
+            x.GetRequiredService<IWarpContext>().Context,
+            x.GetRequiredService<TimeProvider>(),
+            x.GetRequiredService<ILogger<MetricBoardCommandService<TContext>>>(),
+            x.GetService<IWarpSqlQueries<TContext>>()));
 
         // Post-deploy verdict: composes the deploy history, the board and the SLOs above (no query of its own). Registered in
         // AddWarp beside them so a dashboard-only host (or a CI-facing one) serves /api/applications/verdict.
@@ -270,23 +285,37 @@ public static class ServiceConfiguration
 
         // Metric annotations (#333): known-issue notes on instruments and SLOs. Registered in AddWarp for the same reason
         // as the board: a dashboard-only host edits and shows them; the metric_annotation table is always in the schema.
-        services.TryAddScoped<IMetricAnnotationQueryService, MetricAnnotationQueryService<TContext>>();
-        services.TryAddScoped<IMetricAnnotationCommandService, MetricAnnotationCommandService<TContext>>();
+        services.TryAddScoped<IMetricAnnotationQueryService>(x => new MetricAnnotationQueryService<TContext>(x.GetRequiredService<IWarpContext>().Context));
+        services.TryAddScoped<IMetricAnnotationCommandService>(x => new MetricAnnotationCommandService<TContext>(
+            x.GetRequiredService<IWarpContext>().Context,
+            x.GetRequiredService<TimeProvider>(),
+            x.GetRequiredService<ILogger<MetricAnnotationCommandService<TContext>>>()));
 
         // Webhooks dashboard read + redeliver command services. Registered in AddWarp (not AddWebhooks) so
         // dashboard-only / publisher-only processes that never call AddWebhooks() can still serve the
-        // /api/webhooks endpoints (§2.14 stays-on-TContext). The WebhookDelivery table is always in the
+        // /api/webhooks endpoints (on the Warp context, §2.14). The WebhookDelivery table is always in the
         // schema (§2.11); AddWebhooks() gates the executor/dispatcher + the addons flag only.
-        services.TryAddScoped<IWebhookQueryService, WebhookQueryService<TContext>>();
-        services.TryAddScoped<IWebhookCommandService, WebhookCommandService<TContext>>();
+        services.TryAddScoped<IWebhookQueryService>(x => new WebhookQueryService<TContext>(x.GetRequiredService<IWarpContext>().Context, x.GetRequiredService<TimeProvider>()));
+        services.TryAddScoped<IWebhookCommandService>(x => new WebhookCommandService<TContext>(
+            x.GetRequiredService<IWarpContext>().Context,
+            x.GetRequiredService<TimeProvider>(),
+            x.GetRequiredService<IOptions<WarpConfiguration>>(),
+            x.GetServices<IWebhookRedeliveryEnqueuer>(),
+            x.GetRequiredService<ServerTaskSignals<TContext>>(),
+            x.GetRequiredService<IWarpNotificationTransport>(),
+            x.GetRequiredService<IOptions<WebhookSendBehavior>>()));
 
         // Webhook delivery engine (part of Core, §8.20) wired unconditionally: dispatcher, executor job
-        // handler, redelivery enqueuer, and the built-in signer. Always-on so any AddWarpServer drains
-        // warp:webhooks with no per-process opt-in to forget — nothing runs until SendAsync stages a
+        // handler, redelivery enqueuer, and the built-in signer. Always-on: deliveries are ordinary jobs on an
+        // ordinary queue, so any worker that drains that queue runs them — nothing runs until SendAsync stages a
         // delivery. Optional host hooks (custom signer, exhausted handler) come from opt.AddWebhooks(...).
         services.TryAddScoped<IWebhookDispatcher, WebhookDispatcher<TContext>>();
         services.TryAddScoped<IJobHandler<ExecuteWebhookDelivery>, ExecuteWebhookDeliveryHandler<TContext>>();
-        services.TryAddScoped<IWebhookRedeliveryEnqueuer, WebhookRedeliveryEnqueuer>();
+        services.TryAddScoped<IWebhookRedeliveryEnqueuer>(x => new WebhookRedeliveryEnqueuer<TContext>(
+            () => x.GetRequiredService<TContext>(),
+            () => x.GetRequiredService<IPublisher>(),
+            x.GetRequiredService<IOptions<WarpConfiguration>>(),
+            x.GetRequiredService<IOptions<WebhookSendBehavior>>()));
         services.TryAddSingleton<StandardWebhooksSigner>();
 
         // The webhook executor resolves IHttpClientFactory (the warp-webhooks named client) — and the handler
@@ -295,7 +324,8 @@ public static class ServiceConfiguration
         // and ASP.NET Core startup in Development (both build the provider with validation on). AddHttpClient is
         // additive/idempotent: a host that configures its own "warp-webhooks" client (resilience, proxy) keeps
         // that config; this only guarantees the factory + named client exist.
-        services.AddHttpClient(WebhookConstants.AdapterName);
+        // The default primary handler is a SocketsHttpHandler with redirects off (8.1): see WebhookHttpClientSetup.
+        WebhookHttpClientSetup.AddDefaultClient(services);
 
         // Recording config for the warp-webhooks adapter every attempt is logged under (§8.20): response
         // bodies always captured (diagnosis), request bodies never (payload is on the row), call-log
@@ -341,6 +371,11 @@ public static class ServiceConfiguration
         // (opt.AddNotifier<T>()), DispatchAsync is a cheap no-op. See Warp.Core.Notifiers.
         services.TryAddSingleton<WarpNotifierDispatcher>();
 
+        // Startup coordination for RequireDatabaseAtStartup: runs the database-dependent startup steps (or defers
+        // them while the database is unreachable) and is the gate the server's loops wait on. Open from the start
+        // in a process without a Warp server.
+        services.TryAddSingleton<WarpStartupGate>();
+
         // Fail-fast model validation at host startup (plain IHostedService → awaited to completion
         // before the app starts). AddHostedService dedups via TryAddEnumerable, so the second AddWarp
         // call from AddWarpServer's AddServerHostCore doesn't double-register. The Publisher /
@@ -356,6 +391,37 @@ public static class ServiceConfiguration
         // IWarpSqlQueries<TContext> is registered by the provider package (Warp.PostgreSql /
         // Warp.SqlServer) via their UsePostgreSql / UseSqlServer builder extensions.
         return services;
+    }
+
+    // The Warp context (#344, rule 2.14): the dashboard query, command and admin services run on Warp's own
+    // context in every AddWarp process, never on the application's TContext (whose interceptors, logging, retry
+    // strategy and pool are the application's). IWarpContext falls back to the scoped TContext when no provider
+    // supports TContext's options — an application's tests on EF in-memory or SQLite (#359) — which is how these
+    // services behaved before. Nothing connects or builds a model until a service is first used.
+    private static void AddWarpContext<TContext>(IServiceCollection services)
+        where TContext : DbContext
+    {
+        // Resolved physical names for Warp's own contexts. Default impl reads TContext's model once (the single
+        // place TContext is touched); the contexts consume the abstraction.
+        services.TryAddSingleton<IWarpServerModelNames>(sp =>
+            new WarpServerModelNames<TContext>(sp.GetRequiredService<IServiceScopeFactory>()));
+
+        WarpContextOptions.Register<WarpContext<TContext>>(
+            services,
+            (sp, options) =>
+            {
+                // Only resolved when WarpContextSelection found a configurator, so it is there.
+                var configurator = sp.GetRequiredService<IWarpServerContextConfigurator>();
+                var logging = sp.GetService<WarpCommandLogging>();
+                WarpContextOptions.Configure(options, sp, configurator, demoteCommandLogging: logging is null || !logging.Enabled);
+                WarpContextOptions.CopyCommandTimeout(options, sp.GetRequiredService<WarpDatabaseConnection<TContext>>().Options);
+            });
+
+        services.TryAddSingleton<WarpContextSelection<TContext>>();
+        services.TryAddScoped<IWarpContext>(x =>
+            new WarpContextHandle(x.GetRequiredService<WarpContextSelection<TContext>>().UseWarpContext
+                ? x.GetRequiredService<WarpContext<TContext>>()
+                : x.GetRequiredService<TContext>()));
     }
 
     // Fails fast when TContext isn't registered as Scoped. The common cause is the user
@@ -513,6 +579,7 @@ public static class ServiceConfiguration
         AddAdapterDefinitionEntity(modelBuilder, schema);
         AddAdapterCallLogEntity(modelBuilder, schema);
         AddWebhookDeliveryEntity(modelBuilder, schema);
+        AddWebhookEndpointEntity(modelBuilder, schema);
         AddEndpointCallLogEntity(modelBuilder, schema);
         AddClientEventLogEntity(modelBuilder, schema);
         AddApplicationInstanceEntity(modelBuilder, schema);
@@ -919,6 +986,9 @@ public static class ServiceConfiguration
         bucket.Property(p => p.TimestampsJson);
         bucket.Property(p => p.UpdatedAt);
         bucket.Property(p => p.NextSlotUtc);
+
+        // The stale-bucket sweep (8.1) deletes buckets by last update; without an index it scans the table.
+        bucket.HasIndex(p => p.UpdatedAt);
 
         bucket.Metadata.SetSchema(schema);
     }
@@ -1510,6 +1580,23 @@ public static class ServiceConfiguration
         delivery.Property(p => p.CreatedAt);
         delivery.Property(p => p.Application).HasMaxLength(200);
         delivery.Property(p => p.ExpireAt);
+        delivery.Property(p => p.LastStatusCode);
+        delivery.Property(p => p.LastFailureReason).HasConversion<int?>();
+        delivery.Property(p => p.LastAttemptAt);
+        delivery.Property(p => p.TrackEndpointHealth);
+        delivery.Property(p => p.DedupeKey).HasMaxLength(64);
+
+        // Unbounded like Job.Queue, which it is copied into: a cap here would be a limit the job queue does not have.
+        delivery.Property(p => p.Queue);
+
+        // Dedupe (8.1): unique among the rows that carry a key. EF Core's SQL Server provider filters a unique
+        // index on a nullable column to non-null values, and PostgreSQL treats nulls as distinct, so deliveries
+        // sent without deduplication (null key) never collide on either provider.
+        delivery.HasIndex(p => p.DedupeKey).IsUnique();
+
+        // Endpoint health (8.1): a group's parked deliveries oldest first (release, probe, parked count) and the
+        // endpoints page's per-group status counts.
+        delivery.HasIndex(p => new { p.GroupName, p.Status, p.CreatedAt });
 
         // Status filtering + display of the pending/next-attempt band.
         delivery.HasIndex(p => new { p.Status, p.NextAttemptAt });
@@ -1529,6 +1616,27 @@ public static class ServiceConfiguration
         delivery.HasIndex(p => p.ExpireAt);
 
         delivery.Metadata.SetSchema(schema);
+    }
+
+    public static void AddWebhookEndpointEntity(ModelBuilder modelBuilder, string? schema)
+    {
+        var endpoint = modelBuilder.Entity<WebhookEndpoint>();
+
+        endpoint.Property(p => p.Name).HasMaxLength(200);
+        endpoint.HasKey(p => p.Name);
+
+        endpoint.Property(p => p.State).HasConversion<int>();
+        endpoint.Property(p => p.FailingSince);
+        endpoint.Property(p => p.LastSuccessAt);
+        endpoint.Property(p => p.LastFailureAt);
+        endpoint.Property(p => p.NextProbeAt);
+        endpoint.Property(p => p.StillFailingNotifiedAt);
+        endpoint.Property(p => p.CreatedAt);
+
+        // The endpoint monitor's due-probe scan: failing endpoints by next probe time.
+        endpoint.HasIndex(p => new { p.State, p.NextProbeAt });
+
+        endpoint.Metadata.SetSchema(schema);
     }
 
     public static void AddApplicationInstanceEntity(ModelBuilder modelBuilder, string? schema)

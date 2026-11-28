@@ -22,6 +22,31 @@ builder.Services.AddWarp<AppDbContext>(options =>
 | `Schema` | `string?` | `"warp"` | Database schema for all Warp tables. Set to `null` for the database's default schema. |
 | `DefaultQueue` | `string` | `"default"` | Queue used when no queue is specified at publish time. The implicit worker group follows it when `Queues` is left untouched (see the worker options below). |
 | `JobExpirationTimeout` | `TimeSpan` | `1 day` | How long completed/deleted jobs are kept before cleanup. Failed jobs never expire. |
+| `RequireDatabaseAtStartup` | `bool` | `true` | Whether the host refuses to start when Warp cannot reach the database at startup. See [Starting without the database](#starting-without-the-database). |
+
+### Starting without the database
+
+By default a Warp server writes its registration (and checks the server version, on PostgreSQL, or the compatibility level, on SQL Server) inside `StartAsync`, so the host refuses to start while the database is unreachable. A non-server process with `ApplicationName` set does the same for its instance row.
+
+Set `RequireDatabaseAtStartup = false` to let the host come up anyway:
+
+```csharp
+builder.Services.AddWarpServer<AppDbContext>(opt =>
+{
+    opt.UsePostgreSql();
+    opt.RequireDatabaseAtStartup = false;
+});
+```
+
+- A startup step that fails because the database **cannot be reached** (a connection, DNS, socket or timeout failure, a server not accepting connections yet, or a database that does not exist yet) is retried in the background with backoff (1 s doubling to 30 s), the provider's check first, then the registration. PostgreSQL failures are told apart by SQLSTATE, SQL Server ones by error number. The first such failure logs **one Warning** with the exception; the retries log at Debug. Each attempt opens a bare connection first (one pooled connection open, also on a healthy start), so EF Core does not log a connection Error on every attempt.
+- Until the server is registered, Warp's server does not run: no workers, no server tasks, no background services, no counter flusher, no notification listener, and the SLO and metric-board seeders wait too. Once it is registered, everything starts as if startup had succeeded. Dashboard push and the adapter, endpoint and client recording flushers serve your own traffic and already tolerate a database that is down; they are not held back.
+- Any other failure still fails startup: a server version Warp does not support, an authentication or permission error. If a background retry reaches the database and the step then fails, it is logged at Error and the server stays stopped in this process.
+- Stopping the host while it waits is clean: the retries stop and nothing is deregistered, because nothing was registered.
+- Publishing is unaffected: it writes `Job` rows on your own context when you save it, and fails there if the database is down.
+
+Typical uses: an application's controller tests that boot `Program.cs` without a database (see [Testing apps that use Warp](testing-apps.md)), or a service started before its database in a container group.
+
+`RequireDatabaseAtStartup` is a Core setting: set it on either `AddWarp` or `AddWarpServer`.
 
 ### Custom application metrics
 
@@ -33,6 +58,31 @@ Set on `AddWarp` (or `AddWarpServer`, which inherits them) and only meaningful w
 | `MetricRollupInterval` | `TimeSpan?` | `1 minute` | How often the `MetricRollup` server task compacts closed 5-minute buckets and rolls them up to hourly and daily rows. `null` disables the rollup loop (metric rows then accumulate). It runs on every `AddWarpServer` process, including `DisableWorker()` ones. Tier ages come from `FineResolutionRetention` (6h), `HourlyStatisticsRetention` (7d) and `DailyStatisticsRetention` (90d, `null` keeps forever). |
 
 To keep application versions apart in the stored series (old vs new during a rolling deploy), call `ByVersion()` inside `AddMetrics` on the hosts that should record it. It is off by default and needs `ApplicationName` and `ApplicationVersion`. See [Comparing versions](/docs/features/custom-metrics#comparing-versions).
+
+### Webhooks
+
+Set on `AddWarp` (or `AddWarpServer`, which inherits them). The webhook engine is always on; see [Outbound Webhooks](/docs/features/webhooks).
+
+| Option | Type | Default | Description |
+|--------|------|---------|-------------|
+| `WebhookAttemptTimeout` | `TimeSpan` | `30 seconds` | Budget for one delivery attempt: sending the request, receiving the response headers and reading the captured prefix of the body. An attempt past it is cancelled and counts as a failed attempt (retried per the delivery's `RetrySchedule`). Enforced with a cancellation token, not `HttpClient.Timeout`, so a `warp-webhooks` client you configure keeps its own settings; that client's `Timeout` (100 s by default) still applies to the send, so raise it too before going above 100 s. If the headers arrived in time and only the body capture runs out, the status code still decides the outcome. Must be at least 1 ms (or `Timeout.InfiniteTimeSpan` to disable); `AddWarp` throws otherwise. New in 8.1. |
+| `WebhookDeliveryRetention` | `TimeSpan` | `30 days` | How long a delivery row is kept (`ExpireAt = CreatedAt + retention`); also the default call-log retention of the `warp-webhooks` adapter. |
+| `WebhookDeliveryRetentionCount` | `int?` | `null` | Count cap for settled deliveries (oldest deleted first). `Pending` deliveries are never count-trimmed. `null` disables it. |
+| `WebhookEndpointMonitorInterval` | `TimeSpan?` | `30 seconds` | How often the `WebhookEndpointMonitor` server task runs: it releases the parked deliveries of recovered endpoints, probes failing endpoints that are due and raises the still-failing alert. With no tracked endpoint it reads one small table. `null` turns it off (parked deliveries then wait). Must be greater than zero when set. New in 8.1. See [Endpoint health](/docs/features/webhooks#endpoint-health). |
+| `WebhookEndpointProbeInterval` | `TimeSpan` | `5 minutes` | How long a failing endpoint waits between probes (a probe re-sends its oldest parked delivery once). Must be greater than zero. New in 8.1. |
+| `WebhookEndpointStillFailingAfter` | `TimeSpan` | `30 days` | How long an endpoint must have been failing before the `WebhookEndpointStillFailing` alert and `IWebhookEndpointHealthHandler.OnEndpointStillFailingAsync` fire, once per failing period. Must be greater than zero. New in 8.1. |
+| `WebhookStuckDeliveryGrace` | `TimeSpan` | `10 minutes` | How far past `NextAttemptAt` a `Pending` delivery must be before the stuck-delivery sweep gives it a fresh executor job. |
+
+`opt.AddWebhooks(w => ...)` takes the per-process options: `UseCustomSigner<T>()`, `OnDeliveryExhausted<T>()` and, new in 8.1:
+
+- `PublicAddressesOnly` (default **`true`** since 8.1) — applies where attempts run, so keep it on in every server that runs a worker; set it to `false` only for local development and for tests that stub the `warp-webhooks` client. With it on, `SendAsync` also rejects non-public IP-literal and `localhost` URLs. See [Public addresses only](/docs/features/webhooks#public-addresses-only).
+- `TrackEndpointHealth` (default `false`) — applies where deliveries are sent: stamped on each delivery at `SendAsync`. See [Endpoint health](/docs/features/webhooks#endpoint-health).
+- `DeduplicateByEventId` (default `false`) — applies where deliveries are sent. See [Deduplication](/docs/features/webhooks#deduplication).
+- `OnEndpointHealthChanged<T>()` — registers an `IWebhookEndpointHealthHandler`.
+
+New in 8.2:
+
+- `Queue` (default `null` = `DefaultQueue`) — the queue this process's deliveries run on, unless a `WebhookSend.Queue` names another. Stored on each delivery at `SendAsync`, so its retries and redeliveries stay there. Drain it with an `AddWorkerGroup` group to keep slow receivers off your job workers. See [Isolating webhook delivery](/docs/features/webhooks#isolating-webhook-delivery).
 
 ### Naming Conventions
 
@@ -351,6 +401,6 @@ options.Queues = ["a-critical", "b-default", "c-low"];
 
 A worker always picks up jobs from `a-critical` before `b-default`, and `b-default` before `c-low`. Within a queue, jobs are ordered by schedule time.
 
-A queue is drained **completely** before the next one is looked at — priority here is strict, not weighted, so a permanently busy `a-critical` starves `b-default` indefinitely. That is also true of the implicit group, which binds `[DefaultQueue, "warp:webhooks"]`: webhook deliveries wait for the default queue to drain. If one queue must not be starved by another, give it its own worker group (`opt.AddWorkerGroup()`) with its own workers rather than relying on ordering.
+A queue is drained **completely** before the next one is looked at — priority here is strict, not weighted, so a permanently busy `a-critical` starves `b-default` indefinitely. Webhook deliveries are jobs on their queue like any other (see [Isolating webhook delivery](/docs/features/webhooks#isolating-webhook-delivery)). If one queue must not be starved by another, give it its own worker group (`opt.AddWorkerGroup()`) with its own workers rather than relying on ordering.
 
 Ordering is **ordinal** (`StringComparer.Ordinal`), not your database's collation — for ASCII queue names the two agree, which is every name Warp itself produces. A worker subscribed to several queues issues one claim statement per queue and spends its budget down queue by queue; a worker subscribed to one queue — the common case — issues exactly one.

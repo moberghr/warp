@@ -60,6 +60,22 @@ public sealed class SloOptions
     }
 
     /// <summary>
+    /// Webhook delivery latency per endpoint (8.1): at least <paramref name="percentile"/>% (1–99) of the deliveries to
+    /// <paramref name="group"/> (a delivery <c>GroupName</c>, or <c>*</c> for every delivery) created in the window must be
+    /// delivered within <paramref name="minutes"/> of being sent. Read from the delivery rows, so keep the window within
+    /// <c>WebhookDeliveryRetention</c>.
+    /// </summary>
+    public SloOptions AddWebhookDeliveryLatency(
+        string group,
+        double minutes,
+        int percentile = 99,
+        int windowSeconds = 86_400,
+        string? application = null,
+        string? name = null,
+        bool enabled = true)
+        => AddObjective(SloKind.WebhookDeliveryLatency, group, minutes, windowSeconds, percentile, application, name ?? $"Webhooks to {group} within {minutes} min", enabled);
+
+    /// <summary>
     /// Good-event ratio over a custom metric (<paramref name="instrument"/>): events whose <paramref name="ratioTag"/>
     /// matches <paramref name="goodValues"/> over good + <paramref name="badValues"/> (CSV, trailing <c>*</c> allowed)
     /// must stay at or above <paramref name="target"/>. With <paramref name="baselineDays"/> (1 or 7) the target is
@@ -317,9 +333,11 @@ internal sealed class SloSeeder<TContext> : IHostedService
     private readonly TimeProvider _timeProvider;
     private readonly WarpConfiguration _configuration;
     private readonly ILogger<SloSeeder<TContext>> _logger;
+    private readonly GatedStart _gatedStart;
 
-    public SloSeeder(IServiceScopeFactory scopeFactory, SloOptions options, TimeProvider timeProvider, IOptions<WarpConfiguration> configuration, ILogger<SloSeeder<TContext>> logger)
+    public SloSeeder(IServiceScopeFactory scopeFactory, SloOptions options, TimeProvider timeProvider, IOptions<WarpConfiguration> configuration, ILogger<SloSeeder<TContext>> logger, WarpStartupGate? startupGate = null)
     {
+        _gatedStart = new GatedStart(startupGate, logger);
         _scopeFactory = scopeFactory;
         _options = options;
         _timeProvider = timeProvider;
@@ -331,7 +349,13 @@ internal sealed class SloSeeder<TContext> : IHostedService
     // one seeder there (N=2 BarrierSignal) and prove the other cannot check until it commits.
     internal Func<CancellationToken, Task>? BeforeSave { get; init; }
 
-    public async Task StartAsync(CancellationToken cancellationToken)
+    // On a server whose registration is still retrying (RequireDatabaseAtStartup off, database unreachable) the pass
+    // runs once it registers, rather than failing now and leaving the objectives missing until a restart.
+    public Task StartAsync(CancellationToken cancellationToken) => _gatedStart.StartAsync(SeedOnceAsync, cancellationToken);
+
+    public Task StopAsync(CancellationToken cancellationToken) => _gatedStart.StopAsync();
+
+    private async Task SeedOnceAsync(CancellationToken cancellationToken)
     {
         try
         {
@@ -371,8 +395,6 @@ internal sealed class SloSeeder<TContext> : IHostedService
             _logger.LogError(ex, "SLO objective seeding failed — {Count} config-declared objective(s) were NOT seeded and will be missing until created in the dashboard. The schema is expected present (migrator gating), so this is a real error, not a startup race.", _options.Seeded.Count);
         }
     }
-
-    public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;
 
     // The names of the matched fields a stored objective and a seed disagree on, for the skip log: field names only,
     // never a value (§1.2: a filter holds tag values).
