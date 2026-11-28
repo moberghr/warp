@@ -14,7 +14,11 @@ namespace Warp.Tests.Fixtures;
 internal static class SharedSqlServerContainer
 {
     private const int DatabaseInUse = 3702;
-    private const int MaxDropAttempts = 5;
+
+    // CREATE/DROP DATABASE from master lock shared system metadata, so fixtures creating and dropping their
+    // databases in parallel can deadlock each other; the victim's batch is rolled back and safe to run again.
+    private const int DeadlockVictim = 1205;
+    private const int MaxAttempts = 5;
 
     // Held so the container object is kept alive for the process lifetime. Testcontainers'
     // Ryuk daemon reaps the Docker container on process exit; we only need to stop this
@@ -43,7 +47,7 @@ internal static class SharedSqlServerContainer
             $@"IF DB_ID('{databaseName}') IS NULL EXEC('CREATE DATABASE [{databaseName}]');
                {brokerStmt}",
             conn);
-        await cmd.ExecuteNonQueryAsync(ct);
+        await ExecuteWithRetryAsync(cmd, "CreateDatabaseAsync", databaseName, x => x == DeadlockVictim, ct);
 
         return new SqlConnectionStringBuilder(masterConn) { InitialCatalog = databaseName }.ConnectionString;
     }
@@ -91,7 +95,19 @@ internal static class SharedSqlServerContainer
         // ALTER and the DROP on CI ("Cannot drop database ... because it is currently in use", error 3702).
         // Running the batch again KILLs that session too. Each attempt follows the last at once; the race
         // needs a reconnect inside a few milliseconds, so it does not repeat.
-        for (var attempt = 1; attempt < MaxDropAttempts; attempt++)
+        // A deadlock with another fixture's CREATE/DROP DATABASE (1205) is retried the same way.
+        await ExecuteWithRetryAsync(cmd, "DropDatabaseAsync", databaseName, x => x is DatabaseInUse or DeadlockVictim, ct);
+    }
+
+    // Both batches are idempotent (IF DB_ID guards), so running one again after a retryable error is safe.
+    private static async Task ExecuteWithRetryAsync(
+        SqlCommand cmd,
+        string operation,
+        string databaseName,
+        Func<int, bool> retryable,
+        CancellationToken ct)
+    {
+        for (var attempt = 1; attempt < MaxAttempts; attempt++)
         {
             try
             {
@@ -99,9 +115,9 @@ internal static class SharedSqlServerContainer
 
                 return;
             }
-            catch (SqlException e) when (e.Number == DatabaseInUse)
+            catch (SqlException e) when (retryable(e.Number))
             {
-                TestLifecycleTrace.Record($"DropDatabaseAsync: {databaseName} in use, attempt {attempt}");
+                TestLifecycleTrace.Record($"{operation}: {databaseName} error {e.Number}, attempt {attempt}");
             }
         }
 

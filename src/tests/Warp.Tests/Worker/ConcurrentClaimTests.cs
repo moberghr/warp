@@ -24,7 +24,22 @@ public abstract class ConcurrentClaimTestsBase : IAsyncLifetime
 
     protected ConcurrentClaimTestsBase(IDatabaseFixture fixture) => _fixture = fixture;
 
-    public async ValueTask InitializeAsync() => await _fixture.ResetAsync();
+    public async ValueTask InitializeAsync()
+    {
+        await _fixture.ResetAsync();
+
+        // Each test compiles its own claim plan, against statistics of the empty table as a new database
+        // has them (#364). The class shares one database, so on SQL Server whichever test ran first chose
+        // the plan every later test reused, from statistics the earlier tests left: the batch test (100
+        // rows, TOP 25) compiled a scan + Sort that made concurrent claimers skip each other's rows, the
+        // no-tracking test (3 rows) an ordered seek that hid it. Reset this way, the batch test fails on
+        // every run without the claim's OPTIMIZE FOR hint.
+        await using var ctx = _fixture.CreateContext();
+        if (ctx.Database.ProviderName?.Contains("SqlServer", StringComparison.OrdinalIgnoreCase) == true)
+        {
+            await ctx.Database.ExecuteSqlRawAsync("EXEC sp_updatestats; ALTER DATABASE SCOPED CONFIGURATION CLEAR PROCEDURE_CACHE", Xunit.TestContext.Current.CancellationToken);
+        }
+    }
 
     public ValueTask DisposeAsync() => ValueTask.CompletedTask;
 
@@ -289,6 +304,49 @@ public abstract class ConcurrentClaimTestsBase : IAsyncLifetime
         claimed.Select(x => x.Id).ShouldBe(ids, ignoreOrder: true);
         claimed.ShouldAllBe(x => x.CurrentState == State.Processing);
         ctx.ChangeTracker.Entries().ShouldBeEmpty();
+    }
+
+    [TimedFact]
+    public async Task ClaimEnqueuedMessages_WhileAnotherClaimIsOpen_ClaimsTheNextBatch()
+    {
+        // The message router claims inside its own transaction, and its claim has the job claim's lock shape
+        // (UPDLOCK + READPAST under TOP), so it shares that claim's plan hazard (rule 6.27). Compiled on a
+        // small table, SQL Server read it as a scan + Sort that U-locks every enqueued message before TOP
+        // picks, and holds those locks until the transaction ends: a second claim then found nothing to
+        // take. In production the router runs under its cluster lock, one claim at a time; this pins the
+        // plan anyway, as for the job claim.
+        const int messageCount = 100;
+        const int batchSize = 25;
+        var ct = Xunit.TestContext.Current.CancellationToken;
+        var now = DateTime.UtcNow;
+        await using (var arrange = _fixture.CreateContext())
+        {
+            arrange.Set<Job>().AddRange(Enumerable.Range(0, messageCount).Select(_ => new Job
+            {
+                Id = Guid.NewGuid(),
+                Kind = JobKind.Message,
+                CurrentState = State.Enqueued,
+                Type = typeof(UnitRequest).AssemblyQualifiedName,
+                Message = "{}",
+                CreateTime = now,
+                ScheduleTime = now,
+                Queue = "default",
+            }));
+            await arrange.SaveChangesAsync(ct);
+        }
+
+        await using var holderCtx = _fixture.CreateContext();
+        await using var holderTx = await holderCtx.Database.BeginTransactionAsync(ct);
+        var held = await Warp.Tests.Helpers.TestTasks.QueriesFor(holderCtx).ClaimEnqueuedMessagesAsync(holderCtx, batchSize, ct);
+        held.Count.ShouldBe(batchSize);
+
+        // Act
+        await using var claimerCtx = _fixture.CreateContext();
+        var claimed = await Warp.Tests.Helpers.TestTasks.QueriesFor(claimerCtx).ClaimEnqueuedMessagesAsync(claimerCtx, batchSize, ct);
+
+        // Assert
+        claimed.Count.ShouldBe(batchSize, "the open claim must lock only the messages it took");
+        claimed.Select(x => x.Id).Intersect(held.Select(x => x.Id)).ShouldBeEmpty();
     }
 
     private async Task<List<Guid>> SeedJobs(int count, string queue)

@@ -75,7 +75,7 @@ Detailed rules in `.claude/rules/` (auto-loaded by Claude Code):
 | `testing.md` | xUnit v3, `[TimedFact]`, source-generated DB tests, fixtures, integration patterns | §4.x |
 | `data-layer.md` | EF Core, no raw SQL, `AsNoTracking`, `Select` over `Include`, schema | §5.x |
 | `performance.md` | Worker hot path, Counter rows, signal-driven wakeup | §6.1–§6.8 |
-| `performance-worker.md` | Claiming, finalization, job monitor, Orchestrator queries, cluster-task leases, perf CI (path-scoped) | §6.9–§6.25 |
+| `performance-worker.md` | Claiming, finalization, job monitor, Orchestrator queries, cluster-task leases, perf CI, SQL Server claim plan (path-scoped) | §6.9–§6.27 |
 | `git-workflow.md` | Hierarchical branches, imperative commits, analyzer-clean builds | §7.x |
 | `project-specific.md` | Job lifecycle, cancellation, concurrency/timeout, metadata conventions, enums-from-1, notifier post-commit rule, append-only outcome stats | §8.1–§8.7, §8.11–§8.16, §8.25, §8.33 |
 | `addons.md` | Rate limit + policy resolution, recurring jobs, source generators, sagas, background services (path-scoped) | §8.8–§8.10, §8.17, §8.18 |
