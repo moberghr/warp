@@ -1137,6 +1137,7 @@ public abstract class MetricBoardTestsBase : IAsyncLifetime
         configure(seeds.For(null).Tiles);
         var services = new ServiceCollection();
         services.AddScoped(_ => _fixture.CreateContext());
+        services.AddTestWarpContext<TestContext>();
         services.AddScoped<IMetricQueryService>(_ => new MetricQueryService<TestContext>(_fixture.CreateContext(), Options.Create(new WarpConfiguration())));
         services.AddSingleton(TestTasks.QueriesFor(_fixture.CreateContext()));
         await using var provider = services.BuildServiceProvider();

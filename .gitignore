@@ -387,3 +387,7 @@ tasks/todo.md
 # macOS and local agent scratch
 .DS_Store
 .dashboard/
+
+# Dashboard SPA build output: `npm run build` in src/ui writes it, and Warp.Dashboard.csproj runs that build
+# and embeds the result. Anchored so it does not catch the hand-written Extensions/Retry/dist/index.js.
+/src/core/Warp.Dashboard/dist/

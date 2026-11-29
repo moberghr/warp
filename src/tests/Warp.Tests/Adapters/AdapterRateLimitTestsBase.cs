@@ -3,6 +3,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Shouldly;
+using Warp.Core;
 using Warp.Core.Adapters;
 using Warp.Core.Data;
 using Warp.Core.Data.Entities;
@@ -450,6 +451,11 @@ public abstract class AdapterRateLimitTestsBase : IAsyncLifetime
                 if (serviceType == typeof(TestContext))
                 {
                     return _context;
+                }
+
+                if (serviceType == typeof(IWarpContext))
+                {
+                    return new WarpContextHandle(_context);
                 }
 
                 if (serviceType == typeof(IWarpSqlQueries<TestContext>))

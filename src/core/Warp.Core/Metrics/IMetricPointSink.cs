@@ -5,7 +5,7 @@ namespace Warp.Core.Metrics;
 
 /// <summary>
 /// Where <c>MetricFlusher</c> writes. One implementation per process shape, resolved in a scope per flush:
-/// <see cref="ContextMetricPointSink{TContext}"/> on the host's <c>TContext</c> in an <c>AddWarp</c>-only process,
+/// <see cref="ContextMetricPointSink"/> on the Warp context (<c>IWarpContext</c>) in an <c>AddWarp</c>-only process,
 /// and <c>ServerMetricPointSink</c> on the server context in a Warp server (§2.14), which replaces it whatever the
 /// registration order. Internal across Core and Worker only (§0.5).
 /// </summary>

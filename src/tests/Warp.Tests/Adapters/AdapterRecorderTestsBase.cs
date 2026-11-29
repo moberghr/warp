@@ -569,7 +569,15 @@ public abstract class AdapterRecorderTestsBase : IAsyncLifetime
 
             public IServiceProvider ServiceProvider => this;
 
-            public object? GetService(Type serviceType) => serviceType == typeof(TestContext) ? _context : null;
+            public object? GetService(Type serviceType)
+            {
+                if (serviceType == typeof(IWarpContext))
+                {
+                    return new WarpContextHandle(_context);
+                }
+
+                return serviceType == typeof(TestContext) ? _context : null;
+            }
 
             public void Dispose() => _context.Dispose();
         }

@@ -19,7 +19,8 @@ namespace Warp.Core;
 /// a <see cref="ApplicationInstanceEventType.Registered"/> lifecycle event, refreshes
 /// <c>LastHeartbeatAt</c> + CPU/RAM every <c>ApplicationHeartbeatInterval</c>, and deregisters (deletes the
 /// row + writes a <see cref="ApplicationInstanceEventType.Stopped"/> event) on graceful shutdown. No
-/// provider and no distributed lock — each instance owns its own row by its generated id. Uses
+/// provider and no distributed lock — each instance owns its own row by its generated id. Writes on Warp's own
+/// context (<c>IWarpContext</c>, §2.14), which is <typeparamref name="TContext"/> only when no provider supports it. Uses
 /// <see cref="IServiceScopeFactory"/> (§0.5) and <see cref="TimeProvider"/> (§5.7).
 /// <para>
 /// <c>LastHeartbeatAt</c> is compared by the servers' <c>ExpirationCleanup</c> on the database's clock (rule
@@ -160,13 +161,13 @@ internal sealed class ApplicationHeartbeatHost<TContext> : BackgroundService
     private async Task ProbeAsync(CancellationToken ct)
     {
         using var scope = _scopeFactory.CreateScope();
-        await WarpStartupGate.ProbeConnectionAsync(scope.ServiceProvider.GetRequiredService<TContext>(), ct);
+        await WarpStartupGate.ProbeConnectionAsync(scope.ServiceProvider.GetRequiredService<IWarpContext>().Context, ct);
     }
 
     private async Task RegisterAsync(CancellationToken ct)
     {
         using var scope = _scopeFactory.CreateScope();
-        var context = scope.ServiceProvider.GetRequiredService<TContext>();
+        var context = scope.ServiceProvider.GetRequiredService<IWarpContext>().Context;
         var now = _timeProvider.GetUtcNow().UtcDateTime;
         var snapshot = _cpuTracker.Sample(now);
 
@@ -217,7 +218,7 @@ internal sealed class ApplicationHeartbeatHost<TContext> : BackgroundService
     internal async Task HeartbeatAsync(CancellationToken ct)
     {
         using var scope = _scopeFactory.CreateScope();
-        var context = scope.ServiceProvider.GetRequiredService<TContext>();
+        var context = scope.ServiceProvider.GetRequiredService<IWarpContext>().Context;
         var now = _timeProvider.GetUtcNow().UtcDateTime;
         var snapshot = _cpuTracker.Sample(now);
 
@@ -292,7 +293,7 @@ internal sealed class ApplicationHeartbeatHost<TContext> : BackgroundService
         var ct = cleanupCts.Token;
 
         using var scope = _scopeFactory.CreateScope();
-        var context = scope.ServiceProvider.GetRequiredService<TContext>();
+        var context = scope.ServiceProvider.GetRequiredService<IWarpContext>().Context;
         var now = _timeProvider.GetUtcNow().UtcDateTime;
 
         var instance = await context.Set<ApplicationInstance>().FindAsync([_instanceId], ct);

@@ -120,7 +120,7 @@ public class ServiceRegistrationTopologyTests
         var services = NewServices();
         services.AddWarp<TestContext>(x => x.AddMetrics(y => y.CollectMeter(MeterName())));
 
-        ResolveSinkType(services).ShouldBe(typeof(ContextMetricPointSink<TestContext>));
+        ResolveSinkType(services).ShouldBe(typeof(ContextMetricPointSink));
     }
 
     [TimedFact]

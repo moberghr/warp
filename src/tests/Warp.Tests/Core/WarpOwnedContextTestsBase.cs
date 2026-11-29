@@ -1,8 +1,5 @@
-using System.Data.Common;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Logging;
 using Shouldly;
 using Warp.Core;
 using Warp.Core.Concurrency;
@@ -13,9 +10,8 @@ using Warp.Core.Helper;
 using Warp.Core.RateLimit;
 using Warp.Core.Services;
 using Warp.Core.Webhooks;
-using Warp.Provider.PostgreSql;
-using Warp.Provider.SqlServer;
 using Warp.Tests.Fixtures;
+using Warp.Tests.Helpers;
 using Warp.Tests.TestData.Handlers;
 
 namespace Warp.Tests.Core;
@@ -150,64 +146,10 @@ public abstract class WarpOwnedContextTestsBase : IAsyncLifetime
         return delivery.Id;
     }
 
-    // An AddWarp-only process: the provider, the two addon admin managers, no server. Only the service provider is
-    // built: nothing here needs a hosted service.
-    private AddWarpOnlyHost BuildAddWarpOnlyHost()
+    // An AddWarp-only process with the two addon admin managers.
+    private AddWarpOnlyTestHost BuildAddWarpOnlyHost() => AddWarpOnlyTestHost.Build(_fixture, x =>
     {
-        using var probe = _fixture.CreateContext();
-        var connectionString = probe.Database.GetConnectionString()!;
-        var isPostgres = probe.Database.ProviderName?.Contains("Npgsql", StringComparison.Ordinal) == true;
-        var commands = new CommandRecorder();
-
-        var services = new ServiceCollection();
-        services.AddLogging(x => x.SetMinimumLevel(LogLevel.Warning));
-        services.AddDbContext<TestContext>(x =>
-        {
-            if (isPostgres)
-            {
-                x.UseNpgsql(connectionString).UseSnakeCaseNamingConvention();
-            }
-            else
-            {
-                x.UseSqlServer(connectionString);
-            }
-
-            x.AddInterceptors(commands);
-        });
-        services.AddWarp<TestContext>(x =>
-        {
-            if (isPostgres)
-            {
-                x.UsePostgreSql();
-            }
-            else
-            {
-                x.UseSqlServer();
-            }
-
-            x.AddConcurrency();
-            x.AddRateLimit();
-        });
-
-        return new AddWarpOnlyHost(services.BuildServiceProvider(), commands);
-    }
-
-    private sealed class CommandRecorder : DbCommandInterceptor
-    {
-        private int _count;
-
-        public int Count => Volatile.Read(ref _count);
-
-        public override DbCommand CommandCreated(CommandEndEventData eventData, DbCommand result)
-        {
-            Interlocked.Increment(ref _count);
-
-            return result;
-        }
-    }
-
-    private sealed record AddWarpOnlyHost(ServiceProvider Services, CommandRecorder ApplicationCommands) : IAsyncDisposable
-    {
-        public ValueTask DisposeAsync() => Services.DisposeAsync();
-    }
+        x.AddConcurrency();
+        x.AddRateLimit();
+    });
 }

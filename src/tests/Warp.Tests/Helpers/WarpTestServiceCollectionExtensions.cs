@@ -24,4 +24,17 @@ internal static class WarpTestServiceCollectionExtensions
 
         return services;
     }
+
+    /// <summary>
+    /// Registers <see cref="IWarpContext"/> as the fixture's <typeparamref name="TContext"/>, so a background writer
+    /// built by hand (flusher, reporter, seeder, heartbeat, rate limiter; rule 2.14) resolves Warp's context from a
+    /// provider that has no <c>AddWarp</c>. Pairs with <c>services.AddScoped&lt;TContext&gt;(...)</c>.
+    /// </summary>
+    public static IServiceCollection AddTestWarpContext<TContext>(this IServiceCollection services)
+        where TContext : DbContext
+    {
+        services.TryAddScoped<IWarpContext>(x => new WarpContextHandle(x.GetRequiredService<TContext>()));
+
+        return services;
+    }
 }
