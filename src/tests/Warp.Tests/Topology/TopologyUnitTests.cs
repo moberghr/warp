@@ -137,6 +137,57 @@ public class TopologyUnitTests
         edges.Single(x => string.Equals(x.Target, "adapter:files.Download", StringComparison.Ordinal)).Source.ShouldBe("job:Shop.Import");
     }
 
+    // A's request (POST /checkout) calls B's (POST /orders) on one trace, and B's publishes the job: the job belongs to
+    // the latest request of the trace that had started by then, not the trace's first.
+    [TimedFact]
+    public void Build_RootJobInCrossServiceTrace_FromTheRequestThatPublishedIt()
+    {
+        var trace = Guid.NewGuid();
+        var job = Row(JobKind.Job, "Shop.PlaceOrder", parent: null) with { TraceId = trace, CreateTime = Now.AddMilliseconds(-50) };
+        var checkout = new TopologyEndpointCall(Guid.NewGuid(), trace, "POST", "checkout", "shop-web", Now, AdapterCallOutcome.Success, 500);
+        var orders = new TopologyEndpointCall(Guid.NewGuid(), trace, "POST", "orders", "shop-api", Now.AddMilliseconds(-20), AdapterCallOutcome.Success, 100);
+
+        var (_, edges) = TopologyGraphBuilder.Build(new TopologyGraphInput
+        {
+            Jobs = [job],
+            EndpointCallsByTrace = new Dictionary<Guid, IReadOnlyList<TopologyEndpointCall>> { [trace] = [checkout, orders] },
+        });
+
+        edges.Single().Source.ShouldBe("endpoint:POST orders");
+    }
+
+    // A type that both publishes another and is continued by it: two edges, each opening exactly its own jobs.
+    [TimedFact]
+    public void Build_PublishedAndContinuationBetweenSameTypes_TwoEdges()
+    {
+        var parent = Row(JobKind.Job, "Shop.A", parent: null);
+        var published = Row(JobKind.Job, "Shop.B", parent: null) with { SpawnedByJobId = parent.Id };
+        var continuation = Row(JobKind.Job, "Shop.B", parent: parent.Id);
+
+        var (_, edges) = TopologyGraphBuilder.Build(new TopologyGraphInput { Jobs = [parent, published, continuation] });
+
+        edges
+            .Where(x => string.Equals(x.Target, "job:Shop.B", StringComparison.Ordinal))
+            .Select(x => x.Kind)
+            .ShouldBe([TopologyEdgeKinds.Continuation, TopologyEdgeKinds.Published], ignoreOrder: true);
+    }
+
+    // Deleted jobs are not executions: a folded node's rate is errors over finished, like any other node.
+    [TimedFact]
+    public void Fold_MergedRate_UsesFinishedNotCount()
+    {
+        var nodes = new List<TopologyNodeModel>
+        {
+            Node("job:A", TopologyNodeKinds.Job, 100),
+            Node("job:B", TopologyNodeKinds.Job, 1) with { Errors = 1, Finished = 2, Count = 10 },
+            Node("job:C", TopologyNodeKinds.Job, 1) with { Errors = 0, Finished = 2, Count = 10 },
+        };
+
+        var (folded, _, _) = TopologyPostProcess.Fold(nodes, [], maxNodes: 2);
+
+        folded.Single(x => string.Equals(x.FullName, TopologyPostProcess.OtherName, StringComparison.Ordinal)).ErrorRate.ShouldBe(0.25);
+    }
+
     // Five job nodes in one lane, cap 4: the two smallest fold into one {other}, and their edges merge into one.
     [TimedFact]
     public void Fold_MoreNodesThanCap_FoldsSmallestJobNodesPerLane()

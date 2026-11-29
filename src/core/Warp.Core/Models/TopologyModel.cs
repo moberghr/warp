@@ -58,7 +58,7 @@ public sealed record TopologyCompareModel
     /// <summary>By node id.</summary>
     public IReadOnlyDictionary<string, TopologySnapshotModel> Nodes { get; init; } = new Dictionary<string, TopologySnapshotModel>(StringComparer.Ordinal);
 
-    /// <summary>By <c>"{source}->{target}"</c>.</summary>
+    /// <summary>By <c>"{source}->{target}:{kind}"</c>.</summary>
     public IReadOnlyDictionary<string, TopologySnapshotModel> Edges { get; init; } = new Dictionary<string, TopologySnapshotModel>(StringComparer.Ordinal);
 }
 
@@ -115,6 +115,9 @@ public sealed record TopologyNodeModel
     /// <summary>Errors over finished executions (completed + failed), or over calls for an endpoint. Null when nothing finished.</summary>
     public double? ErrorRate { get; init; }
 
+    /// <summary>The denominator of <see cref="ErrorRate"/>: completed + failed jobs, calls, or settled deliveries (deleted jobs are not counted).</summary>
+    public long Finished { get; init; }
+
     public double? P50Ms { get; init; }
 
     public double? P95Ms { get; init; }
@@ -156,6 +159,9 @@ public sealed record TopologyEdgeModel
     public long Errors { get; init; }
 
     public double? ErrorRate { get; init; }
+
+    /// <summary>The denominator of <see cref="ErrorRate"/> (see the node's).</summary>
+    public long Finished { get; init; }
 
     public double? P50Ms { get; init; }
 

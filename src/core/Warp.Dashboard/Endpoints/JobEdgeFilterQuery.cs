@@ -1,6 +1,6 @@
 namespace Warp.Dashboard.Endpoints;
 
-/// <summary>The optional topology-edge filters (§8.35) of <c>GET jobs/by-type</c>, bound from the query string.</summary>
+// The optional topology-edge filters (§8.35) of `GET jobs/by-type`, bound from the query string.
 internal sealed class JobEdgeFilterQuery
 {
     public DateTime? From { get; set; }

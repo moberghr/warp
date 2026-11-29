@@ -40,53 +40,51 @@ internal sealed record TopologyAdapterCall(
     double DurationMs,
     string? TraceId);
 
-/// <summary>
-/// How an adapter's rows relate to its counters over the hour-snapped window. <see cref="Scale"/> = counter
-/// successes ÷ success rows (failures are never sampled), 1 when every row was kept.
-/// </summary>
+// How an adapter's rows relate to its counters over the hour-snapped window. Scale = counter
+// successes ÷ success rows (failures are never sampled), 1 when every row was kept.
 internal sealed record TopologySampling(double Scale, bool SuccessesNotRecorded, bool LowerBound);
 
-/// <summary>An endpoint's counter totals over the hour-snapped window, and whether its rows are sampled or trimmed.</summary>
+// An endpoint's counter totals over the hour-snapped window, and whether its rows are sampled or trimmed.
 internal sealed record TopologyEndpointCounters(long Calls, long Errors, bool Sampled, bool LowerBound);
 
-/// <summary>One <c>ExecuteWebhookDelivery</c> run and the delivery it worked on.</summary>
+// One `ExecuteWebhookDelivery` run and the delivery it worked on.
 internal sealed record TopologyWebhookRun(Guid DeliveryId, string EventType, WebhookDeliveryStatus Status);
 
 internal sealed class TopologyGraphInput
 {
-    /// <summary>The window's jobs (after the row cap).</summary>
+    // The window's jobs (after the row cap).
     public IReadOnlyList<TopologyJobRow> Jobs { get; init; } = [];
 
-    /// <summary>Parents referenced by the window's jobs that are not themselves in the window.</summary>
+    // Parents referenced by the window's jobs that are not themselves in the window.
     public IReadOnlyList<TopologyParentRow> OutsideParents { get; init; } = [];
 
-    /// <summary>The kind of every further ancestor the identity rule needs (a parent's own parent).</summary>
+    // The kind of every further ancestor the identity rule needs (a parent's own parent).
     public IReadOnlyDictionary<Guid, JobKind> AncestorKinds { get; init; } = new Dictionary<Guid, JobKind>();
 
-    /// <summary>The latest terminal execution per job id.</summary>
+    // The latest terminal execution per job id.
     public IReadOnlyDictionary<Guid, TopologyExecution> Executions { get; init; } = new Dictionary<Guid, TopologyExecution>();
 
-    /// <summary>Recurring job name per root job id that a recurring schedule fired.</summary>
+    // Recurring job name per root job id that a recurring schedule fired.
     public IReadOnlyDictionary<Guid, string> RecurringByJob { get; init; } = new Dictionary<Guid, string>();
 
-    /// <summary>The first endpoint call per trace id.</summary>
-    public IReadOnlyDictionary<Guid, TopologyEndpointCall> EndpointByTrace { get; init; } = new Dictionary<Guid, TopologyEndpointCall>();
+    // The endpoint calls per trace id, oldest first (a trace can cross several services' requests).
+    public IReadOnlyDictionary<Guid, IReadOnlyList<TopologyEndpointCall>> EndpointCallsByTrace { get; init; } = new Dictionary<Guid, IReadOnlyList<TopologyEndpointCall>>();
 
-    /// <summary>Endpoint counters by <c>"{METHOD} {route}"</c>; every endpoint with traffic in the window, used or not.</summary>
+    // Endpoint counters by `"{METHOD} {route}"`; every endpoint with traffic in the window, used or not.
     public IReadOnlyDictionary<string, TopologyEndpointCounters> EndpointCounters { get; init; } = new Dictionary<string, TopologyEndpointCounters>(StringComparer.Ordinal);
 
-    /// <summary>Outbound calls in the covered window (<c>warp-webhooks</c> excluded: those are the webhook nodes).</summary>
+    // Outbound calls in the covered window (`warp-webhooks` excluded: those are the webhook nodes).
     public IReadOnlyList<TopologyAdapterCall> AdapterCalls { get; init; } = [];
 
-    /// <summary>The call rows hit their cap: only the newest were loaded, so every call count is a lower bound.</summary>
+    // The call rows hit their cap: only the newest were loaded, so every call count is a lower bound.
     public bool AdapterRowsTruncated { get; init; }
 
-    /// <summary>Sampling and trimming per adapter name.</summary>
+    // Sampling and trimming per adapter name.
     public IReadOnlyDictionary<string, TopologySampling> AdapterSampling { get; init; } = new Dictionary<string, TopologySampling>(StringComparer.Ordinal);
 
-    /// <summary>The webhook delivery behind each executor job in the window.</summary>
+    // The webhook delivery behind each executor job in the window.
     public IReadOnlyDictionary<Guid, TopologyWebhookRun> WebhookRuns { get; init; } = new Dictionary<Guid, TopologyWebhookRun>();
 
-    /// <summary>Deliveries created in the window per event type, by status.</summary>
+    // Deliveries created in the window per event type, by status.
     public IReadOnlyDictionary<string, IReadOnlyDictionary<WebhookDeliveryStatus, long>> WebhookStatuses { get; init; } = new Dictionary<string, IReadOnlyDictionary<WebhookDeliveryStatus, long>>(StringComparer.Ordinal);
 }

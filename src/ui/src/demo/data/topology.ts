@@ -19,6 +19,7 @@ function node(partial: Partial<TopologyNode> & Pick<TopologyNode, 'id' | 'kind' 
     badges: null,
     errors: 0,
     errorRate: partial.count > 0 ? 0 : null,
+    finished: partial.count - (partial.inFlight ?? 0),
     p50Ms: null,
     p95Ms: null,
     inFlight: 0,
@@ -36,6 +37,7 @@ function edge(partial: Partial<TopologyEdge> & Pick<TopologyEdge, 'source' | 'ta
   return {
     errors: 0,
     errorRate: partial.count > 0 ? 0 : null,
+    finished: partial.count - (partial.inFlight ?? 0),
     p50Ms: null,
     p95Ms: null,
     queueWaitP50Ms: null,
@@ -88,7 +90,7 @@ function previousSnapshot(): { nodes: Record<string, TopologySnapshot>; edges: R
   const edges = Object.fromEntries(
     demoTopologyEdges
       .filter((x) => x.target !== 'adapter:geocoder.Lookup')
-      .map((x) => [`${x.source}->${x.target}`, { count: Math.round(x.count * 0.9), errorRate: x.errorRate === null ? null : x.errorRate * 0.7, p95Ms: x.p95Ms }]),
+      .map((x) => [`${x.source}->${x.target}:${x.kind}`, { count: Math.round(x.count * 0.9), errorRate: x.errorRate === null ? null : x.errorRate * 0.7, p95Ms: x.p95Ms }]),
   );
 
   return { nodes, edges };

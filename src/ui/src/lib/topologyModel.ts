@@ -140,8 +140,9 @@ export function formatMs(ms: number | null): string {
   return `${Math.round(ms)} ms`;
 }
 
-export function edgeKey(edge: Pick<TopologyEdge, 'source' | 'target'>): string {
-  return `${edge.source}->${edge.target}`;
+/** Mirrors TopologyPostProcess.EdgeKey: two job types can be linked by two kinds of edge (published, continuation). */
+export function edgeKey(edge: Pick<TopologyEdge, 'source' | 'target' | 'kind'>): string {
+  return `${edge.source}->${edge.target}:${edge.kind}`;
 }
 
 /** The page a node opens, or null where there is none (the synthetic external entry). */
@@ -161,6 +162,8 @@ export function nodeLink(node: TopologyNode, graph: Pick<TopologyGraph, 'edges' 
       return '/batches/processing';
     case 'job': {
       if (node.fullName === '{other}') return null;
+      // A handler routed from several message types has no single job list; its edges open each one.
+      if (node.identifiedBy === 'handler' && graph.edges.filter((x) => x.target === node.id && x.kind === 'routed').length > 1) return null;
       const target = jobTarget(node, graph);
 
       return jobListUrl(target.type, target.filter);
@@ -188,7 +191,10 @@ export function edgeLink(edge: TopologyEdge, graph: Pick<TopologyGraph, 'nodes' 
     return null;
   }
 
-  const { type, filter } = jobTarget(target, graph);
+  // A routed edge names its own message type: a handler can handle several, and its node only picks one.
+  const { type, filter } = edge.kind === 'routed' && source
+    ? { type: source.fullName, filter: { handler: target.fullName } }
+    : jobTarget(target, graph);
   const window: JobEdgeFilter = { from: graph.coveredFrom, to: graph.to };
   const pair: JobEdgeFilter = {};
   if (source && (edge.kind === 'published' || edge.kind === 'continuation')) {

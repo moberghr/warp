@@ -517,35 +517,8 @@ public class JobQueryService<TContext> : IJobQueryService
     // #1: all jobs of a given type across states (newest-first by create time), with an optional state
     // filter. Backs the clickable job type in the dashboard. Ordered by create time (not finished time)
     // because the result mixes terminal and in-flight jobs.
-    public async Task<PagedList<JobModel>> GetJobsByType(BaseListRequest request, string type, State? state, string? application = null)
-    {
-        var jobs = Jobs().Where(x => x.Type == type);
-
-        if (state is { } s)
-        {
-            jobs = jobs.Where(x => x.CurrentState == s);
-        }
-
-        if (!string.IsNullOrEmpty(application))
-        {
-            jobs = jobs.Where(x => x.Application == application);
-        }
-
-        return await OrderByCreateTimeDescending(jobs)
-            .Select(x =>
-                new JobModel
-                {
-                    Id = x.Id,
-                    Type = x.Type,
-                    Message = x.Message,
-                    CreateTime = x.CreateTime,
-                    ScheduleTime = x.ScheduleTime,
-                    CurrentState = x.CurrentState,
-                    CancellationMode = x.CancellationMode,
-                    HandlerType = x.HandlerType,
-                })
-            .ToPagedListAsync(request);
-    }
+    public Task<PagedList<JobModel>> GetJobsByType(BaseListRequest request, string type, State? state, string? application = null)
+        => GetJobsByType(request, new JobListFilter { Type = type, State = state, Application = application });
 
     public async Task<PagedList<JobModel>> GetJobsByType(BaseListRequest request, JobListFilter filter)
     {

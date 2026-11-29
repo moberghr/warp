@@ -22,14 +22,14 @@ import type { TopologyEdge, TopologyGraph, TopologyNode } from '@/types/topology
 function node(id: string, kind: TopologyNode['kind'], extra: Partial<TopologyNode> = {}): TopologyNode {
   return {
     id, kind, name: id, fullName: id.slice(id.indexOf(':') + 1), application: null, otherApplications: [], identifiedBy: kind === 'job' ? 'type' : null,
-    queues: [], badges: null, count: 1, errors: 0, errorRate: 0, p50Ms: null, p95Ms: null, inFlight: 0, statsSource: 'rows',
+    queues: [], badges: null, count: 1, errors: 0, errorRate: 0, finished: 1, p50Ms: null, p95Ms: null, inFlight: 0, statsSource: 'rows',
     estimated: false, lowerBound: false, successesNotRecorded: false, attempts: null, statuses: null, ...extra,
   };
 }
 
 function edge(source: string, target: string, kind: TopologyEdge['kind'], extra: Partial<TopologyEdge> = {}): TopologyEdge {
   return {
-    source, target, kind, count: 1, errors: 0, errorRate: 0, p50Ms: null, p95Ms: null, queueWaitP50Ms: null, queueWaitP95Ms: null,
+    source, target, kind, count: 1, errors: 0, errorRate: 0, finished: 1, p50Ms: null, p95Ms: null, queueWaitP50Ms: null, queueWaitP95Ms: null,
     inFlight: 0, exact: true, estimated: false, lowerBound: false, attempts: null, ...extra,
   };
 }
@@ -165,6 +165,17 @@ describe('links', () => {
 
   it('opens a call edge as the adapter page', () => {
     expect(edgeLink(g.edges[2], g)).toBe('/adapters/stripe');
+  });
+
+  it('opens each routed edge of a handler of two message types as its own message type', () => {
+    const second = node('message:Shop.OrderCancelled', 'message');
+    const multi = graph([message, second, handler], [edge(message.id, handler.id, 'routed'), edge(second.id, handler.id, 'routed')]);
+    const url = new URL(edgeLink(multi.edges[1], multi)!, 'http://x');
+
+    expect(url.pathname).toBe('/jobs/by-type/Shop.OrderCancelled');
+    expect(url.searchParams.get('parentType')).toBe('Shop.OrderCancelled');
+    expect(url.searchParams.get('handler')).toBe('Shop.BillingHandler');
+    expect(nodeLink(handler, multi)).toBeNull();
   });
 
   it('round-trips the edge filter through the job list query string', () => {

@@ -14,7 +14,7 @@ import { useJobsByType } from '@/api/hooks/useJobs';
 import * as api from '@/api';
 import type { JobModel } from '@/types';
 import type { JobExecutionStatModel } from '@/types/applications';
-import { parseMetricsDimension, writeMetricsDimension, type JobMetricsDimension } from './jobsModel';
+import { parseJobListParams, parseMetricsDimension, writeJobListParams, writeMetricsDimension, type JobMetricsDimension } from './jobsModel';
 import { parseJobEdgeFilter } from '@/lib/topologyModel';
 
 // #1: the destination for a clickable job type — every job of a given type across all states.
@@ -35,7 +35,15 @@ export default function JobsByTypePage() {
 
   // Opened from a topology edge (§8.35): the list is narrowed to that pair and window.
   const edge = useMemo(() => parseJobEdgeFilter(searchParams), [searchParams]);
-  const clearEdge = () => setSearchParams(new URLSearchParams(), { replace: true });
+  // Only the edge keys go: the metrics dimension stays, and the unfiltered list opens on its first page.
+  const clearEdge = () => {
+    setSearchParams((prev) => {
+      const next = new URLSearchParams(prev);
+      for (const key of ['from', 'to', 'handler', 'spawnedByType', 'spawnedByHandler', 'parentType', 'parentHandler']) next.delete(key);
+
+      return writeJobListParams(next, { ...parseJobListParams(next), page: 0 });
+    }, { replace: true });
+  };
 
   const { data, isLoading, isError } = useJobsByType(type, page, pageSize, undefined, edge);
 

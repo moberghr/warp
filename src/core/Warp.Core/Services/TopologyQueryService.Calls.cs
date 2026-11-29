@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Warp.Core.Adapters;
@@ -164,17 +165,25 @@ public sealed partial class TopologyQueryService<TContext>
     {
         var hours = Hours(spanStart, to);
         var sampling = new Dictionary<string, TopologySampling>(StringComparer.Ordinal);
-        foreach (var adapter in adapters)
+        var wanted = adapters.ToList();
+        if (wanted.Count == 0)
         {
-            var history = await LoadHistory($"{AdapterCounterKeys.Prefix}:{adapter}:{AdapterCounterKeys.HistoryMarker}:", ct);
-            var buckets = history
-                .Select(x => AdapterCounterKeys.TryParseHistory(x.Key, out var name, out var outcome, out var hour) && string.Equals(name, adapter, StringComparison.Ordinal)
-                    ? (Outcome: outcome, Hour: hour, x.Value)
-                    : (Outcome: string.Empty, Hour: default, x.Value))
-                .Where(x => hours.Contains(x.Hour))
-                .Where(x => !string.Equals(x.Outcome, AdapterCounterKeys.DurationToken, StringComparison.Ordinal))
-                .Where(x => x.Outcome.Length > 0)
-                .ToList();
+            return sampling;
+        }
+
+        // One history read for every adapter (date-filtered), split in memory.
+        var history = (await LoadHistory($"{AdapterCounterKeys.Prefix}:", spanStart, to, ct))
+            .Select(x => AdapterCounterKeys.TryParseHistory(x.Key, out var name, out var outcome, out var hour)
+                ? (Adapter: name, Outcome: outcome, Hour: hour, x.Value)
+                : (Adapter: string.Empty, Outcome: string.Empty, Hour: default, x.Value))
+            .Where(x => x.Adapter.Length > 0)
+            .Where(x => hours.Contains(x.Hour))
+            .Where(x => !string.Equals(x.Outcome, AdapterCounterKeys.DurationToken, StringComparison.Ordinal))
+            .GroupBy(x => x.Adapter, StringComparer.Ordinal)
+            .ToDictionary(x => x.Key, x => x.ToList(), StringComparer.Ordinal);
+        foreach (var adapter in wanted)
+        {
+            var buckets = history.GetValueOrDefault(adapter) ?? [];
             var successToken = AdapterCounterKeys.OutcomeToken(AdapterCallOutcome.Success);
             var counterSuccesses = buckets
                 .Where(x => string.Equals(x.Outcome, successToken, StringComparison.Ordinal))
@@ -203,7 +212,7 @@ public sealed partial class TopologyQueryService<TContext>
         var hours = Hours(spanStart, to);
         var failedToken = EndpointCounterKeys.OutcomeToken(AdapterCallOutcome.Failed);
         var successToken = EndpointCounterKeys.OutcomeToken(AdapterCallOutcome.Success);
-        var history = (await LoadHistory($"{EndpointCounterKeys.Prefix}:", ct))
+        var history = (await LoadHistory($"{EndpointCounterKeys.Prefix}:", spanStart, to, ct))
             .Select(x => EndpointCounterKeys.TryParseHistory(x.Key, out var route, out var outcome, out var hour)
                 ? (Route: route, Outcome: outcome, Hour: hour, x.Value)
                 : (Route: string.Empty, Outcome: string.Empty, Hour: default, x.Value))
@@ -275,26 +284,36 @@ public sealed partial class TopologyQueryService<TContext>
     }
 
     // Folded Statistic rows plus the Counter rows not yet folded, so the current hour is not missing (the same read
-    // the adapter and endpoint pages make).
-    private async Task<List<(string Key, long Value)>> LoadHistory(string prefix, CancellationToken ct)
+    // the adapter and endpoint pages make). Every history stamp (legacy hourly and tiered) starts with the date, so a
+    // Contains per date the span touches keeps the read to those days instead of the whole hourly retention.
+    private async Task<List<(string Key, long Value)>> LoadHistory(string prefix, DateTime from, DateTime to, CancellationToken ct)
     {
         var histMarker = $":{AdapterCounterKeys.HistoryMarker}:";
-        var aggregated = await _context.Set<Statistic>()
-            .AsNoTracking()
-            .Where(x => x.Key.StartsWith(prefix))
-            .Where(x => x.Key.Contains(histMarker))
-            .Select(x =>
-                new { x.Key, x.Value })
-            .ToListAsync(ct);
-        var pending = await _context.Set<Counter>()
-            .AsNoTracking()
-            .Where(x => x.Key.StartsWith(prefix))
-            .Where(x => x.Key.Contains(histMarker))
-            .GroupBy(x => x.Key)
-            .Select(x =>
-                new { x.Key, Value = x.Sum(y => (long)y.Value) })
-            .ToListAsync(ct);
+        var rows = new List<(string Key, long Value)>();
+        for (var day = from.Date; day < to; day = day.AddDays(1))
+        {
+            var date = $":{day.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)}";
+            var aggregated = await _context.Set<Statistic>()
+                .AsNoTracking()
+                .Where(x => x.Key.StartsWith(prefix))
+                .Where(x => x.Key.Contains(histMarker))
+                .Where(x => x.Key.Contains(date))
+                .Select(x =>
+                    new { x.Key, x.Value })
+                .ToListAsync(ct);
+            var pending = await _context.Set<Counter>()
+                .AsNoTracking()
+                .Where(x => x.Key.StartsWith(prefix))
+                .Where(x => x.Key.Contains(histMarker))
+                .Where(x => x.Key.Contains(date))
+                .GroupBy(x => x.Key)
+                .Select(x =>
+                    new { x.Key, Value = x.Sum(y => (long)y.Value) })
+                .ToListAsync(ct);
+            rows.AddRange(aggregated.Select(x => (x.Key, x.Value)));
+            rows.AddRange(pending.Select(x => (x.Key, x.Value)));
+        }
 
-        return [.. aggregated.Select(x => (x.Key, x.Value)), .. pending.Select(x => (x.Key, x.Value))];
+        return rows;
     }
 }

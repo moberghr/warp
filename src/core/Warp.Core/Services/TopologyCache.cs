@@ -3,12 +3,10 @@ using Warp.Core.Models;
 
 namespace Warp.Core.Services;
 
-/// <summary>
-/// Per-process cache for topology reads (§8.35): a result is reused for <see cref="Ttl"/>, and concurrent identical
-/// requests share one in-flight read. A plain singleton rather than <c>IMemoryCache</c>, so an <c>AddWarp</c>-only
-/// process needs nothing else registered. A waiter never inherits another request's failure or cancellation: if
-/// the shared read does not complete, the entry is dropped and the waiter reads for itself.
-/// </summary>
+// Per-process cache for topology reads (§8.35): a result is reused for Ttl, and concurrent identical
+// requests share one in-flight read. A plain singleton rather than `IMemoryCache`, so an `AddWarp`-only
+// process needs nothing else registered. A waiter never inherits another request's failure or cancellation: if
+// the shared read does not complete, the entry is dropped and the waiter reads for itself.
 internal sealed class TopologyCache
 {
     public static readonly TimeSpan Ttl = TimeSpan.FromSeconds(30);

@@ -4,26 +4,24 @@ using Warp.Core.Models;
 
 namespace Warp.Core.Services;
 
-/// <summary>The badge inputs, each one cheap read (§8.35).</summary>
+// The badge inputs, each one cheap read (§8.35).
 internal sealed class TopologyBadgeData
 {
     public IReadOnlyList<(SloKind Kind, string Dimension, string? Application, SloState State)> Slos { get; init; } = [];
 
-    /// <summary>Circuit-breaker group keys that are not closed.</summary>
+    // Circuit-breaker group keys that are not closed.
     public IReadOnlySet<string> OpenBreakers { get; init; } = new HashSet<string>(StringComparer.Ordinal);
 
-    /// <summary>Unresolved error groups per (source, culprit).</summary>
+    // Unresolved error groups per (source, culprit).
     public IReadOnlyDictionary<(ErrorSource Source, string Culprit), long> Issues { get; init; } = new Dictionary<(ErrorSource Source, string Culprit), long>();
 
-    /// <summary>Last sampled backlog depth per queue.</summary>
+    // Last sampled backlog depth per queue.
     public IReadOnlyDictionary<string, long> Backlog { get; init; } = new Dictionary<string, long>(StringComparer.Ordinal);
 }
 
-/// <summary>
-/// Pure steps after the graph is built (§8.35). <see cref="Enrich"/> runs once per window and is cached with it
-/// (lanes from the executing application, the per-lane external entry, badges); <see cref="View"/> runs per request
-/// (the application filter, the node cap, the comparison with the previous window).
-/// </summary>
+// Pure steps after the graph is built (§8.35). Enrich runs once per window and is cached with it
+// (lanes from the executing application, the per-lane external entry, badges); View runs per request
+// (the application filter, the node cap, the comparison with the previous window).
 internal static class TopologyPostProcess
 {
     public const int MaxNodes = 200;
@@ -98,12 +96,10 @@ internal static class TopologyPostProcess
         };
     }
 
-    public static string EdgeKey(TopologyEdgeModel edge) => $"{edge.Source}->{edge.Target}";
+    public static string EdgeKey(TopologyEdgeModel edge) => $"{edge.Source}->{edge.Target}:{edge.Kind}";
 
-    /// <summary>
-    /// The application's lane plus every node one edge away, so a cross-application edge stays visible. Not a row
-    /// filter on <c>Job.Application</c>, which is the publisher (§8.23).
-    /// </summary>
+    // The application's lane plus every node one edge away, so a cross-application edge stays visible. Not a row
+    // filter on `Job.Application`, which is the publisher (§8.23).
     public static (List<TopologyNodeModel> Nodes, List<TopologyEdgeModel> Edges) Filter(IReadOnlyList<TopologyNodeModel> nodes, IReadOnlyList<TopologyEdgeModel> edges, string? application)
     {
         if (string.IsNullOrEmpty(application))
@@ -126,10 +122,8 @@ internal static class TopologyPostProcess
         return ([.. nodes.Where(x => kept.Contains(x.Id))], keptEdges);
     }
 
-    /// <summary>
-    /// Folds the lowest-traffic job nodes of each lane into one <c>{other}</c> node per lane until the graph has at most
-    /// <paramref name="maxNodes"/> nodes. A folded node's percentiles are dropped (they cannot be merged).
-    /// </summary>
+    // Folds the lowest-traffic job nodes of each lane into one `{other}` node per lane until the graph has at most
+    // maxNodes nodes. A folded node's percentiles are dropped (they cannot be merged).
     public static (List<TopologyNodeModel> Nodes, List<TopologyEdgeModel> Edges, int Folded) Fold(List<TopologyNodeModel> nodes, List<TopologyEdgeModel> edges, int maxNodes)
     {
         if (nodes.Count <= maxNodes)
@@ -173,12 +167,13 @@ internal static class TopologyPostProcess
                     Count = x.Sum(y => y.Count),
                     Errors = x.Sum(y => y.Errors),
                     InFlight = x.Sum(y => y.InFlight),
-                    ErrorRate = Rate(x.Sum(y => y.Errors), x.Sum(y => y.Count - y.InFlight)),
+                    ErrorRate = Rate(x.Sum(y => y.Errors), x.Sum(y => y.Finished)),
+                    Finished = x.Sum(y => y.Finished),
                 });
 
         string Map(string id) => foldInto.GetValueOrDefault(id) ?? id;
         var mergedEdges = edges
-            .GroupBy(x => (Source: Map(x.Source), Target: Map(x.Target)))
+            .GroupBy(x => (Source: Map(x.Source), Target: Map(x.Target), x.Kind))
             .Select(x => x.Count() == 1 && !foldInto.ContainsKey(x.First().Source) && !foldInto.ContainsKey(x.First().Target)
                 ? x.First()
                 : MergeEdges(x.Key.Source, x.Key.Target, [.. x]))
@@ -194,6 +189,7 @@ internal static class TopologyPostProcess
         var count = edges.Sum(x => x.Count);
         var errors = edges.Sum(x => x.Errors);
         var inFlight = edges.Sum(x => x.InFlight);
+        var finished = edges.Sum(x => x.Finished);
 
         return new TopologyEdgeModel
         {
@@ -203,7 +199,8 @@ internal static class TopologyPostProcess
             Count = count,
             Errors = errors,
             InFlight = inFlight,
-            ErrorRate = Rate(errors, count - inFlight),
+            ErrorRate = Rate(errors, finished),
+            Finished = finished,
             Exact = edges.TrueForAll(x => x.Exact),
             Estimated = edges.Exists(x => x.Estimated),
             LowerBound = edges.Exists(x => x.LowerBound),
@@ -267,6 +264,7 @@ internal static class TopologyPostProcess
                 var count = x.Sum(y => y.Count);
                 var errors = x.Sum(y => y.Errors);
                 var inFlight = x.Sum(y => y.InFlight);
+                var finished = x.Sum(y => y.Finished);
 
                 return new TopologyNodeModel
                 {
@@ -278,7 +276,8 @@ internal static class TopologyPostProcess
                     Count = count,
                     Errors = errors,
                     InFlight = inFlight,
-                    ErrorRate = Rate(errors, count - inFlight),
+                    ErrorRate = Rate(errors, finished),
+                    Finished = finished,
                 };
             });
 

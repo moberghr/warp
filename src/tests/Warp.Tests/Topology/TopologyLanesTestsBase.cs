@@ -140,7 +140,7 @@ public abstract class TopologyLanesTestsBase : IAsyncLifetime
         var previous = result.Compare.Nodes[$"job:{Invoice}"];
         previous.Count.ShouldBe(2);
         previous.ErrorRate.ShouldBe(0.5);
-        result.Compare.Edges.ShouldContainKey($"external->job:{Invoice}");
+        result.Compare.Edges.ShouldContainKey($"external->job:{Invoice}:external");
         result.Nodes.Single(x => string.Equals(x.Id, $"job:{Invoice}", StringComparison.Ordinal)).Count.ShouldBe(1);
     }
 

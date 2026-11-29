@@ -98,7 +98,7 @@ public sealed partial class TopologyQueryService<TContext> : ITopologyQueryServi
         var endpoints = await LoadEndpoints(traces, ct);
 
         var spanStart = new DateTime(coveredFrom.Year, coveredFrom.Month, coveredFrom.Day, coveredFrom.Hour, 0, 0, DateTimeKind.Utc);
-        var endpointCounters = await LoadEndpointCounters(spanStart, window.To, endpoints.Values, ct);
+        var endpointCounters = await LoadEndpointCounters(spanStart, window.To, endpoints.Values.SelectMany(x => x), ct);
         var adapterSampling = await LoadAdapterSampling(spanStart, window.To, adapterCalls.Select(x => x.AdapterName).Distinct(StringComparer.Ordinal), ct);
 
         var (nodes, edges) = TopologyGraphBuilder.Build(new TopologyGraphInput
@@ -108,7 +108,7 @@ public sealed partial class TopologyQueryService<TContext> : ITopologyQueryServi
             AncestorKinds = ancestorKinds,
             Executions = executions,
             RecurringByJob = recurring,
-            EndpointByTrace = endpoints,
+            EndpointCallsByTrace = endpoints,
             EndpointCounters = endpointCounters,
             AdapterCalls = adapterCalls,
             AdapterRowsTruncated = adapterTruncated,
@@ -140,10 +140,13 @@ public sealed partial class TopologyQueryService<TContext> : ITopologyQueryServi
 
     // One query per (kind, state): each is an ordered range on (Kind, CurrentState, CreateTime) that stops after
     // the cap, where one query over all states would have to sort the whole window. Any row in the window's newest
-    // N is in its own (kind, state) newest N, so merging and re-cutting is exact.
+    // N is in its own (kind, state) newest N, so merging and re-cutting is exact. Once N rows are held, the later
+    // queries start at the oldest kept CreateTime: nothing older can make the cut, so memory stays near N.
     private async Task<(List<TopologyJobRow> Jobs, bool Truncated)> LoadWindowJobs(TopologyWindow window, CancellationToken ct)
     {
         var rows = new List<TopologyJobRow>();
+        var floor = window.From;
+        var truncated = false;
         foreach (var kind in (JobKind[])[JobKind.Job, JobKind.Message, JobKind.Batch])
         {
             foreach (var state in Enum.GetValues<State>())
@@ -152,7 +155,7 @@ public sealed partial class TopologyQueryService<TContext> : ITopologyQueryServi
                     .AsNoTracking()
                     .Where(x => x.Kind == kind)
                     .Where(x => x.CurrentState == state)
-                    .Where(x => x.CreateTime >= window.From)
+                    .Where(x => x.CreateTime >= floor)
                     .Where(x => x.CreateTime < window.To)
                     .OrderByDescending(x => x.CreateTime)
                     .Take(_maxJobRows + 1)
@@ -171,21 +174,25 @@ public sealed partial class TopologyQueryService<TContext> : ITopologyQueryServi
                             x.Application,
                             x.Queue))
                     .ToListAsync(ct));
+
+                if (rows.Count > _maxJobRows)
+                {
+                    rows.Sort(NewestFirst);
+                    rows.RemoveRange(_maxJobRows, rows.Count - _maxJobRows);
+                    floor = rows[^1].CreateTime;
+                    truncated = true;
+                }
             }
         }
 
-        if (rows.Count <= _maxJobRows)
-        {
-            return (rows, false);
-        }
+        return (rows, truncated);
+    }
 
-        var kept = rows
-            .OrderByDescending(x => x.CreateTime)
-            .ThenBy(x => x.Id)
-            .Take(_maxJobRows)
-            .ToList();
+    private static int NewestFirst(TopologyJobRow a, TopologyJobRow b)
+    {
+        var byTime = b.CreateTime.CompareTo(a.CreateTime);
 
-        return (kept, true);
+        return byTime != 0 ? byTime : a.Id.CompareTo(b.Id);
     }
 
     private async Task<List<TopologyParentRow>> LoadParents(List<TopologyJobRow> jobs, HashSet<Guid> loaded, CancellationToken ct)
@@ -308,7 +315,7 @@ public sealed partial class TopologyQueryService<TContext> : ITopologyQueryServi
             .ToDictionary(x => x.Key, x => names[x.First().RecurringJobId]);
     }
 
-    private async Task<Dictionary<Guid, TopologyEndpointCall>> LoadEndpoints(IEnumerable<Guid> traces, CancellationToken ct)
+    private async Task<Dictionary<Guid, IReadOnlyList<TopologyEndpointCall>>> LoadEndpoints(IEnumerable<Guid> traces, CancellationToken ct)
     {
         var traceIds = traces
             .Distinct()
@@ -325,9 +332,9 @@ public sealed partial class TopologyQueryService<TContext> : ITopologyQueryServi
                 .ToListAsync(ct));
         }
 
-        // The first request of the trace started it; a later request on the same trace is a follow-up call.
+        // Which of a trace's requests started a job or made a call is decided per job/call (TopologyGraphBuilder).
         return calls
             .GroupBy(x => x.TraceId)
-            .ToDictionary(x => x.Key, x => x.MinBy(y => y.Timestamp)!);
+            .ToDictionary(x => x.Key, x => (IReadOnlyList<TopologyEndpointCall>)[.. x.OrderBy(y => y.Timestamp)]);
     }
 }

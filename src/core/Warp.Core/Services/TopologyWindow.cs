@@ -1,11 +1,9 @@
 namespace Warp.Core.Services;
 
-/// <summary>
-/// Resolves a <see cref="TopologyQuery"/> to a concrete window, clamped to job retention. Completed jobs are deleted
-/// after <c>JobExpirationTimeout</c> while failed jobs are kept forever, so a window reaching past retention would
-/// show mostly failures and every error rate would read high: the start is moved to the retention edge instead.
-/// A preset ends at "now" rounded down to <see cref="Granularity"/>, so requests inside the same 30 s share a cache key.
-/// </summary>
+// Resolves a TopologyQuery to a concrete window, clamped to job retention. Completed jobs are deleted
+// after `JobExpirationTimeout` while failed jobs are kept forever, so a window reaching past retention would
+// show mostly failures and every error rate would read high: the start is moved to the retention edge instead.
+// A preset ends at "now" rounded down to Granularity, so requests inside the same 30 s share a cache key.
 internal readonly record struct TopologyWindow(DateTime From, DateTime To, bool RetentionClamped)
 {
     public static readonly TimeSpan Granularity = TimeSpan.FromSeconds(30);
@@ -35,11 +33,9 @@ internal readonly record struct TopologyWindow(DateTime From, DateTime To, bool 
             : new TopologyWindow(from, to, RetentionClamped: false);
     }
 
-    /// <summary>
-    /// The window of equal length just before <paramref name="current"/> for <c>compare=previous</c>, or null without a
-    /// comparison. Refused when it would reach past job retention: the failed jobs that outlive retention would make
-    /// the previous window's error rates read high.
-    /// </summary>
+    // The window of equal length just before current for `compare=previous`, or null without a
+    // comparison. Refused when it would reach past job retention: the failed jobs that outlive retention would make
+    // the previous window's error rates read high.
     public static TopologyWindow? Previous(TopologyQuery query, TopologyWindow current, DateTime now, TimeSpan retention)
     {
         if (string.IsNullOrWhiteSpace(query.Compare))

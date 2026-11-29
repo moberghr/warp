@@ -30,6 +30,6 @@ describe('demo topology fixture', () => {
   it('returns a previous window with a new edge when comparing', () => {
     const compared = demoTopology({ range: '1h', compare: 'previous' });
     expect(compared.compare).not.toBeNull();
-    expect(compared.edges.some((x) => !(`${x.source}->${x.target}` in compared.compare!.edges))).toBe(true);
+    expect(compared.edges.some((x) => !(`${x.source}->${x.target}:${x.kind}` in compared.compare!.edges))).toBe(true);
   });
 });

@@ -33,6 +33,8 @@ export interface TopologyNode {
   count: number;
   errors: number;
   errorRate: number | null;
+  /** The denominator of errorRate: completed + failed jobs, calls, or settled deliveries. */
+  finished: number;
   p50Ms: number | null;
   p95Ms: number | null;
   inFlight: number;
@@ -51,6 +53,7 @@ export interface TopologyEdge {
   count: number;
   errors: number;
   errorRate: number | null;
+  finished: number;
   p50Ms: number | null;
   p95Ms: number | null;
   queueWaitP50Ms: number | null;

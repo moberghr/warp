@@ -3,20 +3,16 @@ using Warp.Core.Models;
 
 namespace Warp.Core.Services;
 
-/// <summary>
-/// Pure: turns the rows <see cref="TopologyQueryService{TContext}"/> loaded into nodes and edges (§8.35).
-/// <list type="bullet">
-///   <item>A job's source is, in order: its <c>ParentJobId</c> parent (message ⇒ routed, batch ⇒ batch, job ⇒
-///     continuation), its <c>SpawnedByJobId</c> parent (published), and for a root job the recurring schedule that
-///     fired it, the endpoint request of its trace, or the synthetic external node. A parent that has aged out also
-///     falls back to external. All exact.</item>
-///   <item>An <c>ExecuteWebhookDelivery</c> job is not a node: its delivery's event type is the webhook node, and the
-///     delivery's sender (the source of its first executor run in the window) links to it.</item>
-///   <item>An outbound call goes to the job of its trace whose execution contains the call's start (the innermost,
-///     i.e. latest-starting, one), else the trace's endpoint request, else the trace's root job, else external.
-///     Approximate.</item>
-/// </list>
-/// </summary>
+// Pure: turns the rows TopologyQueryService{TContext} loaded into nodes and edges (§8.35).
+// - A job's source is, in order: its `ParentJobId` parent (message ⇒ routed, batch ⇒ batch, job ⇒
+// continuation), its `SpawnedByJobId` parent (published), and for a root job the recurring schedule that
+// fired it, the endpoint request of its trace, or the synthetic external node. A parent that has aged out also
+// falls back to external. All exact.
+// - An `ExecuteWebhookDelivery` job is not a node: its delivery's event type is the webhook node, and the
+// delivery's sender (the source of its first executor run in the window) links to it.
+// - An outbound call goes to the job of its trace whose execution contains the call's start (the innermost,
+// i.e. latest-starting, one), else the trace's endpoint request, else the trace's root job, else external.
+// Approximate.
 internal static class TopologyGraphBuilder
 {
     public const string ExternalId = TopologyNodeKinds.External;
@@ -26,10 +22,8 @@ internal static class TopologyGraphBuilder
 
     public static (IReadOnlyList<TopologyNodeModel> Nodes, IReadOnlyList<TopologyEdgeModel> Edges) Build(TopologyGraphInput input) => new Graph(input).Run();
 
-    /// <summary>
-    /// A message-routed job is identified by its handler (one message type fans out to several handlers); every
-    /// other job by its type. Routed = its <c>ParentJobId</c> parent is a message.
-    /// </summary>
+    // A message-routed job is identified by its handler (one message type fans out to several handlers); every
+    // other job by its type. Routed = its `ParentJobId` parent is a message.
     public static (string Kind, string FullName) Identity(JobKind kind, string? type, string? handlerType, Guid? parentJobId, Func<Guid, JobKind?> kindOf) => kind switch
     {
         JobKind.Message => (TopologyNodeKinds.Message, type ?? "Message"),
@@ -38,7 +32,7 @@ internal static class TopologyGraphBuilder
         _ => (TopologyNodeKinds.Job, type ?? "Job"),
     };
 
-    /// <summary>The type name without namespace, generic arguments or assembly: <c>Shop.Jobs.SendInvoice, Shop</c> ⇒ <c>SendInvoice</c>.</summary>
+    // The type name without namespace, generic arguments or assembly: `Shop.Jobs.SendInvoice, Shop` ⇒ `SendInvoice`.
     public static string ShortName(string fullName)
     {
         var end = fullName.Length;
@@ -73,7 +67,7 @@ internal static class TopologyGraphBuilder
         return lastDot >= 0 && lastDot < name.Length - 1 ? name[(lastDot + 1)..] : name;
     }
 
-    /// <summary>Nearest-rank percentile of an ascending list; null when empty.</summary>
+    // Nearest-rank percentile of an ascending list; null when empty.
     public static double? Percentile(List<double> sorted, double p)
     {
         if (sorted.Count == 0)
@@ -86,7 +80,7 @@ internal static class TopologyGraphBuilder
         return sorted[Math.Clamp(rank - 1, 0, sorted.Count - 1)];
     }
 
-    /// <summary>The endpoint identity, in the same form as its counter key (<c>EndpointCounterKeys.NormalizeRoute</c>; the row's template is already normalised).</summary>
+    // The endpoint identity, in the same form as its counter key (`EndpointCounterKeys.NormalizeRoute`; the row's template is already normalised).
     public static string EndpointName(string method, string routeTemplate) => $"{method.ToUpperInvariant()} {routeTemplate}";
 
     private static double? Rate(long errors, long denominator) => denominator == 0 ? null : (double)errors / denominator;
@@ -100,7 +94,7 @@ internal static class TopologyGraphBuilder
         private readonly TopologyGraphInput _input;
         private readonly Dictionary<Guid, TopologyParentRow> _parents;
         private readonly Dictionary<string, NodeAccumulator> _nodes = new(StringComparer.Ordinal);
-        private readonly Dictionary<(string Source, string Target), EdgeAccumulator> _edges = [];
+        private readonly Dictionary<(string Source, string Target, string Kind), EdgeAccumulator> _edges = [];
 
         public Graph(TopologyGraphInput input)
         {
@@ -205,12 +199,27 @@ internal static class TopologyGraphBuilder
                 return (Node(TopologyNodeKinds.Recurring, recurring), TopologyEdgeKinds.Recurring);
             }
 
-            if (job.TraceId is { } traceId && _input.EndpointByTrace.TryGetValue(traceId, out var call))
+            if (job.TraceId is { } traceId && RequestAt(traceId, job.CreateTime) is { } call)
             {
                 return (EndpointNode(call), TopologyEdgeKinds.Endpoint);
             }
 
             return (External(), TopologyEdgeKinds.External);
+        }
+
+        // A trace can cross services (A's request calls B's, which publishes the job), so the request that started a
+        // job or made a call is the LATEST one of the trace that had started by then (a row is stamped at the end of
+        // its request: start = Timestamp - DurationMs). None started before it (clock skew) => the trace's first.
+        private TopologyEndpointCall? RequestAt(Guid traceId, DateTime at)
+        {
+            if (!_input.EndpointCallsByTrace.TryGetValue(traceId, out var calls) || calls.Count == 0)
+            {
+                return null;
+            }
+
+            return calls
+                .Where(x => x.Timestamp.AddMilliseconds(-x.DurationMs) <= at)
+                .MaxBy(x => x.Timestamp.AddMilliseconds(-x.DurationMs)) ?? calls[0];
         }
 
         private NodeAccumulator EndpointNode(TopologyEndpointCall call)
@@ -309,7 +318,7 @@ internal static class TopologyGraphBuilder
                 }
             }
 
-            if (_input.EndpointByTrace.TryGetValue(traceId, out var request))
+            if (RequestAt(traceId, call.Timestamp) is { } request)
             {
                 return EndpointNode(request);
             }
@@ -333,10 +342,12 @@ internal static class TopologyGraphBuilder
 
         private EdgeAccumulator Edge(NodeAccumulator source, NodeAccumulator target, string kind, bool exact)
         {
-            if (!_edges.TryGetValue((source.Id, target.Id), out var edge))
+            // Keyed by kind too: a type that both publishes another and is continued by it gets two edges, each of
+            // which opens exactly its own jobs.
+            if (!_edges.TryGetValue((source.Id, target.Id, kind), out var edge))
             {
                 edge = new EdgeAccumulator(source, target, kind, exact);
-                _edges[(source.Id, target.Id)] = edge;
+                _edges[(source.Id, target.Id, kind)] = edge;
             }
 
             return edge;
@@ -535,6 +546,7 @@ internal static class TopologyGraphBuilder
                 Count = count,
                 Errors = errors,
                 ErrorRate = Rate(errors, executed),
+                Finished = executed,
                 P50Ms = Stats.P50,
                 P95Ms = Stats.P95,
                 InFlight = inFlight,
@@ -596,6 +608,7 @@ internal static class TopologyGraphBuilder
                 Count = count,
                 Errors = Stats.Errors,
                 ErrorRate = Rate(Stats.Errors, Stats.Executed - Stats.Count + count),
+                Finished = Stats.Executed - Stats.Count + count,
                 P50Ms = Stats.P50,
                 P95Ms = Stats.P95,
                 QueueWaitP50Ms = Stats.QueueWaitP50,

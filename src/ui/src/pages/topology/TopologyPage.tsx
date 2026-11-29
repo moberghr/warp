@@ -225,7 +225,16 @@ export default function TopologyPage() {
                   type="button"
                   disabled={tooLong}
                   title={tooLong ? 'Longer than job retention: completed jobs are already deleted' : undefined}
-                  onClick={() => setParam('range', x.value)}
+                  onClick={() => {
+                    // A compare that the new range cannot have (it would reach past retention) is dropped with it.
+                    setSearchParams((prev) => {
+                      const next = new URLSearchParams(prev);
+                      next.set('range', x.value);
+                      if (x.seconds * 2 > retentionSeconds) next.delete('compare');
+
+                      return next;
+                    }, { replace: true });
+                  }}
                   className={`rounded px-2.5 py-1 text-xs ${range === x.value ? 'bg-primary text-primary-foreground' : 'hover:bg-accent'} disabled:opacity-40`}
                 >
                   {x.label}
