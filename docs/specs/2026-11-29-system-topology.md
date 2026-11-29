@@ -1,7 +1,7 @@
 # System topology (live system overview), phase 1
 
 - **Date:** 2026-11-29
-- **Status:** draft
+- **Status:** approved 2026-11-29
 - **Scope classification:** new feature, additive. A read-only dashboard page and one read API. No existing read, write path or page changes behaviour; the job list gains optional filters.
 - **Security impact:** low. The graph carries names only (route templates, message/job/handler type names, adapter and operation names, webhook event types, recurring job names, application names) and counts/durations. Never `Job.Message`, call-log bodies/headers, `TagsJson`, group names, rate-limit/mutex keys, IPs or users (§1.2).
 - **Schema impact:** none. No column, no index, no migration (phase 1 constraint). Reads only what Warp already persists.
@@ -17,7 +17,7 @@ The trace page (§8.28, `TraceQueryService`) answers "what did *this* request do
 | # | Decision | Choice |
 |---|---|---|
 | 1 | Data source | Existing rows only: `Job`, `JobLog` (terminal `DurationMs`), `RecurringJobLog`, `EndpointCallLog`, `AdapterCallLog`, plus existing counters/`Statistic` for node totals and badges. Same joins as `TraceQueryService`, aggregated. |
-| 2 | Node kinds | `endpoint` (method + route template), `recurring` (recurring job name), `message` (message type), `batch` (batch type, or `Batch` when untyped), `job` (job type for a direct job; handler type for a message-routed job), `adapter` (adapter + operation; `warp-webhooks` operations render as **webhook** nodes, operation = event type), plus one synthetic `external` entry per lane for root jobs with no attributable source. |
+| 2 | Node kinds | `endpoint` (method + route template), `recurring` (recurring job name), `message` (message type), `batch` (batch type, or `Batch` when untyped), `job` (job type for a direct job; handler type for a message-routed job), `adapter` (adapter + operation), `webhook` (event type; decision 21), plus one synthetic `external` entry per lane for root jobs with no attributable source. |
 | 3 | Node identity | Short type name for display, full name (as stored: `Job.Type` / `Job.HandlerType`) as the id, so two types with the same short name never merge. |
 | 4 | Edge kinds and exactness | All job-to-job edges are **exact** (row links). Endpoint → job is exact but **sampled** on the endpoint side (decision 8). Job → adapter/webhook is **approximate** (decision 7). Every edge carries `exact: bool` and `estimated: bool`; the UI draws approximate edges dashed and prefixes estimated counts with `≈`. |
 | 5 | Window | `range` presets `15m`, `1h`, `6h`, `24h` (default `1h`) or explicit `from`/`to`. Capped at the job retention the serving process is configured with (`JobExpirationTimeout`, default 1 day): `from` is clamped to `now − JobExpirationTimeout` and the response says it was clamped. Reason: completed jobs are deleted after the timeout but failed jobs are kept forever, so a window reaching past retention shows only failures and every error rate in it reads ~100%. |
@@ -31,11 +31,12 @@ The trace page (§8.28, `TraceQueryService`) answers "what did *this* request do
 | 13 | `application` filter | Shows that application's lane plus every node one hop away from it (cross-app edges stay visible, other lanes collapse to just those neighbours). Not a row filter on `Job.Application` (that is the publisher, §8.23). |
 | 14 | Layout | **No new npm dependency.** `@dagrejs/dagre` and `@xyflow/react` are already dependencies (the trace page lays out its graph with them, `src/lib/traceLayout.ts`). Each lane is laid out with dagre (`rankdir: LR`) with entry and outside-world nodes pinned to the first/last rank; lanes are stacked vertically with a header band; cross-lane edges are plain React Flow edges. elkjs would give true swimlanes but is ~1.4 MB and the hand-rolled stacking is ~100 lines with a pure, testable layout-input function. |
 | 15 | Caching | Server-side, per process, keyed `(application, from, to, compare)` with relative ranges rounded down to 30 s, TTL 30 s, at most 32 entries (LRU). A plain singleton, not `IMemoryCache` (must work in an `AddWarp`-only process with no extra registration). Concurrent identical requests share one in-flight computation. |
-| 16 | Compare | Optional `compare=previous` (the window of equal length immediately before) or `compare=deploy` (the latest `ApplicationDeploy` of `application`: window = previous deploy's `FirstSeenAt` → latest's, versus latest → now, both capped at the same length). Allowed **only** when the whole compared window is inside job retention; otherwise 400 with the reason (with the 1-day default, `previous` is available for windows ≤ 12 h). Compare returns per-node and per-edge deltas; new and vanished edges are flagged. Phase 1 scope can drop `compare=deploy` if it does not fit (open question 3). |
+| 16 | Compare | Optional `compare=previous` only (the window of equal length immediately before). Allowed **only** when the whole compared window is inside job retention; otherwise 400 with the reason (with the 1-day default, available for windows ≤ 12 h). Compare returns per-node and per-edge deltas; new and vanished edges are flagged. Deploy comparison is phase 2 (resolved question 3). |
 | 17 | Node badges (cheap only) | SLO state (one read of `SloDefinition` + `SloEvaluation`, mapped where the objective's dimension names the node: endpoint route, job type/handler, adapter); open circuit breaker (`CircuitBreakerState` with `OpenUntil > now`, mapped by group key where it names a job type); unresolved error groups (`ErrorGroup` by `Culprit`, which is already handler / method+route / adapter.operation, index `(Source, Status, LastSeenAt)`); backlog on job nodes from the existing `qbacklog:` statistics of the node's queue(s). A badge is shown only where the mapping is exact; no fuzzy matching. |
 | 18 | Clicks | Node → existing page: endpoint detail, adapter detail (operation pre-selected), webhooks page (event type filter), recurring job detail, job list by type, messages list by type. Edge → job list filtered to the pair (decision 19) for job-to-job, message → handler and recurring → job; endpoint → job opens the job list by type for the window; job → adapter opens the adapter page for the operation. |
 | 19 | Job list pair filter | `GET jobs/by-type` gains optional `from`, `to` (on `CreateTime`), `handler` (exact `HandlerType`), `spawnedByType` (parent's `Type`, via `SpawnedByJobId` → parent PK) and `parentType` (via `ParentJobId` → parent PK, for message/batch children). Additive; existing calls unchanged. The `type` + `CreateTime` filter keeps it on an indexed range; the parent join is a PK lookup. |
 | 20 | Registration | `ITopologyQueryService` + `TopologyQueryService<TContext>` in `Warp.Core/Services`, registered by `AddWarp` next to `ITraceQueryService` (works in a dashboard/publisher-only process). Dashboard endpoint `GET {prefix}/api/topology`. |
+| 21 | Webhooks (collapsed) | The `ExecuteWebhookDelivery` executor job is **not** a node. A webhook node per `WebhookDelivery.EventType`; the edge is sender → webhook. Derivation is exact: an executor job's payload is Warp's own `ExecuteWebhookDelivery { DeliveryId }` (no host data; parsed in memory, never returned), the delivery row by PK gives `EventType`, `Status`, `AttemptCount`; the sender is the first executor's `SpawnedByJobId` parent (a send outside a job ⇒ the sender is the trace's endpoint, else `external`). The executor's queue wait, attempts (executor jobs per delivery in the window) and retries, and the backlog of the delivery queue go on the webhook node and its edge; delivery outcome counts (delivered / exhausted / parked / pending) come from `WebhookDelivery` rows on `(EventType, CreatedAt)`. `warp-webhooks` adapter rows are skipped by the adapter scan (they are the same attempts). |
 
 ## Edge derivations
 
@@ -56,7 +57,8 @@ All reads are `AsNoTracking`, `Select` projections (§5.3, §6.4), two-step fetc
 | recurring → job | root jobs (`SpawnedByJobId` and `ParentJobId` null) → `RecurringJobLog` by `JobId` (indexed), → `RecurringJob.Name` | yes |
 | endpoint → root job | remaining root jobs with a `TraceId` → `EndpointCallLog` by `TraceId` (indexed), `Method + RouteTemplate`; first request in the trace | yes, endpoint side sampled (decision 8) |
 | external → root job | root jobs with no recurring log and no endpoint row (publisher outside a request, unsampled request, or log aged out) | n/a |
-| job/endpoint → adapter, webhook | `AdapterCallLog` in the window via `(AdapterName, Timestamp)` per known `AdapterDefinition` name, `Take(MaxAdapterRows + 1)`; matched to loaded jobs by `TraceId` (`"N"` form) + interval overlap (decision 7) | **no** (approximate) |
+| job/endpoint → sender → webhook | executor job payload → `WebhookDelivery` by PK; sender = executor's `SpawnedByJobId` parent (decision 21) | yes |
+| job/endpoint → adapter | `AdapterCallLog` in the window via `(AdapterName, Timestamp)` per known `AdapterDefinition` name except `warp-webhooks`, `Take(MaxAdapterRows + 1)`; matched to loaded jobs by `TraceId` (`"N"` form) + interval overlap (decision 7) | **no** (approximate) |
 
 Calls with no trace id, or whose trace has no loaded job and no endpoint row, are counted on the adapter node only (they are inbound to it from `external`).
 
@@ -121,7 +123,7 @@ Errors: `from >= to` or unknown `range` → 400; `compare` partly outside retent
 ## UI
 
 - **Route** `/topology`, nav entry "Topology" in the observe group next to Trace/Endpoints/Adapters.
-- **Controls:** range picker (presets, capped at retention: presets past it are disabled with a tooltip), application select, compare toggle (disabled with the reason when it would leave retention), "hide edges below N/min" slider, refresh indicator.
+- **Controls:** range picker (presets, capped at retention: presets past it are disabled with a tooltip), application select, "compare to previous window" toggle (disabled with the reason when it would leave retention), "hide edges below N/min" slider, refresh indicator.
 - **Canvas:** React Flow, read-only (no dragging persisted), fit-to-view, minimap. Lanes as labelled horizontal bands. Node card: icon per kind, short name, count, error rate, p95, badges. Edge: thickness/colour per decision 12, dashed when approximate, label on hover (count, error rate, p50/p95, queue wait, `≈`/`≥` markers).
 - **Side panel** on select: full name, stats, the limits that apply to that node/edge, and the links of decision 18.
 - **Compare mode:** edges and nodes tinted by delta (error-rate up = red outline), new edges marked "new", vanished ones drawn faint.
@@ -157,12 +159,13 @@ Record edges at write time into the metrics pipeline so the graph is exact, chea
 - At existing finalization/flush sites only (§0.2/§6.1: an in-memory staged increment, no row and no query on the worker path), increment `topo:{sourceKind}:{sourceId}→{targetKind}:{targetId}:{outcome}` counters with tiered history (§8.30) and a duration `pcth`. The parent's identity must travel with the child (a `SpawnedByType` stamped at publish), which is a schema change, hence phase 2.
 - Adapter calls attributed exactly via the ambient job context at call time (the adapter scope can read the executing job's type), removing the overlap heuristic.
 - The graph then reads counters only: any window within statistics retention (7 d hourly / longer daily), compare across deploys freely, no row cap.
+- Compare to the previous deploy (`ApplicationDeploy`): needs counter-backed edges, since a deploy window usually falls outside job retention.
 - Optional: an index on `SpawnedByJobId` for the "children of this job" drill-down if the job detail page needs it.
 
-## Open questions
+## Resolved questions (2026-11-29)
 
-1. **Lane for job nodes:** executor application from `jobstat-app` (proposed, decision 10) versus publisher `Job.Application` (simpler, but puts a handler in the lane of whoever published its message). Proposed: executor.
-2. **Webhook nodes:** keep the `ExecuteWebhookDelivery` executor job as a visible node between the sender and the webhook node (proposed: honest, shows its queue and retries), or collapse it so the edge reads sender → webhook directly?
-3. **`compare=deploy`:** keep in phase 1 or defer? With 1-day job retention it is available only when the previous deploy was less than a day ago and both windows fit, which will often not be the case.
-4. **Row cap value:** 20,000 job rows proposed; to be confirmed by the measurement. Make it a `WarpConfiguration` option, or keep it a constant until someone asks?
-5. **Client (browser) entry points:** `ClientEventLog` requests could add a "browser" column left of the endpoints. Proposed: out of phase 1.
+1. **Job node lane:** the executing application (`jobstat-app`), decision 10.
+2. **Webhooks:** the executor job is collapsed; sender → webhook node, with queue wait, attempts/retries and backlog on the webhook node and edge (decision 21).
+3. **`compare=deploy`:** dropped from phase 1; previous-window compare only. Deploy comparison moved to the phase-2 outline.
+4. **Row cap:** a constant, 20,000 job rows.
+5. **Browser (`ClientEventLog`) entry points:** out of phase 1.
