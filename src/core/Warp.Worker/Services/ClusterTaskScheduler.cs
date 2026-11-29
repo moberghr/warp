@@ -617,9 +617,11 @@ internal sealed class ClusterTaskScheduler<TContext> : IDisposable
                     return;
                 }
             }
-            catch (OperationCanceledException) when (stop.IsCancellationRequested)
+            catch (Exception) when (stop.IsCancellationRequested)
             {
-                // The run ended while the renewal statement was in flight.
+                // The run ended while the renewal statement was in flight: once it has, a failed renewal no
+                // longer matters. Not only OperationCanceledException: SQL Server reports a statement cancelled
+                // through its token as a SqlException ("Operation cancelled by user", #366).
                 return;
             }
             catch (Exception ex)
