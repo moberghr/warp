@@ -429,6 +429,44 @@ public abstract class ClusterTaskSchedulerTestsBase : IAsyncLifetime
     }
 
     [TimedFact]
+    public async Task RunningTask_RunEndsWhileTheRenewalWaits_RaisesNoException()
+    {
+        // Every run ends by stopping its lease renewal, nearly always while the renewal waits for its next
+        // tick. That wait threw a TaskCanceledException at the end of every server-task run on every server.
+        // The marker flows into the run through the execution context, so the other provider's copy of this
+        // class, running at the same time, is not counted.
+        var task = new IdleTask(TimeSpan.FromHours(1));
+        using var scheduler = await BuildAsync(task);
+        var thrown = new ConcurrentQueue<Exception>();
+        var marker = new AsyncLocal<bool>();
+        void OnFirstChance(object? sender, System.Runtime.ExceptionServices.FirstChanceExceptionEventArgs e)
+        {
+            // The thread's own stack: an exception's StackTrace holds only the throwing frame at first chance.
+            if (marker.Value && new System.Diagnostics.StackTrace(1, false).ToString().Contains(nameof(ClusterTaskScheduler<TestContext>), StringComparison.Ordinal))
+            {
+                thrown.Enqueue(e.Exception);
+            }
+        }
+
+        AppDomain.CurrentDomain.FirstChanceException += OnFirstChance;
+        try
+        {
+            // Act
+            marker.Value = true;
+            await RunOnceAsync(scheduler, IdleTask.TaskName);
+        }
+        finally
+        {
+            marker.Value = false;
+            AppDomain.CurrentDomain.FirstChanceException -= OnFirstChance;
+        }
+
+        // Assert
+        task.Runs.ShouldBe(1);
+        thrown.ShouldBeEmpty();
+    }
+
+    [TimedFact]
     public async Task PassAsync_ServerFromBeforeTheLeaseHoldsTheOldLock_TaskDoesNotRun()
     {
         // While a server from before the lease is alive, a run also takes the task's old lock; when that
