@@ -86,6 +86,21 @@ public abstract class DroppedRecordReporterTestsBase : IAsyncLifetime
         spy.Received.OfType<RecordsDroppedEvent>().Count(e => string.Equals(e.Pipeline, "adapter", StringComparison.Ordinal)).ShouldBe(1); // fired once
     }
 
+    // #376, rule 2.14: in an AddWarp-only process the fold is written on Warp's own context, never through the
+    // application's (whose command interceptor sees nothing).
+    [TimedFact]
+    public async Task ReportOnce_AddWarpOnlyHost_WritesOnTheWarpContext()
+    {
+        await using var host = AddWarpOnlyTestHost.Build(_fixture);
+        var reporter = ActivatorUtilities.CreateInstance<DroppedRecordReporter<TestContext>>(host.Services);
+        DroppedRecordCounters.Track(DropPipeline.Endpoint, 2);
+
+        await reporter.ReportOnceAsync(Ct);
+
+        (await SumDropped(DropPipeline.Endpoint)).ShouldBe(2);
+        host.ApplicationCommands.Count.ShouldBe(0);
+    }
+
     [TimedFact]
     public async Task DashboardStatus_ReflectsRecentDrops()
     {
@@ -101,6 +116,7 @@ public abstract class DroppedRecordReporterTestsBase : IAsyncLifetime
     {
         var services = new ServiceCollection();
         services.AddScoped(_ => _fixture.CreateContext());
+        services.AddTestWarpContext<TestContext>();
         var provider = services.BuildServiceProvider();
 
         return new DroppedRecordReporter<TestContext>(

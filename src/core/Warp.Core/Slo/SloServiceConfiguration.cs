@@ -360,7 +360,7 @@ internal sealed class SloSeeder<TContext> : IHostedService
         try
         {
             using var scope = _scopeFactory.CreateScope();
-            var context = scope.ServiceProvider.GetRequiredService<TContext>();
+            var context = scope.ServiceProvider.GetRequiredService<IWarpContext>().Context;
             var metrics = scope.ServiceProvider.GetRequiredService<IMetricQueryService>();
             var queries = scope.ServiceProvider.GetService<IWarpSqlQueries<TContext>>();
             var valid = new List<SloDefinition>();

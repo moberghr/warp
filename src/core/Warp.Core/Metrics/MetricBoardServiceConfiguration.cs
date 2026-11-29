@@ -508,7 +508,7 @@ internal sealed class MetricBoardSeeder<TContext> : IHostedService, IDisposable
         try
         {
             using var scope = _scopeFactory.CreateScope();
-            var context = scope.ServiceProvider.GetRequiredService<TContext>();
+            var context = scope.ServiceProvider.GetRequiredService<IWarpContext>().Context;
             var metrics = scope.ServiceProvider.GetRequiredService<IMetricQueryService>();
             var queries = scope.ServiceProvider.GetService<IWarpSqlQueries<TContext>>();
 
@@ -580,7 +580,7 @@ internal sealed class MetricBoardSeeder<TContext> : IHostedService, IDisposable
 
     // The (id, name, application) of every objective, only when an SLO tile is seeded; a handful of rows, matched in memory
     // so a collation never decides whether two names are one.
-    private static async Task<List<(int Id, string Name, string? Application)>> ReadObjectivesAsync(TContext context, IReadOnlyList<MetricBoardSeed> seeds, CancellationToken ct)
+    private static async Task<List<(int Id, string Name, string? Application)>> ReadObjectivesAsync(DbContext context, IReadOnlyList<MetricBoardSeed> seeds, CancellationToken ct)
     {
         if (!seeds.Any(x => x.Tiles.SloSeeds.Count > 0))
         {

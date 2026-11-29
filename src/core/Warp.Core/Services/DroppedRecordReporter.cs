@@ -18,7 +18,7 @@ namespace Warp.Core.Services;
 /// N hours" without OTel), then raises a throttled <see cref="RecordsDroppedEvent"/> so a saturated pipeline is
 /// alertable via the notifier seam (§8.25). A plain <see cref="BackgroundService"/> (not a locked
 /// <c>IServerTask</c>) because the counters are per-process — each process must report the records it itself
-/// dropped. No DB work when there's nothing to report, so it's a good neighbour on the shared connection.
+/// dropped. No DB work when there's nothing to report. Writes on Warp's own context (<c>IWarpContext</c>, §2.14).
 /// </summary>
 internal sealed class DroppedRecordReporter<TContext> : BackgroundService
     where TContext : DbContext
@@ -91,7 +91,7 @@ internal sealed class DroppedRecordReporter<TContext> : BackgroundService
         var tierSuffix = MetricTiers.Suffix(MetricTier.Fine, now, _configuration.FineResolutionMinutes);
 
         using var scope = _scopeFactory.CreateScope();
-        var context = scope.ServiceProvider.GetRequiredService<TContext>();
+        var context = scope.ServiceProvider.GetRequiredService<IWarpContext>().Context;
         foreach (var (pipeline, count) in drained)
         {
             context.Set<Counter>().Add(new Counter { Key = DroppedRecordKeys.History(pipeline, tierSuffix), Value = (int)Math.Min(count, int.MaxValue) });
