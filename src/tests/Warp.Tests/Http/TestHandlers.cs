@@ -318,16 +318,18 @@ public sealed class StreamCancellationProbe
 }
 
 // Yields one frame, then waits until the request is aborted. The probe is resolved when the handler
-// runs, not in the constructor, so only the test that registers one needs it.
+// runs, not in the constructor, so only the test that registers one needs it. The yield is inside the
+// try: when the abort reaches the writer while it is still flushing frame 0, the enumerator is disposed
+// at the yield and never resumes into the wait, and the probe must still report the token's state.
 [WarpHttpGet("/api/stream/endless")]
 public sealed class EndlessStreamHandler(IServiceProvider services) : IStreamRequestHandler<EndlessStream, int>
 {
     public async IAsyncEnumerable<int> HandleAsync(EndlessStream request, [EnumeratorCancellation] CancellationToken cancellationToken)
     {
-        yield return 0;
-
         try
         {
+            yield return 0;
+
             await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken).ConfigureAwait(false);
         }
         finally
