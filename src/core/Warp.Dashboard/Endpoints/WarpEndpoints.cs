@@ -97,6 +97,19 @@ public static class WarpEndpoints
             return trace is null ? Results.NotFound() : Results.Ok(trace);
         });
 
+        // System topology (§8.35): the aggregate of the trace view over a window, from the same existing rows.
+        apiGroup.MapGet("topology", async ([FromServices] ITopologyQueryService svc, [FromQuery] string? range, [FromQuery] DateTime? from, [FromQuery] DateTime? to, CancellationToken ct) =>
+        {
+            try
+            {
+                return Results.Ok(await svc.GetTopology(new TopologyQuery { Range = range, From = from, To = to }, ct));
+            }
+            catch (TopologyQueryValidationException e)
+            {
+                return Results.BadRequest(new { error = e.Message });
+            }
+        });
+
         apiGroup.MapGet("detail/{id}", async ([FromServices] IJobQueryService jobQueryService, Guid id) =>
         {
             var result = await jobQueryService.GetJobDetailById(id);

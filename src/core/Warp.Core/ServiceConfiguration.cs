@@ -236,6 +236,16 @@ public static class ServiceConfiguration
         // processes resolve it; no new storage or span collector.
         services.TryAddScoped<ITraceQueryService>(x => new TraceQueryService<TContext>(x.GetRequiredService<IWarpContext>().Context));
 
+        // System topology (§8.35) — the aggregate of the trace view over a window, from the same existing rows. The
+        // cache is process-wide so dashboard requests inside 30 s share one read.
+        services.TryAddSingleton<TopologyCache>();
+        services.TryAddScoped<ITopologyQueryService>(x => new TopologyQueryService<TContext>(
+            x.GetRequiredService<IWarpContext>().Context,
+            x.GetRequiredService<TimeProvider>(),
+            x.GetRequiredService<IOptions<WarpConfiguration>>().Value,
+            x.GetRequiredService<TopologyCache>(),
+            TopologyQueryService<TContext>.DefaultMaxJobRows));
+
         // Error grouping / Issues read + command services (§8.29). Registered by AddWarp (like the other
         // observability read services) so dashboard-only / publisher-only processes serve /api/issues without
         // running a server. The ErrorGroup table is always in the schema (§2.11); the aggregator server task

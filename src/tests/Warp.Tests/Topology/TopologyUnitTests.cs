@@ -1,0 +1,168 @@
+using Microsoft.Extensions.Time.Testing;
+using Shouldly;
+using Warp.Core.Enums;
+using Warp.Core.Models;
+using Warp.Core.Services;
+
+namespace Warp.Tests.Topology;
+
+/// <summary>The pure parts of the topology read (§8.35): window resolution, the graph rules and the cache.</summary>
+[Trait("Category", "NoDb")]
+public class TopologyUnitTests
+{
+    private static readonly DateTime Now = new(2026, 11, 29, 12, 0, 17, DateTimeKind.Utc);
+
+    private static CancellationToken Ct => Xunit.TestContext.Current.CancellationToken;
+
+    [TimedFact]
+    public void Resolve_Preset_EndsAtNowRoundedTo30Seconds()
+    {
+        var window = TopologyWindow.Resolve(new TopologyQuery { Range = "15m" }, Now, TimeSpan.FromDays(1));
+
+        window.To.ShouldBe(new DateTime(2026, 11, 29, 12, 0, 0, DateTimeKind.Utc));
+        window.From.ShouldBe(window.To.AddMinutes(-15));
+        window.RetentionClamped.ShouldBeFalse();
+    }
+
+    [TimedFact]
+    public void Resolve_NoRangeOrDates_DefaultsToLastHour()
+    {
+        var window = TopologyWindow.Resolve(new TopologyQuery(), Now, TimeSpan.FromDays(1));
+
+        (window.To - window.From).ShouldBe(TimeSpan.FromHours(1));
+    }
+
+    [TimedFact]
+    public void Resolve_24hWithOneDayRetention_IsNotClamped()
+    {
+        TopologyWindow.Resolve(new TopologyQuery { Range = "24h" }, Now, TimeSpan.FromDays(1)).RetentionClamped.ShouldBeFalse();
+    }
+
+    [TimedTheory]
+    [InlineData("2h", null, null)]
+    [InlineData("1h", "2026-11-29T10:00:00Z", "2026-11-29T11:00:00Z")]
+    [InlineData(null, "2026-11-29T10:00:00Z", null)]
+    [InlineData(null, "2026-11-29T11:00:00Z", "2026-11-29T10:00:00Z")]
+    public void Resolve_InvalidQuery_Throws(string? range, string? from, string? to)
+    {
+        var query = new TopologyQuery
+        {
+            Range = range,
+            From = from is null ? null : DateTime.Parse(from, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.AdjustToUniversal),
+            To = to is null ? null : DateTime.Parse(to, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.AdjustToUniversal),
+        };
+
+        Should.Throw<TopologyQueryValidationException>(() => TopologyWindow.Resolve(query, Now, TimeSpan.FromDays(1)));
+    }
+
+    [TimedTheory]
+    [InlineData("Shop.Jobs.SendInvoice, Shop, Version=1.0.0.0", "SendInvoice")]
+    [InlineData("Shop.Jobs.Outer+Inner, Shop", "Inner")]
+    [InlineData("Shop.Handler`1[[Shop.OrderPlaced, Shop]], Shop", "Handler")]
+    [InlineData("PlainName", "PlainName")]
+    public void ShortName_StripsNamespaceGenericsAndAssembly(string fullName, string expected)
+    {
+        TopologyGraphBuilder.ShortName(fullName).ShouldBe(expected);
+    }
+
+    [TimedFact]
+    public void Percentile_NearestRank()
+    {
+        var values = Enumerable.Range(1, 100).Select(x => (double)x).ToList();
+
+        TopologyGraphBuilder.Percentile(values, 0.50).ShouldBe(50);
+        TopologyGraphBuilder.Percentile(values, 0.95).ShouldBe(95);
+        TopologyGraphBuilder.Percentile([], 0.95).ShouldBeNull();
+    }
+
+    [TimedFact]
+    public void Build_RoutedJobWithoutHandlerOnRow_IsNamedByType()
+    {
+        // A routed job always carries HandlerType (it is the routing decision, §8.14); a job without it is named by type.
+        var message = Row(JobKind.Message, "Shop.OrderPlaced", parent: null);
+        var job = Row(JobKind.Job, "Shop.OrderPlaced", parent: message.Id);
+
+        var (nodes, _) = TopologyGraphBuilder.Build(new TopologyGraphInput { Jobs = [message, job] });
+
+        nodes.Select(x => x.Id).ShouldBe(["external", "job:Shop.OrderPlaced", "message:Shop.OrderPlaced"], ignoreOrder: true);
+    }
+
+    [TimedFact]
+    public void Build_ParentAgedOut_FallsBackToExternal()
+    {
+        var orphan = Row(JobKind.Job, "Shop.Ship", parent: Guid.NewGuid());
+
+        var (_, edges) = TopologyGraphBuilder.Build(new TopologyGraphInput { Jobs = [orphan] });
+
+        edges.Single().Source.ShouldBe(TopologyNodeKinds.External);
+    }
+
+    [TimedFact]
+    public void Build_UnfinishedJobs_CountAsInFlightNotInErrorRate()
+    {
+        var running = Row(JobKind.Job, "Shop.Ship", parent: null, state: State.Processing);
+        var failed = Row(JobKind.Job, "Shop.Ship", parent: null, state: State.Failed);
+
+        var (nodes, edges) = TopologyGraphBuilder.Build(new TopologyGraphInput { Jobs = [running, failed] });
+
+        var node = nodes.Single(x => string.Equals(x.Id, "job:Shop.Ship", StringComparison.Ordinal));
+        node.Count.ShouldBe(2);
+        node.InFlight.ShouldBe(1);
+        node.ErrorRate.ShouldBe(1);
+        edges.Single().InFlight.ShouldBe(1);
+    }
+
+    [TimedFact]
+    public async Task Cache_ConcurrentIdenticalRequests_ShareOneRead()
+    {
+        var cache = new TopologyCache(new FakeTimeProvider(new DateTimeOffset(Now)));
+        var key = new TopologyCacheKey(Now.AddHours(-1), Now);
+        var gate = new TaskCompletionSource<TopologyModel>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var reads = 0;
+
+        Task<TopologyModel> Read(CancellationToken ct)
+        {
+            Interlocked.Increment(ref reads);
+
+            return gate.Task;
+        }
+
+        var first = cache.GetOrCreate(key, Read, Ct);
+        var second = cache.GetOrCreate(key, Read, Ct);
+        gate.SetResult(new TopologyModel());
+
+        (await second).ShouldBeSameAs(await first);
+        reads.ShouldBe(1);
+    }
+
+    [TimedFact]
+    public async Task Cache_SharedReadFails_WaiterReadsForItself()
+    {
+        var cache = new TopologyCache(new FakeTimeProvider(new DateTimeOffset(Now)));
+        var key = new TopologyCacheKey(Now.AddHours(-1), Now);
+        var gate = new TaskCompletionSource<TopologyModel>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var own = new TopologyModel();
+
+        var first = cache.GetOrCreate(key, _ => gate.Task, Ct);
+        var second = cache.GetOrCreate(key, _ => Task.FromResult(own), Ct);
+        gate.SetException(new InvalidOperationException("first request's read failed"));
+
+        await Should.ThrowAsync<InvalidOperationException>(() => first);
+        (await second).ShouldBeSameAs(own);
+    }
+
+    [TimedFact]
+    public async Task Cache_MoreKeysThanCap_KeepsAtMostMaxEntries()
+    {
+        var cache = new TopologyCache(new FakeTimeProvider(new DateTimeOffset(Now)));
+        for (var i = 0; i < TopologyCache.MaxEntries + 5; i++)
+        {
+            await cache.GetOrCreate(new TopologyCacheKey(Now.AddMinutes(-i - 60), Now.AddMinutes(-i)), _ => Task.FromResult(new TopologyModel()), Ct);
+        }
+
+        cache.Count.ShouldBe(TopologyCache.MaxEntries);
+    }
+
+    private static TopologyJobRow Row(JobKind kind, string type, Guid? parent, State state = State.Completed) =>
+        new(Guid.NewGuid(), kind, type, null, state, parent, null, null, Now.AddMinutes(-1), Now.AddMinutes(-1), null);
+}

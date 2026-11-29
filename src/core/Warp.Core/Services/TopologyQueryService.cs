@@ -1,0 +1,292 @@
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
+using Warp.Core.Data.Entities;
+using Warp.Core.Entities;
+using Warp.Core.Enums;
+using Warp.Core.Models;
+
+namespace Warp.Core.Services;
+
+/// <summary>
+/// The topology graph over a window (§8.35), from existing rows only — no schema, no index, no write path. Jobs in
+/// the window come from the <c>(Kind, CurrentState, CreateTime)</c> index one (kind, state) range at a time, newest
+/// first and capped at <see cref="DefaultMaxJobRows"/>; parents outside the window by primary key (child → parent,
+/// so no <c>SpawnedByJobId</c> index is needed); execution times from the terminal <c>JobLog</c>; recurring firings
+/// from <c>RecurringJobLog.JobId</c>; endpoint requests from <c>EndpointCallLog.TraceId</c>. Two-step fetches only
+/// (§5.2), id lists chunked under SQL Server's parameter limit.
+/// </summary>
+public sealed class TopologyQueryService<TContext> : ITopologyQueryService
+    where TContext : DbContext
+{
+    public const int DefaultMaxJobRows = 20_000;
+
+    // Every id list goes as ONE parameter (EF.Parameter: OPENJSON on SQL Server, = ANY(array) on PostgreSQL). EF's
+    // default expands a list into one parameter per id, and SQL Server spent ~85 ms compiling each 2,000-id IN list
+    // (measured, see the spec). Chunked anyway so no single statement carries an unbounded list.
+    private const int ChunkSize = 5_000;
+
+    private readonly DbContext _context;
+    private readonly TimeProvider _timeProvider;
+    private readonly WarpConfiguration _configuration;
+    private readonly TopologyCache _cache;
+    private readonly int _maxJobRows;
+
+    public TopologyQueryService(TContext context, TimeProvider timeProvider, IOptions<WarpConfiguration> configuration)
+        : this(context, timeProvider, configuration.Value, new TopologyCache(timeProvider), DefaultMaxJobRows)
+    {
+    }
+
+    // The Warp context (rule 2.14): AddWarp passes IWarpContext.Context and the process-wide cache.
+    internal TopologyQueryService(DbContext context, TimeProvider timeProvider, WarpConfiguration configuration, TopologyCache cache, int maxJobRows)
+    {
+        _context = context;
+        _timeProvider = timeProvider;
+        _configuration = configuration;
+        _cache = cache;
+        _maxJobRows = maxJobRows;
+    }
+
+    public Task<TopologyModel> GetTopology(TopologyQuery query, CancellationToken ct)
+    {
+        var window = TopologyWindow.Resolve(query, _timeProvider.GetUtcNow().UtcDateTime, _configuration.JobExpirationTimeout);
+
+        return _cache.GetOrCreate(new TopologyCacheKey(window.From, window.To), x => Read(window, x), ct);
+    }
+
+    private static List<List<T>> Chunks<T>(IEnumerable<T> source) => [.. source.Chunk(ChunkSize).Select(x => x.ToList())];
+
+    private async Task<TopologyModel> Read(TopologyWindow window, CancellationToken ct)
+    {
+        var (jobs, truncated) = await LoadWindowJobs(window, ct);
+        var coveredFrom = truncated && jobs.Count > 0 ? jobs.Min(x => x.CreateTime) : window.From;
+
+        var loaded = jobs.Select(x => x.Id).ToHashSet();
+        var outsideParents = await LoadParents(jobs, loaded, ct);
+        var ancestorKinds = await LoadAncestorKinds(jobs, outsideParents, loaded, ct);
+        var executions = await LoadExecutions(loaded, ct);
+
+        var roots = jobs
+            .Where(x => x.ParentJobId is null)
+            .Where(x => x.SpawnedByJobId is null)
+            .ToList();
+        var recurring = await LoadRecurring(roots, ct);
+        var endpoints = await LoadEndpoints(roots.Where(x => !recurring.ContainsKey(x.Id)), ct);
+
+        var (nodes, edges) = TopologyGraphBuilder.Build(new TopologyGraphInput
+        {
+            Jobs = jobs,
+            OutsideParents = outsideParents,
+            AncestorKinds = ancestorKinds,
+            Executions = executions,
+            RecurringByJob = recurring,
+            EndpointByTrace = endpoints,
+        });
+
+        return new TopologyModel
+        {
+            From = window.From,
+            To = window.To,
+            CoveredFrom = coveredFrom,
+            RetentionClamped = window.RetentionClamped,
+            Truncated = truncated,
+            MaxJobRows = _maxJobRows,
+            RetentionSeconds = (long)_configuration.JobExpirationTimeout.TotalSeconds,
+            Nodes = nodes,
+            Edges = edges,
+        };
+    }
+
+    // One query per (kind, state): each is an ordered range on (Kind, CurrentState, CreateTime) that stops after
+    // the cap, where one query over all states would have to sort the whole window. Any row in the window's newest
+    // N is in its own (kind, state) newest N, so merging and re-cutting is exact.
+    private async Task<(List<TopologyJobRow> Jobs, bool Truncated)> LoadWindowJobs(TopologyWindow window, CancellationToken ct)
+    {
+        var rows = new List<TopologyJobRow>();
+        foreach (var kind in (JobKind[])[JobKind.Job, JobKind.Message, JobKind.Batch])
+        {
+            foreach (var state in Enum.GetValues<State>())
+            {
+                rows.AddRange(await _context.Set<Job>()
+                    .AsNoTracking()
+                    .Where(x => x.Kind == kind)
+                    .Where(x => x.CurrentState == state)
+                    .Where(x => x.CreateTime >= window.From)
+                    .Where(x => x.CreateTime < window.To)
+                    .OrderByDescending(x => x.CreateTime)
+                    .Take(_maxJobRows + 1)
+                    .Select(x =>
+                        new TopologyJobRow(
+                            x.Id,
+                            x.Kind,
+                            x.Type,
+                            x.HandlerType,
+                            x.CurrentState,
+                            x.ParentJobId,
+                            x.SpawnedByJobId,
+                            x.TraceId,
+                            x.CreateTime,
+                            x.ScheduleTime,
+                            x.Application))
+                    .ToListAsync(ct));
+            }
+        }
+
+        if (rows.Count <= _maxJobRows)
+        {
+            return (rows, false);
+        }
+
+        var kept = rows
+            .OrderByDescending(x => x.CreateTime)
+            .ThenBy(x => x.Id)
+            .Take(_maxJobRows)
+            .ToList();
+
+        return (kept, true);
+    }
+
+    private async Task<List<TopologyParentRow>> LoadParents(List<TopologyJobRow> jobs, HashSet<Guid> loaded, CancellationToken ct)
+    {
+        var missing = jobs
+            .SelectMany(x => new[] { x.ParentJobId, x.SpawnedByJobId })
+            .OfType<Guid>()
+            .Where(x => !loaded.Contains(x))
+            .Distinct();
+
+        var parents = new List<TopologyParentRow>();
+        foreach (var chunk in Chunks(missing))
+        {
+            parents.AddRange(await _context.Set<Job>()
+                .AsNoTracking()
+                .Where(x => EF.Parameter(chunk).Contains(x.Id))
+                .Select(x =>
+                    new TopologyParentRow(x.Id, x.Kind, x.Type, x.HandlerType, x.ParentJobId))
+                .ToListAsync(ct));
+        }
+
+        return parents;
+    }
+
+    // A parent's identity depends on ITS parent's kind (a routed handler is named by its handler type), so the
+    // kind of each grandparent that is not already loaded is read too.
+    private async Task<Dictionary<Guid, JobKind>> LoadAncestorKinds(List<TopologyJobRow> jobs, List<TopologyParentRow> parents, HashSet<Guid> loaded, CancellationToken ct)
+    {
+        var known = parents.Select(x => x.Id).ToHashSet();
+        var missing = parents
+            .Select(x => x.ParentJobId)
+            .Concat(jobs.Select(x => x.ParentJobId))
+            .OfType<Guid>()
+            .Where(x => !loaded.Contains(x))
+            .Where(x => !known.Contains(x))
+            .Distinct();
+
+        var kinds = new Dictionary<Guid, JobKind>();
+        foreach (var chunk in Chunks(missing))
+        {
+            var rows = await _context.Set<Job>()
+                .AsNoTracking()
+                .Where(x => EF.Parameter(chunk).Contains(x.Id))
+                .Select(x =>
+                    new { x.Id, x.Kind })
+                .ToListAsync(ct);
+            foreach (var row in rows)
+            {
+                kinds[row.Id] = row.Kind;
+            }
+        }
+
+        return kinds;
+    }
+
+    // The worker stamps the handler's duration on the terminal JobLog; the latest one wins (retries), as on the
+    // trace page (§8.28).
+    private async Task<Dictionary<Guid, TopologyExecution>> LoadExecutions(HashSet<Guid> jobIds, CancellationToken ct)
+    {
+        var executions = new Dictionary<Guid, TopologyExecution>();
+        foreach (var chunk in Chunks(jobIds))
+        {
+            var rows = await _context.Set<JobLog>()
+                .AsNoTracking()
+                .Where(x => EF.Parameter(chunk).Contains(x.JobId))
+                .Where(x => x.DurationMs != null)
+                .Select(x =>
+                    new { x.JobId, x.Timestamp, x.DurationMs })
+                .ToListAsync(ct);
+            foreach (var row in rows)
+            {
+                if (!executions.TryGetValue(row.JobId, out var current) || row.Timestamp > current.Timestamp)
+                {
+                    executions[row.JobId] = new TopologyExecution(row.Timestamp, row.DurationMs!.Value);
+                }
+            }
+        }
+
+        return executions;
+    }
+
+    private async Task<Dictionary<Guid, string>> LoadRecurring(List<TopologyJobRow> roots, CancellationToken ct)
+    {
+        var links = new List<(Guid JobId, int RecurringJobId)>();
+        foreach (var chunk in Chunks(roots.Select(x => (Guid?)x.Id)))
+        {
+            var rows = await _context.Set<RecurringJobLog>()
+                .AsNoTracking()
+                .Where(x => EF.Parameter(chunk).Contains(x.JobId))
+                .Select(x =>
+                    new { x.JobId, x.RecurringJobId })
+                .ToListAsync(ct);
+            links.AddRange(rows.Select(x => (x.JobId!.Value, x.RecurringJobId)));
+        }
+
+        if (links.Count == 0)
+        {
+            return [];
+        }
+
+        var definitionIds = links.Select(x => x.RecurringJobId).Distinct().ToList();
+        var names = new Dictionary<int, string>();
+        foreach (var chunk in Chunks(definitionIds))
+        {
+            var rows = await _context.Set<RecurringJob>()
+                .AsNoTracking()
+                .Where(x => EF.Parameter(chunk).Contains(x.Id))
+                .Select(x =>
+                    new { x.Id, x.Name })
+                .ToListAsync(ct);
+            foreach (var row in rows)
+            {
+                names[row.Id] = row.Name ?? $"recurring #{row.Id}";
+            }
+        }
+
+        return links
+            .Where(x => names.ContainsKey(x.RecurringJobId))
+            .GroupBy(x => x.JobId)
+            .ToDictionary(x => x.Key, x => names[x.First().RecurringJobId]);
+    }
+
+    private async Task<Dictionary<Guid, TopologyEndpointCall>> LoadEndpoints(IEnumerable<TopologyJobRow> roots, CancellationToken ct)
+    {
+        var traceIds = roots
+            .Select(x => x.TraceId)
+            .OfType<Guid>()
+            .Distinct()
+            .Select(x => (Guid?)x);
+
+        var calls = new List<TopologyEndpointCall>();
+        foreach (var chunk in Chunks(traceIds))
+        {
+            calls.AddRange(await _context.Set<EndpointCallLog>()
+                .AsNoTracking()
+                .Where(x => EF.Parameter(chunk).Contains(x.TraceId))
+                .Select(x =>
+                    new TopologyEndpointCall(x.Id, x.TraceId!.Value, x.Method, x.RouteTemplate, x.Application, x.Timestamp, x.Outcome, x.DurationMs))
+                .ToListAsync(ct));
+        }
+
+        // The first request of the trace started it; a later request on the same trace is a follow-up call.
+        return calls
+            .GroupBy(x => x.TraceId)
+            .ToDictionary(x => x.Key, x => x.MinBy(y => y.Timestamp)!);
+    }
+}

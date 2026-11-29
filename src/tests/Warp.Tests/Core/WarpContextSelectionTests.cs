@@ -56,6 +56,7 @@ public sealed class WarpContextSelectionTests
         typeof(IEndpointQueryService),
         typeof(IClientEventQueryService),
         typeof(ITraceQueryService),
+        typeof(ITopologyQueryService),
         typeof(IErrorGroupQueryService),
         typeof(ISloQueryService),
         typeof(IMetricQueryService),

@@ -40,9 +40,9 @@ The trace page (§8.28, `TraceQueryService`) answers "what did *this* request do
 
 ## Edge derivations
 
-All reads are `AsNoTracking`, `Select` projections (§5.3, §6.4), two-step fetches with no `Set<>()` inside a projection (§5.2), and `Contains` lists chunked at 2,000 ids (SQL Server's 2,100-parameter limit).
+All reads are `AsNoTracking`, `Select` projections (§5.3, §6.4), two-step fetches with no `Set<>()` inside a projection (§5.2). Every id list is sent as **one** parameter (`EF.Parameter(ids).Contains(...)`: `OPENJSON` on SQL Server, `= ANY(array)` on PostgreSQL) in chunks of 5,000. EF's default (one parameter per id) cost SQL Server ~85 ms of compilation per 2,000-id list and doubled the request time (measured below).
 
-**Step 1: jobs in the window.** `Job` where `Kind IN (Job, Message, Batch)` and `CreateTime` in `[from, to)`, on the existing `(Kind, CurrentState, CreateTime)` index (not partial), newest first, `Take(MaxJobRows + 1)`. Projection: `Id, Kind, Type, HandlerType, CurrentState, Queue, ParentJobId, SpawnedByJobId, TraceId, CreateTime, ScheduleTime, Application`. One query per kind so each is an index range scan.
+**Step 1: jobs in the window.** `Job` where `CreateTime` in `[from, to)`, on the existing `(Kind, CurrentState, CreateTime)` index (not partial), newest first, `Take(MaxJobRows + 1)`, **one query per (kind, state)** (3 × 7 = 21 short queries): each is an ordered index range that stops at the cap, where one query over all states would have to sort the whole window. Any row in the window's newest N is in its own (kind, state) newest N, so merging and re-cutting to N is exact. Projection: `Id, Kind, Type, HandlerType, CurrentState, ParentJobId, SpawnedByJobId, TraceId, CreateTime, ScheduleTime, Application`.
 
 **Step 2: parents outside the set.** Distinct `SpawnedByJobId` ∪ `ParentJobId` not already loaded → `Job` by primary key, projection `Id, Kind, Type, HandlerType`. (Parents created just before `from` still get their edge.) No `SpawnedByJobId` index is needed: the lookup goes child → parent by PK, never parent → children.
 
@@ -111,14 +111,20 @@ Errors: `from >= to` or unknown `range` → 400; `compare` partly outside retent
 
 - 30 s server-side cache (decision 15); the page refetches every 30 s while visible and pauses when hidden.
 - Worst case per request: 3 index range scans on `Job` (≤ 20,001 rows), PK lookups for parents (chunked), ≤ 10 chunked `JobLog` lookups, ≤ 10 chunked `RecurringJobLog`/`EndpointCallLog` lookups, one `(AdapterName, Timestamp)` range per adapter, one `MIN(Timestamp)` per adapter/route, counter reads for the window, badge reads (4 small queries).
-- **Measurement (to fill in during build, before merge):** seed 100k and 1M jobs in the Testcontainers Postgres and MSSQL (mixed kinds, 30 % with a spawned parent, a message fan-out of 3, terminal logs for all, 50k adapter rows), run the request cold and warm for `1h` and `24h`, and record wall time, rows read and peak allocation per step in this table. If a `24h` request at 1M rows exceeds ~1.5 s cold, lower `MaxJobRows` rather than add an index (the index is phase 2's question).
+- **Measurement (2026-11-29, batch 1).** `TopologyMeasurementTestsBase` (explicit, never in CI: `dotnet test ... -- --filter-class "*TopologyMeasurement*" --explicit only`) seeds one day of jobs with set-based SQL in the Testcontainers databases (`postgres:latest`, `mssql/server:2022-latest`, OrbStack on an Apple-silicon laptop, `net10.0`): 10 % messages with 3 routed handlers each, 30 % published by a handler, the rest roots; 5 % failed, 5 % enqueued; a terminal `JobLog` per finished job (so ~1.9 M rows in total at 1 M jobs). Each range runs twice with an empty cache; run 1 is the first read after seeding, run 2 has the database buffers warm. Ranges are min–max over two full runs. Jobs loaded is always ≤ 20,000 (the cap); at 100k/24h and every 1M case the cap bites and the graph covers the newest 288 min (100k) or 29 min (1M) of the window.
 
-| Rows | Provider | Range | Cold ms | Warm ms | Rows scanned | Notes |
-|---|---|---|---|---|---|---|
-| 100k | PostgreSQL | 1h / 24h | tbd | tbd | tbd | |
-| 1M | PostgreSQL | 1h / 24h | tbd | tbd | tbd | |
-| 100k | SQL Server | 1h / 24h | tbd | tbd | tbd | |
-| 1M | SQL Server | 1h / 24h | tbd | tbd | tbd | |
+| Jobs | Provider | Range | Run 1 ms | Run 2 ms | Jobs loaded | Truncated (covered) | Allocated |
+|---|---|---|---|---|---|---|---|
+| 100k | PostgreSQL | 1h | 290 | 50 | 4,166 | no | 13 MB |
+| 100k | PostgreSQL | 24h | 665 | 471 | 20,000 | yes (288 min) | 46 MB |
+| 1M | PostgreSQL | 1h | 541 | 271 | 20,000 | yes (29 min) | 37 MB |
+| 1M | PostgreSQL | 24h | 453 | 345 | 20,000 | yes (29 min) | 63 MB |
+| 100k | SQL Server | 1h | 567 | 134 | 4,167 | no | 14 MB |
+| 100k | SQL Server | 24h | 559 | 684 | 20,000 | yes (288 min) | 62 MB |
+| 1M | SQL Server | 1h | 753–1,447 | 431–555 | 20,000 | yes (29 min) | 53–59 MB |
+| 1M | SQL Server | 24h | 700–910 | 666–942 | 20,000 | yes (29 min) | 94 MB |
+
+  Before the single-parameter lists, SQL Server took 1,331–2,766 ms (1M) and 1,437–2,078 ms (100k, 24h); a per-step timing showed ~60 % of it in the terminal-`JobLog` lookup (10 × 2,000-parameter `IN` lists), the rest in the `RecurringJobLog` lookup. PostgreSQL was somewhat faster with per-id parameters (100k/24h: 202–237 ms instead of 471–665 ms; 1M/24h: 267–295 ms instead of 345–453 ms; the 1h cases about the same). One code path for both providers is kept (Core does not branch on the provider, §1.6), since PostgreSQL stays well under budget either way. Every case is under the 1.5 s budget, so `MaxJobRows` stays at 20,000 and no index is added. The cost is bounded by the cap, not by table size: 1M is no slower than 100k once both are capped. With 30 s caching, a page refreshing every 30 s costs one such read per process every 30 s.
 
 ## UI
 
