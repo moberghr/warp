@@ -10,7 +10,9 @@ Thanks for helping. Bug reports, documentation fixes and pull requests are all w
 
 ## Set up
 
-You need the .NET 10 SDK, Docker (the database tests start PostgreSQL and SQL Server containers) and Node.js 20 or later for the dashboard and the docs site.
+You need the .NET 10 SDK, Docker (the database tests start PostgreSQL and SQL Server containers) and Node.js 22, which builds the dashboard and the docs site.
+
+The dashboard's built files (`src/core/Warp.Dashboard/dist`) are not committed. Building `Warp.Dashboard`, or anything that references it such as the test project, runs `npm install` (first time only) and `npm run build` in `src/ui` and embeds the result, so the first build needs Node.js and network access. Visual Studio skips that UI build once `dist/index.html` exists; run `npm run build` in `src/ui` to refresh the dashboard there.
 
 ```bash
 dotnet build src/Warp.slnx

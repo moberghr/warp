@@ -32,6 +32,8 @@ jobs:
       uses: actions/setup-node@v6
       with:
         node-version: 22
+        cache: npm
+        cache-dependency-path: src/ui/package-lock.json
 
     - name: Install UI dependencies
       working-directory: src/ui
@@ -49,6 +51,27 @@ jobs:
     - name: Pack Moberg.Warp.Dashboard
       working-directory: src/core/Warp.Dashboard
       run: dotnet pack -c Release -p:Version=${{ env.PACKAGE_VERSION }} -o ${{ github.workspace }}/nupkgs
+
+    # dist/ is not committed: the pack above built the SPA and embedded it. Fail the release if the packed
+    # assembly lacks it, so a package can never ship an empty dashboard.
+    - name: Verify Moberg.Warp.Dashboard embeds the dashboard SPA
+      run: |
+        set -euo pipefail
+        # Glob, not the tag: NuGet normalises the version in the file name (1.2.0.0 -> 1.2.0).
+        pkg=$(ls "${{ github.workspace }}"/nupkgs/Moberg.Warp.Dashboard.[0-9]*.nupkg)
+        dll=$(mktemp)
+        unzip -p "$pkg" lib/net10.0/Warp.Dashboard.dll > "$dll"
+        # Manifest resource names are stored as plain strings in the assembly metadata.
+        names=$(grep -a -o 'Warp\.Dashboard\.dist\.[A-Za-z0-9._-]*' "$dll" | sort -u)
+        echo "$names"
+        if ! grep -qx 'Warp.Dashboard.dist.index.html' <<< "$names"; then
+          echo "::error::$pkg does not embed the dashboard SPA (Warp.Dashboard.dist.index.html missing)"
+          exit 1
+        fi
+        if ! grep -q '^Warp\.Dashboard\.dist\.assets\..*\.js$' <<< "$names"; then
+          echo "::error::$pkg embeds index.html but no dashboard JavaScript bundle"
+          exit 1
+        fi
 
     - name: Pack Moberg.Warp.Worker
       working-directory: src/core/Warp.Worker
