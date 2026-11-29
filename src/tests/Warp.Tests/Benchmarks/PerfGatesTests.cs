@@ -38,10 +38,10 @@ public class PerfGatesTests
     [InlineData(10.81, true)]
     public void Breaches_ScenarioWithItsOwnStatementLine_UsesIt(double headStatements, bool breached)
     {
-        var rateLimit = PostgresDraining with { ClockBound = true, StatementTolerancePct = 8.0 };
-        PerfGates.StatementLimit(rateLimit).ShouldBe(8.0);
+        var ownLine = PostgresDraining with { ClockBound = true, StatementTolerancePct = 8.0 };
+        PerfGates.StatementLimit(ownLine).ShouldBe(8.0);
 
-        var breaches = PerfGates.Breaches(rateLimit, Base, Base with { StatementsPerJob = headStatements });
+        var breaches = PerfGates.Breaches(ownLine, Base, Base with { StatementsPerJob = headStatements });
 
         breaches.Any(x => x.Metric == GateMetric.Statements).ShouldBe(breached);
     }
