@@ -81,18 +81,24 @@ jobs:
               "SQL Server 2025": {"filter": sql, "sqlserver_image": "mcr.microsoft.com/mssql/server:2025-CU11-ubuntu-22.04"},
               "NoDb": {"filter": '--filter-trait "Category=NoDb"'},
           }
-          if os.environ["FULL"] == "true":
+          full = os.environ["FULL"] == "true"
+          if full:
               rows = [(f, d) for f in ("net10.0", "net11.0") for d in databases]
           else:
               rows = [("net11.0", d) for d in ("PostgreSQL 18", "SQL Server 2025", "NoDb")]
-          include = [{"database": d, "framework": f, **databases[d]} for f, d in rows]
+          # A full run on a PR branch tests the same SHA as the PR's latest run; a distinct label keeps the two
+          # runs' check names apart, so neither result overwrites the other on the PR.
+          prefix = "Full · " if full else ""
+          include = [{"database": d, "framework": f, "label": f"{prefix}{d} ({f})", **databases[d]} for f, d in rows]
           print(json.dumps(include, indent=2))
           with open(os.environ["GITHUB_OUTPUT"], "a") as out:
               out.write("include=" + json.dumps(include) + "\n")
 
   test:
-    # Check names read "PostgreSQL 18 (net11.0)": the same row has the same name in either shape.
-    name: ${{ matrix.database }} (${{ matrix.framework }})
+    # Check names read "PostgreSQL 18 (net11.0)" in the latest shape and "Full · PostgreSQL 18 (net11.0)" in the
+    # full one. They must differ: a full run started on a PR branch publishes checks on the same SHA as the PR's
+    # latest run, and a shared name lets one run's result overwrite the other's.
+    name: ${{ matrix.label }}
     needs: matrix
     runs-on: ubuntu-24.04
     strategy:
@@ -132,7 +138,7 @@ jobs:
         working-directory: src
         run: dotnet build tests/Warp.Tests/Warp.Tests.csproj --no-restore --configuration Debug --framework ${{ matrix.framework }}
 
-      - name: Test (${{ matrix.database }}, ${{ matrix.framework }})
+      - name: Test (${{ matrix.label }})
         working-directory: src
         env:
           WARP_TEST_POSTGRES_IMAGE: ${{ matrix.postgres_image }}
@@ -169,6 +175,6 @@ jobs:
         if: always()
         uses: EnricoMi/publish-unit-test-result-action@v2.23.0
         with:
-          check_name: ${{ matrix.database }} (${{ matrix.framework }}) tests
+          check_name: ${{ matrix.label }} tests
           files: test-results/**/*.trx
           comment_mode: off
