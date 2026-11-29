@@ -129,6 +129,17 @@ jobs:
             --report-trx --report-trx-filename test-results.trx \
             --results-directory "$GITHUB_WORKSPACE/test-results"
 
+      # Warp.Tests runs Warp.Adapters.Refit on Refit 17; this project pins the package minimum (Refit 11.0.1)
+      # so the adapter's Refit 11-16 registration and operation-name branch stays covered. No database; runs in
+      # the NoDb row of each target framework.
+      - name: Test Refit 11 adapter (NoDb, ${{ matrix.framework }})
+        if: matrix.database == 'NoDb'
+        working-directory: src
+        run: |
+          dotnet test --project tests/Warp.Adapters.Refit.Refit11Tests/Warp.Adapters.Refit.Refit11Tests.csproj --configuration Debug --framework ${{ matrix.framework }} -- \
+            --report-trx --report-trx-filename refit11-test-results.trx \
+            --results-directory "$GITHUB_WORKSPACE/test-results"
+
       - name: Upload test results
         if: always()
         uses: actions/upload-artifact@v7

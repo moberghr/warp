@@ -1,4 +1,5 @@
 using System.Net;
+using System.Text.Json.Serialization;
 using Microsoft.Extensions.DependencyInjection;
 using Refit;
 using Shouldly;
@@ -13,8 +14,9 @@ namespace Warp.Tests.Adapters;
 /// <summary>
 /// NoDb coverage for the Refit binding (SC8): a Refit-registered adapter records operation names equal
 /// to the interface method names, driven through a stubbed <see cref="HttpMessageHandler"/> (no live
-/// network). Also unit-tests the <c>RefitOperationNameReader</c> that bridges Refit's
-/// <see cref="RestMethodInfo"/> to the Warp operation name.
+/// network). Also unit-tests the <c>RefitOperationNameReader</c> that bridges Refit's method name to the
+/// Warp operation name. This project runs on Refit 17; <c>Warp.Adapters.Refit.Refit11Tests</c> covers the
+/// package minimum (11.0.1).
 /// </summary>
 [Trait("Category", "NoDb")]
 public class RefitAdapterTests
@@ -63,8 +65,12 @@ public class RefitAdapterTests
     {
         // Refit serializes [Body] arguments as a streamed JsonContent, which the adapter wraps rather than
         // buffers (#365): the transport still receives the whole body and the capture records it.
+        // Refit 17 serializes only types it has metadata for, so the body type comes from a source-generated context.
         var transport = new RefitBodyEchoHandler();
-        var (provider, recorder) = BuildAdapter(transport, a => a.Recording.CaptureRequestBodies = CaptureMode.Always);
+        var (provider, recorder) = BuildAdapter(
+            transport,
+            a => a.Recording.CaptureRequestBodies = CaptureMode.Always,
+            RefitSettings.ForJsonContext(ProbeJsonContext.Default));
         var api = provider.GetRequiredService<IProbeApi>();
 
         await api.SendThing(new ProbeThing("widget", 3));
@@ -106,19 +112,22 @@ public class RefitAdapterTests
     }
 
     [TimedFact]
-    public void ReadOperationName_FromRestMethodInfoOption_ReturnsMethodName()
+    public void ReadOperationName_MethodNameOption_ReturnsMethodName()
     {
+        // Refit 17 stamps the method name under this literal key; the reader must not need RestMethodInfo.
         using var request = new HttpRequestMessage(HttpMethod.Get, "https://api.vendor.com/things/1");
-        var methodInfo = typeof(IProbeApi).GetMethod(nameof(IProbeApi.GetThing))!;
-        var restMethodInfo = new RestMethodInfo(
-            nameof(IProbeApi.GetThing),
-            typeof(IProbeApi),
-            methodInfo,
-            "/things/{id}",
-            typeof(Task<string>));
-        request.Options.Set(new HttpRequestOptionsKey<RestMethodInfo>(HttpRequestMessageOptions.RestMethodInfo), restMethodInfo);
+        request.Options.Set(new HttpRequestOptionsKey<string>("Refit.MethodName"), nameof(IProbeApi.GetThing));
 
         RefitOperationNameReader.ReadOperationName(request).ShouldBe(nameof(IProbeApi.GetThing));
+    }
+
+    [TimedFact]
+    public void ReadOperationName_BlankMethodNameOption_ReturnsNull()
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Get, "https://api.vendor.com/things/1");
+        request.Options.Set(new HttpRequestOptionsKey<string>("Refit.MethodName"), " ");
+
+        RefitOperationNameReader.ReadOperationName(request).ShouldBeNull();
     }
 
     [TimedFact]
@@ -132,7 +141,10 @@ public class RefitAdapterTests
     private static (ServiceProvider Provider, CapturingRecorder Recorder) BuildAdapter()
         => BuildAdapter(new RefitStubHandler(), _ => { });
 
-    private static (ServiceProvider Provider, CapturingRecorder Recorder) BuildAdapter(HttpMessageHandler primary, Action<WarpAdapterHttpOptions> configure)
+    private static (ServiceProvider Provider, CapturingRecorder Recorder) BuildAdapter(
+        HttpMessageHandler primary,
+        Action<WarpAdapterHttpOptions> configure,
+        RefitSettings? refitSettings = null)
     {
         // Reuse the real WarpAdapters over a capturing recorder so we can assert the recorded operation
         // name; register it as IWarpAdapters so the resolved WarpAdapterHandler drives it.
@@ -143,12 +155,15 @@ public class RefitAdapterTests
         services.AddSingleton<IWarpAdapters>(adapters);
 
         var builder = new WarpBuilder<TestContext>(services);
-        builder.AddAdapter<IProbeApi>("probe", a =>
-        {
-            a.BaseUrl = new Uri("https://api.probe.test");
-            a.ConfigureHttpClientBuilder(b => b.ConfigurePrimaryHttpMessageHandler(() => primary));
-            configure(a);
-        });
+        builder.AddAdapter<IProbeApi>(
+            "probe",
+            a =>
+            {
+                a.BaseUrl = new Uri("https://api.probe.test");
+                a.ConfigureHttpClientBuilder(b => b.ConfigurePrimaryHttpMessageHandler(() => primary));
+                configure(a);
+            },
+            refitSettings);
 
         return (services.BuildServiceProvider(), recorder);
     }
@@ -169,6 +184,12 @@ public interface IProbeApi
 
 /// <summary>A request body for the Refit capture test.</summary>
 public sealed record ProbeThing(string Name, int Count);
+
+/// <summary>JSON metadata for <see cref="IProbeApi"/>; Refit 17 needs it for body types.</summary>
+[JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
+[JsonSerializable(typeof(ProbeThing))]
+[JsonSerializable(typeof(string))]
+internal sealed partial class ProbeJsonContext : JsonSerializerContext;
 
 /// <summary>Returns a fresh success response with a JSON string body for every request (no network).</summary>
 internal sealed class RefitStubHandler : HttpMessageHandler

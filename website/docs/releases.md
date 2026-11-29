@@ -21,7 +21,7 @@ Every Warp package now ships a `net10.0` and a `net11.0` build, and NuGet picks 
 | `net10.0` | 10.x | 10.x | 10.x | 10.x |
 | `net11.0` | 11.x | 11.x | 11.x | 11.x |
 
-A .NET 10 application gets exactly the dependencies it had in 8.2. Refit (11.x), DistributedLock and Cronos are the same on both. No API change, and **no Warp migration**: the schema is the same under both.
+A .NET 10 application gets exactly the dependencies it had in 8.2. Refit (minimum 11.0.1, see below for Refit 17), DistributedLock and Cronos are the same on both. No API change, and **no Warp migration**: the schema is the same under both.
 
 When you move an application to .NET 11, EF Core 11 and Npgsql 11 bring their own changes. The ones that touch a Warp application:
 
@@ -32,6 +32,17 @@ When you move an application to .NET 11, EF Core 11 and Npgsql 11 bring their ow
 - **Microsoft.Data.SqlClient 7.** EF Core 11's SQL Server provider uses SqlClient 7, which moved Entra ID (Active Directory) authentication into the `Microsoft.Data.SqlClient.Extensions.Azure` package. Add it if your connection string uses `Authentication=Active Directory ...`.
 - **Deadlocks on PostgreSQL.** Npgsql's EF provider 11 reports a serialization failure (`40001`) or deadlock (`40P01`) during `SaveChanges` as a `DbUpdateConcurrencyException` with the `PostgresException` inside. Warp handles both as failed writes, as before, not as a row another server took: a finalization that hits one is recorded as a failure, and a saga save that hits one is not retried as a version conflict. Your own code that catches `DbUpdateConcurrencyException` may now see them too.
 - **`IHost.RunAsync` throws when a `BackgroundService` fails** (.NET 11). With the default `BackgroundServiceExceptionBehavior.StopHost`, a hosted service that fails already stopped the host; now `RunAsync`/`StopAsync` also rethrow its exception, so the process exits non-zero. This applies to every hosted service in the host, Warp's included.
+
+### Adapters: Refit 17 supported
+
+`Warp.Adapters.Refit` now works with Refit 11 through 17. The package minimum stays at Refit 11.0.1, so nothing changes for hosts on Refit 11–16.
+
+A host on **Refit 17 with Warp 8.2 or earlier** could not use the Refit adapter at all. There were two failures, both reproduced against Refit 17.0.0:
+
+- **Registration** threw `MissingMethodException` for `HttpClientFactoryExtensions.AddRefitClient(IServiceCollection, RefitSettings, String)` at startup. Refit 17 moved `AddRefitClient` out of Refit.HttpClientFactory.
+- **Every Refit call** through the adapter threw `TypeLoadException: Could not load type 'Refit.RestMethodInfo'`. Refit 17 no longer exposes that type.
+
+8.3 registers through `AddRefitGeneratedClient` on Refit 17 and through `AddRefitClient` on earlier versions. It picks the method once, at registration, never per call. Operation names come from Refit 17's `Refit.MethodName` request option, or from `RestMethodInfo` on earlier versions. On Refit 17, Refit's own generated-client rules apply, such as JSON metadata for body types. See [Supported Refit versions](features/adapters.md#supported-refit-versions).
 
 ## 8.2.0
 

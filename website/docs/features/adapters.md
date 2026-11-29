@@ -23,7 +23,7 @@ If you are annotating a handler to serve a request, that is `Warp.Http`. If you 
 
 1. **Protocol-agnostic core** (`Warp.Core.Adapters`) — a call-scope API (`BeginCall` → `Succeed`/`Fail`) that works for anything: SOAP proxies, vendor SDKs, gRPC, a raw socket. Manual scopes, no HTTP assumed.
 2. **HTTP binding** (`Warp.Adapters.Http`) — a `DelegatingHandler` that creates scopes automatically for `IHttpClientFactory` clients. It brings **no retry dependency of its own**; the raw `IHttpClientBuilder` is always reachable, so you bring the resilience library you already use.
-3. **Refit sugar** (`Warp.Adapters.Refit`) — one-call registration for an existing Refit interface, with operation names read from Refit's `RestMethodInfo`. Refit is referenced only by this package.
+3. **Refit sugar** (`Warp.Adapters.Refit`) — one-call registration for an existing Refit interface, with operation names read from the Refit interface method. Supports Refit 11 through 17. Refit is referenced only by this package.
 
 ## Setup
 
@@ -73,6 +73,19 @@ opt.AddAdapter<IAcmePaymentsApi>("acme-payments", a => a.BaseUrl = new Uri("http
 ```
 
 Your existing Refit interface, DTOs, and auth `DelegatingHandler`s are unchanged. Operation names come from the interface method names (`ChargeCard`, `RefundCharge`) — never the URL heuristic, never subject to the cardinality guard. `RefitSettings` (custom serializers for XML-over-REST, auth token getters, exception factories) pass through as an optional third argument.
+
+#### Supported Refit versions
+
+`Warp.Adapters.Refit` works with **Refit and Refit.HttpClientFactory 11 through 17**. The package depends on 11.0.1 as a minimum, so your application's own Refit reference decides the version. Warp adapts to the version it finds:
+
+| | Refit 11–16 | Refit 17 |
+|---|---|---|
+| Registration | `AddRefitClient<T>` | `AddRefitGeneratedClient<T>` (Refit 17 moved `AddRefitClient` to `Refit.HttpClientFactory.Reflection`) |
+| Operation name | `RestMethodInfo.Name` | the `Refit.MethodName` request option |
+
+On Refit 17 the client is the source-generated one, so Refit 17's own rules apply. For example, a request or response body type needs JSON metadata: pass `RefitSettings.ForJsonContext(MyJsonContext.Default)` as the third argument, or reference `Refit.Reflection` and call `ReflectionSupport.EnsureRegistered()`. See Refit's breaking-changes notes when upgrading.
+
+Warp 8.2 and earlier do not work on Refit 17: registration throws `MissingMethodException`. Upgrade Warp to 8.3 or later before you move to Refit 17.
 
 #### Refit wraps pipeline exceptions
 

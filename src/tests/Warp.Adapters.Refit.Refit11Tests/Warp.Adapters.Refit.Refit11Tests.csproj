@@ -1,0 +1,39 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+	<PropertyGroup>
+		<TargetFrameworks>net10.0;net11.0</TargetFrameworks>
+		<ImplicitUsings>enable</ImplicitUsings>
+		<Nullable>enable</Nullable>
+		<OutputType>Exe</OutputType>
+		<IsPackable>false</IsPackable>
+		<UseMicrosoftTestingPlatformRunner>true</UseMicrosoftTestingPlatformRunner>
+	</PropertyGroup>
+
+	<!--
+		Runs Warp.Adapters.Refit on its package minimum, Refit 11.0.1, while Warp.Tests runs it on Refit 17.
+		Refit 17 moved AddRefitClient out of Refit.HttpClientFactory and made RestMethodInfo unavailable, so
+		the adapter picks its registration method and its operation-name source at runtime; this project
+		keeps the 11-16 branch of both covered. Public API only: operation names are read from the
+		warp.adapter.calls meter, no InternalsVisibleTo.
+	-->
+	<ItemGroup>
+		<PackageReference Include="Refit" Version="11.0.1" />
+		<PackageReference Include="Refit.HttpClientFactory" Version="11.0.1" />
+		<PackageReference Include="Shouldly" Version="4.3.0" />
+		<PackageReference Include="xunit.v3.mtp-v2" Version="3.2.2" />
+	</ItemGroup>
+
+	<ItemGroup>
+		<ProjectReference Include="..\..\core\Warp.Adapters.Refit\Warp.Adapters.Refit.csproj" />
+	</ItemGroup>
+
+	<ItemGroup>
+		<Compile Include="..\Warp.Tests\TestData\TimedFactAttribute.cs" Link="TestData\TimedFactAttribute.cs" />
+	</ItemGroup>
+
+	<ItemGroup>
+		<Using Include="Xunit" />
+		<Using Include="Warp.Tests.TestData" />
+	</ItemGroup>
+
+</Project>
