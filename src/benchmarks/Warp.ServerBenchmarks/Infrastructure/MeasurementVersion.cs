@@ -38,5 +38,10 @@ public static class MeasurementVersion
     // pages written after a checkpoint (it swung up to 16% between runs of identical work with them). WAL/job
     // reads lower than on 2. WAL FPI/job is reported and should read 0. The database containers are capped at
     // 2 CPUs and 4 GB (start-bench-*.sh), which moves timings, not counts.
-    public const int Current = 3;
+    //
+    // 4: the rate-limit scenario's Skip case runs at 50 per day instead of 50 per 2 s, so every iteration drains
+    // inside one fixed window: exactly 50 admitted and 1,950 refused. On 3 it admitted 50 or 100 depending on
+    // where in the UTC-aligned window the drain started (#377); its statements per job read at the low end of
+    // what version 3 measured.
+    public const int Current = 4;
 }
