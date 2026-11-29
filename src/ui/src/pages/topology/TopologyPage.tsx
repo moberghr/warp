@@ -383,6 +383,10 @@ function toFlow(graph: TopologyGraph, minCount: number, comparing: boolean, sele
     const isNew = comparing && graph.compare !== null && graph.compare !== undefined && !(edgeKey(edge) in graph.compare.edges);
     const selected = selection?.kind === 'edge' && selection.id === edgeKey(edge);
 
+    // React Flow sizes markers in stroke-width units: divide so every arrowhead is about 14 px.
+    const width = edgeWidth(edge.count, maxCount) + (selected ? 1.5 : 0);
+    const arrow = Math.max(4, 14 / width);
+
     return {
       id: edgeKey(edge),
       source: edge.source,
@@ -390,10 +394,10 @@ function toFlow(graph: TopologyGraph, minCount: number, comparing: boolean, sele
       label: `${countMarker(edge)}${formatCount(edge.count)}${isNew ? ' · new' : ''}`,
       labelStyle: { fontSize: 10, fill: 'var(--muted-foreground)' },
       labelBgStyle: { fill: 'var(--card)' },
-      markerEnd: { type: MarkerType.ArrowClosed, color, width: 14, height: 14 },
+      markerEnd: { type: MarkerType.ArrowClosed, color, width: arrow, height: arrow },
       style: {
         stroke: color,
-        strokeWidth: edgeWidth(edge.count, maxCount) + (selected ? 1.5 : 0),
+        strokeWidth: width,
         strokeDasharray: edge.exact ? undefined : '6 4',
         opacity: selected || !selection ? 1 : 0.55,
       },

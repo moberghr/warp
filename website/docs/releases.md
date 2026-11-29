@@ -6,6 +6,12 @@ sidebar_position: 6
 
 ## 8.3.0 *unreleased*
 
+### System topology page
+
+A new dashboard page, **Workloads → Topology**, draws the system as a graph over a time window: endpoints, recurring schedules, messages, batches, job types and handlers, outbound calls and webhooks, with "X led to Y" edges carrying throughput, error rate, p50/p95 and queue wait. One lane per application (by the application that executes a job), badges for SLO state, open circuit breakers, open issues and backlog, a compare with the previous window, and a click from any edge to the jobs behind it. It is the aggregate of the trace view and reads only the rows Warp already stores: no migration, nothing new recorded, nothing to enable. Outbound calls are attributed to jobs by trace and time, so those edges are marked approximate; the window is capped at job retention. See [System topology](features/topology.md).
+
+`GET {prefix}/api/jobs/by-type` takes optional `from`, `to`, `handler`, `spawnedByType`, `spawnedByHandler`, `parentType` and `parentHandler` filters; without them it is unchanged. They reach `IJobQueryService` through a new default member, `GetJobsByType(BaseListRequest, JobListFilter)`, so an existing implementation of the interface still compiles (it throws `NotSupportedException` for the new filters). `WarpDashboardPage` gains `Topology` for host menu layouts.
+
 ### Background writers also run on Warp's own context
 
 The writers that record in the background of any `AddWarp` process now use Warp's own context too, like the dashboard and admin services in 8.2: the adapter, endpoint and client-event call logs, custom metrics (`AddMetrics`), the application heartbeat (`ApplicationName`), the dropped-record reporter, the adapter rate limiter's shared lease, and the SLO and metric-board seeders (`AddSlo`, `AddMetricBoard`). No API change and no migration. None of them ran inside your transaction, so nothing changes there.

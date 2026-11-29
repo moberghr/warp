@@ -40,7 +40,7 @@ export function layoutTopology(input: LayoutInput): TopologyLayout {
   const header = showLanes ? LANE_HEADER : 0;
 
   const allNodes = input.lanes.flatMap((x) => x.nodes);
-  const ranks = middleRanks(
+  const { ranks, order } = rankGraph(
     allNodes.map((x) => x.id),
     [...input.lanes.flatMap((x) => x.edges), ...input.crossLaneEdges],
     allNodes.filter((x) => columnOf(x.kind) === 'middle').map((x) => x.id),
@@ -60,8 +60,9 @@ export function layoutTopology(input: LayoutInput): TopologyLayout {
     }
 
     let rows = 0;
+    // Within a column, dagre's vertical order (it minimises crossings), ties by id for a stable layout.
     for (const [column, ids] of columns) {
-      ids.sort();
+      ids.sort((a, b) => (order.get(a) ?? 0) - (order.get(b) ?? 0) || a.localeCompare(b));
       ids.forEach((id, row) => {
         nodes.push({ id, x: column * columnWidth, y: top + header + LANE_PADDING + row * (NODE_HEIGHT + ROW_GAP) });
       });
@@ -76,12 +77,14 @@ export function layoutTopology(input: LayoutInput): TopologyLayout {
   return { nodes, lanes, width: (outsideColumn + 1) * columnWidth - COLUMN_GAP, showLanes };
 }
 
-// The column of each middle node, from dagre's left-to-right ranking of the lane (entry and outside nodes take part
-// so the ranks follow the real flow, then are pinned to their own columns). Ranks are compacted to 0..n-1.
-function middleRanks(allIds: string[], edges: { source: string; target: string }[], middleIds: string[]): Map<string, number> {
+// The column of each middle node, from dagre's left-to-right ranking of the whole graph (entry and outside nodes take
+// part so the ranks follow the real flow, then are pinned to their own columns), compacted to 0..n-1; and each node's
+// vertical position, which orders the rows of a column.
+function rankGraph(allIds: string[], edges: { source: string; target: string }[], middleIds: string[]): { ranks: Map<string, number>; order: Map<string, number> } {
   const ranks = new Map<string, number>();
-  if (middleIds.length === 0) {
-    return ranks;
+  const order = new Map<string, number>();
+  if (allIds.length === 0) {
+    return { ranks, order };
   }
 
   const graph = new dagre.graphlib.Graph();
@@ -101,6 +104,9 @@ function middleRanks(allIds: string[], edges: { source: string; target: string }
   for (const id of middleIds) {
     ranks.set(id, xs.indexOf(graph.node(id).x));
   }
+  for (const id of allIds) {
+    order.set(id, graph.node(id).y);
+  }
 
-  return ranks;
+  return { ranks, order };
 }

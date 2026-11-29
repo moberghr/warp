@@ -26,6 +26,8 @@ const pages = [
   { name: '22-message-detail', path: `/detail/${DEMO_IDS.message1}` },
   { name: '11-login', path: '/' },
   { name: '12-trace', path: `/trace/${traceIdForUrl}` },
+  // System topology (§8.35): the demo graph — two application lanes, every edge marker, badges.
+  { name: '47-topology', path: '/topology' },
   { name: '13-worker-detail', path: `/workers/${DEMO_IDS.worker1}` },
   // '/recurring/{id}' where id is the URL-safe base64 of the definition's NAME (mirrors UrlSafeId).
   // RGFpbHkgUmVwb3J0 === base64('Daily Report') — the first demo definition.
