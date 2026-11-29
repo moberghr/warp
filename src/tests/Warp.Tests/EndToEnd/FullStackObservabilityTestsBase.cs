@@ -529,6 +529,11 @@ public abstract class FullStackObservabilityTestsBase : IAsyncLifetime
             opt.PollingIntervalFactor = 1.0;
             opt.ScheduledActivationInterval = TimeSpan.FromMilliseconds(250);
 
+            // Section 7 reads the raw Counter rows. CounterAggregator folds them into Statistic and deletes them,
+            // and its first run is due at once (no startup delay), so with the default interval on the rows could
+            // be gone by then (seen on SQL Server CI). WarpTestServer turns it off for the same reason.
+            opt.CounterAggregationInterval = null;
+
             // Multi-app observability trigger: identify this host as an application (stamps Server row +
             // provenance columns, lights up the /api/applications surface). §8.19.
             opt.ApplicationName = AppName;
