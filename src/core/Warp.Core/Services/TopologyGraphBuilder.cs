@@ -3,109 +3,28 @@ using Warp.Core.Models;
 
 namespace Warp.Core.Services;
 
-internal sealed record TopologyJobRow(
-    Guid Id,
-    JobKind Kind,
-    string? Type,
-    string? HandlerType,
-    State State,
-    Guid? ParentJobId,
-    Guid? SpawnedByJobId,
-    Guid? TraceId,
-    DateTime CreateTime,
-    DateTime ScheduleTime,
-    string? Application);
-
-internal sealed record TopologyParentRow(Guid Id, JobKind Kind, string? Type, string? HandlerType, Guid? ParentJobId);
-
-internal sealed record TopologyExecution(DateTime Timestamp, double DurationMs);
-
-internal sealed record TopologyEndpointCall(
-    Guid Id,
-    Guid TraceId,
-    string Method,
-    string RouteTemplate,
-    string? Application,
-    DateTime Timestamp,
-    AdapterCallOutcome Outcome,
-    double DurationMs);
-
-internal sealed class TopologyGraphInput
-{
-    /// <summary>The window's jobs (after the row cap).</summary>
-    public IReadOnlyList<TopologyJobRow> Jobs { get; init; } = [];
-
-    /// <summary>Parents referenced by the window's jobs that are not themselves in the window.</summary>
-    public IReadOnlyList<TopologyParentRow> OutsideParents { get; init; } = [];
-
-    /// <summary>The kind of every further ancestor the identity rule needs (a parent's own parent).</summary>
-    public IReadOnlyDictionary<Guid, JobKind> AncestorKinds { get; init; } = new Dictionary<Guid, JobKind>();
-
-    /// <summary>The latest terminal execution per job id.</summary>
-    public IReadOnlyDictionary<Guid, TopologyExecution> Executions { get; init; } = new Dictionary<Guid, TopologyExecution>();
-
-    /// <summary>Recurring job name per root job id that a recurring schedule fired.</summary>
-    public IReadOnlyDictionary<Guid, string> RecurringByJob { get; init; } = new Dictionary<Guid, string>();
-
-    /// <summary>The first endpoint call per trace id.</summary>
-    public IReadOnlyDictionary<Guid, TopologyEndpointCall> EndpointByTrace { get; init; } = new Dictionary<Guid, TopologyEndpointCall>();
-}
-
 /// <summary>
-/// Pure: turns the rows <see cref="TopologyQueryService{TContext}"/> loaded into nodes and edges (§8.35). A job's
-/// source is, in order: its <c>ParentJobId</c> parent (message ⇒ routed, batch ⇒ batch, job ⇒ continuation), its
-/// <c>SpawnedByJobId</c> parent (published), and for a root job the recurring schedule that fired it, the endpoint
-/// request of its trace, or the synthetic external node. A parent that has aged out also falls back to external.
+/// Pure: turns the rows <see cref="TopologyQueryService{TContext}"/> loaded into nodes and edges (§8.35).
+/// <list type="bullet">
+///   <item>A job's source is, in order: its <c>ParentJobId</c> parent (message ⇒ routed, batch ⇒ batch, job ⇒
+///     continuation), its <c>SpawnedByJobId</c> parent (published), and for a root job the recurring schedule that
+///     fired it, the endpoint request of its trace, or the synthetic external node. A parent that has aged out also
+///     falls back to external. All exact.</item>
+///   <item>An <c>ExecuteWebhookDelivery</c> job is not a node: its delivery's event type is the webhook node, and the
+///     delivery's sender (the source of its first executor run in the window) links to it.</item>
+///   <item>An outbound call goes to the job of its trace whose execution contains the call's start (the innermost,
+///     i.e. latest-starting, one), else the trace's endpoint request, else the trace's root job, else external.
+///     Approximate.</item>
+/// </list>
 /// </summary>
 internal static class TopologyGraphBuilder
 {
     public const string ExternalId = TopologyNodeKinds.External;
 
-    public static (IReadOnlyList<TopologyNodeModel> Nodes, IReadOnlyList<TopologyEdgeModel> Edges) Build(TopologyGraphInput input)
-    {
-        var parents = input.OutsideParents.ToDictionary(x => x.Id);
-        foreach (var job in input.Jobs)
-        {
-            parents[job.Id] = new TopologyParentRow(job.Id, job.Kind, job.Type, job.HandlerType, job.ParentJobId);
-        }
+    // Below this an observed keep ratio is rounding, not sampling.
+    private const double SampledThreshold = 1.01;
 
-        JobKind? KindOf(Guid id)
-        {
-            if (parents.TryGetValue(id, out var row))
-            {
-                return row.Kind;
-            }
-
-            return input.AncestorKinds.TryGetValue(id, out var kind) ? kind : null;
-        }
-
-        var nodes = new Dictionary<string, NodeAccumulator>(StringComparer.Ordinal);
-        var edges = new Dictionary<(string Source, string Target), EdgeAccumulator>();
-
-        foreach (var job in input.Jobs)
-        {
-            var (kind, fullName) = Identity(job.Kind, job.Type, job.HandlerType, job.ParentJobId, KindOf);
-            var target = Node(nodes, kind, fullName);
-            var execution = input.Executions.GetValueOrDefault(job.Id);
-            target.Add(job, execution);
-
-            var (source, edgeKind) = ResolveSource(job, parents, KindOf, input, nodes);
-            source.AddSourceOf(job);
-            Edge(edges, source.Id, target.Id, edgeKind).Add(job, execution);
-        }
-
-        var nodeModels = nodes.Values
-            .OrderBy(x => x.Id, StringComparer.Ordinal)
-            .Select(x => x.ToModel())
-            .ToList();
-        var edgeModels = edges.Values
-            .OrderBy(x => x.Source, StringComparer.Ordinal)
-            .ThenBy(x => x.Target, StringComparer.Ordinal)
-            .Select(x => x.ToModel())
-            .ToList();
-
-        return (nodeModels, edgeModels);
-    }
+    public static (IReadOnlyList<TopologyNodeModel> Nodes, IReadOnlyList<TopologyEdgeModel> Edges) Build(TopologyGraphInput input) => new Graph(input).Run();
 
     /// <summary>
     /// A message-routed job is identified by its handler (one message type fans out to several handlers); every
@@ -135,7 +54,7 @@ internal static class TopologyGraphBuilder
             {
                 depth--;
             }
-            else if ((c == ',' || (c == '`' && depth == 0)) && depth == 0)
+            else if ((c == ',' || c == '`') && depth == 0)
             {
                 end = i;
                 break;
@@ -167,89 +86,265 @@ internal static class TopologyGraphBuilder
         return sorted[Math.Clamp(rank - 1, 0, sorted.Count - 1)];
     }
 
-    private static (NodeAccumulator Source, string EdgeKind) ResolveSource(
-        TopologyJobRow job,
-        Dictionary<Guid, TopologyParentRow> parents,
-        Func<Guid, JobKind?> kindOf,
-        TopologyGraphInput input,
-        Dictionary<string, NodeAccumulator> nodes)
-    {
-        if (job.ParentJobId is { } parentId)
-        {
-            if (!parents.TryGetValue(parentId, out var parent))
-            {
-                return (Node(nodes, TopologyNodeKinds.External, ExternalId), TopologyEdgeKinds.External);
-            }
-
-            var edgeKind = parent.Kind switch
-            {
-                JobKind.Message => TopologyEdgeKinds.Routed,
-                JobKind.Batch => TopologyEdgeKinds.Batch,
-                _ => TopologyEdgeKinds.Continuation,
-            };
-
-            return (ParentNode(parent, kindOf, nodes), edgeKind);
-        }
-
-        if (job.SpawnedByJobId is { } spawnedBy)
-        {
-            return parents.TryGetValue(spawnedBy, out var publisher)
-                ? (ParentNode(publisher, kindOf, nodes), TopologyEdgeKinds.Published)
-                : (Node(nodes, TopologyNodeKinds.External, ExternalId), TopologyEdgeKinds.External);
-        }
-
-        if (input.RecurringByJob.TryGetValue(job.Id, out var recurring))
-        {
-            return (Node(nodes, TopologyNodeKinds.Recurring, recurring), TopologyEdgeKinds.Recurring);
-        }
-
-        if (job.TraceId is { } traceId && input.EndpointByTrace.TryGetValue(traceId, out var call))
-        {
-            var endpoint = Node(nodes, TopologyNodeKinds.Endpoint, $"{call.Method} {call.RouteTemplate}");
-            endpoint.AddCall(call);
-
-            return (endpoint, TopologyEdgeKinds.Endpoint);
-        }
-
-        return (Node(nodes, TopologyNodeKinds.External, ExternalId), TopologyEdgeKinds.External);
-    }
-
-    private static NodeAccumulator ParentNode(TopologyParentRow parent, Func<Guid, JobKind?> kindOf, Dictionary<string, NodeAccumulator> nodes)
-    {
-        var (kind, fullName) = Identity(parent.Kind, parent.Type, parent.HandlerType, parent.ParentJobId, kindOf);
-
-        return Node(nodes, kind, fullName);
-    }
-
-    private static NodeAccumulator Node(Dictionary<string, NodeAccumulator> nodes, string kind, string fullName)
-    {
-        var id = string.Equals(kind, TopologyNodeKinds.External, StringComparison.Ordinal) ? ExternalId : $"{kind}:{fullName}";
-        if (!nodes.TryGetValue(id, out var node))
-        {
-            node = new NodeAccumulator(id, kind, fullName);
-            nodes[id] = node;
-        }
-
-        return node;
-    }
-
-    private static EdgeAccumulator Edge(Dictionary<(string Source, string Target), EdgeAccumulator> edges, string source, string target, string kind)
-    {
-        if (!edges.TryGetValue((source, target), out var edge))
-        {
-            edge = new EdgeAccumulator(source, target, kind);
-            edges[(source, target)] = edge;
-        }
-
-        return edge;
-    }
+    /// <summary>The endpoint identity, in the same form as its counter key (<c>EndpointCounterKeys.NormalizeRoute</c>; the row's template is already normalised).</summary>
+    public static string EndpointName(string method, string routeTemplate) => $"{method.ToUpperInvariant()} {routeTemplate}";
 
     private static double? Rate(long errors, long denominator) => denominator == 0 ? null : (double)errors / denominator;
+
+    private static bool IsWebhookFailure(WebhookDeliveryStatus status) => status is WebhookDeliveryStatus.Exhausted or WebhookDeliveryStatus.Parked;
+
+    private static bool IsWebhookSettled(WebhookDeliveryStatus status) => status is WebhookDeliveryStatus.Delivered or WebhookDeliveryStatus.Exhausted or WebhookDeliveryStatus.Parked;
+
+    private sealed class Graph
+    {
+        private readonly TopologyGraphInput _input;
+        private readonly Dictionary<Guid, TopologyParentRow> _parents;
+        private readonly Dictionary<string, NodeAccumulator> _nodes = new(StringComparer.Ordinal);
+        private readonly Dictionary<(string Source, string Target), EdgeAccumulator> _edges = [];
+
+        public Graph(TopologyGraphInput input)
+        {
+            _input = input;
+            _parents = input.OutsideParents.ToDictionary(x => x.Id);
+            foreach (var job in input.Jobs)
+            {
+                _parents[job.Id] = new TopologyParentRow(job.Id, job.Kind, job.Type, job.HandlerType, job.ParentJobId);
+            }
+        }
+
+        public (IReadOnlyList<TopologyNodeModel> Nodes, IReadOnlyList<TopologyEdgeModel> Edges) Run()
+        {
+            foreach (var job in _input.Jobs.Where(x => !_input.WebhookRuns.ContainsKey(x.Id)))
+            {
+                var execution = _input.Executions.GetValueOrDefault(job.Id);
+                var target = JobNode(job);
+                target.Stats.Add(job, execution);
+                target.CountApplication(job.Application);
+
+                var (source, kind) = ResolveSource(job);
+                source.AddSourceOf(job);
+                Edge(source, target, kind, exact: true).Stats.Add(job, execution);
+            }
+
+            AddWebhooks();
+            AddAdapterCalls();
+
+            foreach (var (name, counters) in _input.EndpointCounters)
+            {
+                Node(TopologyNodeKinds.Endpoint, name).EndpointCounters = counters;
+            }
+
+            var nodeModels = _nodes.Values
+                .OrderBy(x => x.Id, StringComparer.Ordinal)
+                .Select(x => x.ToModel())
+                .ToList();
+            var edgeModels = _edges.Values
+                .OrderBy(x => x.Source.Id, StringComparer.Ordinal)
+                .ThenBy(x => x.Target.Id, StringComparer.Ordinal)
+                .Select(x => x.ToModel())
+                .ToList();
+
+            return (nodeModels, edgeModels);
+        }
+
+        private JobKind? KindOf(Guid id)
+        {
+            if (_parents.TryGetValue(id, out var row))
+            {
+                return row.Kind;
+            }
+
+            return _input.AncestorKinds.TryGetValue(id, out var kind) ? kind : null;
+        }
+
+        private NodeAccumulator JobNode(TopologyJobRow job)
+        {
+            var (kind, fullName) = Identity(job.Kind, job.Type, job.HandlerType, job.ParentJobId, KindOf);
+
+            return Node(kind, fullName);
+        }
+
+        private NodeAccumulator ParentNode(TopologyParentRow parent)
+        {
+            var (kind, fullName) = Identity(parent.Kind, parent.Type, parent.HandlerType, parent.ParentJobId, KindOf);
+
+            return Node(kind, fullName);
+        }
+
+        private (NodeAccumulator Source, string EdgeKind) ResolveSource(TopologyJobRow job)
+        {
+            if (job.ParentJobId is { } parentId)
+            {
+                if (!_parents.TryGetValue(parentId, out var parent))
+                {
+                    return (External(), TopologyEdgeKinds.External);
+                }
+
+                var edgeKind = parent.Kind switch
+                {
+                    JobKind.Message => TopologyEdgeKinds.Routed,
+                    JobKind.Batch => TopologyEdgeKinds.Batch,
+                    _ => TopologyEdgeKinds.Continuation,
+                };
+
+                return (ParentNode(parent), edgeKind);
+            }
+
+            if (job.SpawnedByJobId is { } spawnedBy)
+            {
+                return _parents.TryGetValue(spawnedBy, out var publisher)
+                    ? (ParentNode(publisher), TopologyEdgeKinds.Published)
+                    : (External(), TopologyEdgeKinds.External);
+            }
+
+            if (_input.RecurringByJob.TryGetValue(job.Id, out var recurring))
+            {
+                return (Node(TopologyNodeKinds.Recurring, recurring), TopologyEdgeKinds.Recurring);
+            }
+
+            if (job.TraceId is { } traceId && _input.EndpointByTrace.TryGetValue(traceId, out var call))
+            {
+                return (EndpointNode(call), TopologyEdgeKinds.Endpoint);
+            }
+
+            return (External(), TopologyEdgeKinds.External);
+        }
+
+        private NodeAccumulator EndpointNode(TopologyEndpointCall call)
+        {
+            var endpoint = Node(TopologyNodeKinds.Endpoint, EndpointName(call.Method, call.RouteTemplate));
+            endpoint.AddEndpointCall(call);
+
+            return endpoint;
+        }
+
+        // Retries of one delivery keep the sender of its first run in the window, so a retry staged by a server
+        // task (no publishing job) still links to whoever sent the webhook.
+        private void AddWebhooks()
+        {
+            var senders = new Dictionary<Guid, NodeAccumulator>();
+            var runs = _input.Jobs
+                .Where(x => _input.WebhookRuns.ContainsKey(x.Id))
+                .OrderBy(x => x.CreateTime);
+            foreach (var job in runs)
+            {
+                var run = _input.WebhookRuns[job.Id];
+                if (!senders.TryGetValue(run.DeliveryId, out var sender))
+                {
+                    (sender, _) = ResolveSource(job);
+                    senders[run.DeliveryId] = sender;
+                }
+
+                var execution = _input.Executions.GetValueOrDefault(job.Id);
+                var webhook = Node(TopologyNodeKinds.Webhook, run.EventType);
+                webhook.Stats.AddRun(job, execution, run);
+                webhook.CountApplication(job.Application);
+                Edge(sender, webhook, TopologyEdgeKinds.Webhook, exact: true).Stats.AddRun(job, execution, run);
+            }
+
+            foreach (var (eventType, statuses) in _input.WebhookStatuses)
+            {
+                Node(TopologyNodeKinds.Webhook, eventType).WebhookStatuses = statuses;
+            }
+        }
+
+        private void AddAdapterCalls()
+        {
+            var intervals = _input.Jobs
+                .Where(x => x.TraceId is not null)
+                .Where(x => !_input.WebhookRuns.ContainsKey(x.Id))
+                .Where(x => _input.Executions.ContainsKey(x.Id))
+                .GroupBy(x => x.TraceId!.Value)
+                .ToDictionary(x => x.Key, x => x.Select(y => (Job: y, Execution: _input.Executions[y.Id])).ToList());
+            var roots = _input.Jobs
+                .Where(x => x.TraceId is not null)
+                .Where(x => x.ParentJobId is null)
+                .Where(x => x.SpawnedByJobId is null)
+                .Where(x => !_input.WebhookRuns.ContainsKey(x.Id))
+                .GroupBy(x => x.TraceId!.Value)
+                .ToDictionary(x => x.Key, x => x.MinBy(y => y.CreateTime)!);
+
+            foreach (var call in _input.AdapterCalls)
+            {
+                var source = AttributeCall(call, intervals, roots);
+                var target = Node(TopologyNodeKinds.Adapter, $"{call.AdapterName}.{call.Operation}");
+                var sampling = _input.AdapterSampling.GetValueOrDefault(call.AdapterName) ?? new TopologySampling(1, SuccessesNotRecorded: false, LowerBound: false);
+                if (_input.AdapterRowsTruncated)
+                {
+                    sampling = sampling with { LowerBound = true };
+                }
+
+                target.Sampling = sampling;
+                target.Stats.AddCall(call.Outcome, call.DurationMs);
+                target.CountApplication(call.Application);
+
+                var edge = Edge(source, target, TopologyEdgeKinds.Call, exact: false);
+                edge.Sampling = sampling;
+                edge.Stats.AddCall(call.Outcome, call.DurationMs);
+            }
+        }
+
+        private NodeAccumulator AttributeCall(
+            TopologyAdapterCall call,
+            Dictionary<Guid, List<(TopologyJobRow Job, TopologyExecution Execution)>> intervals,
+            Dictionary<Guid, TopologyJobRow> roots)
+        {
+            if (!Guid.TryParseExact(call.TraceId, "N", out var traceId))
+            {
+                return External();
+            }
+
+            if (intervals.TryGetValue(traceId, out var running))
+            {
+                var innermost = running
+                    .Where(x => x.Execution.Timestamp.AddMilliseconds(-x.Execution.DurationMs) <= call.Timestamp)
+                    .Where(x => x.Execution.Timestamp >= call.Timestamp)
+                    .MaxBy(x => x.Execution.Timestamp.AddMilliseconds(-x.Execution.DurationMs));
+                if (innermost.Job is not null)
+                {
+                    return JobNode(innermost.Job);
+                }
+            }
+
+            if (_input.EndpointByTrace.TryGetValue(traceId, out var request))
+            {
+                return EndpointNode(request);
+            }
+
+            return roots.TryGetValue(traceId, out var root) ? JobNode(root) : External();
+        }
+
+        private NodeAccumulator External() => Node(TopologyNodeKinds.External, ExternalId);
+
+        private NodeAccumulator Node(string kind, string fullName)
+        {
+            var id = string.Equals(kind, TopologyNodeKinds.External, StringComparison.Ordinal) ? ExternalId : $"{kind}:{fullName}";
+            if (!_nodes.TryGetValue(id, out var node))
+            {
+                node = new NodeAccumulator(id, kind, fullName);
+                _nodes[id] = node;
+            }
+
+            return node;
+        }
+
+        private EdgeAccumulator Edge(NodeAccumulator source, NodeAccumulator target, string kind, bool exact)
+        {
+            if (!_edges.TryGetValue((source.Id, target.Id), out var edge))
+            {
+                edge = new EdgeAccumulator(source, target, kind, exact);
+                _edges[(source.Id, target.Id)] = edge;
+            }
+
+            return edge;
+        }
+    }
 
     private sealed class Stats
     {
         private readonly List<double> _durations = [];
         private readonly List<double> _queueWaits = [];
+        private readonly Dictionary<Guid, WebhookDeliveryStatus> _deliveries = [];
 
         public long Count { get; private set; }
 
@@ -258,6 +353,10 @@ internal static class TopologyGraphBuilder
         public long Executed { get; private set; }
 
         public long InFlight { get; private set; }
+
+        public long Successes { get; private set; }
+
+        public long Attempts { get; private set; }
 
         public double? P50 { get; private set; }
 
@@ -287,28 +386,35 @@ internal static class TopologyGraphBuilder
                 Errors++;
             }
 
-            if (execution is null)
-            {
-                return;
-            }
-
-            _durations.Add(execution.DurationMs);
-
-            // ScheduleTime is reset on requeue, so this is the last attempt's wait, like the qwait counters.
-            var start = execution.Timestamp.AddMilliseconds(-execution.DurationMs);
-            _queueWaits.Add(Math.Max(0, (start - job.ScheduleTime).TotalMilliseconds));
+            AddExecution(job, execution);
         }
 
-        public void AddCall(TopologyEndpointCall call)
+        public void AddCall(AdapterCallOutcome outcome, double durationMs)
         {
             Count++;
             Executed++;
-            if (call.Outcome != AdapterCallOutcome.Success)
+            if (outcome == AdapterCallOutcome.Success)
+            {
+                Successes++;
+            }
+            else
             {
                 Errors++;
             }
 
-            _durations.Add(call.DurationMs);
+            _durations.Add(durationMs);
+        }
+
+        // A webhook is counted in deliveries (its status is the delivery's), timed per run (attempt).
+        public void AddRun(TopologyJobRow job, TopologyExecution? execution, TopologyWebhookRun run)
+        {
+            Attempts++;
+            _deliveries[run.DeliveryId] = run.Status;
+            Count = _deliveries.Count;
+            Errors = _deliveries.Values.Count(IsWebhookFailure);
+            Executed = _deliveries.Values.Count(IsWebhookSettled);
+            InFlight = _deliveries.Values.Count(x => x == WebhookDeliveryStatus.Pending);
+            AddExecution(job, execution);
         }
 
         public void Seal()
@@ -320,101 +426,156 @@ internal static class TopologyGraphBuilder
             QueueWaitP50 = Percentile(_queueWaits, 0.50);
             QueueWaitP95 = Percentile(_queueWaits, 0.95);
         }
+
+        // Failures are never sampled, so only successes scale.
+        public long ScaledCount(TopologySampling? sampling) => sampling is null || sampling.Scale <= SampledThreshold
+            ? Count
+            : Count - Successes + (long)Math.Round(Successes * sampling.Scale);
+
+        private void AddExecution(TopologyJobRow job, TopologyExecution? execution)
+        {
+            if (execution is null)
+            {
+                return;
+            }
+
+            _durations.Add(execution.DurationMs);
+
+            // ScheduleTime is reset on requeue, so this is the last attempt's wait, like the qwait counters.
+            var start = execution.Timestamp.AddMilliseconds(-execution.DurationMs);
+            _queueWaits.Add(Math.Max(0, (start - job.ScheduleTime).TotalMilliseconds));
+        }
     }
 
     private sealed class NodeAccumulator(string id, string kind, string fullName)
     {
-        private readonly Stats _stats = new();
         private readonly Dictionary<string, int> _applications = new(StringComparer.Ordinal);
-        private readonly HashSet<Guid> _calls = [];
+        private readonly HashSet<Guid> _endpointCalls = [];
 
         public string Id { get; } = id;
 
-        // A job/message/batch node's numbers are its own rows. An endpoint node's are its calls. A recurring or
-        // external node has no row of its own: it is described by the jobs it started.
-        public void Add(TopologyJobRow job, TopologyExecution? execution)
-        {
-            _stats.Add(job, execution);
-            CountApplication(job.Application);
-        }
+        public string Kind { get; } = kind;
 
+        public Stats Stats { get; } = new();
+
+        public TopologyEndpointCounters? EndpointCounters { get; set; }
+
+        public TopologySampling? Sampling { get; set; }
+
+        public IReadOnlyDictionary<WebhookDeliveryStatus, long>? WebhookStatuses { get; set; }
+
+        // A recurring or external node has no row of its own: it is described by the jobs it started.
         public void AddSourceOf(TopologyJobRow job)
         {
-            if (string.Equals(kind, TopologyNodeKinds.Recurring, StringComparison.Ordinal) || string.Equals(kind, TopologyNodeKinds.External, StringComparison.Ordinal))
+            if (string.Equals(Kind, TopologyNodeKinds.Recurring, StringComparison.Ordinal) || string.Equals(Kind, TopologyNodeKinds.External, StringComparison.Ordinal))
             {
-                _stats.Add(job, execution: null);
+                Stats.Add(job, execution: null);
             }
         }
 
-        public void AddCall(TopologyEndpointCall call)
+        public void AddEndpointCall(TopologyEndpointCall call)
         {
-            if (_calls.Add(call.Id))
+            if (_endpointCalls.Add(call.Id))
             {
-                _stats.AddCall(call);
+                Stats.AddCall(call.Outcome, call.DurationMs);
                 CountApplication(call.Application);
             }
         }
 
-        public TopologyNodeModel ToModel()
-        {
-            _stats.Seal();
-
-            return new TopologyNodeModel
-            {
-                Id = Id,
-                Kind = kind,
-                Name = string.Equals(kind, TopologyNodeKinds.Job, StringComparison.Ordinal)
-                    || string.Equals(kind, TopologyNodeKinds.Message, StringComparison.Ordinal)
-                    || string.Equals(kind, TopologyNodeKinds.Batch, StringComparison.Ordinal)
-                        ? ShortName(fullName)
-                        : fullName,
-                FullName = fullName,
-                Application = _applications.Count == 0 ? null : _applications.MaxBy(x => x.Value).Key,
-                Count = _stats.Count,
-                Errors = _stats.Errors,
-                ErrorRate = Rate(_stats.Errors, _stats.Executed),
-                P50Ms = _stats.P50,
-                P95Ms = _stats.P95,
-                InFlight = _stats.InFlight,
-            };
-        }
-
-        private void CountApplication(string? application)
+        public void CountApplication(string? application)
         {
             if (application is not null)
             {
                 _applications[application] = _applications.GetValueOrDefault(application) + 1;
             }
         }
+
+        public TopologyNodeModel ToModel()
+        {
+            Stats.Seal();
+            var isTypeName = Kind is TopologyNodeKinds.Job or TopologyNodeKinds.Message or TopologyNodeKinds.Batch;
+            var (count, errors, executed, inFlight) = Totals();
+
+            return new TopologyNodeModel
+            {
+                Id = Id,
+                Kind = Kind,
+                Name = isTypeName ? ShortName(fullName) : fullName,
+                FullName = fullName,
+                Application = _applications.Count == 0 ? null : _applications.MaxBy(x => x.Value).Key,
+                Count = count,
+                Errors = errors,
+                ErrorRate = Rate(errors, executed),
+                P50Ms = Stats.P50,
+                P95Ms = Stats.P95,
+                InFlight = inFlight,
+                StatsSource = EndpointCounters is null ? TopologyStatsSources.Rows : TopologyStatsSources.Counters,
+                Estimated = Sampling is { Scale: > SampledThreshold },
+                LowerBound = Sampling?.LowerBound == true || EndpointCounters?.LowerBound == true,
+                SuccessesNotRecorded = Sampling?.SuccessesNotRecorded == true,
+                Attempts = string.Equals(Kind, TopologyNodeKinds.Webhook, StringComparison.Ordinal) ? Stats.Attempts : null,
+                Statuses = WebhookStatuses?.ToDictionary(x => x.Key.ToString(), x => x.Value, StringComparer.Ordinal),
+            };
+        }
+
+        // Endpoint counters count every call (rows are sampled); a webhook's deliveries created in the window are
+        // read from the delivery rows (a delivery whose runs all fall outside the window still counts).
+        private (long Count, long Errors, long Executed, long InFlight) Totals()
+        {
+            if (EndpointCounters is { } counters)
+            {
+                return (counters.Calls, counters.Errors, counters.Calls, 0);
+            }
+
+            if (WebhookStatuses is { } statuses)
+            {
+                return (
+                    statuses.Values.Sum(),
+                    statuses.Where(x => IsWebhookFailure(x.Key)).Sum(x => x.Value),
+                    statuses.Where(x => IsWebhookSettled(x.Key)).Sum(x => x.Value),
+                    statuses.GetValueOrDefault(WebhookDeliveryStatus.Pending));
+            }
+
+            return (Stats.ScaledCount(Sampling), Stats.Errors, Stats.Executed - Stats.Count + Stats.ScaledCount(Sampling), Stats.InFlight);
+        }
     }
 
-    private sealed class EdgeAccumulator(string source, string target, string kind)
+    private sealed class EdgeAccumulator(NodeAccumulator source, NodeAccumulator target, string kind, bool exact)
     {
-        private readonly Stats _stats = new();
+        public NodeAccumulator Source { get; } = source;
 
-        public string Source { get; } = source;
+        public NodeAccumulator Target { get; } = target;
 
-        public string Target { get; } = target;
+        public Stats Stats { get; } = new();
 
-        public void Add(TopologyJobRow job, TopologyExecution? execution) => _stats.Add(job, execution);
+        public TopologySampling? Sampling { get; set; }
 
         public TopologyEdgeModel ToModel()
         {
-            _stats.Seal();
+            Stats.Seal();
+            var count = Stats.ScaledCount(Sampling);
+
+            // An endpoint whose rows are sampled (or trimmed) misses the jobs of every request it did not keep: those
+            // land on external. The count it shows is what was linked, so a lower bound, not an estimate.
+            var sourceRowsIncomplete = Source.EndpointCounters is { } counters && (counters.Sampled || counters.LowerBound);
 
             return new TopologyEdgeModel
             {
-                Source = Source,
-                Target = Target,
+                Source = Source.Id,
+                Target = Target.Id,
                 Kind = kind,
-                Count = _stats.Count,
-                Errors = _stats.Errors,
-                ErrorRate = Rate(_stats.Errors, _stats.Executed),
-                P50Ms = _stats.P50,
-                P95Ms = _stats.P95,
-                QueueWaitP50Ms = _stats.QueueWaitP50,
-                QueueWaitP95Ms = _stats.QueueWaitP95,
-                InFlight = _stats.InFlight,
+                Count = count,
+                Errors = Stats.Errors,
+                ErrorRate = Rate(Stats.Errors, Stats.Executed - Stats.Count + count),
+                P50Ms = Stats.P50,
+                P95Ms = Stats.P95,
+                QueueWaitP50Ms = Stats.QueueWaitP50,
+                QueueWaitP95Ms = Stats.QueueWaitP95,
+                InFlight = Stats.InFlight,
+                Exact = exact,
+                Estimated = Sampling is { Scale: > SampledThreshold },
+                LowerBound = Sampling?.LowerBound == true || sourceRowsIncomplete,
+                Attempts = string.Equals(kind, TopologyEdgeKinds.Webhook, StringComparison.Ordinal) ? Stats.Attempts : null,
             };
         }
     }

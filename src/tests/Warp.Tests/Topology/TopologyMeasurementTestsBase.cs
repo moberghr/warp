@@ -15,7 +15,7 @@ namespace Warp.Tests.Topology;
 /// <summary>
 /// Not a regression test: the cost measurement the topology spec asks for (§8.35, docs/specs/2026-11-29-system-topology.md).
 /// Seeds a day of jobs (10 % messages with 3 routed handlers each, 30 % published by a handler, the rest roots;
-/// 5 % failed, 5 % enqueued; a terminal log per finished job) with set-based SQL, then times the read for 1 h and
+/// 5 % failed, 5 % enqueued; a terminal log per finished job; one outbound call per finished root job) with set-based SQL, then times the read for 1 h and
 /// 24 h with a cold cache, twice (the second run has the database's buffers warm). Explicit, so it never runs in CI:
 /// <c>dotnet test ... -- --filter-class "*TopologyMeasurement*" --explicit only</c>. Results go to the test output
 /// and to <c>warp-topology-measure.txt</c> in the temp directory.
@@ -38,6 +38,7 @@ public abstract class TopologyMeasurementTestsBase : IAsyncLifetime
         var ctx = _fixture.CreateContext();
         ctx.Database.SetCommandTimeout(TimeSpan.FromMinutes(10));
         await ctx.Set<JobLog>().ExecuteDeleteAsync(CancellationToken.None);
+        await ctx.Set<AdapterCallLog>().ExecuteDeleteAsync(CancellationToken.None);
         await ctx.Set<Job>().ExecuteDeleteAsync(CancellationToken.None);
         await _fixture.ResetAsync();
     }
@@ -80,18 +81,21 @@ public abstract class TopologyMeasurementTestsBase : IAsyncLifetime
             for (var run = 1; run <= 2; run++)
             {
                 var time = new FakeTimeProvider(new DateTimeOffset(now));
-                var service = new TopologyQueryService<TestContext>(_fixture.CreateContext(), time, new WarpConfiguration(), new TopologyCache(time), TopologyQueryService<TestContext>.DefaultMaxJobRows);
+                var service = new TopologyQueryService<TestContext>(_fixture.CreateContext(), time, new WarpConfiguration(), new TopologyCache(time), TopologyQueryService<TestContext>.DefaultMaxJobRows, TopologyQueryService<TestContext>.DefaultMaxAdapterRows);
                 var allocatedBefore = GC.GetTotalAllocatedBytes(precise: true);
                 var watch = Stopwatch.StartNew();
                 var result = await service.GetTopology(new TopologyQuery { Range = range }, Ct);
                 watch.Stop();
                 var allocated = (GC.GetTotalAllocatedBytes(precise: true) - allocatedBefore) / 1024d / 1024d;
                 var jobs = result.Nodes
-                    .Where(x => !string.Equals(x.Kind, "external", StringComparison.Ordinal))
+                    .Where(x => x.Kind is "job" or "message" or "batch")
+                    .Sum(x => x.Count);
+                var calls = result.Nodes
+                    .Where(x => string.Equals(x.Kind, "adapter", StringComparison.Ordinal))
                     .Sum(x => x.Count);
                 jobsRead.Add(jobs);
 
-                lines.Add(string.Create(CultureInfo.InvariantCulture, $"  {range} run {run}: {watch.ElapsedMilliseconds} ms, jobs read {jobs:N0}, truncated {result.Truncated}, covered {(result.To - result.CoveredFrom).TotalMinutes:F0} min, {result.Nodes.Count} nodes / {result.Edges.Count} edges, allocated {allocated:F1} MB"));
+                lines.Add(string.Create(CultureInfo.InvariantCulture, $"  {range} run {run}: {watch.ElapsedMilliseconds} ms, jobs read {jobs:N0}, calls read {calls:N0}, truncated {result.Truncated}, covered {(result.To - result.CoveredFrom).TotalMinutes:F0} min, {result.Nodes.Count} nodes / {result.Edges.Count} edges, allocated {allocated:F1} MB"));
             }
         }
 
@@ -166,6 +170,33 @@ public abstract class TopologyMeasurementTestsBase : IAsyncLifetime
             ? (object)new Npgsql.NpgsqlParameter("base", now)
             : new Microsoft.Data.SqlClient.SqlParameter("@base", System.Data.SqlDbType.DateTime2) { Value = now };
         await ctx.Database.ExecuteSqlRawAsync(logSql, [logBasis], Ct);
+
+        // One outbound call per root job (30 %), made at the end of its execution, on the root's trace.
+        ctx.Set<AdapterDefinition>().Add(new AdapterDefinition { Name = "bench-api", FirstSeenAt = now.AddDays(-1), LastSeenAt = now });
+        await ctx.SaveChangesAsync(Ct);
+        var call = ctx.Model.FindEntityType(typeof(AdapterCallLog))!;
+        var traceHex = postgres
+            ? $"replace(({Id("trace", $"i - {mod}")})::text, '-', '')"
+            : $"LOWER(REPLACE(CONVERT(varchar(36), {Id("trace", $"i - {mod}")}), '-', ''))";
+        var callSql = $"""
+            {Insert(call, postgres, nameof(AdapterCallLog.Id), nameof(AdapterCallLog.AdapterName), nameof(AdapterCallLog.Operation), nameof(AdapterCallLog.Timestamp), nameof(AdapterCallLog.DurationMs), nameof(AdapterCallLog.Attempts), nameof(AdapterCallLog.Outcome), nameof(AdapterCallLog.MachineName), nameof(AdapterCallLog.TraceId))}
+            SELECT
+                {Id("call", "i")},
+                'bench-api',
+                CASE WHEN i % 2 = 0 THEN 'Get' ELSE 'Post' END,
+                {created},
+                (i % 97) + 1,
+                1,
+                CASE WHEN i % 50 = 7 THEN 2 ELSE 1 END,
+                'bench',
+                {traceHex}
+            {numbers}
+            WHERE {mod} BETWEEN 7 AND 9 AND {state} <> 1
+            """;
+        var callBasis = postgres
+            ? (object)new Npgsql.NpgsqlParameter("base", now)
+            : new Microsoft.Data.SqlClient.SqlParameter("@base", System.Data.SqlDbType.DateTime2) { Value = now };
+        await ctx.Database.ExecuteSqlRawAsync(callSql, [callBasis], Ct);
 
         // Fresh statistics, as autovacuum/auto-update would have after a day of traffic.
         await ctx.Database.ExecuteSqlRawAsync(postgres ? "ANALYZE" : "EXEC sp_updatestats", Ct);

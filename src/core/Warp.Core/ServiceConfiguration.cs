@@ -244,7 +244,8 @@ public static class ServiceConfiguration
             x.GetRequiredService<TimeProvider>(),
             x.GetRequiredService<IOptions<WarpConfiguration>>().Value,
             x.GetRequiredService<TopologyCache>(),
-            TopologyQueryService<TContext>.DefaultMaxJobRows));
+            TopologyQueryService<TContext>.DefaultMaxJobRows,
+            TopologyQueryService<TContext>.DefaultMaxAdapterRows));
 
         // Error grouping / Issues read + command services (§8.29). Registered by AddWarp (like the other
         // observability read services) so dashboard-only / publisher-only processes serve /api/issues without

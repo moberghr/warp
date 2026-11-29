@@ -325,10 +325,11 @@ public abstract class TopologyQueryTestsBase : IAsyncLifetime
         DurationMs = durationMs,
     };
 
-    private TopologyQueryService<TestContext> Service(int maxJobRows = TopologyQueryService<TestContext>.DefaultMaxJobRows, TimeSpan? retention = null, TopologyCache? cache = null) => new(
+    private TopologyQueryService<TestContext> Service(int maxJobRows = TopologyQueryService<TestContext>.DefaultMaxJobRows, int maxAdapterRows = TopologyQueryService<TestContext>.DefaultMaxAdapterRows, TimeSpan? retention = null, TopologyCache? cache = null) => new(
         _fixture.CreateContext(),
         _time,
         new WarpConfiguration { JobExpirationTimeout = retention ?? TimeSpan.FromDays(1) },
         cache ?? new TopologyCache(_time),
-        maxJobRows);
+        maxJobRows,
+        maxAdapterRows);
 }

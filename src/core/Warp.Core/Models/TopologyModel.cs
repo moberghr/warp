@@ -20,6 +20,9 @@ public sealed class TopologyModel
     /// <summary>True when the window held more jobs than the row cap; the graph then covers <see cref="CoveredFrom"/> to <see cref="To"/>.</summary>
     public bool Truncated { get; init; }
 
+    /// <summary>True when the covered window held more outbound-call rows than their cap; the newest are drawn.</summary>
+    public bool AdapterRowsTruncated { get; init; }
+
     /// <summary>The job row cap the request ran with.</summary>
     public int MaxJobRows { get; init; }
 
@@ -63,6 +66,21 @@ public sealed class TopologyNodeModel
 
     /// <summary>Where the numbers come from: <c>rows</c> (the window's rows) or <c>counters</c> (hour-snapped aggregates).</summary>
     public string StatsSource { get; init; } = TopologyStatsSources.Rows;
+
+    /// <summary>Call counts scaled up from sampled rows (an adapter whose successful rows are sampled).</summary>
+    public bool Estimated { get; init; }
+
+    /// <summary>Retention trimmed this node's call rows inside the window, so its row-based numbers are lower bounds.</summary>
+    public bool LowerBound { get; init; }
+
+    /// <summary>The counters saw successful calls but no successful row was kept (<c>FailuresOnly</c> or <c>SampleRate = 0</c>): only failures are drawn.</summary>
+    public bool SuccessesNotRecorded { get; init; }
+
+    /// <summary>Webhook nodes: executor runs (attempts) in the window.</summary>
+    public long? Attempts { get; init; }
+
+    /// <summary>Webhook nodes: deliveries created in the window by status (<c>Pending</c>, <c>Delivered</c>, ...).</summary>
+    public IReadOnlyDictionary<string, long>? Statuses { get; init; }
 }
 
 /// <summary>One "source led to target" edge. Numbers describe the TARGET rows reached through this edge.</summary>
@@ -97,8 +115,11 @@ public sealed class TopologyEdgeModel
     /// <summary>True when the count was scaled from sampled rows.</summary>
     public bool Estimated { get; init; }
 
-    /// <summary>True when retention trimmed rows inside the window, so the count is a lower bound.</summary>
+    /// <summary>True when sampling or retention dropped rows inside the window, so the count is a lower bound.</summary>
     public bool LowerBound { get; init; }
+
+    /// <summary>Webhook edges: executor runs (attempts, retries included) behind <see cref="Count"/> deliveries.</summary>
+    public long? Attempts { get; init; }
 }
 
 public static class TopologyNodeKinds
@@ -109,6 +130,8 @@ public static class TopologyNodeKinds
     public const string Message = "message";
     public const string Batch = "batch";
     public const string Job = "job";
+    public const string Adapter = "adapter";
+    public const string Webhook = "webhook";
 }
 
 public static class TopologyEdgeKinds
@@ -133,6 +156,12 @@ public static class TopologyEdgeKinds
 
     /// <summary>A root job with no attributable source.</summary>
     public const string External = "external";
+
+    /// <summary>An outbound adapter call, attributed to its job by trace id and time overlap (approximate).</summary>
+    public const string Call = "call";
+
+    /// <summary>A webhook delivery sent by a job or request (the executor job is collapsed into the webhook node).</summary>
+    public const string Webhook = "webhook";
 }
 
 public static class TopologyStatsSources

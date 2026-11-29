@@ -15,7 +15,8 @@ namespace Warp.Core.Services;
 /// from <c>RecurringJobLog.JobId</c>; endpoint requests from <c>EndpointCallLog.TraceId</c>. Two-step fetches only
 /// (§5.2), id lists chunked under SQL Server's parameter limit.
 /// </summary>
-public sealed class TopologyQueryService<TContext> : ITopologyQueryService
+/// <typeparam name="TContext">The application's context type.</typeparam>
+public sealed partial class TopologyQueryService<TContext> : ITopologyQueryService
     where TContext : DbContext
 {
     public const int DefaultMaxJobRows = 20_000;
@@ -30,20 +31,22 @@ public sealed class TopologyQueryService<TContext> : ITopologyQueryService
     private readonly WarpConfiguration _configuration;
     private readonly TopologyCache _cache;
     private readonly int _maxJobRows;
+    private readonly int _maxAdapterRows;
 
     public TopologyQueryService(TContext context, TimeProvider timeProvider, IOptions<WarpConfiguration> configuration)
-        : this(context, timeProvider, configuration.Value, new TopologyCache(timeProvider), DefaultMaxJobRows)
+        : this(context, timeProvider, configuration.Value, new TopologyCache(timeProvider), DefaultMaxJobRows, DefaultMaxAdapterRows)
     {
     }
 
     // The Warp context (rule 2.14): AddWarp passes IWarpContext.Context and the process-wide cache.
-    internal TopologyQueryService(DbContext context, TimeProvider timeProvider, WarpConfiguration configuration, TopologyCache cache, int maxJobRows)
+    internal TopologyQueryService(DbContext context, TimeProvider timeProvider, WarpConfiguration configuration, TopologyCache cache, int maxJobRows, int maxAdapterRows)
     {
         _context = context;
         _timeProvider = timeProvider;
         _configuration = configuration;
         _cache = cache;
         _maxJobRows = maxJobRows;
+        _maxAdapterRows = maxAdapterRows;
     }
 
     public Task<TopologyModel> GetTopology(TopologyQuery query, CancellationToken ct)
@@ -70,7 +73,24 @@ public sealed class TopologyQueryService<TContext> : ITopologyQueryService
             .Where(x => x.SpawnedByJobId is null)
             .ToList();
         var recurring = await LoadRecurring(roots, ct);
-        var endpoints = await LoadEndpoints(roots.Where(x => !recurring.ContainsKey(x.Id)), ct);
+        var webhookRuns = await LoadWebhookRuns(jobs, ct);
+        var webhookStatuses = await LoadWebhookStatuses(coveredFrom, window.To, ct);
+        var (adapterCalls, adapterTruncated) = await LoadAdapterCalls(coveredFrom, window.To, ct);
+
+        // Endpoint requests are looked up for the traces that could start at one: root jobs not fired by a schedule,
+        // and outbound calls (a request that calls out without publishing a job is still an entry point).
+        var traces = roots
+            .Where(x => !recurring.ContainsKey(x.Id))
+            .Select(x => x.TraceId)
+            .OfType<Guid>()
+            .Concat(adapterCalls
+                .Select(x => Guid.TryParseExact(x.TraceId, "N", out var trace) ? trace : (Guid?)null)
+                .OfType<Guid>());
+        var endpoints = await LoadEndpoints(traces, ct);
+
+        var spanStart = new DateTime(coveredFrom.Year, coveredFrom.Month, coveredFrom.Day, coveredFrom.Hour, 0, 0, DateTimeKind.Utc);
+        var endpointCounters = await LoadEndpointCounters(spanStart, window.To, endpoints.Values, ct);
+        var adapterSampling = await LoadAdapterSampling(spanStart, window.To, adapterCalls.Select(x => x.AdapterName).Distinct(StringComparer.Ordinal), ct);
 
         var (nodes, edges) = TopologyGraphBuilder.Build(new TopologyGraphInput
         {
@@ -80,6 +100,12 @@ public sealed class TopologyQueryService<TContext> : ITopologyQueryService
             Executions = executions,
             RecurringByJob = recurring,
             EndpointByTrace = endpoints,
+            EndpointCounters = endpointCounters,
+            AdapterCalls = adapterCalls,
+            AdapterRowsTruncated = adapterTruncated,
+            AdapterSampling = adapterSampling,
+            WebhookRuns = webhookRuns,
+            WebhookStatuses = webhookStatuses,
         });
 
         return new TopologyModel
@@ -89,6 +115,7 @@ public sealed class TopologyQueryService<TContext> : ITopologyQueryService
             CoveredFrom = coveredFrom,
             RetentionClamped = window.RetentionClamped,
             Truncated = truncated,
+            AdapterRowsTruncated = adapterTruncated,
             MaxJobRows = _maxJobRows,
             RetentionSeconds = (long)_configuration.JobExpirationTimeout.TotalSeconds,
             Nodes = nodes,
@@ -265,11 +292,9 @@ public sealed class TopologyQueryService<TContext> : ITopologyQueryService
             .ToDictionary(x => x.Key, x => names[x.First().RecurringJobId]);
     }
 
-    private async Task<Dictionary<Guid, TopologyEndpointCall>> LoadEndpoints(IEnumerable<TopologyJobRow> roots, CancellationToken ct)
+    private async Task<Dictionary<Guid, TopologyEndpointCall>> LoadEndpoints(IEnumerable<Guid> traces, CancellationToken ct)
     {
-        var traceIds = roots
-            .Select(x => x.TraceId)
-            .OfType<Guid>()
+        var traceIds = traces
             .Distinct()
             .Select(x => (Guid?)x);
 

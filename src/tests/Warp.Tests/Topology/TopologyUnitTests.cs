@@ -113,6 +113,31 @@ public class TopologyUnitTests
     }
 
     [TimedFact]
+    public void Build_CallWithoutTrace_FromExternal()
+    {
+        var call = new TopologyAdapterCall(Guid.NewGuid(), "payments", "Charge", null, Now, AdapterCallOutcome.Success, 10, TraceId: null);
+
+        var (_, edges) = TopologyGraphBuilder.Build(new TopologyGraphInput { AdapterCalls = [call] });
+
+        var edge = edges.Single();
+        edge.Source.ShouldBe(TopologyNodeKinds.External);
+        edge.Exact.ShouldBeFalse();
+    }
+
+    // No job of the trace was running at the call and the trace has no endpoint row: the trace's root job.
+    [TimedFact]
+    public void Build_CallOutsideEveryExecutionWithoutEndpoint_FromTraceRoot()
+    {
+        var trace = Guid.NewGuid();
+        var root = Row(JobKind.Job, "Shop.Import", parent: null) with { TraceId = trace };
+        var call = new TopologyAdapterCall(Guid.NewGuid(), "files", "Download", null, Now, AdapterCallOutcome.Failed, 10, trace.ToString("N"));
+
+        var (_, edges) = TopologyGraphBuilder.Build(new TopologyGraphInput { Jobs = [root], AdapterCalls = [call] });
+
+        edges.Single(x => string.Equals(x.Target, "adapter:files.Download", StringComparison.Ordinal)).Source.ShouldBe("job:Shop.Import");
+    }
+
+    [TimedFact]
     public async Task Cache_ConcurrentIdenticalRequests_ShareOneRead()
     {
         var cache = new TopologyCache(new FakeTimeProvider(new DateTimeOffset(Now)));
