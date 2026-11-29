@@ -532,7 +532,12 @@ internal sealed class ClusterTaskScheduler<TContext> : IDisposable
         // last claim saw no other server alive: nobody else could claim the task, and a signal here claims a
         // lease of its own outright. A server that starts meanwhile waits at most until this one's next claim.
         var releases = entry.Signals.Count > 0 && _otherServersAlive;
-        var lookAgain = changed;
+
+        // Only work or a rerun moves the next run. A completion that only records an idle run (once a minute
+        // per task), or ends a signal hold, leaves it where the claim put it, as a release does: asking again
+        // right after claimed nothing, about twelve empty claims a minute on an idle server. A run request
+        // that reached the row comes back as dueNow below.
+        var lookAgain = didWork || rerun;
         if (changed || releases)
         {
             using var scope = _scopes.CreateScope();
