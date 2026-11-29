@@ -8,25 +8,39 @@
 		<Description>Real-time web dashboard for Warp job monitoring and management</Description>
 	</PropertyGroup>
 
-	<!-- Rebuild React UI before embedding. Auto-bootstraps node_modules on first build
-	     so checking out the repo + building doesn't require a separate npm install step. -->
-	<Target Name="InstallUI" BeforeTargets="BuildUI" Condition="'$(BuildingInsideVisualStudio)' != 'true' And !Exists('$(ProjectDir)..\..\ui\node_modules')">
-		<Exec Command="npm install" WorkingDirectory="$(ProjectDir)..\..\ui" />
+	<!-- Rebuild the React UI (src/ui) into dist/ before embedding it. dist/ is build output and is not committed,
+	     so a fresh clone needs Node.js 22 to build this project. node_modules is bootstrapped on first build so
+	     checking out the repo + building doesn't need a separate npm install step. Inside Visual Studio the UI
+	     build is skipped once dist/index.html exists (it is slow and VS rebuilds often); run `npm run build` in
+	     src/ui to refresh it there. -->
+	<PropertyGroup>
+		<WarpUIDir>$(MSBuildProjectDirectory)/../../ui</WarpUIDir>
+		<WarpUIDistIndex>$(MSBuildProjectDirectory)/dist/index.html</WarpUIDistIndex>
+	</PropertyGroup>
+
+	<Target Name="InstallUI" BeforeTargets="BuildUI" Condition="('$(BuildingInsideVisualStudio)' != 'true' Or !Exists('$(WarpUIDistIndex)')) And !Exists('$(WarpUIDir)/node_modules')">
+		<Exec Command="npm install" WorkingDirectory="$(WarpUIDir)" />
 	</Target>
 
-	<Target Name="BuildUI" BeforeTargets="BeforeBuild" Condition="'$(BuildingInsideVisualStudio)' != 'true'">
-		<Exec Command="npm run build" WorkingDirectory="$(ProjectDir)..\..\ui" />
+	<Target Name="BuildUI" BeforeTargets="BeforeBuild" Condition="'$(BuildingInsideVisualStudio)' != 'true' Or !Exists('$(WarpUIDistIndex)')">
+		<Exec Command="npm run build" WorkingDirectory="$(WarpUIDir)" />
+	</Target>
+
+	<!-- Never produce (or pack) a Warp.Dashboard without the SPA: an assembly with no embedded index.html serves an
+	     empty dashboard. -->
+	<Target Name="VerifyUI" AfterTargets="BuildUI" BeforeTargets="AddUIResources">
+		<Error Condition="!Exists('$(WarpUIDistIndex)')" Text="The dashboard SPA was not built: $(WarpUIDistIndex) is missing. Install Node.js 22 and run `npm ci` then `npm run build` in src/ui, or build outside Visual Studio so the build runs it." />
 	</Target>
 
 	<!-- Populate the embedded SPA resources AFTER BuildUI has rebuilt dist/ but BEFORE the
 	     resource pipeline names them (AssignTargetPaths). BuildUI runs in the BeforeBuild slot,
 	     which precedes AssignTargetPaths, so by the time this target globs, dist/ holds exactly
 	     the files the rebuild just produced. A static <EmbeddedResource Include="dist/**/*"> is
-	     evaluated before BuildUI runs: it captures the committed (now stale) hashed filenames,
+	     evaluated before BuildUI runs: it captures the previous build's (now stale) hashed filenames,
 	     and once npm run build deletes them the compiler fails with CS1566 ("could not find
 	     file"). Hooking BeforeCompile is too late — AssignTargetPaths has already run, so the
-	     items are silently dropped (empty resource set). Inside Visual Studio BuildUI is
-	     skipped, so this globs the committed dist instead — identical to the previous behaviour. -->
+	     items are silently dropped (empty resource set). Inside Visual Studio, when BuildUI is
+	     skipped, this globs the dist/ left by the last UI build. -->
 	<Target Name="AddUIResources" BeforeTargets="AssignTargetPaths">
 		<ItemGroup>
 			<EmbeddedResource Include="dist/**/*" />
