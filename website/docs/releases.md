@@ -37,6 +37,10 @@ When you move an application to .NET 11, EF Core 11 and Npgsql 11 bring their ow
 
 With `UseDatabasePush()` on SQL Server, stopping a host logged `Notification listener failed; reconnecting in 1s` at Warning, with a `SqlException` (`A severe error occurred on the current command`), whenever the listener was waiting for a notification. That was the listener's own wait being cancelled by the stop, not a failure. It now logs at `Debug`. The same error while the host is running still logs at Warning and the listener reconnects as before. PostgreSQL was not affected.
 
+### Server tasks: no exception at the end of every run
+
+Each run of a cluster-wide server task renews its lease in the background, and ending the run stopped that renewal by cancelling its wait, which threw a `TaskCanceledException` that Warp then caught. That was one first-chance exception per server-task run on every server, all day, visible in a debugger, in exception counters and in APM tools. The renewal now stops without throwing. Nothing else changes: a renewal that finds another server holding the lease still cancels the run, and a renewal that fails is logged at Warning and retried at the next one.
+
 ### Adapters: Refit 17 supported
 
 `Warp.Adapters.Refit` now works with Refit 11 through 17. The package minimum stays at Refit 11.0.1, so nothing changes for hosts on Refit 11–16.
