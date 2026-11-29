@@ -25,6 +25,7 @@
     <Project Path="core/providers/Warp.Provider.SqlServer/Warp.Provider.SqlServer.csproj" />
   </Folder>
   <Folder Name="/tests/">
+    <Project Path="tests/Warp.Adapters.Refit.Refit11Tests/Warp.Adapters.Refit.Refit11Tests.csproj" />
     <Project Path="tests/Warp.Tests/Warp.Tests.csproj" />
     <Project Path="tests/Warp.Tests.Contracts/Warp.Tests.Contracts.csproj" />
     <Project Path="tests/Warp.Tests.Mutation/Warp.Tests.Mutation.csproj" />

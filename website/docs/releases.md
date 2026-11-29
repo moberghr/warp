@@ -12,6 +12,17 @@ The writers that record in the background of any `AddWarp` process now use Warp'
 
 **Behaviour change** only if you relied on your `DbContext`'s configuration seeing these writes: its interceptors, logging and execution strategy no longer apply to them, and their SQL logs at `Debug`. On PostgreSQL with a connection string they use Warp's `:warp-server` pool instead of yours (see [Connection pooling](operations/connection-pooling.md)). On a context whose provider Warp does not support for its own (EF Core in-memory or SQLite in your tests) they keep writing through your context.
 
+### Adapters: Refit 17 supported
+
+`Warp.Adapters.Refit` now works with Refit 11 through 17. The package minimum stays at Refit 11.0.1, so nothing changes for hosts on Refit 11–16.
+
+A host on **Refit 17 with Warp 8.2 or earlier** could not use the Refit adapter at all. There were two failures, both reproduced against Refit 17.0.0:
+
+- **Registration** threw `MissingMethodException` for `HttpClientFactoryExtensions.AddRefitClient(IServiceCollection, RefitSettings, String)` at startup. Refit 17 moved `AddRefitClient` out of Refit.HttpClientFactory.
+- **Every Refit call** through the adapter threw `TypeLoadException: Could not load type 'Refit.RestMethodInfo'`. Refit 17 no longer exposes that type.
+
+8.3 registers through `AddRefitGeneratedClient` on Refit 17 and through `AddRefitClient` on earlier versions. It picks the method once, at registration, never per call. Operation names come from Refit 17's `Refit.MethodName` request option, or from `RestMethodInfo` on earlier versions. On Refit 17, Refit's own generated-client rules apply, such as JSON metadata for body types. See [Supported Refit versions](features/adapters.md#supported-refit-versions).
+
 ## 8.2.0
 
 *2026-11-28*

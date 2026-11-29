@@ -5,7 +5,7 @@
 		<ImplicitUsings>enable</ImplicitUsings>
 		<Nullable>enable</Nullable>
 		<PackageId>Moberg.Warp.Adapters.Refit</PackageId>
-		<Description>Refit registration sugar for Warp outbound adapters: one-call AddAdapter&lt;TApi&gt; wires an observed, named Refit client onto the Warp.Adapters.Http pipeline and names each operation after the interface method (from Refit's RestMethodInfo). The only Warp package that references Refit.</Description>
+		<Description>Refit registration sugar for Warp outbound adapters: one-call AddAdapter&lt;TApi&gt; wires an observed, named Refit client onto the Warp.Adapters.Http pipeline and names each operation after the interface method. Supports Refit 11 through 17. The only Warp package that references Refit.</Description>
 	</PropertyGroup>
 
 	<ItemGroup>
