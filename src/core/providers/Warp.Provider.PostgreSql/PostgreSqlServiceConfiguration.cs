@@ -343,11 +343,21 @@ internal sealed class PostgresServerContextConfigurator<TContext> : IWarpServerC
 
         if (_dataSource is not null)
         {
-            optionsBuilder.UseNpgsql(_dataSource);
+            optionsBuilder.UseNpgsql(_dataSource, ConfigureNpgsql);
 
             return;
         }
 
-        optionsBuilder.UseNpgsql(_connectionString);
+        optionsBuilder.UseNpgsql(_connectionString, ConfigureNpgsql);
+    }
+
+    // Npgsql's EF provider 11 generates SQL for PostgreSQL 16 unless told otherwise; 10 assumed 14. Warp's own
+    // contexts keep 14 so their SQL is the same under both target frameworks and runs on every version
+    // PostgresVersionCheck accepts (13 and later). The application's own context keeps its own setting.
+    private static void ConfigureNpgsql(Npgsql.EntityFrameworkCore.PostgreSQL.Infrastructure.NpgsqlDbContextOptionsBuilder options)
+    {
+#if NET11_0_OR_GREATER
+        options.SetPostgresVersion(14, 0);
+#endif
     }
 }

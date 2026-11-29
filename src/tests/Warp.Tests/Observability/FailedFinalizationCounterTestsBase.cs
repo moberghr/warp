@@ -162,6 +162,32 @@ public abstract class FailedFinalizationCounterTestsBase : IntegrationTestBase
         logs.Count(x => x.Message?.EndsWith("This is a warning", StringComparison.Ordinal) == true).ShouldBe(1);
     }
 
+    // Npgsql's EF provider 11 reports a deadlock or serialization failure during SaveChanges as a
+    // DbUpdateConcurrencyException carrying the provider exception. That is a failed write, like any other: the
+    // finalization must take the failure arm, not the "row taken back by another run" discard, which would leave
+    // the job Processing until stale recovery and log that it was claimed again.
+    [TimedFact]
+    public async Task CompletionSaveFailsAsProviderConcurrencyError_ReFinalizedAsFailed_IsACleanFailedRow()
+    {
+        await using var server = await WarpTestServer.StartAsync(
+            Fixture,
+            config =>
+            {
+                config.WorkerCount = 1;
+
+                // The fault is injected into single-worker finalization (EF SaveChanges); dispatcher completions are one SQL statement.
+                config.UseDispatcher = false;
+            },
+            services => services.AddServerContextInterceptor(new FailFirstCompletionInterceptor(ProviderDeadlock)));
+        var publisher = server.CreatePublisher();
+        var jobId = await publisher.Enqueue(new UnitRequest());
+        await publisher.SaveChangesAsync();
+
+        await server.WaitForJobState(jobId, State.Failed);
+
+        await AssertCleanFailedRow(jobId);
+    }
+
     private async Task AssertCleanFailedRow(Guid jobId)
     {
         var ct = Xunit.TestContext.Current.CancellationToken;
@@ -197,9 +223,20 @@ public abstract class FailedFinalizationCounterTestsBase : IntegrationTestBase
     /// failure arm's own write of the same job — goes through, which is the whole point: the failure arm
     /// has to reach its commit for the abandoned attempt's increments to be observable.
     /// </summary>
+    private static DbUpdateConcurrencyException ProviderDeadlock() =>
+        new DbUpdateConcurrencyException("Injected: deadlock reported as a concurrency failure.", new InjectedDbException());
+
     private sealed class FailFirstCompletionInterceptor : SaveChangesInterceptor
     {
+        private readonly Func<Exception> _failure;
         private int _fired;
+
+        public FailFirstCompletionInterceptor()
+            : this(() => new InvalidOperationException("Injected finalization failure"))
+        {
+        }
+
+        public FailFirstCompletionInterceptor(Func<Exception> failure) => _failure = failure;
 
         public override ValueTask<InterceptionResult<int>> SavingChangesAsync(
             DbContextEventData eventData,
@@ -212,7 +249,7 @@ public abstract class FailedFinalizationCounterTestsBase : IntegrationTestBase
 
             if (completing && Interlocked.Exchange(ref _fired, 1) == 0)
             {
-                throw new InvalidOperationException("Injected finalization failure");
+                throw _failure();
             }
 
             return base.SavingChangesAsync(eventData, result, cancellationToken);
@@ -243,6 +280,29 @@ public abstract class FailedFinalizationCounterTestsBase : IntegrationTestBase
             }
 
             return base.TransactionCommittingAsync(transaction, eventData, result, cancellationToken);
+        }
+    }
+
+    private sealed class InjectedDbException : System.Data.Common.DbException
+    {
+        public InjectedDbException()
+            : base("Injected: deadlock detected")
+        {
+        }
+
+        public InjectedDbException(string message)
+            : base(message)
+        {
+        }
+
+        public InjectedDbException(string message, Exception innerException)
+            : base(message, innerException)
+        {
+        }
+
+        public InjectedDbException(string message, int errorCode)
+            : base(message, errorCode)
+        {
         }
     }
 }

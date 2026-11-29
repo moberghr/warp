@@ -5,12 +5,29 @@ on:
     types: [published]
 
 env:
-  DOTNET_VERSION: '10.0'
+  # Every package multi-targets net10.0;net11.0, so packing needs the .NET 11 SDK. Same SDK pair as test.yml.
+  DOTNET_VERSION: |
+    10.0
+    11.0
   PACKAGE_VERSION: ${{ github.ref_name }}
 
 jobs:
+  # The full test matrix (net10.0 and net11.0 on every supported PostgreSQL and SQL Server version, plus NoDb) on
+  # the release's own commit. Pull requests run only the newest stack, so this is where the older versions gate a
+  # release: nothing is packed or pushed unless every row is green.
+  test:
+    name: Full test matrix
+    if: ${{ github.event.release.draft == false }}
+    uses: ./.github/workflows/test.yml
+    with:
+      full: true
+    permissions:
+      contents: read
+      checks: write  # the test result reporter publishes one check per row
+
   publish:
     name: Pack and Publish
+    needs: test
     # Never publish for a draft release. The `published` event can fire for a draft in some flows;
     # this guard guarantees packages reach NuGet only when the release is actually published.
     if: ${{ github.event.release.draft == false }}
@@ -52,26 +69,32 @@ jobs:
       working-directory: src/core/Warp.Dashboard
       run: dotnet pack -c Release -p:Version=${{ env.PACKAGE_VERSION }} -o ${{ github.workspace }}/nupkgs
 
-    # dist/ is not committed: the pack above built the SPA and embedded it. Fail the release if the packed
-    # assembly lacks it, so a package can never ship an empty dashboard.
+    # dist/ is not committed: the pack above built the SPA and embedded it. Fail the release if a packed
+    # assembly lacks it, so a package can never ship an empty dashboard. One assembly per target framework.
     - name: Verify Moberg.Warp.Dashboard embeds the dashboard SPA
       run: |
         set -euo pipefail
         # Glob, not the tag: NuGet normalises the version in the file name (1.2.0.0 -> 1.2.0).
         pkg=$(ls "${{ github.workspace }}"/nupkgs/Moberg.Warp.Dashboard.[0-9]*.nupkg)
-        dll=$(mktemp)
-        unzip -p "$pkg" lib/net10.0/Warp.Dashboard.dll > "$dll"
-        # Manifest resource names are stored as plain strings in the assembly metadata.
-        names=$(grep -a -o 'Warp\.Dashboard\.dist\.[A-Za-z0-9._-]*' "$dll" | sort -u)
-        echo "$names"
-        if ! grep -qx 'Warp.Dashboard.dist.index.html' <<< "$names"; then
-          echo "::error::$pkg does not embed the dashboard SPA (Warp.Dashboard.dist.index.html missing)"
-          exit 1
-        fi
-        if ! grep -q '^Warp\.Dashboard\.dist\.assets\..*\.js$' <<< "$names"; then
-          echo "::error::$pkg embeds index.html but no dashboard JavaScript bundle"
-          exit 1
-        fi
+        for tfm in net10.0 net11.0; do
+          dll=$(mktemp)
+          if ! unzip -p "$pkg" "lib/$tfm/Warp.Dashboard.dll" > "$dll" || [ ! -s "$dll" ]; then
+            echo "::error::$pkg has no lib/$tfm/Warp.Dashboard.dll"
+            exit 1
+          fi
+          # Manifest resource names are stored as plain strings in the assembly metadata.
+          names=$(grep -a -o 'Warp\.Dashboard\.dist\.[A-Za-z0-9._-]*' "$dll" | sort -u)
+          echo "== lib/$tfm"
+          echo "$names"
+          if ! grep -qx 'Warp.Dashboard.dist.index.html' <<< "$names"; then
+            echo "::error::$pkg lib/$tfm does not embed the dashboard SPA (Warp.Dashboard.dist.index.html missing)"
+            exit 1
+          fi
+          if ! grep -q '^Warp\.Dashboard\.dist\.assets\..*\.js$' <<< "$names"; then
+            echo "::error::$pkg lib/$tfm embeds index.html but no dashboard JavaScript bundle"
+            exit 1
+          fi
+        done
 
     - name: Pack Moberg.Warp.Worker
       working-directory: src/core/Warp.Worker

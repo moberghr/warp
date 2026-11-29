@@ -12,6 +12,27 @@ The writers that record in the background of any `AddWarp` process now use Warp'
 
 **Behaviour change** only if you relied on your `DbContext`'s configuration seeing these writes: its interceptors, logging and execution strategy no longer apply to them, and their SQL logs at `Debug`. On PostgreSQL with a connection string they use Warp's `:warp-server` pool instead of yours (see [Connection pooling](operations/connection-pooling.md)). On a context whose provider Warp does not support for its own (EF Core in-memory or SQLite in your tests) they keep writing through your context.
 
+### .NET 11 and EF Core 11 supported
+
+Every Warp package now ships a `net10.0` and a `net11.0` build, and NuGet picks the one that matches your project:
+
+| Your project | EF Core | Npgsql EF provider | EFCore.NamingConventions | ASP.NET Core / Microsoft.Extensions |
+|---|---|---|---|---|
+| `net10.0` | 10.x | 10.x | 10.x | 10.x |
+| `net11.0` | 11.x | 11.x | 11.x | 11.x |
+
+A .NET 10 application gets exactly the dependencies it had in 8.2. Refit (minimum 11.0.1, see below for Refit 17), DistributedLock and Cronos are the same on both. No API change, and **no Warp migration**: the schema is the same under both.
+
+When you move an application to .NET 11, EF Core 11 and Npgsql 11 bring their own changes. The ones that touch a Warp application:
+
+- **Your next migration.** EF Core 11 now records the latest migration id in the model snapshot, so the first migration you add after upgrading also changes the snapshot. That diff comes from EF Core, not from Warp; there is no Warp schema change to pick up. Scaffolded migration classes are now named after the migration id too (`_20261201120000_AddOrders`), which an analyzer can flag as CA1707.
+- **`Migrate()` with no migrations** now throws (`RelationalEventId.MigrationsNotFound`). A project that calls it on a context without migrations needs one or must suppress that event.
+- **SQL Server compatibility level.** EF Core 11 generates SQL for level 160 (SQL Server 2022) unless you call `UseCompatibilityLevel`. Warp's own contexts stay on 150 under both frameworks, so Warp's SQL does not change; your own context follows your setting. On a database below 160, set it: `UseSqlServer(cs, x => x.UseCompatibilityLevel(150))`.
+- **PostgreSQL version.** Npgsql's EF provider 11 generates SQL for PostgreSQL 16 by default. Warp's own contexts stay on 14 (Warp still accepts PostgreSQL 13 and later); on an older server, set yours with `UseNpgsql(cs, x => x.SetPostgresVersion(14, 0))`.
+- **Microsoft.Data.SqlClient 7.** EF Core 11's SQL Server provider uses SqlClient 7, which moved Entra ID (Active Directory) authentication into the `Microsoft.Data.SqlClient.Extensions.Azure` package. Add it if your connection string uses `Authentication=Active Directory ...`.
+- **Deadlocks on PostgreSQL.** Npgsql's EF provider 11 reports a serialization failure (`40001`) or deadlock (`40P01`) during `SaveChanges` as a `DbUpdateConcurrencyException` with the `PostgresException` inside. Warp handles both as failed writes, as before, not as a row another server took: a finalization that hits one is recorded as a failure, and a saga save that hits one is not retried as a version conflict. Your own code that catches `DbUpdateConcurrencyException` may now see them too.
+- **`IHost.RunAsync` throws when a `BackgroundService` fails** (.NET 11). With the default `BackgroundServiceExceptionBehavior.StopHost`, a hosted service that fails already stopped the host; now `RunAsync`/`StopAsync` also rethrow its exception, so the process exits non-zero. It applies to your own hosted services; Warp's catch and log a failed write at shutdown (the `WarpBackgroundService` log flush did not, and would have made a .NET 11 host's stop throw — fixed in 8.3).
+
 ### Adapters: Refit 17 supported
 
 `Warp.Adapters.Refit` now works with Refit 11 through 17. The package minimum stays at Refit 11.0.1, so nothing changes for hosts on Refit 11–16.

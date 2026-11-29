@@ -1,6 +1,6 @@
 # Warp
 
-> Warp is an MIT-licensed .NET 10 library for background jobs, pub/sub messages, in-process requests and streams. It stores work in your own PostgreSQL or SQL Server database through your EF Core DbContext (transactional outbox, no message broker) and ships a real-time operations dashboard.
+> Warp is an MIT-licensed .NET 10 and .NET 11 library for background jobs, pub/sub messages, in-process requests and streams. It stores work in your own PostgreSQL or SQL Server database through your EF Core DbContext (transactional outbox, no message broker) and ships a real-time operations dashboard.
 
 Facts an agent should get right:
 
@@ -11,7 +11,7 @@ Facts an agent should get right:
 - Publish with `IPublisher` (`Enqueue`, `Schedule`, `Publish`), then call `SaveChangesAsync` on the same DbContext: the job commits with your data.
 - Webhook deliveries are ordinary jobs on your `DefaultQueue` (or `w.Queue` / `WebhookSend.Queue`); isolate them with your own `AddWorkerGroup`.
 - The dashboard and admin services (`IJobQueryService`, `IJobCommandService`, ...) run on Warp's own context, so they do not join your transaction; `IPublisher` stays on yours.
-- Requires .NET 10 and PostgreSQL 17/18 or SQL Server 2022/2025.
+- Requires .NET 10 (EF Core 10) or .NET 11 (EF Core 11), and PostgreSQL 17/18 or SQL Server 2022/2025.
 - Source: https://github.com/moberghr/warp. Every page below is plain Markdown; any docs URL also works with `.md` appended.
 
 ## Start here

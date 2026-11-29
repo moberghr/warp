@@ -1,14 +1,38 @@
 name: Test
 
+# Two shapes (testing.md §4.3.1):
+# - LATEST, on every push and pull request: net11.0 on NoDb (Refit 11 adapter tests included), PostgreSQL 18 and
+#   SQL Server 2025. The newest stack, so a PR waits on three database jobs, not ten.
+# - FULL, before a release and weekly: net10.0 AND net11.0, each on PostgreSQL 17 and 18, SQL Server 2022 and
+#   2025, and NoDb. release.yml calls this workflow and packs only when it is green; the weekly run makes an
+#   older-version break show up within a week rather than on release day. Run it by hand from Actions > Test
+#   (full defaults to true there).
 on:
   pull_request:
     branches: [main]
   push:
     branches: [main]
+  schedule:
+    - cron: '0 2 * * 1'
   workflow_dispatch:
+    inputs:
+      full:
+        description: 'Full matrix (both target frameworks, every supported database version)'
+        type: boolean
+        default: true
+  workflow_call:
+    inputs:
+      full:
+        description: 'Full matrix (both target frameworks, every supported database version)'
+        type: boolean
+        default: true
 
 env:
-  DOTNET_VERSION: '10.0'
+  # Both SDK lines: the packages and Warp.Tests multi-target net10.0;net11.0. The .NET 11 SDK builds both; the
+  # .NET 10 one brings the runtime the net10.0 runs need.
+  DOTNET_VERSION: |
+    10.0
+    11.0
 
 jobs:
   ui-tests:
@@ -32,30 +56,49 @@ jobs:
         working-directory: src/ui
         run: npm test -- --coverage
 
+  # Picks the rows for the run: FULL on a schedule or when asked (workflow_dispatch / workflow_call input), LATEST
+  # otherwise. One job per row; each database image is pinned to an exact tag so a new upstream release never
+  # changes what a run tested. The fixtures read it from WARP_TEST_POSTGRES_IMAGE / WARP_TEST_SQLSERVER_IMAGE.
+  # Bump the tags deliberately.
+  matrix:
+    name: Select test matrix
+    runs-on: ubuntu-24.04
+    outputs:
+      include: ${{ steps.select.outputs.include }}
+    steps:
+      - id: select
+        env:
+          FULL: ${{ github.event_name == 'schedule' || inputs.full == true }}
+        shell: python
+        run: |
+          import json, os
+          pg = '--filter-trait "Category=PostgreSql"'
+          sql = '--filter-trait "Category=SqlServer"'
+          databases = {
+              "PostgreSQL 17": {"filter": pg, "postgres_image": "postgres:17.12"},
+              "PostgreSQL 18": {"filter": pg, "postgres_image": "postgres:18.7"},
+              "SQL Server 2022": {"filter": sql, "sqlserver_image": "mcr.microsoft.com/mssql/server:2022-CU28-ubuntu-22.04"},
+              "SQL Server 2025": {"filter": sql, "sqlserver_image": "mcr.microsoft.com/mssql/server:2025-CU11-ubuntu-22.04"},
+              "NoDb": {"filter": '--filter-trait "Category=NoDb"'},
+          }
+          if os.environ["FULL"] == "true":
+              rows = [(f, d) for f in ("net10.0", "net11.0") for d in databases]
+          else:
+              rows = [("net11.0", d) for d in ("PostgreSQL 18", "SQL Server 2025", "NoDb")]
+          include = [{"database": d, "framework": f, **databases[d]} for f, d in rows]
+          print(json.dumps(include, indent=2))
+          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              out.write("include=" + json.dumps(include) + "\n")
+
   test:
-    name: ${{ matrix.database }}
+    # Check names read "PostgreSQL 18 (net11.0)": the same row has the same name in either shape.
+    name: ${{ matrix.database }} (${{ matrix.framework }})
+    needs: matrix
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
-      # One job per supported database version, each image pinned to an exact tag so a new upstream release
-      # never changes what a run tested; NoDb once. The fixtures read the image from WARP_TEST_POSTGRES_IMAGE /
-      # WARP_TEST_SQLSERVER_IMAGE (testing.md §4.3.1). Bump the tags deliberately.
       matrix:
-        include:
-          - database: PostgreSQL 17
-            filter: --filter-trait "Category=PostgreSql"
-            postgres_image: postgres:17.12
-          - database: PostgreSQL 18
-            filter: --filter-trait "Category=PostgreSql"
-            postgres_image: postgres:18.7
-          - database: SQL Server 2022
-            filter: --filter-trait "Category=SqlServer"
-            sqlserver_image: mcr.microsoft.com/mssql/server:2022-CU28-ubuntu-22.04
-          - database: SQL Server 2025
-            filter: --filter-trait "Category=SqlServer"
-            sqlserver_image: mcr.microsoft.com/mssql/server:2025-CU11-ubuntu-22.04
-          - database: NoDb
-            filter: --filter-trait "Category=NoDb"
+        include: ${{ fromJSON(needs.matrix.outputs.include) }}
 
     steps:
       - uses: actions/checkout@v7
@@ -87,9 +130,9 @@ jobs:
 
       - name: Build
         working-directory: src
-        run: dotnet build tests/Warp.Tests/Warp.Tests.csproj --no-restore --configuration Debug
+        run: dotnet build tests/Warp.Tests/Warp.Tests.csproj --no-restore --configuration Debug --framework ${{ matrix.framework }}
 
-      - name: Test (${{ matrix.database }})
+      - name: Test (${{ matrix.database }}, ${{ matrix.framework }})
         working-directory: src
         env:
           WARP_TEST_POSTGRES_IMAGE: ${{ matrix.postgres_image }}
@@ -98,18 +141,19 @@ jobs:
           # An empty matrix value would reach the fixture as "", not as unset.
           [ -n "$WARP_TEST_POSTGRES_IMAGE" ] || unset WARP_TEST_POSTGRES_IMAGE
           [ -n "$WARP_TEST_SQLSERVER_IMAGE" ] || unset WARP_TEST_SQLSERVER_IMAGE
-          dotnet test --project tests/Warp.Tests/Warp.Tests.csproj --no-build --configuration Debug -- \
+          dotnet test --project tests/Warp.Tests/Warp.Tests.csproj --no-build --configuration Debug --framework ${{ matrix.framework }} -- \
             ${{ matrix.filter }} \
             --report-trx --report-trx-filename test-results.trx \
             --results-directory "$GITHUB_WORKSPACE/test-results"
 
       # Warp.Tests runs Warp.Adapters.Refit on Refit 17; this project pins the package minimum (Refit 11.0.1)
-      # so the adapter's Refit 11-16 registration and operation-name branch stays covered. No database.
-      - name: Test Refit 11 adapter (NoDb)
+      # so the adapter's Refit 11-16 registration and operation-name branch stays covered. No database; runs in
+      # the NoDb row of each target framework.
+      - name: Test Refit 11 adapter (NoDb, ${{ matrix.framework }})
         if: matrix.database == 'NoDb'
         working-directory: src
         run: |
-          dotnet test --project tests/Warp.Adapters.Refit.Refit11Tests/Warp.Adapters.Refit.Refit11Tests.csproj --configuration Debug -- \
+          dotnet test --project tests/Warp.Adapters.Refit.Refit11Tests/Warp.Adapters.Refit.Refit11Tests.csproj --configuration Debug --framework ${{ matrix.framework }} -- \
             --report-trx --report-trx-filename refit11-test-results.trx \
             --results-directory "$GITHUB_WORKSPACE/test-results"
 
@@ -117,7 +161,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: test-results-${{ matrix.database }}
+          name: test-results-${{ matrix.database }}-${{ matrix.framework }}
           path: test-results/*.trx
           retention-days: 7
 
@@ -125,6 +169,6 @@ jobs:
         if: always()
         uses: EnricoMi/publish-unit-test-result-action@v2.23.0
         with:
-          check_name: ${{ matrix.database }} tests
+          check_name: ${{ matrix.database }} (${{ matrix.framework }}) tests
           files: test-results/**/*.trx
           comment_mode: off

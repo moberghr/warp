@@ -16,7 +16,7 @@ public class BackgroundServiceLogCollectorTests
 
     private static BackgroundServiceLogCollector CreateCollector(
         LogLevel minLogLevel = LogLevel.Information,
-        FakeLogStore? store = null,
+        IBackgroundServiceLogStore? store = null,
         FakeTimeProvider? time = null)
     {
         var actualStore = store ?? new FakeLogStore();
@@ -197,6 +197,48 @@ public class BackgroundServiceLogCollectorTests
         summaryRows.Count.ShouldBe(1);
         summaryRows[0].Message.ShouldContain("dropped");
         store.Inserted.ShouldContain(x => x.Message == "after-resume");
+    }
+
+    // A flush that is mid-write when the collector stops, and then fails with a database error (the
+    // instance row deleted under it: FK violation; or the provider reporting the cancelled command). Stopping
+    // must not throw: the collector runs inside the background-service host's ExecuteAsync, and on .NET 11
+    // IHost.StopAsync rethrows an exception that escapes it, so the host's shutdown would throw.
+    [TimedFact]
+    public async Task StopAsync_FlushInFlightFailsWithADatabaseError_DoesNotThrow()
+    {
+        var store = new FailFirstInsertLogStore();
+        var collector = CreateCollector(store: store);
+        collector.Enqueue(BackgroundServiceLogSource.User, LogLevel.Information, "in flight", null);
+        collector.Start(TimeSpan.FromMilliseconds(1));
+        await store.FirstInsertEntered.Task.WaitAsync(Xunit.TestContext.Current.CancellationToken);
+
+        // StopAsync cancels the flush loop before it awaits it; the write in flight fails only after that.
+        var stopping = collector.StopAsync(CancellationToken.None);
+        store.ReleaseFirstInsert.SetResult();
+
+        await Should.NotThrowAsync(stopping);
+    }
+
+    private sealed class FailFirstInsertLogStore : IBackgroundServiceLogStore
+    {
+        private int _calls;
+
+        public TaskCompletionSource FirstInsertEntered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public TaskCompletionSource ReleaseFirstInsert { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public async Task InsertManyAsync(IReadOnlyList<BackgroundServiceLog> entries, CancellationToken ct)
+        {
+            if (Interlocked.Increment(ref _calls) > 1)
+            {
+                return;
+            }
+
+            FirstInsertEntered.SetResult();
+            await ReleaseFirstInsert.Task;
+
+            throw new InvalidOperationException("Injected: insert or update on table \"background_service_log\" violates foreign key constraint");
+        }
     }
 
     private sealed class FakeLogStore : IBackgroundServiceLogStore

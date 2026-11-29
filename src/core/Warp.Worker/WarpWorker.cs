@@ -1,6 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
+using Warp.Core.Data;
 using Warp.Core.Events;
 
 namespace Warp.Worker;
@@ -77,7 +78,7 @@ public class WarpWorker<TContext> : BackgroundService
             {
                 break;
             }
-            catch (DbUpdateConcurrencyException ex)
+            catch (DbUpdateConcurrencyException ex) when (ConcurrencyConflicts.IsRowConflict(ex))
             {
                 // Routine in multi-server deployments: another worker/server updated the row
                 // first (row lock raced or concurrency token bumped). Not a handler failure —

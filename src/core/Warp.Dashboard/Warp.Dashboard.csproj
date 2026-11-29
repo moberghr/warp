@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
 	<PropertyGroup>
-		<TargetFramework>net10.0</TargetFramework>
+		<TargetFrameworks>net10.0;net11.0</TargetFrameworks>
 		<ImplicitUsings>enable</ImplicitUsings>
 		<Nullable>enable</Nullable>
 		<PackageId>Moberg.Warp.Dashboard</PackageId>
@@ -18,11 +18,19 @@
 		<WarpUIDistIndex>$(MSBuildProjectDirectory)/dist/index.html</WarpUIDistIndex>
 	</PropertyGroup>
 
-	<Target Name="InstallUI" BeforeTargets="BuildUI" Condition="('$(BuildingInsideVisualStudio)' != 'true' Or !Exists('$(WarpUIDistIndex)')) And !Exists('$(WarpUIDir)/node_modules')">
+	<!-- One UI build per build, whatever the number of target frameworks. Each TFM's inner build (they run in
+	     parallel) asks for BuildUIOnce on a TFM-less configuration of this project; MSBuild runs a target once per
+	     project configuration and hands every later caller the same result, so two `npm run build`s never write
+	     dist/ at once. WarpUIBuild only keeps that configuration apart from the outer multi-target build. -->
+	<Target Name="BuildUI" BeforeTargets="BeforeBuild" Condition="'$(BuildingInsideVisualStudio)' != 'true' Or !Exists('$(WarpUIDistIndex)')">
+		<MSBuild Projects="$(MSBuildProjectFullPath)" Targets="BuildUIOnce" Properties="WarpUIBuild=true" RemoveProperties="TargetFramework" />
+	</Target>
+
+	<Target Name="InstallUI" BeforeTargets="BuildUIOnce" Condition="!Exists('$(WarpUIDir)/node_modules')">
 		<Exec Command="npm install" WorkingDirectory="$(WarpUIDir)" />
 	</Target>
 
-	<Target Name="BuildUI" BeforeTargets="BeforeBuild" Condition="'$(BuildingInsideVisualStudio)' != 'true' Or !Exists('$(WarpUIDistIndex)')">
+	<Target Name="BuildUIOnce">
 		<Exec Command="npm run build" WorkingDirectory="$(WarpUIDir)" />
 	</Target>
 

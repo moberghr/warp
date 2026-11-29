@@ -89,6 +89,13 @@ internal sealed class SqlServerServerContextConfigurator<TContext> : IWarpServer
             _connectionString ??= SqlServerServiceConfiguration.ResolveConnectionString<TContext>(applicationServices);
         }
 
+#if NET11_0_OR_GREATER
+        // EF Core 11 translates for compatibility level 160 unless told otherwise; EF Core 10 assumed 150. Warp's own
+        // contexts keep 150 so their SQL is the same under both target frameworks and runs on any database Warp
+        // accepts (SqlServerCompatibilityCheck asks for 130). The application's own context keeps its own setting.
+        optionsBuilder.UseSqlServer(_connectionString, x => x.UseCompatibilityLevel(150));
+#else
         optionsBuilder.UseSqlServer(_connectionString);
+#endif
     }
 }
