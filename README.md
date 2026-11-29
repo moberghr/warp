@@ -7,7 +7,7 @@
 
 **[Documentation](https://moberghr.github.io/warp/)** · [Getting started](https://moberghr.github.io/warp/docs/getting-started) · [Why Warp](https://moberghr.github.io/warp/docs/why-warp) · [Performance](https://moberghr.github.io/warp/docs/performance) · [Release notes](https://moberghr.github.io/warp/docs/releases)
 
-Warp runs background jobs, pub/sub messages and in-process requests for .NET 10 on PostgreSQL or SQL Server, through your own EF Core `DbContext`. A job is saved in the same transaction as the data it belongs to, and there is no broker to operate.
+Warp runs background jobs, pub/sub messages and in-process requests for .NET 10 and .NET 11 on PostgreSQL or SQL Server, through your own EF Core `DbContext`. A job is saved in the same transaction as the data it belongs to, and there is no broker to operate.
 
 ## Why Warp
 
@@ -153,7 +153,7 @@ Use the same version for all of them. Package ids are `Moberg.Warp.*`; namespace
 | `Moberg.Warp.Http` | Expose request and stream handlers as HTTP endpoints. |
 | `Moberg.Warp.Adapters.Http`, `Moberg.Warp.Adapters.Refit` | Observe and rate-limit outbound calls. |
 
-Runs on .NET 10 with PostgreSQL 17 and 18 or SQL Server 2022 and 2025.
+Runs on .NET 10 (EF Core 10) and .NET 11 (EF Core 11) with PostgreSQL 17 and 18 or SQL Server 2022 and 2025.
 
 ## Coming from another library
 
@@ -177,7 +177,7 @@ To have an assistant add Warp to your project, give it `https://moberghr.github.
 
 ## Development
 
-Requires the .NET 10 SDK, and Docker for the database tests.
+Requires the .NET 11 SDK and the .NET 10 runtime (the packages and tests target both), and Docker for the database tests.
 
 ```bash
 dotnet build src/Warp.slnx

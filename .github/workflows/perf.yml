@@ -46,7 +46,11 @@ on:
     - cron: '0 3 * * 1'
 
 env:
-  DOTNET_VERSION: '10.0'
+  # Both SDK lines: the Warp packages multi-target net10.0;net11.0, so restoring anything that references them
+  # needs the .NET 11 SDK (NETSDK1045 otherwise); the benchmarks stay on net10.0 so runs compare with recorded ones, which needs the .NET 10 runtime.
+  DOTNET_VERSION: |
+    10.0
+    11.0
 
 # Each run is asked for by hand, so one never cancels another (two comparisons of one branch, say against
 # main and against the last release, run side by side).

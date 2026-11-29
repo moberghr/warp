@@ -8,7 +8,11 @@ on:
   workflow_dispatch:
 
 env:
-  DOTNET_VERSION: '10.0'
+  # Both SDK lines: the packages and Warp.Tests multi-target net10.0;net11.0. The .NET 11 SDK builds both; the
+  # .NET 10 one brings the runtime the net10.0 runs need.
+  DOTNET_VERSION: |
+    10.0
+    11.0
 
 jobs:
   ui-tests:
@@ -33,28 +37,50 @@ jobs:
         run: npm test -- --coverage
 
   test:
-    name: ${{ matrix.database }}
+    name: ${{ matrix.database }} (${{ matrix.framework }})
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       # One job per supported database version, each image pinned to an exact tag so a new upstream release
       # never changes what a run tested; NoDb once. The fixtures read the image from WARP_TEST_POSTGRES_IMAGE /
       # WARP_TEST_SQLSERVER_IMAGE (testing.md §4.3.1). Bump the tags deliberately.
+      #
+      # Target frameworks: net10.0 runs on every database version; net11.0 (EF Core 11, Npgsql EF 11, ASP.NET
+      # Core 11) runs NoDb plus the newest PostgreSQL and SQL Server. The database version and the TFM are
+      # independent axes: what a server version changes is SQL the providers send, identical under both TFMs
+      # and covered by the net10.0 rows; what EF 11 changes is the client side, which one server per provider
+      # exercises. Three more jobs rather than five keeps the run time bounded.
       matrix:
         include:
           - database: PostgreSQL 17
+            framework: net10.0
             filter: --filter-trait "Category=PostgreSql"
             postgres_image: postgres:17.12
           - database: PostgreSQL 18
+            framework: net10.0
             filter: --filter-trait "Category=PostgreSql"
             postgres_image: postgres:18.7
           - database: SQL Server 2022
+            framework: net10.0
             filter: --filter-trait "Category=SqlServer"
             sqlserver_image: mcr.microsoft.com/mssql/server:2022-CU28-ubuntu-22.04
           - database: SQL Server 2025
+            framework: net10.0
             filter: --filter-trait "Category=SqlServer"
             sqlserver_image: mcr.microsoft.com/mssql/server:2025-CU11-ubuntu-22.04
           - database: NoDb
+            framework: net10.0
+            filter: --filter-trait "Category=NoDb"
+          - database: PostgreSQL 18
+            framework: net11.0
+            filter: --filter-trait "Category=PostgreSql"
+            postgres_image: postgres:18.7
+          - database: SQL Server 2025
+            framework: net11.0
+            filter: --filter-trait "Category=SqlServer"
+            sqlserver_image: mcr.microsoft.com/mssql/server:2025-CU11-ubuntu-22.04
+          - database: NoDb
+            framework: net11.0
             filter: --filter-trait "Category=NoDb"
 
     steps:
@@ -87,9 +113,9 @@ jobs:
 
       - name: Build
         working-directory: src
-        run: dotnet build tests/Warp.Tests/Warp.Tests.csproj --no-restore --configuration Debug
+        run: dotnet build tests/Warp.Tests/Warp.Tests.csproj --no-restore --configuration Debug --framework ${{ matrix.framework }}
 
-      - name: Test (${{ matrix.database }})
+      - name: Test (${{ matrix.database }}, ${{ matrix.framework }})
         working-directory: src
         env:
           WARP_TEST_POSTGRES_IMAGE: ${{ matrix.postgres_image }}
@@ -98,7 +124,7 @@ jobs:
           # An empty matrix value would reach the fixture as "", not as unset.
           [ -n "$WARP_TEST_POSTGRES_IMAGE" ] || unset WARP_TEST_POSTGRES_IMAGE
           [ -n "$WARP_TEST_SQLSERVER_IMAGE" ] || unset WARP_TEST_SQLSERVER_IMAGE
-          dotnet test --project tests/Warp.Tests/Warp.Tests.csproj --no-build --configuration Debug -- \
+          dotnet test --project tests/Warp.Tests/Warp.Tests.csproj --no-build --configuration Debug --framework ${{ matrix.framework }} -- \
             ${{ matrix.filter }} \
             --report-trx --report-trx-filename test-results.trx \
             --results-directory "$GITHUB_WORKSPACE/test-results"
@@ -107,7 +133,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: test-results-${{ matrix.database }}
+          name: test-results-${{ matrix.database }}-${{ matrix.framework }}
           path: test-results/*.trx
           retention-days: 7
 
@@ -115,6 +141,6 @@ jobs:
         if: always()
         uses: EnricoMi/publish-unit-test-result-action@v2.23.0
         with:
-          check_name: ${{ matrix.database }} tests
+          check_name: ${{ matrix.database }} (${{ matrix.framework }}) tests
           files: test-results/**/*.trx
           comment_mode: off

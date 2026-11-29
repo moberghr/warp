@@ -4,7 +4,7 @@ sidebar_position: 1
 
 # Getting Started
 
-Warp is a distributed job processing and message queue library for .NET 10. For what it is and when to choose it, see [Why Warp](./why-warp.md). It provides four patterns:
+Warp is a distributed job processing and message queue library for .NET 10 and .NET 11. For what it is and when to choose it, see [Why Warp](./why-warp.md). It provides four patterns:
 
 - **[Messages](./patterns/messages.md)** (`IMessage`) — Pub/sub queue. Multiple handlers per message, each becomes an independent job.
 - **[Jobs](./patterns/jobs.md)** (`IJob`) — Orchestrated background work. Single handler, scheduling, retries, continuations, batches.

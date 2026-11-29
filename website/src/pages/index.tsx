@@ -151,7 +151,7 @@ function Hero() {
               </Link>
             </div>
             <p className={styles.heroMeta}>
-              .NET 10. PostgreSQL 17 and 18, SQL Server 2022 and 2025. MIT
+              .NET 10 and 11. PostgreSQL 17 and 18, SQL Server 2022 and 2025. MIT
               licensed.
             </p>
           </div>
@@ -588,7 +588,7 @@ function Install() {
 
 export default function Home(): ReactNode {
   return (
-    <Layout description="Background jobs, pub/sub messages and an in-process mediator for .NET 10, stored in your PostgreSQL or SQL Server database through EF Core. As few as 0.22 database statements per job, with a real-time operations dashboard.">
+    <Layout description="Background jobs, pub/sub messages and an in-process mediator for .NET 10 and .NET 11, stored in your PostgreSQL or SQL Server database through EF Core. As few as 0.22 database statements per job, with a real-time operations dashboard.">
       <main className={styles.page}>
         <Hero />
         <Reasons />

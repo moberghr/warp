@@ -54,7 +54,13 @@ public static class WarpJobIndexes
                     x.GetDatabaseName() ?? throw new InvalidOperationException("A job table index has no name in the model."),
                     schema,
                     table,
+#if NET11_0_OR_GREATER
+                    // EF Core 11 types index properties as IReadOnlyPropertyBase (an index can name a complex-type
+                    // property). Warp's job indexes are all on scalar columns.
+                    [.. x.Properties.Cast<IReadOnlyProperty>().Select(y => y.GetColumnName())],
+#else
                     [.. x.Properties.Select(y => y.GetColumnName())],
+#endif
                     x.GetFilter()!,
                     x.IsUnique)),
         ];

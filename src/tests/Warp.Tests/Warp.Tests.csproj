@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
 	<PropertyGroup>
-		<TargetFramework>net10.0</TargetFramework>
+		<TargetFrameworks>net10.0;net11.0</TargetFrameworks>
 		<ImplicitUsings>enable</ImplicitUsings>
 		<Nullable>enable</Nullable>
 		<OutputType>Exe</OutputType>
@@ -43,22 +43,12 @@
 	</ItemGroup>
 
 	<ItemGroup>
-		<PackageReference Include="Microsoft.AspNetCore.TestHost" Version="10.0.5" />
 		<PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="4.10.0" />
-		<PackageReference Include="Microsoft.EntityFrameworkCore.InMemory" Version="10.0.5" />
-		<PackageReference Include="Microsoft.EntityFrameworkCore.Sqlite" Version="10.0.5" />
-		<!-- Override the vulnerable SQLitePCLRaw.lib.e_sqlite3 2.1.11 (GHSA-2m69-gcr7-jv3q) that
-		     EF Core's Sqlite provider pulls transitively; 2.1.12 is patched. NuGetAuditMode=all +
-		     TreatWarningsAsErrors turns the transitive advisory into a build error otherwise. -->
-		<PackageReference Include="SQLitePCLRaw.bundle_e_sqlite3" Version="2.1.12" />
-		<PackageReference Include="Microsoft.EntityFrameworkCore.SqlServer" Version="10.0.5" />
 		<PackageReference Include="Microsoft.Extensions.TimeProvider.Testing" Version="10.1.0" />
 		<PackageReference Include="Moq" Version="4.20.72" />
-		<PackageReference Include="EFCore.NamingConventions" Version="10.0.1" />
 		<!-- Test-only: proves Warp coexists with MediatR (R31). Pinned to 12.5.0, the last Apache-2.0 line
 		     (v13 is commercially licensed). -->
 		<PackageReference Include="MediatR" Version="12.5.0" />
-		<PackageReference Include="Npgsql.EntityFrameworkCore.PostgreSQL" Version="10.0.1" />
 		<PackageReference Include="Respawn" Version="7.0.0" />
 		<PackageReference Include="Shouldly" Version="4.3.0" />
 		<PackageReference Include="Testcontainers" Version="4.11.0" />
@@ -67,9 +57,33 @@
 		<!-- Override the vulnerable SSH.NET 2025.1.0 (GHSA-q939-rpr3-3284, published 2026-08-12) that
 		     Testcontainers pulls transitively; 2026.0.0 is patched. Testcontainers 4.13.0 (latest) still
 		     pins the vulnerable version, so bumping Testcontainers is not a fix. Same NuGetAuditMode=all +
-		     TreatWarningsAsErrors reason as the SQLitePCLRaw pin above. -->
+		     TreatWarningsAsErrors reason as the net10.0 SQLitePCLRaw pin below. -->
 		<PackageReference Include="SSH.NET" Version="2026.0.0" />
 		<PackageReference Include="xunit.v3.mtp-v2" Version="3.2.2" />
+	</ItemGroup>
+
+	<!-- The EF Core / ASP.NET Core test dependencies track the TFM, like the packages under test. -->
+	<ItemGroup Condition="'$(TargetFramework)' == 'net10.0'">
+		<PackageReference Include="Microsoft.AspNetCore.TestHost" Version="10.0.5" />
+		<PackageReference Include="Microsoft.EntityFrameworkCore.InMemory" Version="10.0.5" />
+		<PackageReference Include="Microsoft.EntityFrameworkCore.Sqlite" Version="10.0.5" />
+		<PackageReference Include="Microsoft.EntityFrameworkCore.SqlServer" Version="10.0.5" />
+		<PackageReference Include="EFCore.NamingConventions" Version="10.0.1" />
+		<PackageReference Include="Npgsql.EntityFrameworkCore.PostgreSQL" Version="10.0.1" />
+		<!-- Override the vulnerable SQLitePCLRaw.lib.e_sqlite3 2.1.11 (GHSA-2m69-gcr7-jv3q) that
+		     EF Core's Sqlite provider pulls transitively on net10.0; 2.1.12 is patched. EF Core 11's Sqlite
+		     provider already depends on SQLitePCLRaw 3.x, so net11.0 needs no override. NuGetAuditMode=all +
+		     TreatWarningsAsErrors turns the transitive advisory into a build error otherwise. -->
+		<PackageReference Include="SQLitePCLRaw.bundle_e_sqlite3" Version="2.1.12" />
+	</ItemGroup>
+
+	<ItemGroup Condition="'$(TargetFramework)' == 'net11.0'">
+		<PackageReference Include="Microsoft.AspNetCore.TestHost" Version="11.0.0" />
+		<PackageReference Include="Microsoft.EntityFrameworkCore.InMemory" Version="11.0.0" />
+		<PackageReference Include="Microsoft.EntityFrameworkCore.Sqlite" Version="11.0.0" />
+		<PackageReference Include="Microsoft.EntityFrameworkCore.SqlServer" Version="11.0.0" />
+		<PackageReference Include="EFCore.NamingConventions" Version="11.0.0" />
+		<PackageReference Include="Npgsql.EntityFrameworkCore.PostgreSQL" Version="11.0.0" />
 	</ItemGroup>
 
 	<ItemGroup>

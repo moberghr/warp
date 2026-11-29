@@ -138,7 +138,7 @@ public sealed class SagaStore<TContext> : ISagaStore
         {
             await EnqueueNotifyingSave.SaveChangesAsync(_context, _signals, _notificationTransport, cancellationToken);
         }
-        catch (DbUpdateConcurrencyException ex)
+        catch (DbUpdateConcurrencyException ex) when (ConcurrencyConflicts.IsRowConflict(ex))
         {
             // EF Core does not detach the failed entities — the Modified Saga and any Added rows
             // from IPublisher.Publish() called inside the handler stay tracked. The worker's

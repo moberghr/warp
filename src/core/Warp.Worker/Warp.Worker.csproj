@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
 	<PropertyGroup>
-		<TargetFramework>net10.0</TargetFramework>
+		<TargetFrameworks>net10.0;net11.0</TargetFrameworks>
 		<ImplicitUsings>enable</ImplicitUsings>
 		<Nullable>enable</Nullable>
 		<PackageId>Moberg.Warp.Worker</PackageId>
@@ -12,9 +12,15 @@
 		<InternalsVisibleTo Include="Warp.Tests" />
 	</ItemGroup>
 
-	<ItemGroup>
+	<!-- net10.0 builds against the 10.x line, net11.0 against 11.x (EF Core, Npgsql EF and Microsoft.Extensions majors track the TFM). -->
+	<ItemGroup Condition="'$(TargetFramework)' == 'net10.0'">
 		<PackageReference Include="Microsoft.EntityFrameworkCore" Version="10.0.5" />
 		<PackageReference Include="Microsoft.Extensions.Hosting.Abstractions" Version="10.0.5" />
+	</ItemGroup>
+
+	<ItemGroup Condition="'$(TargetFramework)' == 'net11.0'">
+		<PackageReference Include="Microsoft.EntityFrameworkCore" Version="11.0.0" />
+		<PackageReference Include="Microsoft.Extensions.Hosting.Abstractions" Version="11.0.0" />
 	</ItemGroup>
 
 	<ItemGroup>

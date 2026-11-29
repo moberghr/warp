@@ -40,7 +40,11 @@ on:
         type: string
 
 env:
-  DOTNET_VERSION: '10.0'
+  # Both SDK lines: the Warp packages multi-target net10.0;net11.0, so restoring anything that references them
+  # needs the .NET 11 SDK (NETSDK1045 otherwise); the comparison app stays on net10.0, which needs the .NET 10 runtime.
+  DOTNET_VERSION: |
+    10.0
+    11.0
 
 concurrency:
   group: comparison-${{ github.run_id }}

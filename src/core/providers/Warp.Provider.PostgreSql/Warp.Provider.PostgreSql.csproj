@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
 	<PropertyGroup>
-		<TargetFramework>net10.0</TargetFramework>
+		<TargetFrameworks>net10.0;net11.0</TargetFrameworks>
 		<ImplicitUsings>enable</ImplicitUsings>
 		<Nullable>enable</Nullable>
 		<PackageId>Moberg.Warp.Provider.PostgreSql</PackageId>
@@ -14,7 +14,15 @@
 
 	<ItemGroup>
 		<PackageReference Include="DistributedLock.Postgres" Version="1.3.0" />
+	</ItemGroup>
+
+	<!-- net10.0 builds against the 10.x line, net11.0 against 11.x (EF Core, Npgsql EF and Microsoft.Extensions majors track the TFM). -->
+	<ItemGroup Condition="'$(TargetFramework)' == 'net10.0'">
 		<PackageReference Include="Npgsql.EntityFrameworkCore.PostgreSQL" Version="10.0.1" />
+	</ItemGroup>
+
+	<ItemGroup Condition="'$(TargetFramework)' == 'net11.0'">
+		<PackageReference Include="Npgsql.EntityFrameworkCore.PostgreSQL" Version="11.0.0" />
 	</ItemGroup>
 
 	<ItemGroup>

@@ -323,6 +323,43 @@ public sealed class WarpContextSelectionTests
         scope.ServiceProvider.GetRequiredService<WarpContext<TestContext>>().Database.GetCommandTimeout().ShouldBeNull();
     }
 
+    // Warp's own contexts generate the same SQL under both target frameworks: EF Core 10's defaults (SQL Server
+    // compatibility level 150, PostgreSQL 14). EF Core 11 raised them to 160 and 16, above the oldest database Warp
+    // accepts (level 130, PostgreSQL 13).
+    [TimedFact]
+    public void ServerAndWarpContext_PostgreSql_GenerateSqlForPostgreSql14()
+    {
+        var services = AddWarpOnly(x => x.UseNpgsql(Unreachable).UseSnakeCaseNamingConvention(), x => x.UsePostgreSql());
+        services.AddWarpServer<TestContext>();
+        using var sp = services.BuildServiceProvider();
+        using var scope = sp.CreateScope();
+
+#pragma warning disable EF1001 // the singleton options are the only place EF exposes the version it generates for
+        PostgresVersion(scope.ServiceProvider.GetRequiredService<WarpContext<TestContext>>()).ShouldBe(new Version(14, 0));
+        PostgresVersion(scope.ServiceProvider.GetRequiredService<IWarpServerContext>().Context).ShouldBe(new Version(14, 0));
+
+        static Version PostgresVersion(DbContext context) =>
+            context.GetService<Npgsql.EntityFrameworkCore.PostgreSQL.Infrastructure.Internal.INpgsqlSingletonOptions>().PostgresVersion;
+#pragma warning restore EF1001
+    }
+
+    [TimedFact]
+    public void ServerAndWarpContext_SqlServer_GenerateSqlForCompatibilityLevel150()
+    {
+        var services = AddWarpOnly(x => x.UseSqlServer("Server=unreachable.invalid;Database=app"), x => x.UseSqlServer());
+        services.AddWarpServer<TestContext>();
+        using var sp = services.BuildServiceProvider();
+        using var scope = sp.CreateScope();
+
+#pragma warning disable EF1001 // the singleton options are the only place EF exposes the level it generates for
+        CompatibilityLevel(scope.ServiceProvider.GetRequiredService<WarpContext<TestContext>>()).ShouldBe(150);
+        CompatibilityLevel(scope.ServiceProvider.GetRequiredService<IWarpServerContext>().Context).ShouldBe(150);
+
+        static int CompatibilityLevel(DbContext context) =>
+            context.GetService<Microsoft.EntityFrameworkCore.SqlServer.Infrastructure.Internal.ISqlServerSingletonOptions>().SqlServerCompatibilityLevel;
+#pragma warning restore EF1001
+    }
+
     // #347: the run id is a concurrency token for single-worker finalization on the server context only. On the
     // context the dashboard saves jobs through it would bring back the bulk-requeue deadlock on SQL Server.
     [TimedFact]
