@@ -154,7 +154,7 @@ jobs:
 
   # ---------------------------------------------------------------------------------------------
   # BenchmarkDotNet, gating what three no-op runs (main against itself) showed survives a shared runner,
-  # on PostgreSQL's draining scenarios: statements per job at +5% (+8% for rate limit), commands per job
+  # on PostgreSQL's draining scenarios: statements per job at +5%, commands per job
   # at +10%, WAL bytes per job at +6%, throughput only on a collapse to a third and buffers only on a
   # blow-up to five times. Everything else is reported and fails nothing: every SQL Server row (its
   # statements moved up to 37% between identical builds), the idle scenarios (10-27% on everything),
@@ -649,7 +649,7 @@ jobs:
             echo "- Tables follow BenchmarkDotNet's summary. Each case has two rows, **base** then **head**, the way BDN shows a benchmark beside its baseline."
             echo "- **Ratio** is head time ÷ base time: below 1.00 is faster. **Alloc Ratio** is the same for memory. **Error** is half the 99.9% confidence interval and **StdDev** the standard deviation, both over the iterations BDN ran."
             echo "- Base and head run one after the other on one runner, each on a fresh database. Which goes first alternates with the run number (odd: base first), so an effect of the order is not always on the same side."
-            echo "- **Gate** is the verdict on the head row. On PostgreSQL a draining scenario fails if **Statements/job** rises more than 5% (8% for rate limit), **Commands/job** more than 10%, **WAL/job** more than 6%, **Jobs/s** collapses to a third, or **Buffers/job** rises to five times. Each line sits clear of the worst noise three runs of main against itself measured: statements 2% (rate limit 5.3%), commands 7.4%, WAL 3%, jobs/s 0.70×–1.47×, buffers 1.7×."
+            echo "- **Gate** is the verdict on the head row. On PostgreSQL a draining scenario fails if **Statements/job** rises more than 5%, **Commands/job** more than 10%, **WAL/job** more than 6%, **Jobs/s** collapses to a third, or **Buffers/job** rises to five times. Each line sits clear of the worst noise three runs of main against itself measured: statements 3%, commands 7.4%, WAL 3%, jobs/s 0.70×–1.47×, buffers 1.7×."
             echo "- **Report-only gates** (➖, or ⚠️ with \"report-only\" when a line is crossed) fail nothing. Calibration found these too noisy to gate: every **SQL Server** row (statements moved up to 37% and commands 17% between identical builds) and the **idle scenarios** (one and two servers, measured per second: 10–27% on everything). The calibration table is in .claude/references/design-notes/6.24-perf-ci-report-only-gates.md."
             echo "- **Jobs/s** is job rows per second: the job rows the database counted in the window (the same rows the per-job columns divide by: 2,010 in the two-server scenario, where 10 are batch rows), per iteration, over the mean time. Scenarios whose duration a clock sets (rate limit, recurring, long-running) are not gated on it."
             echo "- **Databases** run in containers capped at 2 CPUs and 4 GB, PostgreSQL with full_page_writes off, so WAL per job is the changes Warp writes and does not move with checkpoint timing (WAL FPI/job in the raw tables should read 0)."

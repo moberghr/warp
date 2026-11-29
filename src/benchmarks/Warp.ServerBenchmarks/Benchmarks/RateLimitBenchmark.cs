@@ -30,25 +30,34 @@ namespace Warp.ServerBenchmarks.Benchmarks;
 /// Each iteration publishes onto a fresh key, so no iteration opens inside the previous one's spent window
 /// and no process-local memory of an earlier key carries over.
 /// </para>
+/// <para>
+/// <b><c>Skip</c> drains inside ONE window, and that is what keeps it comparable (#377).</b> A fixed window
+/// is floor-aligned to UTC, not to the first job, and in Skip mode an admitted job costs about 26 statements
+/// (lock, override and bucket reads, the bucket write, the release and the lock connection's reset) where a
+/// refusal behind the closed gate (§8.8.1) costs none beyond the job's own. With 50 per 2 s, a drain of
+/// about 1.8 s crossed one window boundary or none depending on where in the window it started: 50 or 100
+/// admitted, +6.5% statements per job between identical builds. Its window is a day, so every iteration
+/// admits exactly 50 and refuses 1,950, and an iteration due within <see cref="SkipBoundaryMargin"/> of
+/// UTC midnight waits for the new window first.
+/// </para>
 /// </summary>
 [CiScenario(
     "Rate limit under a backlog",
-    "16 workers drain jobs over one rate-limit key. Backlog: 1,000 Wait-mode jobs at 100 per 2 s, ten windows deep, activation every 1 s. ShortWindow: 500 Wait-mode jobs at 50 per 1 s, activation every 2 s. Skip: 2,000 Skip-mode jobs at 50 per 2 s.",
+    "16 workers drain jobs over one rate-limit key. Backlog: 1,000 Wait-mode jobs at 100 per 2 s, ten windows deep, activation every 1 s. ShortWindow: 500 Wait-mode jobs at 50 per 1 s, activation every 2 s. Skip: 2,000 Skip-mode jobs at 50 per day, so 50 run and 1,950 are refused.",
     "The cost of every throttled execution, and how many times a backlog re-executes before it drains.",
     Order = 41,
-    ClockBound = true,
-    // Its PostgreSQL statements per job moved +4.6% and +5.3% between identical builds (no-op calibration,
-    // performance-worker.md §6.24), against at most 2% elsewhere: the default 5% line would fire on noise.
-    // Where that variance comes from is not known yet and is a follow-up; until then it gets 8%.
-    StatementTolerancePct = 8.0)]
+    ClockBound = true)]
 [CaseLabel(nameof(Shape), "Backlog", "Wait, 1,000 jobs at 100/2s")]
 [CaseLabel(nameof(Shape), "ShortWindow", "Wait, 500 jobs at 50/1s")]
-[CaseLabel(nameof(Shape), "Skip", "Skip, 2,000 jobs at 50/2s")]
+[CaseLabel(nameof(Shape), "Skip", "Skip, 2,000 jobs at 50/day")]
 [Config(typeof(ClockBoundBenchmarkConfig))]
 [SuppressMessage("Design", "CA1001:Types that own disposable fields should be disposable", Justification = "BenchmarkDotNet manages lifecycle via [GlobalCleanup].")]
 public class RateLimitBenchmark
 {
     private const int PublishBatchSize = 1000;
+
+    // Longer than any Skip iteration can take (its drain is given 3 minutes), so none straddles midnight.
+    private static readonly TimeSpan SkipBoundaryMargin = TimeSpan.FromMinutes(5);
 
     private PostgresServerFixture _fixture = null!;
     private int _iteration;
@@ -89,6 +98,19 @@ public class RateLimitBenchmark
     public void BeforeIteration()
     {
         _iteration++;
+
+        if (!string.Equals(Shape, "Skip", StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        // Only in the last minutes of a UTC day: the wait issues nothing but the idle server's own statements.
+        var now = DateTime.UtcNow;
+        var untilMidnight = now.Date.AddDays(1) - now;
+        if (untilMidnight < SkipBoundaryMargin)
+        {
+            Thread.Sleep(untilMidnight + TimeSpan.FromSeconds(1));
+        }
     }
 
     [IterationCleanup]
@@ -104,7 +126,7 @@ public class RateLimitBenchmark
         var (jobs, count, window, mode) = Shape switch
         {
             "ShortWindow" => (500, 50, TimeSpan.FromSeconds(1), RateLimitMode.Wait),
-            "Skip" => (2000, 50, TimeSpan.FromSeconds(2), RateLimitMode.Skip),
+            "Skip" => (2000, 50, TimeSpan.FromDays(1), RateLimitMode.Skip),
             _ => (1000, 100, TimeSpan.FromSeconds(2), RateLimitMode.Wait),
         };
 

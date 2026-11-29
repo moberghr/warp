@@ -59,6 +59,10 @@
 		     (v13 is commercially licensed). -->
 		<PackageReference Include="MediatR" Version="12.5.0" />
 		<PackageReference Include="Npgsql.EntityFrameworkCore.PostgreSQL" Version="10.0.1" />
+		<!-- Runs Warp.Adapters.Refit (minimum Refit 11.0.1) on Refit 17, the version a host resolves today. The
+		     11-16 branch is covered by Warp.Adapters.Refit.Refit11Tests. -->
+		<PackageReference Include="Refit" Version="17.0.0" />
+		<PackageReference Include="Refit.HttpClientFactory" Version="17.0.0" />
 		<PackageReference Include="Respawn" Version="7.0.0" />
 		<PackageReference Include="Shouldly" Version="4.3.0" />
 		<PackageReference Include="Testcontainers" Version="4.11.0" />
