@@ -1,0 +1,168 @@
+# System topology (live system overview), phase 1
+
+- **Date:** 2026-11-29
+- **Status:** draft
+- **Scope classification:** new feature, additive. A read-only dashboard page and one read API. No existing read, write path or page changes behaviour; the job list gains optional filters.
+- **Security impact:** low. The graph carries names only (route templates, message/job/handler type names, adapter and operation names, webhook event types, recurring job names, application names) and counts/durations. Never `Job.Message`, call-log bodies/headers, `TagsJson`, group names, rate-limit/mutex keys, IPs or users (§1.2).
+- **Schema impact:** none. No column, no index, no migration (phase 1 constraint). Reads only what Warp already persists.
+- **Write path impact:** none. Nothing new is recorded; the worker hot path is untouched (§0.2).
+- **Delivery:** on `feat/system-topology`, merged when done. Release note under `## 8.3.0 *unreleased*` in `website/docs/releases.md` only if 8.3.0 is still unreleased at merge time; otherwise under whichever version is then open.
+
+## Problem
+
+The trace page (§8.28, `TraceQueryService`) answers "what did *this* request do". Nobody can answer "what does the system do": which endpoints start which jobs, which messages fan out to which handlers, which jobs call which outside services, and where the errors and latency sit along those paths. Teams draw that diagram by hand and it rots. Warp already has every link on its rows (the trace page uses them per trace); this page aggregates the same links over a time window.
+
+## Decisions
+
+| # | Decision | Choice |
+|---|---|---|
+| 1 | Data source | Existing rows only: `Job`, `JobLog` (terminal `DurationMs`), `RecurringJobLog`, `EndpointCallLog`, `AdapterCallLog`, plus existing counters/`Statistic` for node totals and badges. Same joins as `TraceQueryService`, aggregated. |
+| 2 | Node kinds | `endpoint` (method + route template), `recurring` (recurring job name), `message` (message type), `batch` (batch type, or `Batch` when untyped), `job` (job type for a direct job; handler type for a message-routed job), `adapter` (adapter + operation; `warp-webhooks` operations render as **webhook** nodes, operation = event type), plus one synthetic `external` entry per lane for root jobs with no attributable source. |
+| 3 | Node identity | Short type name for display, full name (as stored: `Job.Type` / `Job.HandlerType`) as the id, so two types with the same short name never merge. |
+| 4 | Edge kinds and exactness | All job-to-job edges are **exact** (row links). Endpoint → job is exact but **sampled** on the endpoint side (decision 8). Job → adapter/webhook is **approximate** (decision 7). Every edge carries `exact: bool` and `estimated: bool`; the UI draws approximate edges dashed and prefixes estimated counts with `≈`. |
+| 5 | Window | `range` presets `15m`, `1h`, `6h`, `24h` (default `1h`) or explicit `from`/`to`. Capped at the job retention the serving process is configured with (`JobExpirationTimeout`, default 1 day): `from` is clamped to `now − JobExpirationTimeout` and the response says it was clamped. Reason: completed jobs are deleted after the timeout but failed jobs are kept forever, so a window reaching past retention shows only failures and every error rate in it reads ~100%. |
+| 6 | Row cap and truncation | At most **20,000** job rows per request (`MaxJobRows`, newest first, like `MaxSpansPerSource` on the trace page). When the cap bites, the graph covers `[coveredFrom, to]` instead of `[from, to]` and the response carries `truncated: true` + `coveredFrom`; the UI says "row cap reached: showing the last N min of the window". A newest-first prefix of the window is internally consistent (every edge and rate covers the same sub-window), unlike a random subset. The same cap applies to adapter rows (`MaxAdapterRows` 20,000) and endpoint rows (bounded by the job set, decision 8). Numbers to be confirmed by the measurement below; they are constants, not options, in phase 1. |
+| 7 | Adapter call attribution | `AdapterCallLog` carries only the 32-hex trace id. A call is attributed to the job **in the same trace whose execution interval** (`terminal log timestamp − DurationMs`, terminal timestamp) **contains the call's start timestamp**; when several do, the one that started last (innermost). No job contains it ⇒ the trace's endpoint row if there is one (a call made by the request itself), else the trace root. Edges built this way are `exact: false`. **Why not "attach to the trace root":** it would draw every outbound call from the endpoint even when a job three hops down made it, which is the opposite of what the diagram is for; the overlap rule is what the trace waterfall already shows visually, so the two screens agree. Known error: two jobs of one trace running concurrently and overlapping the call; the innermost-start tie-break picks one. |
+| 8 | Sampling on endpoint/adapter rows | `SampleRate` (adapter and endpoint options) drops **successful** rows only, failures are always kept, and the rate is per process, not stored on the row. Counters (`adapter:*`, `endpoint:*`, hourly history) always count every call. So **node** counts/error rates for endpoint and adapter nodes come from the counters (exact, hour-snapped window, labelled "hourly"), and **edge** counts from the rows are scaled by the node's observed keep ratio `counter successes ÷ success rows` over the same hour-snapped span (failures unscaled). An edge with ratio > 1.01 is `estimated: true`. A node whose successes were all dropped (`FailuresOnly` or `SampleRate = 0`) gets no success-edge estimate; its edges show failures only and the node says so. No row-level guessing of the rate. |
+| 9 | Retention/count caps on call logs | `EndpointCallLog`/`AdapterCallLog` have age (7 d) and count caps (`*RetentionCount`, per-adapter `CallLogRetentionCount`). For each adapter/route in the graph, one `MIN(Timestamp)` on the existing `(AdapterName, Timestamp)` / `(Method, RouteTemplate, Timestamp)` index; if the oldest retained row is newer than `from`, the rows were trimmed and that node's edges show `≥` (`lowerBound: true`). |
+| 10 | Lanes | One horizontal lane per **application**. Endpoint nodes: `EndpointCallLog.Application` (owner). Adapter nodes: `AdapterCallLog.Application` (caller). Job/handler nodes: the **executing** application, from the window's `jobstat-app` execution history (exact, survives job cleanup); when several apps execute a type, the node sits in the lane with the most executions and lists the others. Message/batch nodes: `Job.Application` (publisher). Recurring nodes: the lane that executes their job type (`RecurringJobScheduler` leaves `Job.Application` null). Anything unattributable (feature off: `ApplicationName` null) goes to one lane, which is then the only lane and has no header. |
+| 11 | Left to right | Column ranks within a lane: entry points (endpoint, recurring, external) → messages/batches/jobs (ranked by dagre from the edges) → outside world (adapter, webhook) in the last column. |
+| 12 | Encoding | Edge thickness = log-scaled throughput (1–8 px, relative to the busiest edge in view). Edge colour = error rate: neutral < 1 %, amber 1–5 %, red ≥ 5 % (same thresholds as the endpoint list). Node shows count, error rate, p95. |
+| 13 | `application` filter | Shows that application's lane plus every node one hop away from it (cross-app edges stay visible, other lanes collapse to just those neighbours). Not a row filter on `Job.Application` (that is the publisher, §8.23). |
+| 14 | Layout | **No new npm dependency.** `@dagrejs/dagre` and `@xyflow/react` are already dependencies (the trace page lays out its graph with them, `src/lib/traceLayout.ts`). Each lane is laid out with dagre (`rankdir: LR`) with entry and outside-world nodes pinned to the first/last rank; lanes are stacked vertically with a header band; cross-lane edges are plain React Flow edges. elkjs would give true swimlanes but is ~1.4 MB and the hand-rolled stacking is ~100 lines with a pure, testable layout-input function. |
+| 15 | Caching | Server-side, per process, keyed `(application, from, to, compare)` with relative ranges rounded down to 30 s, TTL 30 s, at most 32 entries (LRU). A plain singleton, not `IMemoryCache` (must work in an `AddWarp`-only process with no extra registration). Concurrent identical requests share one in-flight computation. |
+| 16 | Compare | Optional `compare=previous` (the window of equal length immediately before) or `compare=deploy` (the latest `ApplicationDeploy` of `application`: window = previous deploy's `FirstSeenAt` → latest's, versus latest → now, both capped at the same length). Allowed **only** when the whole compared window is inside job retention; otherwise 400 with the reason (with the 1-day default, `previous` is available for windows ≤ 12 h). Compare returns per-node and per-edge deltas; new and vanished edges are flagged. Phase 1 scope can drop `compare=deploy` if it does not fit (open question 3). |
+| 17 | Node badges (cheap only) | SLO state (one read of `SloDefinition` + `SloEvaluation`, mapped where the objective's dimension names the node: endpoint route, job type/handler, adapter); open circuit breaker (`CircuitBreakerState` with `OpenUntil > now`, mapped by group key where it names a job type); unresolved error groups (`ErrorGroup` by `Culprit`, which is already handler / method+route / adapter.operation, index `(Source, Status, LastSeenAt)`); backlog on job nodes from the existing `qbacklog:` statistics of the node's queue(s). A badge is shown only where the mapping is exact; no fuzzy matching. |
+| 18 | Clicks | Node → existing page: endpoint detail, adapter detail (operation pre-selected), webhooks page (event type filter), recurring job detail, job list by type, messages list by type. Edge → job list filtered to the pair (decision 19) for job-to-job, message → handler and recurring → job; endpoint → job opens the job list by type for the window; job → adapter opens the adapter page for the operation. |
+| 19 | Job list pair filter | `GET jobs/by-type` gains optional `from`, `to` (on `CreateTime`), `handler` (exact `HandlerType`), `spawnedByType` (parent's `Type`, via `SpawnedByJobId` → parent PK) and `parentType` (via `ParentJobId` → parent PK, for message/batch children). Additive; existing calls unchanged. The `type` + `CreateTime` filter keeps it on an indexed range; the parent join is a PK lookup. |
+| 20 | Registration | `ITopologyQueryService` + `TopologyQueryService<TContext>` in `Warp.Core/Services`, registered by `AddWarp` next to `ITraceQueryService` (works in a dashboard/publisher-only process). Dashboard endpoint `GET {prefix}/api/topology`. |
+
+## Edge derivations
+
+All reads are `AsNoTracking`, `Select` projections (§5.3, §6.4), two-step fetches with no `Set<>()` inside a projection (§5.2), and `Contains` lists chunked at 2,000 ids (SQL Server's 2,100-parameter limit).
+
+**Step 1: jobs in the window.** `Job` where `Kind IN (Job, Message, Batch)` and `CreateTime` in `[from, to)`, on the existing `(Kind, CurrentState, CreateTime)` index (not partial), newest first, `Take(MaxJobRows + 1)`. Projection: `Id, Kind, Type, HandlerType, CurrentState, Queue, ParentJobId, SpawnedByJobId, TraceId, CreateTime, ScheduleTime, Application`. One query per kind so each is an index range scan.
+
+**Step 2: parents outside the set.** Distinct `SpawnedByJobId` ∪ `ParentJobId` not already loaded → `Job` by primary key, projection `Id, Kind, Type, HandlerType`. (Parents created just before `from` still get their edge.) No `SpawnedByJobId` index is needed: the lookup goes child → parent by PK, never parent → children.
+
+**Step 3: execution times.** Terminal `JobLog` rows (`DurationMs != null`) for the loaded job ids, on `(JobId, EventType, Timestamp)`; latest per job wins (same rule as the trace page). Gives each job's duration, execution interval and queue wait ≈ `max(0, start − ScheduleTime)` (`ScheduleTime` is reset on requeue, so this is the last attempt's wait, consistent with `qwait`).
+
+| Edge | Derivation | Exact |
+|---|---|---|
+| job → job it published | child `SpawnedByJobId` → parent node | yes |
+| job → message it published | message row `SpawnedByJobId` → parent node | yes |
+| message → routed handler job | child `ParentJobId` with parent `Kind = Message`; child node = `HandlerType` | yes |
+| job → batch, batch → its jobs | batch `SpawnedByJobId`; child `ParentJobId` with parent `Kind = Batch` | yes |
+| recurring → job | root jobs (`SpawnedByJobId` and `ParentJobId` null) → `RecurringJobLog` by `JobId` (indexed), → `RecurringJob.Name` | yes |
+| endpoint → root job | remaining root jobs with a `TraceId` → `EndpointCallLog` by `TraceId` (indexed), `Method + RouteTemplate`; first request in the trace | yes, endpoint side sampled (decision 8) |
+| external → root job | root jobs with no recurring log and no endpoint row (publisher outside a request, unsampled request, or log aged out) | n/a |
+| job/endpoint → adapter, webhook | `AdapterCallLog` in the window via `(AdapterName, Timestamp)` per known `AdapterDefinition` name, `Take(MaxAdapterRows + 1)`; matched to loaded jobs by `TraceId` (`"N"` form) + interval overlap (decision 7) | **no** (approximate) |
+
+Calls with no trace id, or whose trace has no loaded job and no endpoint row, are counted on the adapter node only (they are inbound to it from `external`).
+
+**Edge statistics.** `count` (scaled where decision 8 applies), `errors` (target job ended `Failed`; adapter/endpoint `Outcome != Success`), `errorRate`, `p50`/`p95` of the **target's** duration, `queueWaitP50`/`P95` for edges into a job (from step 3; absent where the log aged out). Percentiles are computed in memory from the loaded rows (exact over the rows, not bucketed). Jobs still running count toward `count` and `inFlight`, not toward rates or percentiles.
+
+**Node statistics.** Job/message/batch/recurring nodes: from the same rows (so node and edge numbers agree, and share the truncation). Endpoint and adapter nodes: from the counters (decision 8).
+
+## Limits surfaced in the UI
+
+A banner row under the controls lists whichever apply:
+
+- **Window clamped to job retention** ("completed jobs are kept for 1 day").
+- **Row cap reached** with `coveredFrom`.
+- **Sampled sources**: endpoint/adapter nodes whose keep ratio > 1.01 ("≈ counts scaled from a 10 % sample").
+- **Trimmed call logs**: `≥` counts where retention count caps trimmed rows inside the window.
+- **Approximate edges**: the dashed-edge legend entry, always shown when any exist.
+- **Job logs aged out**: jobs whose terminal `JobLog` is gone (no duration) are counted but excluded from percentiles; a node shows "duration n/a" if it has none.
+- **Recording off**: `AddAdapters()` not called / `Sink = Otel` ⇒ no adapter rows, no outside-world column; endpoint observability off ⇒ root jobs land on `external`. Said once, not per node.
+
+## API
+
+`GET {prefix}/api/topology?range=1h&application=shop-api&compare=previous`
+(`from`/`to` ISO-8601 UTC instead of `range`; `compare` optional.)
+
+```jsonc
+{
+  "from": "...", "to": "...", "coveredFrom": "...",      // coveredFrom == from unless truncated
+  "retentionClamped": false, "truncated": false,
+  "applications": ["shop-api", "shop-worker"],
+  "nodes": [{
+    "id": "job:Shop.SendInvoice, Shop", "kind": "job", "name": "SendInvoice", "application": "shop-worker",
+    "otherApplications": [], "count": 1204, "errors": 12, "errorRate": 0.0099,
+    "p50Ms": 41, "p95Ms": 230, "inFlight": 3, "statsSource": "rows",   // or "counters" (hour-snapped)
+    "sampled": false, "lowerBound": false,
+    "badges": { "slo": "Healthy", "circuitOpen": false, "openIssues": 2, "backlog": 14 },
+    "link": { "page": "jobsByType", "type": "Shop.SendInvoice, Shop" }
+  }],
+  "edges": [{
+    "source": "endpoint:POST api/orders", "target": "message:Shop.OrderPlaced, Shop", "kind": "endpointToJob",
+    "count": 980, "errors": 0, "errorRate": 0, "p50Ms": 12, "p95Ms": 40, "queueWaitP50Ms": 8, "queueWaitP95Ms": 31,
+    "exact": true, "estimated": true, "lowerBound": false
+  }],
+  "compare": null   // or { "from","to", "nodes": {id: {count, errorRate, p95Ms}}, "edges": {"src→dst": {...}} }
+}
+```
+
+Errors: `from >= to` or unknown `range` → 400; `compare` partly outside retention → 400 with the reason. An empty window returns empty `nodes`/`edges` (200), not 404. Node cap: 200 nodes; beyond it the lowest-traffic job nodes of a lane fold into one `{other}` node per lane and the response says how many were folded.
+
+## Caching and cost
+
+- 30 s server-side cache (decision 15); the page refetches every 30 s while visible and pauses when hidden.
+- Worst case per request: 3 index range scans on `Job` (≤ 20,001 rows), PK lookups for parents (chunked), ≤ 10 chunked `JobLog` lookups, ≤ 10 chunked `RecurringJobLog`/`EndpointCallLog` lookups, one `(AdapterName, Timestamp)` range per adapter, one `MIN(Timestamp)` per adapter/route, counter reads for the window, badge reads (4 small queries).
+- **Measurement (to fill in during build, before merge):** seed 100k and 1M jobs in the Testcontainers Postgres and MSSQL (mixed kinds, 30 % with a spawned parent, a message fan-out of 3, terminal logs for all, 50k adapter rows), run the request cold and warm for `1h` and `24h`, and record wall time, rows read and peak allocation per step in this table. If a `24h` request at 1M rows exceeds ~1.5 s cold, lower `MaxJobRows` rather than add an index (the index is phase 2's question).
+
+| Rows | Provider | Range | Cold ms | Warm ms | Rows scanned | Notes |
+|---|---|---|---|---|---|---|
+| 100k | PostgreSQL | 1h / 24h | tbd | tbd | tbd | |
+| 1M | PostgreSQL | 1h / 24h | tbd | tbd | tbd | |
+| 100k | SQL Server | 1h / 24h | tbd | tbd | tbd | |
+| 1M | SQL Server | 1h / 24h | tbd | tbd | tbd | |
+
+## UI
+
+- **Route** `/topology`, nav entry "Topology" in the observe group next to Trace/Endpoints/Adapters.
+- **Controls:** range picker (presets, capped at retention: presets past it are disabled with a tooltip), application select, compare toggle (disabled with the reason when it would leave retention), "hide edges below N/min" slider, refresh indicator.
+- **Canvas:** React Flow, read-only (no dragging persisted), fit-to-view, minimap. Lanes as labelled horizontal bands. Node card: icon per kind, short name, count, error rate, p95, badges. Edge: thickness/colour per decision 12, dashed when approximate, label on hover (count, error rate, p50/p95, queue wait, `≈`/`≥` markers).
+- **Side panel** on select: full name, stats, the limits that apply to that node/edge, and the links of decision 18.
+- **Compare mode:** edges and nodes tinted by delta (error-rate up = red outline), new edges marked "new", vanished ones drawn faint.
+- **Empty state:** "No traffic in this window" plus what is not recorded (decision "Recording off").
+- **Demo:** the demo data adapter (`src/ui/src/demo`) serves a fixed topology for the shop demo (two apps, an endpoint → message → three handlers → adapters + a webhook, a recurring job, one approximate and one estimated edge, one sampled node).
+
+## Tests
+
+- **Both providers (`[GenerateDatabaseTests]`)**, one test per edge kind: job → job, job → message, message → handler, batch, recurring → job, endpoint → root job, external root, job → adapter by overlap (incl. the innermost tie-break and the endpoint fallback); node stats and percentiles from terminal logs; queue wait; row-cap truncation (`MaxJobRows` lowered via an internal constructor parameter so the test seeds a handful of rows, not 20k) with `coveredFrom`; retention clamp; sampled endpoint/adapter scaling from counters; trimmed call log ⇒ `lowerBound`; empty window; application lanes from `jobstat-app` and the one-hop filter; compare rejected outside retention; the job list pair filters; cache hit within 30 s (fake `TimeProvider`).
+- **NoDb:** pure graph builder (rows → nodes/edges) for attribution, scaling and folding; range/compare validation; cache key rounding.
+- **vitest:** layout input (lane assignment, rank pinning, lane stacking), thickness and colour mapping, approximate/estimated/lower-bound rendering, limits banner, demo fixture shape.
+- `WarpContextSelectionTests` gains `ITopologyQueryService`.
+
+## Docs
+
+- `website/docs/features/topology.md`: what the graph shows, how each edge is derived, the limits and what to configure (`ApplicationName`, `AddAdapters`, endpoint observability, `SampleRate`, `JobExpirationTimeout`).
+- Screenshot via the existing Playwright screenshots script (`npm run screenshots`, `src/ui/e2e/screenshots.spec.ts`) against the demo adapter.
+- §8.35 in `.claude/rules/observability.md` (topology is an aggregate read of existing rows: no span table, no write path, no index in phase 1).
+- Release note as described under Delivery.
+
+## Batches
+
+1. **Service + API:** `TopologyQueryService` steps 1–3, job-to-job/message/batch/recurring/endpoint edges, retention clamp, truncation, cache; tests on both providers. Measurement table filled in.
+2. **Adapters and sampling:** adapter attribution, counter-backed endpoint/adapter nodes, sampling scale, lower bounds; tests.
+3. **Lanes, badges, compare, job-list filters;** tests.
+4. **UI:** page, layout, side panel, limits banner, demo data, vitest.
+5. **Docs, screenshot, rules entry,** then a full review round.
+
+## Phase 2 outline (not in this work)
+
+Record edges at write time into the metrics pipeline so the graph is exact, cheap and retention-independent:
+
+- At existing finalization/flush sites only (§0.2/§6.1: an in-memory staged increment, no row and no query on the worker path), increment `topo:{sourceKind}:{sourceId}→{targetKind}:{targetId}:{outcome}` counters with tiered history (§8.30) and a duration `pcth`. The parent's identity must travel with the child (a `SpawnedByType` stamped at publish), which is a schema change, hence phase 2.
+- Adapter calls attributed exactly via the ambient job context at call time (the adapter scope can read the executing job's type), removing the overlap heuristic.
+- The graph then reads counters only: any window within statistics retention (7 d hourly / longer daily), compare across deploys freely, no row cap.
+- Optional: an index on `SpawnedByJobId` for the "children of this job" drill-down if the job detail page needs it.
+
+## Open questions
+
+1. **Lane for job nodes:** executor application from `jobstat-app` (proposed, decision 10) versus publisher `Job.Application` (simpler, but puts a handler in the lane of whoever published its message). Proposed: executor.
+2. **Webhook nodes:** keep the `ExecuteWebhookDelivery` executor job as a visible node between the sender and the webhook node (proposed: honest, shows its queue and retries), or collapse it so the edge reads sender → webhook directly?
+3. **`compare=deploy`:** keep in phase 1 or defer? With 1-day job retention it is available only when the previous deploy was less than a day ago and both windows fit, which will often not be the case.
+4. **Row cap value:** 20,000 job rows proposed; to be confirmed by the measurement. Make it a `WarpConfiguration` option, or keep it a constant until someone asks?
+5. **Client (browser) entry points:** `ClientEventLog` requests could add a "browser" column left of the endpoints. Proposed: out of phase 1.
