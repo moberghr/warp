@@ -1,5 +1,6 @@
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Metadata;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -582,25 +583,22 @@ public class WarpTestServer : IAsyncDisposable
         var deadline = DateTime.UtcNow + (timeout ?? DefaultCompletionTimeout);
         while (DateTime.UtcNow < deadline)
         {
-            var ctx = CreateContext();
+            await using var ctx = CreateContext();
+            var active = ctx.Database.IsSqlServer()
+                ? await CountActiveJobsSqlServerAsync(ctx, Xunit.TestContext.Current.CancellationToken)
+                : await ctx.Set<Job>()
+                    .CountAsync(
+                        j => j.CurrentState == State.Enqueued
+                            || j.CurrentState == State.Scheduled
+                            || j.CurrentState == State.Processing
+                            || j.CurrentState == State.Awaiting
+                            || (j.Kind == JobKind.Message
+                                && j.CurrentState != State.Completed
+                                && j.CurrentState != State.Failed
+                                && j.CurrentState != State.Deleted),
+                        Xunit.TestContext.Current.CancellationToken);
 
-            var activeJobs = await ctx.Set<Job>()
-                .CountAsync(
-                    j => j.CurrentState == State.Enqueued
-                        || j.CurrentState == State.Scheduled
-                        || j.CurrentState == State.Processing
-                        || j.CurrentState == State.Awaiting,
-                    Xunit.TestContext.Current.CancellationToken);
-
-            var activeMessages = await ctx.Set<Job>()
-                .Where(j => j.Kind == JobKind.Message)
-                .CountAsync(
-                    m => m.CurrentState != State.Completed
-                        && m.CurrentState != State.Failed
-                        && m.CurrentState != State.Deleted,
-                    Xunit.TestContext.Current.CancellationToken);
-
-            if (activeJobs == 0 && activeMessages == 0)
+            if (active == 0)
             {
                 return;
             }
@@ -611,6 +609,42 @@ public class WarpTestServer : IAsyncDisposable
         throw new TimeoutException(await _fixture.DumpDiagnosticsAsync(
             $"Not all jobs completed within {(timeout ?? DefaultCompletionTimeout).TotalSeconds:0.#}s.",
             Xunit.TestContext.Current.CancellationToken));
+    }
+
+    // The same count on SQL Server, as one statement under a table S lock. Under SQL Server's locking READ COMMITTED a
+    // count that reads an index keyed on CurrentState (the plan scans (Kind, CurrentState, CreateTime)) can miss a
+    // row that moves BACK in key order while the count runs: the Orchestrator moving a continuation child from
+    // Awaiting (2) to Enqueued (1) once its parent completed, after the count has passed the Enqueued keys and before
+    // it reaches the Awaiting ones. The count read zero and the test found the child still Enqueued
+    // (ContinuationIntegrationTests on CI). TABLOCK waits for the writes in flight and holds new ones off for the
+    // few milliseconds of the count, so no row moves while it reads. (A database-wide ALLOW_SNAPSHOT_ISOLATION would
+    // also do it, but its row versions add 14 bytes to every row written and fail the page-count plan tests.) The
+    // count is the deadlock victim if there is one, and that poll just counts as not done. PostgreSQL's statements
+    // already read a snapshot.
+    private static async Task<int> CountActiveJobsSqlServerAsync(TestContext ctx, CancellationToken ct)
+    {
+        var job = ctx.Model.FindEntityType(typeof(Job))!;
+        var table = StoreObjectIdentifier.Table(job.GetTableName()!, job.GetSchema());
+        var state = job.FindProperty(nameof(Job.CurrentState))!.GetColumnName(table)!;
+        var kind = job.FindProperty(nameof(Job.Kind))!.GetColumnName(table)!;
+        var tableName = job.GetSchema() is { } schema ? $"[{schema}].[{table.Name}]" : $"[{table.Name}]";
+
+        var connection = ctx.Database.GetDbConnection();
+        await connection.OpenAsync(ct);
+        await using var command = connection.CreateCommand();
+        command.CommandText =
+            $"SET DEADLOCK_PRIORITY LOW; "
+            + $"SELECT COUNT(*) FROM {tableName} WITH (TABLOCK) "
+            + $"WHERE [{state}] IN ({(int)State.Enqueued}, {(int)State.Scheduled}, {(int)State.Processing}, {(int)State.Awaiting}) "
+            + $"OR ([{kind}] = {(int)JobKind.Message} AND [{state}] NOT IN ({(int)State.Completed}, {(int)State.Failed}, {(int)State.Deleted}))";
+        try
+        {
+            return (int)(await command.ExecuteScalarAsync(ct))!;
+        }
+        catch (SqlException e) when (e.Number == 1205)
+        {
+            return 1;
+        }
     }
 
     public async Task<List<JobLog>> GetJobLogs(Guid jobId)

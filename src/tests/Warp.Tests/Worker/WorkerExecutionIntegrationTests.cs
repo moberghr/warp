@@ -112,7 +112,19 @@ public abstract class WorkerExecutionIntegrationTestsBase : IntegrationTestBase
     public async Task GivenShortHandler_WhenItCompletes_ThenItsProcessingLogIsWrittenWithTheCompletion(bool useDispatcher)
     {
         var ct = Xunit.TestContext.Current.CancellationToken;
-        await using var server = await StartAsync(useDispatcher, new BarrierSignal());
+
+        // "Short" means the job finishes before the monitor's first tick, and the test server's tick is 100 ms:
+        // on a loaded runner the job outlived it (135 ms on CI), the monitor took the row and committed it
+        // just after the completion, and the test read the logs in between. A tick nothing here can outlive
+        // keeps the row on the completion, which is what this test is about.
+        await using var server = await StartAsync(
+            useDispatcher,
+            new BarrierSignal(),
+            configure: cfg =>
+            {
+                cfg.LogFlushInterval = TimeSpan.FromMinutes(1);
+                cfg.CancellationCheckInterval = TimeSpan.FromMinutes(1);
+            });
         var publisher = server.CreatePublisher();
         var jobId = await publisher.Enqueue(new UnitRequest());
         await publisher.SaveChangesAsync(ct);
@@ -482,7 +494,11 @@ public abstract class WorkerExecutionIntegrationTestsBase : IntegrationTestBase
         row.RunId.ShouldBe(newRun);
     }
 
-    private Task<WarpTestServer> StartAsync(bool useDispatcher, BarrierSignal barrier, Action<IServiceCollection>? configureServices = null) =>
+    private Task<WarpTestServer> StartAsync(
+        bool useDispatcher,
+        BarrierSignal barrier,
+        Action<IServiceCollection>? configureServices = null,
+        Action<WarpServerBuilder<TestContext>>? configure = null) =>
         WarpTestServer.StartAsync(
             Fixture,
             cfg =>
@@ -491,6 +507,7 @@ public abstract class WorkerExecutionIntegrationTestsBase : IntegrationTestBase
                 cfg.WorkerCount = 2;
                 cfg.CompletionBatchSize = 10;
                 cfg.CompletionFlushInterval = TimeSpan.FromMilliseconds(50);
+                configure?.Invoke(cfg);
             },
             services =>
             {

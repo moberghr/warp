@@ -75,15 +75,32 @@ internal static class SharedSqlServerContainer
         await using var cmd = new SqlCommand(
             $@"IF DB_ID('{databaseName}') IS NOT NULL
                BEGIN
-                   -- Each KILL in its own TRY: a session can end by itself between this SELECT and the
-                   -- KILL (its pool is being cleared at the same moment), and KILL on a session that is
-                   -- already gone raises 'Process ID n is not an active process ID', which would abort
-                   -- the batch and leave the database undropped.
-                   DECLARE @kill nvarchar(max) = N'';
-                   SELECT @kill += N'BEGIN TRY KILL ' + CAST(session_id AS nvarchar(10)) + N' END TRY BEGIN CATCH END CATCH;'
+                   -- Each session is checked again, by its id AND its login time, just before its KILL. The list
+                   -- is read while the fixture's pool is being cleared, so its sessions are ending at that moment,
+                   -- and SQL Server gives a freed session id to the next login straight away: killing the ids as
+                   -- read killed another test class's fresh connection ('Connection was terminated' in a webhook
+                   -- handler and in a fixture's setup on CI). A session that has ended, or whose id is now
+                   -- someone else's, fails the check. The TRY still covers a session that ends at the KILL itself.
+                   DECLARE @sessions TABLE (session_id int NOT NULL, login_time datetime NOT NULL);
+                   INSERT INTO @sessions (session_id, login_time)
+                   SELECT session_id, login_time
                    FROM sys.dm_exec_sessions
                    WHERE database_id = DB_ID('{databaseName}') AND session_id <> @@SPID;
-                   EXEC(@kill);
+
+                   DECLARE @id int, @login datetime, @kill nvarchar(50);
+                   WHILE EXISTS (SELECT 1 FROM @sessions)
+                   BEGIN
+                       SELECT TOP (1) @id = session_id, @login = login_time FROM @sessions ORDER BY session_id;
+                       DELETE FROM @sessions WHERE session_id = @id;
+                       IF EXISTS (
+                           SELECT 1
+                           FROM sys.dm_exec_sessions
+                           WHERE session_id = @id AND login_time = @login AND database_id = DB_ID('{databaseName}'))
+                       BEGIN
+                           SET @kill = N'KILL ' + CAST(@id AS nvarchar(10));
+                           BEGIN TRY EXEC(@kill); END TRY BEGIN CATCH END CATCH;
+                       END
+                   END
 
                    ALTER DATABASE [{databaseName}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE;
                    DROP DATABASE [{databaseName}];
