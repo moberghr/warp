@@ -283,6 +283,11 @@ public sealed class SqlServerNotificationTransport : IWarpNotificationTransport
                 {
                     yield break;
                 }
+                catch (SqlException ex) when (IsCancelledByStop(ex, ct))
+                {
+                    _logger?.LogDebug(ex, "The Service Broker listener for channel {Channel} stopped while it waited", _channelName);
+                    yield break;
+                }
 
                 foreach (var notification in batch)
                 {
@@ -626,11 +631,24 @@ public sealed class SqlServerNotificationTransport : IWarpNotificationTransport
             cmd.Parameters.Add("@staleSeconds", System.Data.SqlDbType.Int).Value = (int)StaleQueueAge.TotalSeconds;
             await cmd.ExecuteNonQueryAsync(ct);
         }
+        catch (SqlException ex) when (IsCancelledByStop(ex, ct))
+        {
+            _logger?.LogDebug(ex, "Sweeping stale Service Broker listener queues for channel {Channel} was cancelled by the stop", _channelName);
+        }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             _logger?.LogWarning(ex, "Sweeping stale Service Broker listener queues for channel {Channel} failed", _channelName);
         }
     }
+
+    // SqlClient reports a command cancelled through its token as a SqlException ("A severe error occurred on the
+    // current command" + "Operation cancelled by user"), not an OperationCanceledException. Its errors are the
+    // client's own (number 0); an error from the server or the network has a number. Only while stopping: the same
+    // shape outside a stop is a real failure and is logged as one.
+    internal static bool IsCancelledByStop(SqlException ex, CancellationToken ct) =>
+        ct.IsCancellationRequested
+        && ex.Errors.Count > 0
+        && ex.Errors.Cast<SqlError>().All(x => x.Number == 0);
 
     // Best effort, on a fresh connection: the listen connection may be the reason the loop ended. A queue
     // left behind is swept by another listener once it backs up.
