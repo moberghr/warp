@@ -12,8 +12,22 @@ env:
   PACKAGE_VERSION: ${{ github.ref_name }}
 
 jobs:
+  # The full test matrix (net10.0 and net11.0 on every supported PostgreSQL and SQL Server version, plus NoDb) on
+  # the release's own commit. Pull requests run only the newest stack, so this is where the older versions gate a
+  # release: nothing is packed or pushed unless every row is green.
+  test:
+    name: Full test matrix
+    if: ${{ github.event.release.draft == false }}
+    uses: ./.github/workflows/test.yml
+    with:
+      full: true
+    permissions:
+      contents: read
+      checks: write  # the test result reporter publishes one check per row
+
   publish:
     name: Pack and Publish
+    needs: test
     # Never publish for a draft release. The `published` event can fire for a draft in some flows;
     # this guard guarantees packages reach NuGet only when the release is actually published.
     if: ${{ github.event.release.draft == false }}

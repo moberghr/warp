@@ -1,11 +1,31 @@
 name: Test
 
+# Two shapes (testing.md §4.3.1):
+# - LATEST, on every push and pull request: net11.0 on NoDb (Refit 11 adapter tests included), PostgreSQL 18 and
+#   SQL Server 2025. The newest stack, so a PR waits on three database jobs, not ten.
+# - FULL, before a release and weekly: net10.0 AND net11.0, each on PostgreSQL 17 and 18, SQL Server 2022 and
+#   2025, and NoDb. release.yml calls this workflow and packs only when it is green; the weekly run makes an
+#   older-version break show up within a week rather than on release day. Run it by hand from Actions > Test
+#   (full defaults to true there).
 on:
   pull_request:
     branches: [main]
   push:
     branches: [main]
+  schedule:
+    - cron: '0 2 * * 1'
   workflow_dispatch:
+    inputs:
+      full:
+        description: 'Full matrix (both target frameworks, every supported database version)'
+        type: boolean
+        default: true
+  workflow_call:
+    inputs:
+      full:
+        description: 'Full matrix (both target frameworks, every supported database version)'
+        type: boolean
+        default: true
 
 env:
   # Both SDK lines: the packages and Warp.Tests multi-target net10.0;net11.0. The .NET 11 SDK builds both; the
@@ -36,52 +56,49 @@ jobs:
         working-directory: src/ui
         run: npm test -- --coverage
 
+  # Picks the rows for the run: FULL on a schedule or when asked (workflow_dispatch / workflow_call input), LATEST
+  # otherwise. One job per row; each database image is pinned to an exact tag so a new upstream release never
+  # changes what a run tested. The fixtures read it from WARP_TEST_POSTGRES_IMAGE / WARP_TEST_SQLSERVER_IMAGE.
+  # Bump the tags deliberately.
+  matrix:
+    name: Select test matrix
+    runs-on: ubuntu-24.04
+    outputs:
+      include: ${{ steps.select.outputs.include }}
+    steps:
+      - id: select
+        env:
+          FULL: ${{ github.event_name == 'schedule' || inputs.full == true }}
+        shell: python
+        run: |
+          import json, os
+          pg = '--filter-trait "Category=PostgreSql"'
+          sql = '--filter-trait "Category=SqlServer"'
+          databases = {
+              "PostgreSQL 17": {"filter": pg, "postgres_image": "postgres:17.12"},
+              "PostgreSQL 18": {"filter": pg, "postgres_image": "postgres:18.7"},
+              "SQL Server 2022": {"filter": sql, "sqlserver_image": "mcr.microsoft.com/mssql/server:2022-CU28-ubuntu-22.04"},
+              "SQL Server 2025": {"filter": sql, "sqlserver_image": "mcr.microsoft.com/mssql/server:2025-CU11-ubuntu-22.04"},
+              "NoDb": {"filter": '--filter-trait "Category=NoDb"'},
+          }
+          if os.environ["FULL"] == "true":
+              rows = [(f, d) for f in ("net10.0", "net11.0") for d in databases]
+          else:
+              rows = [("net11.0", d) for d in ("PostgreSQL 18", "SQL Server 2025", "NoDb")]
+          include = [{"database": d, "framework": f, **databases[d]} for f, d in rows]
+          print(json.dumps(include, indent=2))
+          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              out.write("include=" + json.dumps(include) + "\n")
+
   test:
+    # Check names read "PostgreSQL 18 (net11.0)": the same row has the same name in either shape.
     name: ${{ matrix.database }} (${{ matrix.framework }})
+    needs: matrix
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
-      # One job per supported database version, each image pinned to an exact tag so a new upstream release
-      # never changes what a run tested; NoDb once. The fixtures read the image from WARP_TEST_POSTGRES_IMAGE /
-      # WARP_TEST_SQLSERVER_IMAGE (testing.md §4.3.1). Bump the tags deliberately.
-      #
-      # Target frameworks: net10.0 runs on every database version; net11.0 (EF Core 11, Npgsql EF 11, ASP.NET
-      # Core 11) runs NoDb plus the newest PostgreSQL and SQL Server. The database version and the TFM are
-      # independent axes: what a server version changes is SQL the providers send, identical under both TFMs
-      # and covered by the net10.0 rows; what EF 11 changes is the client side, which one server per provider
-      # exercises. Three more jobs rather than five keeps the run time bounded.
       matrix:
-        include:
-          - database: PostgreSQL 17
-            framework: net10.0
-            filter: --filter-trait "Category=PostgreSql"
-            postgres_image: postgres:17.12
-          - database: PostgreSQL 18
-            framework: net10.0
-            filter: --filter-trait "Category=PostgreSql"
-            postgres_image: postgres:18.7
-          - database: SQL Server 2022
-            framework: net10.0
-            filter: --filter-trait "Category=SqlServer"
-            sqlserver_image: mcr.microsoft.com/mssql/server:2022-CU28-ubuntu-22.04
-          - database: SQL Server 2025
-            framework: net10.0
-            filter: --filter-trait "Category=SqlServer"
-            sqlserver_image: mcr.microsoft.com/mssql/server:2025-CU11-ubuntu-22.04
-          - database: NoDb
-            framework: net10.0
-            filter: --filter-trait "Category=NoDb"
-          - database: PostgreSQL 18
-            framework: net11.0
-            filter: --filter-trait "Category=PostgreSql"
-            postgres_image: postgres:18.7
-          - database: SQL Server 2025
-            framework: net11.0
-            filter: --filter-trait "Category=SqlServer"
-            sqlserver_image: mcr.microsoft.com/mssql/server:2025-CU11-ubuntu-22.04
-          - database: NoDb
-            framework: net11.0
-            filter: --filter-trait "Category=NoDb"
+        include: ${{ fromJSON(needs.matrix.outputs.include) }}
 
     steps:
       - uses: actions/checkout@v7
