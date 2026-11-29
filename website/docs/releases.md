@@ -4,6 +4,14 @@ sidebar_position: 6
 
 # Releases
 
+## 8.3.0 *unreleased*
+
+### Background writers also run on Warp's own context
+
+The writers that record in the background of any `AddWarp` process now use Warp's own context too, like the dashboard and admin services in 8.2: the adapter, endpoint and client-event call logs, custom metrics (`AddMetrics`), the application heartbeat (`ApplicationName`), the dropped-record reporter, the adapter rate limiter's shared lease, and the SLO and metric-board seeders (`AddSlo`, `AddMetricBoard`). No API change and no migration. None of them ran inside your transaction, so nothing changes there.
+
+**Behaviour change** only if you relied on your `DbContext`'s configuration seeing these writes: its interceptors, logging and execution strategy no longer apply to them, and their SQL logs at `Debug`. On PostgreSQL with a connection string they use Warp's `:warp-server` pool instead of yours (see [Connection pooling](operations/connection-pooling.md)). On a context whose provider Warp does not support for its own (EF Core in-memory or SQLite in your tests) they keep writing through your context.
+
 ## 8.2.0
 
 *2026-11-28*

@@ -340,6 +340,7 @@ public abstract class ApplicationRegistryTestsBase : IAsyncLifetime
     {
         var services = new ServiceCollection();
         services.AddScoped<TestContext>(_ => _fixture.CreateContext());
+        services.AddTestWarpContext<TestContext>();
         if (databaseProvider)
         {
             services.AddSingleton(_ => TestTasks.QueriesFor(_fixture.CreateContext()));

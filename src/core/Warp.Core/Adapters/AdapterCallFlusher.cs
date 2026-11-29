@@ -16,9 +16,9 @@ namespace Warp.Core.Adapters;
 /// <summary>
 /// Drains the <see cref="DbAdapterCallRecorder"/> channel and persists completed adapter calls in
 /// batches. Each drained batch runs on a fresh DI scope created via <see cref="IServiceScopeFactory"/>
-/// (§0.5) resolving the user's <typeparamref name="TContext"/> — adapters run in non-server processes
-/// (publisher-only / dashboard-only) that have no server context, so the call log lands on the same
-/// context the caller already registered. One <c>SaveChanges</c> per batch writes the
+/// (§0.5) resolving Warp's own context (<c>IWarpContext</c>, §2.14) — adapters run in non-server processes
+/// (publisher-only / dashboard-only) that have no server context, so the call log lands on the Warp context
+/// that <c>AddWarp</c> registers (the user's <typeparamref name="TContext"/> only when no provider supports it). One <c>SaveChanges</c> per batch writes the
 /// <see cref="AdapterCallLog"/> rows, the write-optimised <see cref="Counter"/> rows (§6.2), and any
 /// lazy <see cref="AdapterDefinition.LastSeenAt"/> refresh. A failed flush is logged at Warning and the
 /// batch is dropped; the caller never observes recording failures.
@@ -62,7 +62,7 @@ internal sealed class AdapterCallFlusher<TContext> : DrainService<AdapterCallRec
 
     private async Task FlushBatchAsync(List<AdapterCallRecord> batch, CancellationToken ct)
     {
-        // Each PersistBatchAsync attempt runs on its own DI scope (§0.5) resolving a fresh TContext; the
+        // Each PersistBatchAsync attempt runs on its own DI scope (§0.5) resolving a fresh Warp context; the
         // fallback drains a poison batch record-by-record so one bad row loses one row, not the batch.
         var scopes = new List<IServiceScope>();
         try
@@ -82,7 +82,7 @@ internal sealed class AdapterCallFlusher<TContext> : DrainService<AdapterCallRec
             var scope = _scopeFactory.CreateScope();
             scopes.Add(scope);
 
-            return scope.ServiceProvider.GetRequiredService<TContext>();
+            return scope.ServiceProvider.GetRequiredService<IWarpContext>().Context;
         }
     }
 
