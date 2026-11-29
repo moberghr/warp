@@ -129,7 +129,9 @@ public sealed class BackgroundServiceLogCollector : IBackgroundServiceLogCollect
 
     /// <summary>
     /// Drains the in-memory queue and inserts all pending entries in a single batched write.
-    /// Opens a scope per flush to avoid DbContext lifetime issues.
+    /// Opens a scope per flush to avoid DbContext lifetime issues. Never throws: a failed write is
+    /// logged and its entries dropped (at shutdown the instance row may already be gone, an FK
+    /// violation the supervisor accepts).
     /// </summary>
     public async Task FlushAsync(CancellationToken ct)
     {
@@ -145,7 +147,19 @@ public sealed class BackgroundServiceLogCollector : IBackgroundServiceLogCollect
             var store = scope.ServiceProvider.GetRequiredService<IBackgroundServiceLogStore>();
             await store.InsertManyAsync(entries, ct);
         }
-        catch (Exception ex) when (!ct.IsCancellationRequested)
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            // The caller is stopping.
+        }
+        catch (Exception ex) when (ct.IsCancellationRequested)
+        {
+            // Stopping cancelled a write in flight, and the provider reported it as its own exception (SqlClient:
+            // "Operation cancelled by user"), or the instance row was deleted under it (FK violation). Never
+            // rethrown: the collector runs inside the host's ExecuteAsync, and on .NET 11 IHost.StopAsync
+            // rethrows what escapes it, so a failed log write would fail the host's shutdown.
+            _collectorLogger.LogDebug(ex, "BackgroundServiceLogCollector: flush cancelled at stop for service {ServiceName}", _serviceName);
+        }
+        catch (Exception ex)
         {
             _collectorLogger.LogWarning(ex, "BackgroundServiceLogCollector: flush failed for service {ServiceName}", _serviceName);
         }
