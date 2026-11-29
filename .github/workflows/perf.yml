@@ -169,14 +169,17 @@ jobs:
 
           # A traced run captures a stack on every first-chance exception, which slows exactly the code being
           # timed, and a scenario selection leaves cases out: neither may become a release's record.
-          TRACE="${{ inputs.trace_exceptions == true }}"
-          if [ -n "$RECORD" ] && { [ "$TRACE" = "true" ] || [ -n "${{ inputs.scenarios }}" ]; }; then
+          # Both inputs come in through env, never interpolated into the script (a dispatch input is free text).
+          TRACE="$TRACE_INPUT"
+          if [ -n "$RECORD" ] && { [ "$TRACE" = "true" ] || [ -n "$SCENARIOS_INPUT" ]; }; then
             echo "::error::record_release measures every scenario untraced; leave trace_exceptions and scenarios unset"
             exit 1
           fi
           echo "trace=$TRACE" >> "$GITHUB_OUTPUT"
         env:
           GH_TOKEN: ${{ github.token }}
+          TRACE_INPUT: ${{ inputs.trace_exceptions == true }}
+          SCENARIOS_INPUT: ${{ inputs.scenarios }}
 
       # The benchmark matrix, one entry per scenario, here rather than in the matrix itself so the `scenarios`
       # input can narrow it (a job-level `if` cannot read `matrix`). Empty input: every entry, in this order.
