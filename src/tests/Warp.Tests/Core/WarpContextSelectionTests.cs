@@ -8,11 +8,15 @@ using Moq;
 using Npgsql;
 using Shouldly;
 using Warp.Core;
+using Warp.Core.Adapters;
 using Warp.Core.BackgroundServices;
 using Warp.Core.Concurrency;
+using Warp.Core.Data.Entities;
 using Warp.Core.Data.Queries;
+using Warp.Core.Endpoints;
 using Warp.Core.Entities;
 using Warp.Core.Enums;
+using Warp.Core.Metrics;
 using Warp.Core.RateLimit;
 using Warp.Core.Sagas;
 using Warp.Core.Services;
@@ -194,6 +198,67 @@ public sealed class WarpContextSelectionTests
         }
 
         await host.StopAsync(CancellationToken.None);
+    }
+
+    // #376: the AddWarp-only metric sink writes on the Warp context. Resolving it opens nothing.
+    [TimedFact]
+    public void MetricPointSink_AddWarpOnlyOnPostgreSql_HoldsTheWarpContext()
+    {
+        using var sp = AddWarpOnly(x => x.UseNpgsql(Unreachable).UseSnakeCaseNamingConvention(), x => x.UsePostgreSql().AddMetrics(y => y.CollectMeter("shop"))).BuildServiceProvider();
+        using var scope = sp.CreateScope();
+
+        var sink = scope.ServiceProvider.GetRequiredService<IMetricPointSink>();
+
+        ContextOf(sink).ShouldBeSameAs(scope.ServiceProvider.GetRequiredService<WarpContext<TestContext>>());
+    }
+
+    // #376 with the #359 shape: the provider does not support the application's in-memory context, so the background
+    // writers keep writing through it and an application's test reads back what they recorded.
+    [TimedFact]
+    public async Task EndpointCallFlusher_ProviderDoesNotSupportTheContext_WritesThroughTheApplicationContext()
+    {
+        // One name for every scope: the options lambda runs per scope.
+        var database = $"writers-{Guid.NewGuid():N}";
+        var services = AddWarpOnly(x => x.UseInMemoryDatabase(database), x => x.UsePostgreSql());
+        services.Replace(ServiceDescriptor.Singleton(Mock.Of<IWarpSqlQueries<TestContext>>()));
+        services.Replace(ServiceDescriptor.Singleton(Mock.Of<IWarpLockProvider>()));
+        await using var sp = services.BuildServiceProvider();
+        var recorder = new DbEndpointCallRecorder();
+        recorder.Record(new EndpointCallRecord
+        {
+            Method = "GET",
+            RouteTemplate = "/orders/{id}",
+            Operation = "Probe",
+            Timestamp = DateTime.UtcNow,
+            DurationMs = 1,
+            Outcome = AdapterCallOutcome.Success,
+            MachineName = "test-host",
+        });
+        var flusher = ActivatorUtilities.CreateInstance<EndpointCallFlusher<TestContext>>(sp, recorder);
+
+        await flusher.StopAsync(Ct);
+
+        await using var scope = sp.CreateAsyncScope();
+        var rows = await scope.ServiceProvider.GetRequiredService<TestContext>().Set<EndpointCallLog>().CountAsync(Ct);
+        rows.ShouldBe(1);
+    }
+
+    [TimedFact]
+    public async Task MetricPointSink_ProviderDoesNotSupportTheContext_WritesThroughTheApplicationContext()
+    {
+        var database = $"sink-{Guid.NewGuid():N}";
+        var services = AddWarpOnly(x => x.UseInMemoryDatabase(database), x => x.UsePostgreSql().AddMetrics(y => y.CollectMeter("shop")));
+        services.Replace(ServiceDescriptor.Singleton(Mock.Of<IWarpSqlQueries<TestContext>>()));
+        services.Replace(ServiceDescriptor.Singleton(Mock.Of<IWarpLockProvider>()));
+        await using var sp = services.BuildServiceProvider();
+        await using var scope = sp.CreateAsyncScope();
+
+        await scope.ServiceProvider.GetRequiredService<IMetricPointSink>().WritePointsAsync(
+            [new MetricPoint { Instrument = "orders.placed", Tier = MetricTier.Fine, BucketStart = DateTime.UtcNow.Date, Count = 1, Sum = 1 }],
+            Ct);
+
+        var rows = await scope.ServiceProvider.GetRequiredService<TestContext>().Set<MetricPoint>().CountAsync(Ct);
+        rows.ShouldBe(1);
     }
 
     // dotnet ef discovers contexts through the non-generic DbContextOptions forwarders: the Warp context's is removed.

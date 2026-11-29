@@ -14,7 +14,8 @@ namespace Warp.Core.ClientObservability;
 /// <summary>
 /// Drains the <see cref="DbClientEventRecorder"/> channel and persists client events in batches (§8.27) — the
 /// client-side mirror of <c>EndpointCallFlusher{TContext}</c>. Each batch runs on a fresh DI scope (§0.5)
-/// resolving the user's <typeparamref name="TContext"/> (client observability runs in any process); one
+/// resolving Warp's own context (<c>IWarpContext</c>, §2.14; the user's <typeparamref name="TContext"/> only when
+/// no provider supports it), since client observability runs in any process; one
 /// <c>SaveChanges</c> writes the <see cref="ClientEventLog"/> rows and the durable <see cref="Counter"/> fold.
 /// The flusher stamps <c>ReceivedAt</c> + <c>ExpireAt</c> (from <c>WarpConfiguration.ClientEventLogRetention</c>)
 /// and applies the <see cref="ClientEventCardinality"/> guard to the counter names (never the stored row). A
@@ -75,7 +76,7 @@ public sealed class ClientEventFlusher<TContext> : DrainService<ClientEventRecor
             scopes.Add(scope);
 
             return (
-                scope.ServiceProvider.GetRequiredService<TContext>(),
+                scope.ServiceProvider.GetRequiredService<IWarpContext>().Context,
                 scope.ServiceProvider.GetRequiredService<TimeProvider>());
         }
     }

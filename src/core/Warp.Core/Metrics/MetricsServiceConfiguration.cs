@@ -70,8 +70,8 @@ public static class MetricsServiceConfiguration
 
         // The AddWarp-only sink. A Warp server registers its own sink with a Replace (AddServerHostCore), which
         // wins whichever of the two calls ran first, and this TryAdd leaves it alone when it ran first.
-        var sinkType = typeof(ContextMetricPointSink<>).MakeGenericType(ResolveContextType(builder));
-        builder.Services.TryAddScoped(typeof(IMetricPointSink), sinkType);
+        // It writes on the Warp context (IWarpContext, which AddWarp registers), so it needs no TContext.
+        builder.Services.TryAddScoped<IMetricPointSink, ContextMetricPointSink>();
 
         return builder;
     }
@@ -85,20 +85,5 @@ public static class MetricsServiceConfiguration
         options.Validate();
 
         return options;
-    }
-
-    private static Type ResolveContextType(IWarpBuilder builder)
-    {
-        var contextType = builder.GetType()
-            .GetInterfaces()
-            .Where(x => x.IsGenericType)
-            .Where(x => x.GetGenericTypeDefinition() == typeof(IWarpBuilder<>))
-            .Select(x => x.GetGenericArguments()[0])
-            .FirstOrDefault();
-
-        return contextType ?? throw new InvalidOperationException(
-            "AddMetrics() could not determine the DbContext type from the Warp builder. Call it inside the "
-            + "AddWarp<TContext>() / AddWarpServer<TContext>() configuration lambda so the metric flusher can "
-            + "write on your context.");
     }
 }

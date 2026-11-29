@@ -537,6 +537,7 @@ public abstract class ApplicationDeployTestsBase : IAsyncLifetime
     {
         var services = new ServiceCollection();
         services.AddScoped<TestContext>(_ => CreateContext(failDeployInsert));
+        services.AddTestWarpContext<TestContext>();
         var scopeFactory = services.BuildServiceProvider().GetRequiredService<IServiceScopeFactory>();
 
         var configuration = Config(applicationName, version, environment);

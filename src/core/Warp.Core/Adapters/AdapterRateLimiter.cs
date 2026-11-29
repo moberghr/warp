@@ -42,7 +42,8 @@ public interface IAdapterRateLimiter
 /// <summary>
 /// Default <see cref="IAdapterRateLimiter"/> keyed on the user's <typeparamref name="TContext"/>. Singleton
 /// so the per-adapter local lease state persists across calls. Registered by <c>AddAdapters()</c>; resolves
-/// <typeparamref name="TContext"/> + <see cref="IWarpSqlQueries{TContext}"/> +
+/// Warp's own context (<c>IWarpContext</c>, §2.14; its own transaction, never the caller's) +
+/// <see cref="IWarpSqlQueries{TContext}"/> +
 /// <see cref="IDatabaseExceptionClassifier"/> per lease acquisition from a fresh scope.
 /// </summary>
 internal sealed class AdapterRateLimiter<TContext> : IAdapterRateLimiter
@@ -182,7 +183,7 @@ internal sealed class AdapterRateLimiter<TContext> : IAdapterRateLimiter
         while (true)
         {
             using var scope = _scopeFactory.CreateScope();
-            var context = scope.ServiceProvider.GetRequiredService<TContext>();
+            var context = scope.ServiceProvider.GetRequiredService<IWarpContext>().Context;
             var queries = scope.ServiceProvider.GetRequiredService<IWarpSqlQueries<TContext>>();
             var classifier = scope.ServiceProvider.GetRequiredService<IDatabaseExceptionClassifier>();
 

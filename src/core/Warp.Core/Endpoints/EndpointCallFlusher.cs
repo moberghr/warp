@@ -16,9 +16,10 @@ namespace Warp.Core.Endpoints;
 /// requests in batches — the inbound mirror of <c>AdapterCallFlusher{TContext}</c>, but simpler: there
 /// is no definition table and no registry/options dependency (the record already carries its
 /// <see cref="EndpointCallRecord.ExpireAt"/>). Each drained batch runs on a fresh DI scope created via
-/// <see cref="IServiceScopeFactory"/> (§0.5) resolving the user's <typeparamref name="TContext"/> —
+/// <see cref="IServiceScopeFactory"/> (§0.5) resolving Warp's own context (<c>IWarpContext</c>, §2.14) —
 /// endpoint observability runs in any process that hosts the middleware, which may have no server
-/// context, so the call log lands on the same context the caller already registered. One
+/// context, so the call log lands on the Warp context that <c>AddWarp</c> registers (the user's
+/// <typeparamref name="TContext"/> only when no provider supports it). One
 /// <c>SaveChanges</c> per batch writes the <see cref="EndpointCallLog"/> rows and the write-optimised
 /// <see cref="Counter"/> rows (§6.2). A failed flush is logged at Warning and degrades to per-record
 /// persistence; the caller never observes recording failures.
@@ -56,7 +57,7 @@ public sealed class EndpointCallFlusher<TContext> : DrainService<EndpointCallRec
 
     private async Task FlushBatchAsync(List<EndpointCallRecord> batch, CancellationToken ct)
     {
-        // Each PersistBatchAsync attempt runs on its own DI scope (§0.5) resolving a fresh TContext; the
+        // Each PersistBatchAsync attempt runs on its own DI scope (§0.5) resolving a fresh Warp context; the
         // fallback drains a poison batch record-by-record so one bad row loses one row, not the batch.
         var scopes = new List<IServiceScope>();
         try
@@ -77,7 +78,7 @@ public sealed class EndpointCallFlusher<TContext> : DrainService<EndpointCallRec
             scopes.Add(scope);
 
             return (
-                scope.ServiceProvider.GetRequiredService<TContext>(),
+                scope.ServiceProvider.GetRequiredService<IWarpContext>().Context,
                 scope.ServiceProvider.GetRequiredService<TimeProvider>());
         }
     }

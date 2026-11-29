@@ -384,7 +384,8 @@ public abstract class MetricFlusherTestsBase : IAsyncLifetime
         {
             // Only the host's TContext exists in this scope: an AddWarp-only process has no server context.
             services.AddScoped(_ => _fixture.CreateContext());
-            services.AddScoped<IMetricPointSink, ContextMetricPointSink<TestContext>>();
+            services.AddTestWarpContext<TestContext>();
+            services.AddScoped<IMetricPointSink, ContextMetricPointSink>();
         });
         var series = Series($"flush.{Guid.NewGuid():N}.context", MetricKind.Counter, null, "-");
         harness.Aggregator.Record(series, 4);
