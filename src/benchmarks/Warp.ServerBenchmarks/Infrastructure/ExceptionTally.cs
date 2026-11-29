@@ -37,6 +37,13 @@ internal static class ExceptionTally
 
     public static void Report()
     {
+        if (Volatile.Read(ref _started) == 0)
+        {
+            return;
+        }
+
+        // Printed even at zero: the perf workflow reads it to tell "no exceptions" from "no tally reached the log".
+        Console.WriteLine($"// first-chance total {Counts.Values.Sum(),7}  ({Counts.Count} distinct)");
         foreach (var entry in Counts.OrderByDescending(x => x.Value).Take(15))
         {
             Console.WriteLine($"// first-chance {entry.Value,7}  {entry.Key}");

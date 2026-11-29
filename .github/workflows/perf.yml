@@ -36,6 +36,15 @@ on:
         required: false
         default: '1'
         type: string
+      trace_exceptions:
+        description: 'Trace first-chance exceptions by type and throwing frame, into the summary. A stack is captured per throw, so the run is NOT a measurement: nothing is gated or recorded'
+        required: false
+        default: false
+        type: boolean
+      scenarios:
+        description: 'Only these benchmarks, comma-separated matrix names, e.g. fan-out,dispatcher (default: all)'
+        required: false
+        type: string
   # A published release is measured and its results attached to it as benchmarks.json, which never
   # expires. Every later run compares against the latest of those, and charts them release over release.
   release:
@@ -73,6 +82,10 @@ jobs:
       base_is_release: ${{ steps.refs.outputs.base_is_release }}
       repeats: ${{ steps.refs.outputs.repeats }}
       repeat_count: ${{ steps.refs.outputs.repeat_count }}
+      trace: ${{ steps.refs.outputs.trace }}
+      benchmarks: ${{ steps.select.outputs.benchmarks }}
+      scenario_names: ${{ steps.select.outputs.names }}
+      selected: ${{ steps.select.outputs.selected }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -153,8 +166,85 @@ jobs:
           if [ -n "$RECORD" ]; then REPEATS=1; fi
           echo "repeat_count=$REPEATS" >> "$GITHUB_OUTPUT"
           echo "repeats=[$(seq -s, 1 "$REPEATS")]" >> "$GITHUB_OUTPUT"
+
+          # A traced run captures a stack on every first-chance exception, which slows exactly the code being
+          # timed, and a scenario selection leaves cases out: neither may become a release's record.
+          # Both inputs come in through env, never interpolated into the script (a dispatch input is free text).
+          TRACE="$TRACE_INPUT"
+          if [ -n "$RECORD" ] && { [ "$TRACE" = "true" ] || [ -n "$SCENARIOS_INPUT" ]; }; then
+            echo "::error::record_release measures every scenario untraced; leave trace_exceptions and scenarios unset"
+            exit 1
+          fi
+          echo "trace=$TRACE" >> "$GITHUB_OUTPUT"
         env:
           GH_TOKEN: ${{ github.token }}
+          TRACE_INPUT: ${{ inputs.trace_exceptions == true }}
+          SCENARIOS_INPUT: ${{ inputs.scenarios }}
+
+      # The benchmark matrix, one entry per scenario, here rather than in the matrix itself so the `scenarios`
+      # input can narrow it (a job-level `if` cannot read `matrix`). Empty input: every entry, in this order.
+      - name: Select the benchmarks
+        id: select
+        env:
+          SCENARIOS: ${{ inputs.scenarios }}
+        shell: python
+        run: |
+          import json, os, sys
+
+          # sqlserver=True: the scenario has a SQL Server class beside the PostgreSQL one (`<Name>SqlServerBenchmark`,
+          # a subclass so the PostgreSQL case keeps the full name its release history is recorded under), and
+          # both run in one job: the filter's `*` between the name and `Benchmark` matches both classes and
+          # nothing else. Each adds a few minutes to its job; the slowest of them, retries and fan-out, were about
+          # 7.5 minutes with PostgreSQL alone and are estimated at 11 to 12 with both, well inside the timeout. A
+          # job that would pass ~25 minutes gets a separate `<name>-sqlserver` entry instead.
+          benchmarks = [
+              ("dispatcher", "*DispatcherModeBenchmark*", True),
+              # Four cases (both worker modes, both providers) of 2,000 jobs on two servers; estimated 10 minutes.
+              ("two-servers", "*.TwoServersUnderLoadBenchmark.*", True),
+              ("completion-batch", "*CompletionBatch*Benchmark*", True),
+              ("payload", "*PayloadSizeBenchmark*", False),
+              ("concurrency", "*ConcurrencyBenchmark*", False),
+              ("rate-limit", "*RateLimitBenchmark*", False),
+              ("failure-path", "*FailurePath*Benchmark*", True),
+              ("publish", "*PublishBenchmark*", False),
+              ("message-routing", "*MessageRouting*Benchmark*", True),
+              ("scheduled-activation", "*ScheduledActivationBenchmark*", False),
+              # Exact class filters: '*BatchBenchmark*' also matched CompletionBatchBenchmark.
+              ("retries", "*.Retry*Benchmark.*", True),
+              # Two cases of 500 firings, at most a second's wait for the scheduler's tick each; estimated 7 minutes.
+              ("recurring", "*.RecurringJobsBenchmark.*", True),
+              # Four cases of 100 one-second jobs, 20 at a time (about 5 s an operation); estimated 12 minutes.
+              ("long-running", "*.LongRunningJobsBenchmark.*", True),
+              ("large-table", "*.LargeTableBenchmark.*", False),
+              # Six cases (three loads, both providers) of 2,000 jobs; estimated 12 minutes.
+              ("background-load", "*.BackgroundLoadBenchmark.*", True),
+              ("batches", "*.Batch*Benchmark.*", True),
+              ("fan-out", "*.FanOut*Benchmark.*", True),
+              ("idle", "*.IdleServerBenchmark.*", True),
+              # Its own job: idle is the slowest benchmark (about 16 minutes for both providers), so the
+              # two-server case cannot share the job inside the timeout.
+              ("idle-2-servers", "*.IdleTwoServersBenchmark.*", True),
+          ]
+
+          known = [name for name, _, _ in benchmarks]
+          wanted = {x.strip().lower() for x in os.environ.get("SCENARIOS", "").split(",") if x.strip()}
+          unknown = sorted(wanted - set(known))
+          if unknown:
+              print(f"::error::Unknown scenario(s) {', '.join(unknown)}; the names are: {', '.join(known)}")
+              sys.exit(1)
+
+          # Matrix order whatever order the input named them in. sqlserver is left out, not false, where it
+          # does not apply, as it was when the matrix listed the entries itself.
+          selected = [
+              {"name": name, "filter": flt, **({"sqlserver": True} if sql else {})}
+              for name, flt, sql in benchmarks
+              if not wanted or name in wanted
+          ]
+          print(json.dumps(selected, indent=2))
+          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              out.write("benchmarks=" + json.dumps(selected) + "\n")
+              out.write("names=" + " ".join(x["name"] for x in selected) + "\n")
+              out.write("selected=" + ("true" if wanted else "false") + "\n")
 
   # ---------------------------------------------------------------------------------------------
   # BenchmarkDotNet, gating what three no-op runs (main against itself) showed survives a shared runner,
@@ -193,71 +283,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Scenarios with a SQL Server class beside the PostgreSQL one (`<Name>SqlServerBenchmark`, a subclass
-        # so the PostgreSQL case keeps the full name its release history is recorded under) run both in one
-        # job: the filter's `*` between the name and `Benchmark` matches both classes and nothing else. Each
-        # adds a few minutes to its job; the slowest of them, retries and fan-out, were about 7.5 minutes with
-        # PostgreSQL alone and are estimated at 11 to 12 with both, well inside the timeout. A job that would
-        # pass ~25 minutes gets a separate `<name>-sqlserver` entry instead.
-        benchmark:
-          - name: dispatcher
-            filter: '*DispatcherModeBenchmark*'
-            sqlserver: true
-          # Four cases (both worker modes, both providers) of 2,000 jobs on two servers; estimated 10 minutes.
-          - name: two-servers
-            filter: '*.TwoServersUnderLoadBenchmark.*'
-            sqlserver: true
-          - name: completion-batch
-            filter: '*CompletionBatch*Benchmark*'
-            sqlserver: true
-          - name: payload
-            filter: '*PayloadSizeBenchmark*'
-          - name: concurrency
-            filter: '*ConcurrencyBenchmark*'
-          - name: rate-limit
-            filter: '*RateLimitBenchmark*'
-          - name: failure-path
-            filter: '*FailurePath*Benchmark*'
-            sqlserver: true
-          - name: publish
-            filter: '*PublishBenchmark*'
-          - name: message-routing
-            filter: '*MessageRouting*Benchmark*'
-            sqlserver: true
-          - name: scheduled-activation
-            filter: '*ScheduledActivationBenchmark*'
-          # Exact class filters: '*BatchBenchmark*' also matched CompletionBatchBenchmark.
-          - name: retries
-            filter: '*.Retry*Benchmark.*'
-            sqlserver: true
-          # Two cases of 500 firings, at most a second's wait for the scheduler's tick each; estimated 7 minutes.
-          - name: recurring
-            filter: '*.RecurringJobsBenchmark.*'
-            sqlserver: true
-          # Four cases of 100 one-second jobs, 20 at a time (about 5 s an operation); estimated 12 minutes.
-          - name: long-running
-            filter: '*.LongRunningJobsBenchmark.*'
-            sqlserver: true
-          - name: large-table
-            filter: '*.LargeTableBenchmark.*'
-          # Six cases (three loads, both providers) of 2,000 jobs; estimated 12 minutes.
-          - name: background-load
-            filter: '*.BackgroundLoadBenchmark.*'
-            sqlserver: true
-          - name: batches
-            filter: '*.Batch*Benchmark.*'
-            sqlserver: true
-          - name: fan-out
-            filter: '*.FanOut*Benchmark.*'
-            sqlserver: true
-          - name: idle
-            filter: '*.IdleServerBenchmark.*'
-            sqlserver: true
-          # Its own job: idle is the slowest benchmark (about 16 minutes for both providers), so the
-          # two-server case cannot share the job inside the timeout.
-          - name: idle-2-servers
-            filter: '*.IdleTwoServersBenchmark.*'
-            sqlserver: true
+        # The scenarios, listed (with why each is shaped the way it is) in the refs job's "Select the
+        # benchmarks" step, which narrows them to the `scenarios` input when one is given.
+        benchmark: ${{ fromJSON(needs.refs.outputs.benchmarks) }}
         # The database versions, a matrix dimension rather than a benchmark parameter: each job starts one
         # PostgreSQL (and, with sqlserver: true, one SQL Server) of the pair, so a PostgreSQL-only scenario runs
         # once per PostgreSQL version and a two-provider scenario once per PAIR. Paired, not crossed (17 with
@@ -281,6 +309,10 @@ jobs:
     env:
       # What this job measured on, in its section headings, its export and the release record.
       DB_LABEL: ${{ matrix.benchmark.sqlserver && matrix.db.label || matrix.db.postgres_label }}
+      # The trace_exceptions input. Exported in each benchmark run step (only when on: ExceptionTally checks the
+      # variable for presence, so an empty value would still trace). BenchmarkDotNet's child process inherits
+      # it, and its stdout, the tally included, goes into BDN's log: the job log and bench/<side>/*.log.
+      TRACE: ${{ needs.refs.outputs.trace }}
       WARP_BENCH_POSTGRES: "Host=localhost;Port=5432;Username=postgres;Password=postgres;Database=postgres"
       WARP_BENCH_SQLSERVER: "Server=localhost,1433;User Id=sa;Password=Warp!Bench1;TrustServerCertificate=True;Database=master"
     steps:
@@ -328,6 +360,7 @@ jobs:
           NuGetAudit: 'false'
         run: |
           trap 'git checkout --no-overlay HEAD -- src/core' EXIT
+          if [ "$TRACE" = "true" ]; then export WARP_BENCH_TRACE_EXCEPTIONS=1; fi
           git checkout --no-overlay ${{ needs.refs.outputs.base }} -- src/core
           dotnet run -c Release --project src/benchmarks/Warp.ServerBenchmarks/Warp.ServerBenchmarks.csproj -- \
             --filter '${{ matrix.benchmark.filter }}' \
@@ -356,6 +389,7 @@ jobs:
       - name: Run benchmarks on the head commit
         run: |
           trap 'git checkout --no-overlay HEAD -- src/core' EXIT
+          if [ "$TRACE" = "true" ]; then export WARP_BENCH_TRACE_EXCEPTIONS=1; fi
           git checkout --no-overlay ${{ needs.refs.outputs.head }} -- src/core
           dotnet run -c Release --project src/benchmarks/Warp.ServerBenchmarks/Warp.ServerBenchmarks.csproj -- \
             --filter '${{ matrix.benchmark.filter }}' \
@@ -383,6 +417,7 @@ jobs:
           NuGetAudit: 'false'
         run: |
           trap 'git checkout --no-overlay HEAD -- src/core' EXIT
+          if [ "$TRACE" = "true" ]; then export WARP_BENCH_TRACE_EXCEPTIONS=1; fi
           git checkout --no-overlay ${{ needs.refs.outputs.base }} -- src/core
           dotnet run -c Release --project src/benchmarks/Warp.ServerBenchmarks/Warp.ServerBenchmarks.csproj -- \
             --filter '${{ matrix.benchmark.filter }}' \
@@ -398,8 +433,11 @@ jobs:
           gh release download "${{ needs.refs.outputs.latest_release }}" -p benchmarks.json \
             -D "${{ github.workspace }}/release" || echo "No benchmarks.json on ${{ needs.refs.outputs.latest_release }} yet."
 
+      # A traced run is compared for its counts, but its gates fail nothing: tracing slows every throw, so
+      # the timings and anything derived from them (jobs/s) are not a measurement.
       - name: Compare
         if: steps.basebench.outcome == 'success' || steps.basefirst.outcome == 'success'
+        continue-on-error: ${{ needs.refs.outputs.trace == 'true' }}
         run: |
           dotnet run -c Release --project src/benchmarks/Warp.ServerBenchmarks/Warp.ServerBenchmarks.csproj -- \
             compare-bdn \
@@ -411,9 +449,10 @@ jobs:
             --base-label="${{ needs.refs.outputs.base_label }}" \
             --summary="${{ github.workspace }}/bench/section.md"
 
-      # The measured side, as cases, for a release's record and for the history chart.
+      # The measured side, as cases, for a release's record and for the history chart. Not from a traced run,
+      # whose numbers must not reach the history.
       - name: Export the head results
-        if: always()
+        if: always() && needs.refs.outputs.trace != 'true'
         run: |
           if [ -d "${{ github.workspace }}/bench/head" ]; then
             dotnet run -c Release --project src/benchmarks/Warp.ServerBenchmarks/Warp.ServerBenchmarks.csproj -- \
@@ -440,7 +479,9 @@ jobs:
             echo "Not compared: the benchmark does not build or run against the base commit. That happens when the change adds an API the benchmark uses."
           } > "${{ github.workspace }}/bench/section.md"
 
+      # Timings again, so not on a traced run.
       - name: Fail on a multimodal distribution
+        if: needs.refs.outputs.trace != 'true'
         run: |
           # A multimodal benchmark means the median describes nothing. This is the check that would
           # have caught the bimodal claim plan found by hand during the 7.1.0 revalidation.
@@ -453,6 +494,14 @@ jobs:
             grep -ri "multimodal" "${{ github.workspace }}/bench/head" || true
             exit 1
           fi
+
+      # Per case and side, from BDN's log. Into this job's summary and bench/exceptions.md, which the report
+      # puts on the run's page.
+      - name: Collect the exception tallies
+        if: always() && needs.refs.outputs.trace == 'true'
+        run: |
+          bash .github/scripts/perf-exception-tally.sh "${{ matrix.benchmark.name }} · $DB_LABEL${{ needs.refs.outputs.repeat_count != '1' && format(' · run {0}', matrix.repeat) || '' }}" "${{ github.workspace }}/bench" \
+            | tee "${{ github.workspace }}/bench/exceptions.md" >> "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-artifact@v7
         if: always()
@@ -532,13 +581,14 @@ jobs:
           ls releases
 
       - name: Build the history
+        if: needs.refs.outputs.trace != 'true'
         run: |
           dotnet run -c Release --project src/benchmarks/Warp.ServerBenchmarks/Warp.ServerBenchmarks.csproj -- \
             history-bdn --releases=releases --exports=results \
             --label="${{ needs.refs.outputs.record || 'this run' }}" --out=history.md
 
       - name: Build the medians of a run with repeats
-        if: needs.refs.outputs.repeat_count != '1'
+        if: needs.refs.outputs.repeat_count != '1' && needs.refs.outputs.trace != 'true'
         run: |
           dotnet run -c Release --project src/benchmarks/Warp.ServerBenchmarks/Warp.ServerBenchmarks.csproj -- \
             medians-bdn --results=results --out=medians.md
@@ -552,6 +602,9 @@ jobs:
           LATEST_RELEASE: ${{ needs.refs.outputs.latest_release }}
           BASE_LABEL: ${{ needs.refs.outputs.base_label }}
           BASE_IS_RELEASE: ${{ needs.refs.outputs.base_is_release }}
+          TRACE: ${{ needs.refs.outputs.trace }}
+          SCENARIO_NAMES: ${{ needs.refs.outputs.scenario_names }}
+          SELECTED: ${{ needs.refs.outputs.selected }}
         run: |
           # Record mode compares nothing: the page says what was measured, and shows the history.
           if [ -n "$RECORD" ]; then
@@ -565,8 +618,9 @@ jobs:
             exit 0
           fi
 
-          # Matrix order, so the page reads the same way every run.
-          scenarios="dispatcher two-servers completion-batch payload concurrency rate-limit failure-path publish message-routing scheduled-activation retries recurring long-running large-table background-load batches fan-out idle idle-2-servers"
+          # Matrix order, so the page reads the same way every run: the scenarios the refs job selected (all of
+          # them unless the scenarios input named some).
+          scenarios="$SCENARIO_NAMES"
 
           # The database-version pairs of the matrix (its db dimension), keyed by the PostgreSQL label the
           # artifact names carry. Keep in step with the matrix.
@@ -578,6 +632,50 @@ jobs:
               *) echo "$1" ;;
             esac
           }
+
+          # A traced run is not a measurement: no headline verdict, no history. The page is the exception
+          # tallies, with the comparison tables (counts are still worth a look) folded away below them.
+          if [ "$TRACE" = "true" ]; then
+            {
+              echo "## Performance: 🔬 traced run (first-chance exceptions), not a measurement"
+              echo
+              echo "**Head** \`$(git rev-parse --short "$HEAD_SHA")\` $(git log -1 --format=%s "$HEAD_SHA")  "
+              if [ -n "$BASE_LABEL" ]; then
+                echo "**Base** $BASE_LABEL $(git log -1 --format=%s "$BASE_SHA")"
+              else
+                echo "**Base** \`$(git rev-parse --short "$BASE_SHA")\` $(git log -1 --format=%s "$BASE_SHA")"
+              fi
+              echo
+              echo "Started with \`trace_exceptions\`: every first-chance exception (caught or not) was counted by type and throwing frame (\`ExceptionTally\`, \`WARP_BENCH_TRACE_EXCEPTIONS\`). Capturing a stack per throw slows the code being timed, so **no gate was applied and nothing here is a regression verdict**; timings and jobs/s are not comparable with any other run.$([ "$SELECTED" = "true" ] && echo " Scenarios: ${scenarios// /, }.")"
+              echo
+              echo "Each block is one benchmark case on one side: BDN's \`// Exceptions\` count where it printed one, then the tally's top 15 keys (count, type: first line of the message @ the first four non-System frames). The full BDN logs are in the \`benchmark-results-*\` artifacts (\`base/*.log\`, \`head/*.log\`)."
+              echo
+              for version in $versions; do
+                for name in $scenarios; do
+                  found=false
+                  for file in "results/benchmark-results-$name-$version/exceptions.md" "results/benchmark-results-$name-$version"-r*/exceptions.md; do
+                    if [ -f "$file" ]; then cat "$file"; echo; found=true; fi
+                  done
+                  if [ "$found" = false ]; then
+                    echo "### ⚠️ $name · $version"
+                    echo
+                    echo "No tally: the job did not get far enough. Open the job log for why."
+                    echo
+                  fi
+                done
+              done
+              echo "<details><summary>Comparison tables from this traced run (not a measurement, gates not applied)</summary>"
+              echo
+              for version in $versions; do
+                for name in $scenarios; do
+                  file="results/benchmark-results-$name-$version/section.md"
+                  if [ -f "$file" ]; then cat "$file"; echo; fi
+                done
+              done
+              echo "</details>"
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
 
           # Counted per scenario AND version. A job whose filter matches two classes (a scenario and its SQL
           # Server subclass) writes one section per class, so a file can hold a pass AND a fail: a fail
@@ -608,6 +706,11 @@ jobs:
 
           if [ "${drift:-0}" -gt 0 ]; then
             headline="$headline · ⚠️ $drift case(s) up more than 10% since ${LATEST_RELEASE}"
+          fi
+
+          # A run narrowed with the scenarios input says so, or "All 4 scenarios" reads as the whole suite.
+          if [ "$SELECTED" = "true" ]; then
+            headline="$headline (selected: ${scenarios// /, })"
           fi
 
           {
