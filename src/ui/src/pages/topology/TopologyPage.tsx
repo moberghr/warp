@@ -181,6 +181,7 @@ export default function TopologyPage() {
   const compare = searchParams.get('compare') === '1';
   const minCount = Number(searchParams.get('min') ?? '0') || 0;
   const [selection, setSelection] = useState<Selection>(null);
+  const [hoveredEdge, setHoveredEdge] = useState<string | null>(null);
 
   const setParam = (key: string, value: string | null) =>
     setSearchParams((prev) => {
@@ -201,7 +202,7 @@ export default function TopologyPage() {
   });
 
   const graph = query.data;
-  const flow = useMemo(() => (graph ? toFlow(graph, minCount, compare, selection) : null), [graph, minCount, compare, selection]);
+  const flow = useMemo(() => (graph ? toFlow(graph, minCount, compare, selection, hoveredEdge) : null), [graph, minCount, compare, selection, hoveredEdge]);
   const retentionSeconds = graph?.retentionSeconds ?? Number.POSITIVE_INFINITY;
   const rangeSeconds = RANGES.find((x) => x.value === range)!.seconds;
   const maxEdgeCount = Math.max(0, ...(graph?.edges.map((x) => x.count) ?? [0]));
@@ -298,6 +299,8 @@ export default function TopologyPage() {
               nodesDraggable={false}
               onNodeClick={(_, node) => node.type === 'topology' && setSelection({ kind: 'node', id: node.id })}
               onEdgeClick={(_, edge) => setSelection({ kind: 'edge', id: edge.id })}
+              onEdgeMouseEnter={(_, edge) => setHoveredEdge(edge.id)}
+              onEdgeMouseLeave={() => setHoveredEdge(null)}
               onPaneClick={() => setSelection(null)}
               proOptions={{ hideAttribution: true }}
             >
@@ -344,12 +347,15 @@ function Legend() {
       <div className="flex items-center gap-2"><span className="inline-block h-0.5 w-6" style={{ background: toneColor('warn') }} /> 1–5 %</div>
       <div className="flex items-center gap-2"><span className="inline-block h-0.5 w-6" style={{ background: toneColor('bad') }} /> 5 % and up</div>
       <div className="flex items-center gap-2"><span className="inline-block w-6 border-t-2 border-dashed border-muted-foreground" /> approximate</div>
-      <div className="text-muted-foreground">thickness = throughput · ≈ scaled · ≥ lower bound</div>
+      <div className="text-muted-foreground">thickness = throughput · hover for counts</div>
+      <div className="text-muted-foreground">≈ scaled · ≥ lower bound</div>
     </div>
   );
 }
 
-function toFlow(graph: TopologyGraph, minCount: number, comparing: boolean, selection: Selection): { nodes: Node[]; edges: Edge[] } {
+// Edge counts are labelled only on hover or selection: on a fan-out the labels would pile up, and every count is on
+// the nodes anyway.
+function toFlow(graph: TopologyGraph, minCount: number, comparing: boolean, selection: Selection, hoveredEdge: string | null): { nodes: Node[]; edges: Edge[] } {
   const input = buildLayoutInput(graph, minCount);
   const layout = layoutTopology(input);
   const byId = new Map(graph.nodes.map((x) => [x.id, x]));
@@ -391,7 +397,7 @@ function toFlow(graph: TopologyGraph, minCount: number, comparing: boolean, sele
       id: edgeKey(edge),
       source: edge.source,
       target: edge.target,
-      label: `${countMarker(edge)}${formatCount(edge.count)}${isNew ? ' · new' : ''}`,
+      label: selected || hoveredEdge === edgeKey(edge) ? `${countMarker(edge)}${formatCount(edge.count)}${isNew ? ' · new' : ''}` : isNew ? 'new' : undefined,
       labelStyle: { fontSize: 10, fill: 'var(--muted-foreground)' },
       labelBgStyle: { fill: 'var(--card)' },
       markerEnd: { type: MarkerType.ArrowClosed, color, width: arrow, height: arrow },

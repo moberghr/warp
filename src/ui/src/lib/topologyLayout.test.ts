@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { layoutTopology, NODE_WIDTH, COLUMN_GAP } from './topologyLayout';
+import { layoutTopology, NODE_HEIGHT, NODE_WIDTH, COLUMN_GAP } from './topologyLayout';
 import { buildLayoutInput } from './topologyModel';
 import { demoTopology } from '@/demo/data/topology';
 
@@ -44,6 +44,19 @@ describe('topology layout', () => {
         expect(y).toBeLessThan(lane.y + lane.height);
       }
     }
+  });
+
+  // SendConfirmationHandler → order.completed skips the column ShipItemRequest sits in: the straight edge must not
+  // run through ShipItemRequest, or it reads as ShipItemRequest sending the webhook.
+  it('keeps a column-skipping edge clear of the nodes in the columns it passes', () => {
+    const y = (id: string) => layout.nodes.find((n) => n.id === id)!.y;
+    const sender = y('job:Acme.Notifications.SendConfirmationHandler, Acme.Notifications') + NODE_HEIGHT / 2;
+    const webhook = y('webhook:order.completed') + NODE_HEIGHT / 2;
+    const between = y('job:Acme.Shipping.ShipItemRequest, Acme.Shipping');
+    const low = Math.min(sender, webhook);
+    const high = Math.max(sender, webhook);
+
+    expect(between + NODE_HEIGHT <= low || between >= high).toBe(true);
   });
 
   it('draws no bands when everything sits in one lane', () => {

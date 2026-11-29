@@ -51,30 +51,73 @@ export function layoutTopology(input: LayoutInput): TopologyLayout {
   const nodes: PositionedNode[] = [];
   const lanes: LaneBand[] = [];
   let top = 0;
+  const columnOfNode = (id: string, kind: Parameters<typeof columnOf>[0]) => {
+    const column = columnOf(kind);
+
+    return column === 'entry' ? 0 : column === 'outside' ? outsideColumn : 1 + (ranks.get(id) ?? 0);
+  };
+
   input.lanes.forEach((lane) => {
-    const columns = new Map<number, string[]>();
+    const columnById = new Map(lane.nodes.map((x) => [x.id, columnOfNode(x.id, x.kind)]));
+    const rowY = laneRows(lane.nodes.map((x) => x.id), lane.edges, columnById, order);
+
+    let bottom = 0;
     for (const node of lane.nodes) {
-      const column = columnOf(node.kind);
-      const at = column === 'entry' ? 0 : column === 'outside' ? outsideColumn : 1 + (ranks.get(node.id) ?? 0);
-      columns.set(at, [...(columns.get(at) ?? []), node.id]);
+      const y = rowY.get(node.id) ?? 0;
+      nodes.push({ id: node.id, x: columnById.get(node.id)! * columnWidth, y: top + header + LANE_PADDING + y });
+      bottom = Math.max(bottom, y + NODE_HEIGHT);
     }
 
-    let rows = 0;
-    // Within a column, dagre's vertical order (it minimises crossings), ties by id for a stable layout.
-    for (const [column, ids] of columns) {
-      ids.sort((a, b) => (order.get(a) ?? 0) - (order.get(b) ?? 0) || a.localeCompare(b));
-      ids.forEach((id, row) => {
-        nodes.push({ id, x: column * columnWidth, y: top + header + LANE_PADDING + row * (NODE_HEIGHT + ROW_GAP) });
-      });
-      rows = Math.max(rows, ids.length);
-    }
-
-    const height = header + 2 * LANE_PADDING + Math.max(1, rows) * NODE_HEIGHT + Math.max(0, rows - 1) * ROW_GAP;
+    const height = header + 2 * LANE_PADDING + Math.max(NODE_HEIGHT, bottom);
     lanes.push({ key: lane.key, label: lane.label, y: top, height });
     top += height + LANE_GAP;
   });
 
   return { nodes, lanes, width: (outsideColumn + 1) * columnWidth - COLUMN_GAP, showLanes };
+}
+
+// Vertical positions within one lane. A second dagre pass over the lane where an edge that skips columns gets a
+// matching minimum length, so dagre reserves a row for it in every column it passes and no node sits on its path
+// (otherwise a long edge reads as leaving the node it runs through). Within a column the rows keep dagre's order and
+// are pushed apart where they would overlap. Positions are relative to the lane's top.
+function laneRows(ids: string[], edges: { source: string; target: string }[], columnById: Map<string, number>, order: Map<string, number>): Map<string, number> {
+  const graph = new dagre.graphlib.Graph();
+  graph.setGraph({ rankdir: 'LR', nodesep: ROW_GAP, ranksep: COLUMN_GAP });
+  graph.setDefaultEdgeLabel(() => ({}));
+  for (const id of ids) {
+    graph.setNode(id, { width: NODE_WIDTH, height: NODE_HEIGHT });
+  }
+  for (const edge of edges) {
+    const span = (columnById.get(edge.target) ?? 0) - (columnById.get(edge.source) ?? 0);
+    if (span > 0) {
+      graph.setEdge(edge.source, edge.target, { minlen: span });
+    }
+  }
+  dagre.layout(graph);
+
+  const byColumn = new Map<number, string[]>();
+  for (const id of ids) {
+    const column = columnById.get(id) ?? 0;
+    byColumn.set(column, [...(byColumn.get(column) ?? []), id]);
+  }
+
+  const y = new Map<string, number>();
+  for (const column of byColumn.values()) {
+    column.sort((a, b) => graph.node(a).y - graph.node(b).y || (order.get(a) ?? 0) - (order.get(b) ?? 0) || a.localeCompare(b));
+    let next = Number.NEGATIVE_INFINITY;
+    for (const id of column) {
+      const top = Math.max(graph.node(id).y - NODE_HEIGHT / 2, next);
+      y.set(id, top);
+      next = top + NODE_HEIGHT + ROW_GAP;
+    }
+  }
+
+  const minTop = Math.min(...y.values());
+  for (const [id, value] of y) {
+    y.set(id, value - minTop);
+  }
+
+  return y;
 }
 
 // The column of each middle node, from dagre's left-to-right ranking of the whole graph (entry and outside nodes take
