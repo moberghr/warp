@@ -137,6 +137,47 @@ public class TopologyUnitTests
         edges.Single(x => string.Equals(x.Target, "adapter:files.Download", StringComparison.Ordinal)).Source.ShouldBe("job:Shop.Import");
     }
 
+    // Five job nodes in one lane, cap 4: the two smallest fold into one {other}, and their edges merge into one.
+    [TimedFact]
+    public void Fold_MoreNodesThanCap_FoldsSmallestJobNodesPerLane()
+    {
+        var nodes = new List<TopologyNodeModel>
+        {
+            Node("external", TopologyNodeKinds.External, 15),
+            Node("job:A", TopologyNodeKinds.Job, 10),
+            Node("job:B", TopologyNodeKinds.Job, 3),
+            Node("job:C", TopologyNodeKinds.Job, 1),
+            Node("job:D", TopologyNodeKinds.Job, 1),
+        };
+        var edges = new List<TopologyEdgeModel>
+        {
+            Edge("external", "job:A", 10),
+            Edge("external", "job:C", 1, errors: 1),
+            Edge("external", "job:D", 1),
+            Edge("job:A", "job:B", 3),
+        };
+
+        var (folded, foldedEdges, count) = TopologyPostProcess.Fold(nodes, edges, maxNodes: 4);
+
+        count.ShouldBe(2);
+        folded.Count.ShouldBe(4);
+        var other = folded.Single(x => string.Equals(x.FullName, TopologyPostProcess.OtherName, StringComparison.Ordinal));
+        other.Count.ShouldBe(2);
+        var merged = foldedEdges.Single(x => string.Equals(x.Target, other.Id, StringComparison.Ordinal));
+        merged.Count.ShouldBe(2);
+        merged.Errors.ShouldBe(1);
+        merged.P95Ms.ShouldBeNull();
+        foldedEdges.ShouldContain(x => string.Equals(x.Target, "job:B", StringComparison.Ordinal) && x.Count == 3);
+    }
+
+    [TimedFact]
+    public void Fold_UnderCap_LeavesGraphAlone()
+    {
+        var nodes = new List<TopologyNodeModel> { Node("job:A", TopologyNodeKinds.Job, 1) };
+
+        TopologyPostProcess.Fold(nodes, [], maxNodes: 4).Folded.ShouldBe(0);
+    }
+
     [TimedFact]
     public async Task Cache_ConcurrentIdenticalRequests_ShareOneRead()
     {
@@ -187,6 +228,10 @@ public class TopologyUnitTests
 
         cache.Count.ShouldBe(TopologyCache.MaxEntries);
     }
+
+    private static TopologyNodeModel Node(string id, string kind, long count) => new() { Id = id, Kind = kind, Name = id, FullName = id, Count = count, Application = "app" };
+
+    private static TopologyEdgeModel Edge(string source, string target, long count, long errors = 0) => new() { Source = source, Target = target, Kind = TopologyEdgeKinds.Published, Count = count, Errors = errors, P95Ms = 10 };
 
     private static TopologyJobRow Row(JobKind kind, string type, Guid? parent, State state = State.Completed) =>
         new(Guid.NewGuid(), kind, type, null, state, parent, null, null, Now.AddMinutes(-1), Now.AddMinutes(-1), null);

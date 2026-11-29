@@ -49,11 +49,20 @@ public sealed partial class TopologyQueryService<TContext> : ITopologyQueryServi
         _maxAdapterRows = maxAdapterRows;
     }
 
-    public Task<TopologyModel> GetTopology(TopologyQuery query, CancellationToken ct)
+    // The cache holds the whole graph per window; the application cut, the node cap and the comparison are applied
+    // per request, so every view of one window shares one read.
+    public async Task<TopologyModel> GetTopology(TopologyQuery query, CancellationToken ct)
     {
-        var window = TopologyWindow.Resolve(query, _timeProvider.GetUtcNow().UtcDateTime, _configuration.JobExpirationTimeout);
+        var now = _timeProvider.GetUtcNow().UtcDateTime;
+        var window = TopologyWindow.Resolve(query, now, _configuration.JobExpirationTimeout);
+        var previousWindow = TopologyWindow.Previous(query, window, now, _configuration.JobExpirationTimeout);
 
-        return _cache.GetOrCreate(new TopologyCacheKey(window.From, window.To), x => Read(window, x), ct);
+        var graph = await _cache.GetOrCreate(new TopologyCacheKey(window.From, window.To), x => Read(window, x), ct);
+        var previous = previousWindow is { } p
+            ? await _cache.GetOrCreate(new TopologyCacheKey(p.From, p.To), x => Read(p, x), ct)
+            : null;
+
+        return TopologyPostProcess.View(graph, previous, query.Application);
     }
 
     private static List<List<T>> Chunks<T>(IEnumerable<T> source) => [.. source.Chunk(ChunkSize).Select(x => x.ToList())];
@@ -108,19 +117,25 @@ public sealed partial class TopologyQueryService<TContext> : ITopologyQueryServi
             WebhookStatuses = webhookStatuses,
         });
 
-        return new TopologyModel
-        {
-            From = window.From,
-            To = window.To,
-            CoveredFrom = coveredFrom,
-            RetentionClamped = window.RetentionClamped,
-            Truncated = truncated,
-            AdapterRowsTruncated = adapterTruncated,
-            MaxJobRows = _maxJobRows,
-            RetentionSeconds = (long)_configuration.JobExpirationTimeout.TotalSeconds,
-            Nodes = nodes,
-            Edges = edges,
-        };
+        var executors = await LoadExecutors(spanStart, window.To, ct);
+        var badges = await LoadBadges(nodes, ct);
+
+        return TopologyPostProcess.Enrich(
+            new TopologyModel
+            {
+                From = window.From,
+                To = window.To,
+                CoveredFrom = coveredFrom,
+                RetentionClamped = window.RetentionClamped,
+                Truncated = truncated,
+                AdapterRowsTruncated = adapterTruncated,
+                MaxJobRows = _maxJobRows,
+                RetentionSeconds = (long)_configuration.JobExpirationTimeout.TotalSeconds,
+                Nodes = nodes,
+                Edges = edges,
+            },
+            executors,
+            badges);
     }
 
     // One query per (kind, state): each is an ordered range on (Kind, CurrentState, CreateTime) that stops after
@@ -153,7 +168,8 @@ public sealed partial class TopologyQueryService<TContext> : ITopologyQueryServi
                             x.TraceId,
                             x.CreateTime,
                             x.ScheduleTime,
-                            x.Application))
+                            x.Application,
+                            x.Queue))
                     .ToListAsync(ct));
             }
         }

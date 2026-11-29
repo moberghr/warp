@@ -64,6 +64,9 @@ public sealed partial class TopologyQueryService<TContext>
             .Where(x => x.Type!.StartsWith(WebhookExecutorTypePrefix, StringComparison.Ordinal))
             .Select(x => x.Id);
 
+        // The only read of Job.Message in the topology (§1.2): restricted to ExecuteWebhookDelivery executor jobs by the
+        // type-name prefix above, whose payload is Warp's own { DeliveryId } and never host data. It is parsed for the
+        // delivery id only, then dropped: never returned, never logged.
         var deliveryByJob = new Dictionary<Guid, Guid>();
         foreach (var chunk in Chunks(executorIds))
         {

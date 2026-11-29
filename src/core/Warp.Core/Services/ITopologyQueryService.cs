@@ -24,4 +24,10 @@ public sealed record TopologyQuery
     public DateTime? From { get; init; }
 
     public DateTime? To { get; init; }
+
+    /// <summary>Cut the graph to this application's lane plus every node one edge away from it.</summary>
+    public string? Application { get; init; }
+
+    /// <summary><c>previous</c>: also read the window of equal length just before, if it is inside job retention.</summary>
+    public string? Compare { get; init; }
 }

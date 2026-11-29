@@ -59,6 +59,13 @@ public interface IJobQueryService
 
     Task<PagedList<JobModel>> GetJobsByType(BaseListRequest request, string type, State? state, string? application = null);
 
+    /// <summary>
+    /// Jobs of one type narrowed to a topology edge (§8.35): created in a window, run by a handler, and/or published by
+    /// (<c>SpawnedByJobId</c>) or children of (<c>ParentJobId</c>) a job of a given type or handler. A default member,
+    /// so an existing implementation of this interface keeps compiling; Warp's own implements it.
+    /// </summary>
+    Task<PagedList<JobModel>> GetJobsByType(BaseListRequest request, JobListFilter filter) => throw new NotSupportedException("This IJobQueryService does not support the topology edge filters.");
+
     Task<JobExecutionMetricsModel> GetJobExecutionMetrics(string? application = null);
 
     Task<QueueMetricsModel> GetQueueMetrics(string? application = null);
@@ -522,6 +529,73 @@ public class JobQueryService<TContext> : IJobQueryService
         if (!string.IsNullOrEmpty(application))
         {
             jobs = jobs.Where(x => x.Application == application);
+        }
+
+        return await OrderByCreateTimeDescending(jobs)
+            .Select(x =>
+                new JobModel
+                {
+                    Id = x.Id,
+                    Type = x.Type,
+                    Message = x.Message,
+                    CreateTime = x.CreateTime,
+                    ScheduleTime = x.ScheduleTime,
+                    CurrentState = x.CurrentState,
+                    CancellationMode = x.CancellationMode,
+                    HandlerType = x.HandlerType,
+                })
+            .ToPagedListAsync(request);
+    }
+
+    public async Task<PagedList<JobModel>> GetJobsByType(BaseListRequest request, JobListFilter filter)
+    {
+        var jobs = Jobs().Where(x => x.Type == filter.Type);
+
+        if (filter.State is { } s)
+        {
+            jobs = jobs.Where(x => x.CurrentState == s);
+        }
+
+        if (!string.IsNullOrEmpty(filter.Application))
+        {
+            jobs = jobs.Where(x => x.Application == filter.Application);
+        }
+
+        if (filter.From is { } from)
+        {
+            jobs = jobs.Where(x => x.CreateTime >= from);
+        }
+
+        if (filter.To is { } to)
+        {
+            jobs = jobs.Where(x => x.CreateTime < to);
+        }
+
+        if (!string.IsNullOrEmpty(filter.Handler))
+        {
+            jobs = jobs.Where(x => x.HandlerType == filter.Handler);
+        }
+
+        // The parent is matched by primary key from the child (Where, not a projection: §5.2 is about Select).
+        var parents = _context.Set<Job>();
+        if (!string.IsNullOrEmpty(filter.SpawnedByType))
+        {
+            jobs = jobs.Where(x => parents.Any(p => p.Id == x.SpawnedByJobId && p.Type == filter.SpawnedByType));
+        }
+
+        if (!string.IsNullOrEmpty(filter.SpawnedByHandler))
+        {
+            jobs = jobs.Where(x => parents.Any(p => p.Id == x.SpawnedByJobId && p.HandlerType == filter.SpawnedByHandler));
+        }
+
+        if (!string.IsNullOrEmpty(filter.ParentType))
+        {
+            jobs = jobs.Where(x => parents.Any(p => p.Id == x.ParentJobId && p.Type == filter.ParentType));
+        }
+
+        if (!string.IsNullOrEmpty(filter.ParentHandler))
+        {
+            jobs = jobs.Where(x => parents.Any(p => p.Id == x.ParentJobId && p.HandlerType == filter.ParentHandler));
         }
 
         return await OrderByCreateTimeDescending(jobs)

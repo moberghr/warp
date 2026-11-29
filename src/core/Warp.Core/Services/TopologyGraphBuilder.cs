@@ -120,6 +120,7 @@ internal static class TopologyGraphBuilder
                 var target = JobNode(job);
                 target.Stats.Add(job, execution);
                 target.CountApplication(job.Application);
+                target.AddJobIdentity(job);
 
                 var (source, kind) = ResolveSource(job);
                 source.AddSourceOf(job);
@@ -167,8 +168,10 @@ internal static class TopologyGraphBuilder
         private NodeAccumulator ParentNode(TopologyParentRow parent)
         {
             var (kind, fullName) = Identity(parent.Kind, parent.Type, parent.HandlerType, parent.ParentJobId, KindOf);
+            var node = Node(kind, fullName);
+            node.SetIdentity(parent.Type, parent.HandlerType);
 
-            return Node(kind, fullName);
+            return node;
         }
 
         private (NodeAccumulator Source, string EdgeKind) ResolveSource(TopologyJobRow job)
@@ -451,6 +454,8 @@ internal static class TopologyGraphBuilder
     {
         private readonly Dictionary<string, int> _applications = new(StringComparer.Ordinal);
         private readonly HashSet<Guid> _endpointCalls = [];
+        private readonly SortedSet<string> _queues = new(StringComparer.Ordinal);
+        private string? _identifiedBy;
 
         public string Id { get; } = id;
 
@@ -482,6 +487,28 @@ internal static class TopologyGraphBuilder
             }
         }
 
+        // A job node is a job type, or (for a message-routed job) a handler: the job list filters on one or the other.
+        public void AddJobIdentity(TopologyJobRow job)
+        {
+            if (!string.Equals(Kind, TopologyNodeKinds.Job, StringComparison.Ordinal))
+            {
+                return;
+            }
+
+            _queues.Add(job.Queue);
+            SetIdentity(job.Type, job.HandlerType);
+        }
+
+        public void SetIdentity(string? type, string? handlerType)
+        {
+            if (string.Equals(Kind, TopologyNodeKinds.Job, StringComparison.Ordinal))
+            {
+                _identifiedBy ??= handlerType is not null && string.Equals(fullName, handlerType, StringComparison.Ordinal) && !string.Equals(fullName, type, StringComparison.Ordinal)
+                    ? "handler"
+                    : "type";
+            }
+        }
+
         public void CountApplication(string? application)
         {
             if (application is not null)
@@ -503,6 +530,8 @@ internal static class TopologyGraphBuilder
                 Name = isTypeName ? ShortName(fullName) : fullName,
                 FullName = fullName,
                 Application = _applications.Count == 0 ? null : _applications.MaxBy(x => x.Value).Key,
+                IdentifiedBy = _identifiedBy ?? (string.Equals(Kind, TopologyNodeKinds.Job, StringComparison.Ordinal) ? "type" : null),
+                Queues = [.. _queues],
                 Count = count,
                 Errors = errors,
                 ErrorRate = Rate(errors, executed),

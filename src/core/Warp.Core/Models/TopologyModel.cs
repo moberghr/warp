@@ -5,7 +5,7 @@ namespace Warp.Core.Models;
 /// aggregate of the per-trace view (§8.28). Nodes are entry points, messages, batches and job/handler types;
 /// edges are "X led to Y" with throughput, error rate and timing. Names and numbers only, never payloads (§1.2).
 /// </summary>
-public sealed class TopologyModel
+public sealed record TopologyModel
 {
     public DateTime From { get; init; }
 
@@ -29,13 +29,59 @@ public sealed class TopologyModel
     /// <summary>How long completed jobs are kept (the window cap), in seconds.</summary>
     public long RetentionSeconds { get; init; }
 
+    /// <summary>The application filter the graph was cut to (its lane plus one hop), or null for every lane.</summary>
+    public string? Application { get; init; }
+
+    /// <summary>Every application with a lane in the unfiltered graph, for the application picker.</summary>
+    public IReadOnlyList<string> Applications { get; init; } = [];
+
+    /// <summary>Job nodes folded into a per-lane <c>{other}</c> node to stay under the node cap.</summary>
+    public int FoldedNodes { get; init; }
+
     public IReadOnlyList<TopologyNodeModel> Nodes { get; init; } = [];
 
     public IReadOnlyList<TopologyEdgeModel> Edges { get; init; } = [];
+
+    /// <summary>The previous window of equal length, when asked for with <c>compare=previous</c>.</summary>
+    public TopologyCompareModel? Compare { get; init; }
+}
+
+/// <summary>The previous window's numbers, keyed like the current graph so the page can draw deltas, new and vanished edges.</summary>
+public sealed record TopologyCompareModel
+{
+    public DateTime From { get; init; }
+
+    public DateTime To { get; init; }
+
+    public bool Truncated { get; init; }
+
+    /// <summary>By node id.</summary>
+    public IReadOnlyDictionary<string, TopologySnapshotModel> Nodes { get; init; } = new Dictionary<string, TopologySnapshotModel>(StringComparer.Ordinal);
+
+    /// <summary>By <c>"{source}->{target}"</c>.</summary>
+    public IReadOnlyDictionary<string, TopologySnapshotModel> Edges { get; init; } = new Dictionary<string, TopologySnapshotModel>(StringComparer.Ordinal);
+}
+
+public sealed record TopologySnapshotModel(long Count, double? ErrorRate, double? P95Ms);
+
+/// <summary>Node badges, each from one cheap read and shown only where its key names the node exactly.</summary>
+public sealed record TopologyBadgesModel
+{
+    /// <summary>The worst state of the enabled SLOs scoped to this job type or one of its queues (<c>SloState</c> name).</summary>
+    public string? Slo { get; init; }
+
+    /// <summary>A circuit breaker on this job/handler's default group is open.</summary>
+    public bool CircuitOpen { get; init; }
+
+    /// <summary>Unresolved error groups whose culprit is this node.</summary>
+    public long OpenIssues { get; init; }
+
+    /// <summary>Jobs waiting in this node's queue(s), from the last backlog sample (queue-global, shared with other types).</summary>
+    public long? Backlog { get; init; }
 }
 
 /// <summary>One node of the topology graph. <see cref="Id"/> is <c>{kind}:{full name}</c>.</summary>
-public sealed class TopologyNodeModel
+public sealed record TopologyNodeModel
 {
     public string Id { get; init; } = string.Empty;
 
@@ -48,7 +94,19 @@ public sealed class TopologyNodeModel
     /// <summary>The name as stored (<c>Job.Type</c>, <c>Job.HandlerType</c>, method + route template, recurring job name).</summary>
     public string FullName { get; init; } = string.Empty;
 
+    /// <summary>The node's lane: the executing application for a job/handler node, else the publisher, endpoint owner or caller.</summary>
     public string? Application { get; init; }
+
+    /// <summary>Other applications that also execute this job/handler in the window.</summary>
+    public IReadOnlyList<string> OtherApplications { get; init; } = [];
+
+    /// <summary>Job nodes: <c>type</c> when the node is a job type, <c>handler</c> when it is a message handler (routed jobs).</summary>
+    public string? IdentifiedBy { get; init; }
+
+    /// <summary>Job nodes: the queues its jobs ran on.</summary>
+    public IReadOnlyList<string> Queues { get; init; } = [];
+
+    public TopologyBadgesModel? Badges { get; init; }
 
     public long Count { get; init; }
 
@@ -84,7 +142,7 @@ public sealed class TopologyNodeModel
 }
 
 /// <summary>One "source led to target" edge. Numbers describe the TARGET rows reached through this edge.</summary>
-public sealed class TopologyEdgeModel
+public sealed record TopologyEdgeModel
 {
     public string Source { get; init; } = string.Empty;
 

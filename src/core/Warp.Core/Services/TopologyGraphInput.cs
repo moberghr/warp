@@ -13,7 +13,8 @@ internal sealed record TopologyJobRow(
     Guid? TraceId,
     DateTime CreateTime,
     DateTime ScheduleTime,
-    string? Application);
+    string? Application,
+    string Queue = "default");
 
 internal sealed record TopologyParentRow(Guid Id, JobKind Kind, string? Type, string? HandlerType, Guid? ParentJobId);
 

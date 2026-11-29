@@ -35,6 +35,34 @@ internal readonly record struct TopologyWindow(DateTime From, DateTime To, bool 
             : new TopologyWindow(from, to, RetentionClamped: false);
     }
 
+    /// <summary>
+    /// The window of equal length just before <paramref name="current"/> for <c>compare=previous</c>, or null without a
+    /// comparison. Refused when it would reach past job retention: the failed jobs that outlive retention would make
+    /// the previous window's error rates read high.
+    /// </summary>
+    public static TopologyWindow? Previous(TopologyQuery query, TopologyWindow current, DateTime now, TimeSpan retention)
+    {
+        if (string.IsNullOrWhiteSpace(query.Compare))
+        {
+            return null;
+        }
+
+        if (!string.Equals(query.Compare, "previous", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new TopologyQueryValidationException($"Unknown compare '{query.Compare}'. Use 'previous'.", nameof(query));
+        }
+
+        var roundedNow = new DateTime(now.Ticks - (now.Ticks % Granularity.Ticks), DateTimeKind.Utc);
+        var length = current.To - current.From;
+        var from = current.From - length;
+        if (current.RetentionClamped || from < roundedNow - retention)
+        {
+            throw new TopologyQueryValidationException($"The previous window would start before job retention ({retention.TotalHours:0.#} h of completed jobs); compare a window of at most half of it.", nameof(query));
+        }
+
+        return new TopologyWindow(from, current.From, RetentionClamped: false);
+    }
+
     private static (DateTime From, DateTime To) Requested(TopologyQuery query, DateTime roundedNow)
     {
         var hasExplicit = query.From is not null || query.To is not null;
