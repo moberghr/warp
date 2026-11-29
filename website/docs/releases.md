@@ -6,7 +6,7 @@ sidebar_position: 6
 
 ## 8.3.0
 
-*2026-11-30*
+*2026-11-29*
 
 Warp now ships a **`net10.0` and a `net11.0` build** of every package, so a .NET 11 application runs on **EF Core 11** and Npgsql's EF provider 11 while a .NET 10 one keeps exactly the dependencies it had in 8.2 (EF Core 11 brings its own changes for your context, listed below). **`Warp.Adapters.Refit` works with Refit 17**, which 8.2 could not register or call. The **background writers** (call logs, custom metrics, heartbeat, seeders) **run on Warp's own context**, like the dashboard services in 8.2. **Less database work:** a waiting PostgreSQL lock takes one connection and one lock call instead of two, an idle server no longer sends empty lease claims, and SQL Server claims no longer come up short on small queues. **Quieter shutdown and server tasks:** no warning when a SQL Server push listener stops, and no first-chance exception at the end of every server-task run. **No migration** and no breaking API change; one *Behaviour change*, for application code that relied on its `DbContext`'s interceptors or logging seeing the background writes.
 
