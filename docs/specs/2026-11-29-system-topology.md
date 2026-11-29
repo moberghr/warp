@@ -6,7 +6,7 @@
 - **Security impact:** low. The graph carries names only (route templates, message/job/handler type names, adapter and operation names, webhook event types, recurring job names, application names) and counts/durations. It never returns or logs `Job.Message`, and reads it in exactly one place: for `ExecuteWebhookDelivery` executor jobs only (selected by the executor's type-name prefix), whose payload is Warp's own `{ DeliveryId }` and holds no host data; it is parsed for the delivery id and then discarded (decision 21). Never call-log bodies/headers, `TagsJson`, group names, rate-limit/mutex keys, IPs or users (§1.2).
 - **Schema impact:** none. No column, no index, no migration (phase 1 constraint). Reads only what Warp already persists.
 - **Write path impact:** none. Nothing new is recorded; the worker hot path is untouched (§0.2).
-- **Delivery:** on `feat/system-topology`, merged when done. Release note under `## 8.3.0 *unreleased*` in `website/docs/releases.md` only if 8.3.0 is still unreleased at merge time; otherwise under whichever version is then open.
+- **Delivery:** on `feat/system-topology`, merged when done. Release note under `## 8.4.0 *unreleased*` in `website/docs/releases.md` (8.3.0 ships without topology); it stays in 8.4.0 when main is merged in.
 
 ## Problem
 

@@ -4,13 +4,15 @@ sidebar_position: 6
 
 # Releases
 
-## 8.3.0 *unreleased*
+## 8.4.0 *unreleased*
 
 ### System topology page
 
 A new dashboard page, **Workloads → Topology**, draws the system as a graph over a time window: endpoints, recurring schedules, messages, batches, job types and handlers, outbound calls and webhooks, with "X led to Y" edges carrying throughput, error rate, p50/p95 and queue wait. One lane per application (by the application that executes a job), badges for SLO state, open circuit breakers, open issues and backlog, a compare with the previous window, and a click from any edge to the jobs behind it. It is the aggregate of the trace view and reads only the rows Warp already stores: no migration, nothing new recorded, nothing to enable. Outbound calls are attributed to jobs by trace and time, so those edges are marked approximate; the window is capped at job retention. See [System topology](features/topology.md).
 
 `GET {prefix}/api/jobs/by-type` takes optional `from`, `to`, `handler`, `spawnedByType`, `spawnedByHandler`, `parentType` and `parentHandler` filters; without them it is unchanged. They reach `IJobQueryService` through a new default member, `GetJobsByType(BaseListRequest, JobListFilter)`, so an existing implementation of the interface still compiles (it throws `NotSupportedException` for the new filters). `WarpDashboardPage` gains `Topology` for host menu layouts.
+
+## 8.3.0 *unreleased*
 
 ### Background writers also run on Warp's own context
 
