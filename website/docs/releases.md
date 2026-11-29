@@ -33,6 +33,10 @@ When you move an application to .NET 11, EF Core 11 and Npgsql 11 bring their ow
 - **Deadlocks on PostgreSQL.** Npgsql's EF provider 11 reports a serialization failure (`40001`) or deadlock (`40P01`) during `SaveChanges` as a `DbUpdateConcurrencyException` with the `PostgresException` inside. Warp handles both as failed writes, as before, not as a row another server took: a finalization that hits one is recorded as a failure, and a saga save that hits one is not retried as a version conflict. Your own code that catches `DbUpdateConcurrencyException` may now see them too.
 - **`IHost.RunAsync` throws when a `BackgroundService` fails** (.NET 11). With the default `BackgroundServiceExceptionBehavior.StopHost`, a hosted service that fails already stopped the host; now `RunAsync`/`StopAsync` also rethrow its exception, so the process exits non-zero. It applies to your own hosted services; Warp's catch and log a failed write at shutdown (the `WarpBackgroundService` log flush did not, and would have made a .NET 11 host's stop throw — fixed in 8.3).
 
+### SQL Server DB push: no warning at shutdown
+
+With `UseDatabasePush()` on SQL Server, stopping a host logged `Notification listener failed; reconnecting in 1s` at Warning, with a `SqlException` (`A severe error occurred on the current command`), whenever the listener was waiting for a notification. That was the listener's own wait being cancelled by the stop, not a failure. It now logs at `Debug`. The same error while the host is running still logs at Warning and the listener reconnects as before. PostgreSQL was not affected.
+
 ### Adapters: Refit 17 supported
 
 `Warp.Adapters.Refit` now works with Refit 11 through 17. The package minimum stays at Refit 11.0.1, so nothing changes for hosts on Refit 11–16.

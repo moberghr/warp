@@ -502,6 +502,37 @@ public class SqlServerNotificationTransportTests : IAsyncLifetime, IClassFixture
     }
 
     [TimedFact]
+    public async Task Stop_WhileTheListenerWaits_EndsTheListenWithoutAnError()
+    {
+        // SqlClient reports the cancel of a running WAITFOR (RECEIVE) as a SqlException ("A severe error occurred on
+        // the current command"), which the listener task logged as a failed listener at every stop (#366).
+        const string channel = "warp_notify_stop_wait";
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var listener = CreateTransport(channel);
+        var enumerator = listener.ListenAsync(cts.Token).GetAsyncEnumerator(cts.Token);
+        var pending = enumerator.MoveNextAsync().AsTask();
+        try
+        {
+            await listener.ListenerReady.WaitAsync(cts.Token);
+            await WaitForAReceiveToWaitAsync(cts.Token);
+
+            // Act
+            await cts.CancelAsync();
+
+            // Assert
+            (await EndsWithinAsync(pending, TimeSpan.FromSeconds(5))).ShouldBeTrue("the stopped listener did not end");
+            pending.IsFaulted.ShouldBeFalse(pending.Exception?.InnerException?.ToString());
+            (await pending).ShouldBeFalse();
+        }
+        finally
+        {
+            await cts.CancelAsync();
+            await pending.ContinueWith(_ => { }, TaskScheduler.Default);
+            await DisposeQuietlyAsync(enumerator);
+        }
+    }
+
+    [TimedFact]
     public async Task Wake_SentToTheListenerAndToThe77SharedQueue_IsNeitherDeliveredNorRelayed()
     {
         // Arrange — a stop wakes the listener's own queue and, while its relay waits there, 7.7's shared queue,
@@ -560,6 +591,25 @@ public class SqlServerNotificationTransportTests : IAsyncLifetime, IClassFixture
         {
             return false;
         }
+    }
+
+    // Returns once a WAITFOR (RECEIVE) in this database is waiting on the server. The wait is the server's, in one
+    // command, so the cancel that follows reaches a receive that is running rather than one being sent.
+    private async Task WaitForAReceiveToWaitAsync(CancellationToken ct)
+    {
+        await using var conn = new SqlConnection(_fixture.ConnectionString);
+        await conn.OpenAsync(ct);
+        await using var cmd = new SqlCommand(
+            @"
+            WHILE NOT EXISTS (
+                SELECT 1 FROM sys.dm_exec_requests
+                WHERE wait_type = 'BROKER_RECEIVE_WAITFOR' AND database_id = DB_ID() AND session_id <> @@SPID)
+                WAITFOR DELAY '00:00:00.010';",
+            conn)
+        {
+            CommandTimeout = 10,
+        };
+        await cmd.ExecuteNonQueryAsync(ct);
     }
 
     // 7.7's setup of the shared objects, after this release's setup created the message type and contract (7.7
