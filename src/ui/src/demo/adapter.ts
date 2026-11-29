@@ -18,6 +18,7 @@ import {
 import { demoSlos, demoSloDetail } from './data/slo';
 import { DEMO_DEFAULT_BOARD, demoBoards, demoBoardTiles, demoMetricBoard } from './data/metricBoard';
 import { demoAnnotationList } from './data/annotations';
+import { demoTopology } from './data/topology';
 import { WebhookDeliveryStatus, type WebhookGroupModel } from '@/types/webhooks';
 import type { ConcurrencyLimitInfo, RateLimitInfo, SagaDetail, SagaStats } from '@/types';
 import type { BackgroundServiceLeaseDto } from '@/types/backgroundServices';
@@ -87,6 +88,11 @@ export function createDemoAdapter(isLoginMode: boolean) {
     const endpointResult = routeEndpoints(method, url, config);
     if (endpointResult !== undefined) {
       return endpointResult;
+    }
+
+    // Topology (§8.35): one fixed graph, cut by the application filter, with a previous window for compare.
+    if (method === 'get' && (url === '/topology' || url.startsWith('/topology?'))) {
+      return resolve(demoTopology(params), config);
     }
 
     // Webhooks: /addons reports webhooks:true in demo mode (see routeGet), so the nav is visible

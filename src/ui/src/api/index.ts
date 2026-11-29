@@ -1,3 +1,4 @@
+import type { JobEdgeFilter, TopologyGraph, TopologyQuery } from '@/types/topology';
 import axios from 'axios';
 import api from './client';
 import { encodeUrlSafeId } from '@/lib/urlSafeId';
@@ -49,8 +50,18 @@ export const getFailedJobTypes = () =>
 export const getFailedJobsByType = (type: string, page = 0, pageSize = 20) =>
   api.get<PagedList<JobModel>>('/jobs/failed/by-type', { params: { type, page, pageSize } }).then(r => r.data);
 
-export const getJobsByType = (type: string, page = 0, pageSize = 20, state?: string) =>
-  api.get<PagedList<JobModel>>('/jobs/by-type', { params: { type, page, pageSize, state } }).then(r => r.data);
+export const getJobsByType = (type: string, page = 0, pageSize = 20, state?: string, edge?: JobEdgeFilter) =>
+  api.get<PagedList<JobModel>>('/jobs/by-type', { params: { type, page, pageSize, state, ...edge } }).then(r => r.data);
+
+// System topology (§8.35): the graph over a window, aggregated from existing rows.
+export const getTopology = (query: TopologyQuery) =>
+  api.get<TopologyGraph>('/topology', {
+    params: {
+      range: query.range,
+      application: query.application || undefined,
+      compare: query.compare ? 'previous' : undefined,
+    },
+  }).then(r => r.data);
 
 // Durable per-type / per-handler execution metrics (folded Statistic aggregates; survive Job-row cleanup).
 // Optional application filter narrows to a single executor application (percentiles are 0 for that slice).

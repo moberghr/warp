@@ -1,0 +1,106 @@
+// Lane layout for the topology page (§8.35). The whole graph is ranked left to right once with dagre (already a
+// dependency via the trace page), cross-lane edges included, so a column means the same step in every lane; entry
+// points are pinned to the first column and the outside world to the last, and the lanes are stacked vertically.
+// Pure: positions in, positions out.
+import dagre from '@dagrejs/dagre';
+import { columnOf, type LayoutInput } from '@/lib/topologyModel';
+
+export const NODE_WIDTH = 220;
+export const NODE_HEIGHT = 84;
+export const COLUMN_GAP = 90;
+export const ROW_GAP = 28;
+export const LANE_HEADER = 36;
+export const LANE_PADDING = 24;
+export const LANE_GAP = 24;
+
+export interface PositionedNode {
+  id: string;
+  x: number;
+  y: number;
+}
+
+export interface LaneBand {
+  key: string;
+  label: string;
+  y: number;
+  height: number;
+}
+
+export interface TopologyLayout {
+  nodes: PositionedNode[];
+  lanes: LaneBand[];
+  width: number;
+  /** Whether lane bands are drawn: not when everything sits in one lane. */
+  showLanes: boolean;
+}
+
+export function layoutTopology(input: LayoutInput): TopologyLayout {
+  const columnWidth = NODE_WIDTH + COLUMN_GAP;
+  const showLanes = input.lanes.length > 1;
+  const header = showLanes ? LANE_HEADER : 0;
+
+  const allNodes = input.lanes.flatMap((x) => x.nodes);
+  const ranks = middleRanks(
+    allNodes.map((x) => x.id),
+    [...input.lanes.flatMap((x) => x.edges), ...input.crossLaneEdges],
+    allNodes.filter((x) => columnOf(x.kind) === 'middle').map((x) => x.id),
+  );
+  const middleColumns = Math.max(1, ranks.size === 0 ? 0 : Math.max(...ranks.values()) + 1);
+  const outsideColumn = 1 + middleColumns;
+
+  const nodes: PositionedNode[] = [];
+  const lanes: LaneBand[] = [];
+  let top = 0;
+  input.lanes.forEach((lane) => {
+    const columns = new Map<number, string[]>();
+    for (const node of lane.nodes) {
+      const column = columnOf(node.kind);
+      const at = column === 'entry' ? 0 : column === 'outside' ? outsideColumn : 1 + (ranks.get(node.id) ?? 0);
+      columns.set(at, [...(columns.get(at) ?? []), node.id]);
+    }
+
+    let rows = 0;
+    for (const [column, ids] of columns) {
+      ids.sort();
+      ids.forEach((id, row) => {
+        nodes.push({ id, x: column * columnWidth, y: top + header + LANE_PADDING + row * (NODE_HEIGHT + ROW_GAP) });
+      });
+      rows = Math.max(rows, ids.length);
+    }
+
+    const height = header + 2 * LANE_PADDING + Math.max(1, rows) * NODE_HEIGHT + Math.max(0, rows - 1) * ROW_GAP;
+    lanes.push({ key: lane.key, label: lane.label, y: top, height });
+    top += height + LANE_GAP;
+  });
+
+  return { nodes, lanes, width: (outsideColumn + 1) * columnWidth - COLUMN_GAP, showLanes };
+}
+
+// The column of each middle node, from dagre's left-to-right ranking of the lane (entry and outside nodes take part
+// so the ranks follow the real flow, then are pinned to their own columns). Ranks are compacted to 0..n-1.
+function middleRanks(allIds: string[], edges: { source: string; target: string }[], middleIds: string[]): Map<string, number> {
+  const ranks = new Map<string, number>();
+  if (middleIds.length === 0) {
+    return ranks;
+  }
+
+  const graph = new dagre.graphlib.Graph();
+  graph.setGraph({ rankdir: 'LR', nodesep: ROW_GAP, ranksep: COLUMN_GAP });
+  graph.setDefaultEdgeLabel(() => ({}));
+  for (const id of allIds) {
+    graph.setNode(id, { width: NODE_WIDTH, height: NODE_HEIGHT });
+  }
+  for (const edge of edges) {
+    if (edge.source !== edge.target) {
+      graph.setEdge(edge.source, edge.target);
+    }
+  }
+  dagre.layout(graph);
+
+  const xs = [...new Set(middleIds.map((id) => graph.node(id).x))].sort((a, b) => a - b);
+  for (const id of middleIds) {
+    ranks.set(id, xs.indexOf(graph.node(id).x));
+  }
+
+  return ranks;
+}

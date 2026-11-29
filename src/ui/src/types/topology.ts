@@ -1,0 +1,113 @@
+// Mirrors Warp.Core/Models/TopologyModel.cs (§8.35), serialized camelCase.
+
+export type TopologyNodeKind = 'endpoint' | 'recurring' | 'external' | 'message' | 'batch' | 'job' | 'adapter' | 'webhook';
+
+export type TopologyEdgeKind =
+  | 'published'
+  | 'routed'
+  | 'batch'
+  | 'continuation'
+  | 'recurring'
+  | 'endpoint'
+  | 'external'
+  | 'call'
+  | 'webhook';
+
+export interface TopologyBadges {
+  slo: string | null;
+  circuitOpen: boolean;
+  openIssues: number;
+  backlog: number | null;
+}
+
+export interface TopologyNode {
+  id: string;
+  kind: TopologyNodeKind;
+  name: string;
+  fullName: string;
+  application: string | null;
+  otherApplications: string[];
+  identifiedBy: 'type' | 'handler' | null;
+  queues: string[];
+  badges: TopologyBadges | null;
+  count: number;
+  errors: number;
+  errorRate: number | null;
+  p50Ms: number | null;
+  p95Ms: number | null;
+  inFlight: number;
+  statsSource: 'rows' | 'counters';
+  estimated: boolean;
+  lowerBound: boolean;
+  successesNotRecorded: boolean;
+  attempts: number | null;
+  statuses: Record<string, number> | null;
+}
+
+export interface TopologyEdge {
+  source: string;
+  target: string;
+  kind: TopologyEdgeKind;
+  count: number;
+  errors: number;
+  errorRate: number | null;
+  p50Ms: number | null;
+  p95Ms: number | null;
+  queueWaitP50Ms: number | null;
+  queueWaitP95Ms: number | null;
+  inFlight: number;
+  exact: boolean;
+  estimated: boolean;
+  lowerBound: boolean;
+  attempts: number | null;
+}
+
+export interface TopologySnapshot {
+  count: number;
+  errorRate: number | null;
+  p95Ms: number | null;
+}
+
+export interface TopologyCompare {
+  from: string;
+  to: string;
+  truncated: boolean;
+  nodes: Record<string, TopologySnapshot>;
+  edges: Record<string, TopologySnapshot>;
+}
+
+export interface TopologyGraph {
+  from: string;
+  to: string;
+  coveredFrom: string;
+  retentionClamped: boolean;
+  truncated: boolean;
+  adapterRowsTruncated: boolean;
+  maxJobRows: number;
+  retentionSeconds: number;
+  application: string | null;
+  applications: string[];
+  foldedNodes: number;
+  nodes: TopologyNode[];
+  edges: TopologyEdge[];
+  compare: TopologyCompare | null;
+}
+
+export type TopologyRange = '15m' | '1h' | '6h' | '24h';
+
+export interface TopologyQuery {
+  range: TopologyRange;
+  application?: string;
+  compare?: boolean;
+}
+
+/** The optional edge filters of GET jobs/by-type (JobListFilter). */
+export interface JobEdgeFilter {
+  from?: string;
+  to?: string;
+  handler?: string;
+  spawnedByType?: string;
+  spawnedByHandler?: string;
+  parentType?: string;
+  parentHandler?: string;
+}
