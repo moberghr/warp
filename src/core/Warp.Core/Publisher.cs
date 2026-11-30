@@ -414,6 +414,7 @@ public sealed class Publisher<TContext> : IPublisher, IDisposable
         _staged = true;
         if (_configuration.WarnOnUnsavedStagedJobs)
         {
+            // Stryker disable once Assignment : runs only while the scope is alive, where every lookup returns the same singleton ILogger<T>, or null
             _unsavedWarningLogger ??= _serviceProvider.GetService<ILogger<Publisher<TContext>>>();
         }
     }
