@@ -168,6 +168,22 @@ public abstract class StatsTestsBase : IAsyncLifetime
     }
 
     [TimedFact]
+    public async Task GetStatsHistory_DeeperKeyUnderTheSucceededPrefix_CountsAsNeitherOutcome()
+    {
+        // Arrange — the base key "stats:succeeded:billing" is neither the succeeded nor the failed family.
+        var ctx = _fixture.CreateContext();
+        ctx.Set<Statistic>().Add(new Statistic { Key = "stats:succeeded:billing:2026-11-30-10", Value = 5 });
+        await ctx.SaveChangesAsync(Ct);
+
+        // Act
+        var svc = new DashboardStatsService<TestContext>(_fixture.CreateContext(), new FakeTimeProvider(new DateTimeOffset(Noon)));
+        var history = await svc.GetStatsHistory(24);
+
+        // Assert
+        history.Select(x => (x.Hour, x.Succeeded, x.Failed)).ShouldBe([(Utc(2026, 11, 30, 10), 0L, 0L)]);
+    }
+
+    [TimedFact]
     public async Task GetWarpStatus_EnqueuedDueAndFutureJobs_CountsOnlyDueEnqueuedAsCreated()
     {
         // Arrange

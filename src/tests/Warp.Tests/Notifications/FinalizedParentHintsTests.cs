@@ -143,7 +143,56 @@ public class FinalizedParentHintsTests
         var (parents, sweep) = signals.TakeFinalizedParents(Never);
 
         sweep.ShouldBeTrue("the dropped ids are found by the sweep");
-        parents.Length.ShouldBeLessThanOrEqualTo(10_000);
+        parents.ShouldBeEmpty("the set is emptied when it overflows, the overflowing id included");
+    }
+
+    [TimedFact]
+    public void TakeFinalizedParents_SignalRunExactlyAtTheDueTime_Sweeps()
+    {
+        // Due at nine tenths of the interval, inclusive.
+        var every = TimeSpan.FromSeconds(10);
+        var signals = new ServerTaskSignals<TestContext>();
+        var first = Stopwatch.GetTimestamp();
+        signals.TakeFinalizedParents(every, first);
+
+        var sweep = signals.TakeFinalizedParents(every, After(first, TimeSpan.FromSeconds(9))).Sweep;
+
+        sweep.ShouldBeTrue();
+    }
+
+    [TimedFact]
+    public void TakeFinalizedParents_AfterRequestParentSweep_Sweeps()
+    {
+        var signals = SignalsPastTheirFirstSweep();
+        signals.RequestParentSweep();
+
+        var sweep = signals.TakeFinalizedParents(Never).Sweep;
+
+        sweep.ShouldBeTrue();
+    }
+
+    [TimedFact]
+    public void ReturnFinalizedParents_SweepReturnedWhileOneIsRequested_StillSweeps()
+    {
+        var signals = SignalsPastTheirFirstSweep();
+        signals.RequestParentSweep();
+
+        signals.ReturnFinalizedParents([], sweep: true);
+
+        signals.TakeFinalizedParents(Never).Sweep.ShouldBeTrue();
+    }
+
+    [TimedFact]
+    public void Subscribe_DisposedSubscription_IsNotWoken()
+    {
+        var signals = new ServerTaskSignals<TestContext>();
+        var woken = 0;
+        var subscription = signals.Subscribe(ServerTaskSignal.MessageEnqueued, () => woken++);
+
+        subscription.Dispose();
+        signals.SignalMessageEnqueued();
+
+        woken.ShouldBe(0);
     }
 
     [Fact]
@@ -215,6 +264,30 @@ public class FinalizedParentHintsTests
         var all = string.Concat(merged);
         jobs.ShouldAllBe(x => all.Contains(x.ToString("N"), StringComparison.Ordinal));
         merged.Count(x => x!.Contains(parent.ToString("N"), StringComparison.Ordinal)).ShouldBe(1);
+    }
+
+    [TimedFact]
+    public void Merge_MoreParentsThanOnePayloadCarries_SplitsAndKeepsEveryParent()
+    {
+        var parents = Enumerable.Range(0, FinalizedParentsPayload.MaxIds + 50).Select(_ => Guid.NewGuid()).ToList();
+
+        var merged = FinalizedParentsPayload.Merge(parents.Select(x => (string?)FinalizedParentsPayload.Encode(x)));
+
+        merged.Count.ShouldBe(2);
+        var all = string.Concat(merged);
+        parents.ShouldAllBe(x => all.Contains(x.ToString("N"), StringComparison.Ordinal));
+    }
+
+    [TimedFact]
+    public void Signal_UnreadablePayload_WakesSubscribersOnce()
+    {
+        var signals = SignalsPastTheirFirstSweep();
+        var wakes = 0;
+        using var subscription = signals.Subscribe(ServerTaskSignal.JobFinalized, () => wakes++);
+
+        FinalizedParentsPayload.Signal(signals, "not-a-guid");
+
+        wakes.ShouldBe(1);
     }
 
     [Fact]
