@@ -1,0 +1,177 @@
+name: Mutation
+
+# Stryker.NET mutation testing over the SQLite-only Warp.Tests.Mutation project (src/tests/Warp.Tests.Mutation,
+# see STRYKER.md there). REPORT ONLY for now: the score goes to the job summary and the HTML/JSON report to an
+# artifact; a low score never fails the run (--break-at 0), but Stryker itself failing (build, compile error,
+# crashed test run) does.
+#
+# Weekly on Sunday 04:00 UTC, clear of test.yml (02:00 Monday) and perf.yml (03:00 Monday), over the default
+# slice below: the Warp.Core files the SQLite runners cover well. By hand (Actions > Mutation > Run workflow)
+# with any mutate globs and either config.
+on:
+  schedule:
+    - cron: '0 4 * * 0'
+  workflow_dispatch:
+    inputs:
+      config:
+        description: 'Project to mutate: core (Warp.Core, stryker-config.json) or worker (Warp.Worker, stryker-config.worker.json)'
+        type: choice
+        options: [core, worker]
+        default: core
+      mutate:
+        description: 'Comma-separated mutate globs, e.g. **/Services/JobQueryService.cs,**/Publisher.cs (default: the core slice for core, the whole configured project for worker)'
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mutation-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  # Both SDK lines: Warp.Core and Warp.Tests multi-target net10.0;net11.0 (restoring them needs the .NET 11 SDK);
+  # Stryker 5 and the net10.0 mutation project need the .NET 10 runtime.
+  DOTNET_VERSION: |
+    10.0
+    11.0
+  # The weekly slice (STRYKER.md, "CI slice"). Keep it in step with the table there.
+  CORE_SLICE: >-
+    **/Warp.Core/Publisher.cs,
+    **/Warp.Core/BatchPublisher.cs,
+    **/Warp.Core/RecurringJobPublisher.cs,
+    **/Warp.Core/RecurringJobName.cs,
+    **/Services/RecurringJobService.cs,
+    **/Services/ServerCommandService.cs,
+    **/Services/DashboardStatsService.cs,
+    **/Services/JobGroupQueryService.cs,
+    **/Services/MetricTiers.cs,
+    **/Services/BucketKeyFilters.cs,
+    **/Helper/JobHelper.cs,
+    **/Events/ServerTaskSignals.cs,
+    **/Notifications/NotificationDispatch.cs,
+    **/Notifications/FinalizedParentsPayload.cs,
+    **/Notifications/EnqueueNotifyingSave.cs
+
+jobs:
+  mutation:
+    name: Stryker (${{ inputs.config || 'core' }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: ${{ env.DOTNET_VERSION }}
+
+      - name: Setup Node.js (for Warp.Dashboard npm build)
+        uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: src/ui/package-lock.json
+
+      - name: Install UI dependencies
+        working-directory: src/ui
+        run: npm ci
+
+      - name: Restore tools
+        run: dotnet tool restore
+
+      # A red mutation project would make every mutant look killed; fail here instead, with the test output.
+      - name: Run the mutation test project
+        working-directory: src/tests/Warp.Tests.Mutation
+        run: dotnet run --configuration Debug
+
+      - name: Stryker
+        working-directory: src/tests/Warp.Tests.Mutation
+        env:
+          CONFIG: ${{ inputs.config || 'core' }}
+          MUTATE: ${{ inputs.mutate }}
+          OUTPUT_DIR: ${{ runner.temp }}/stryker
+        run: |
+          set -euo pipefail
+          case "$CONFIG" in
+            core) config_file=stryker-config.json; default_mutate="$CORE_SLICE" ;;
+            worker) config_file=stryker-config.worker.json; default_mutate="" ;;
+            *) echo "::error::Unknown config '$CONFIG'"; exit 1 ;;
+          esac
+          globs="${MUTATE:-$default_mutate}"
+          args=(--config-file "$config_file" --output "$OUTPUT_DIR" --break-at 0 --break-on-initial-test-failure --reporter json --reporter html --reporter progress)
+          IFS=',' read -ra parts <<< "$globs"
+          for part in "${parts[@]}"; do
+            glob="${part#"${part%%[![:space:]]*}"}"
+            glob="${glob%"${glob##*[![:space:]]}"}"
+            if [ -n "$glob" ]; then
+              args+=(--mutate "$glob")
+            fi
+          done
+          printf 'dotnet stryker'; printf ' %q' "${args[@]}"; echo
+          dotnet stryker "${args[@]}"
+
+      - name: Summary
+        if: always()
+        env:
+          CONFIG: ${{ inputs.config || 'core' }}
+          MUTATE: ${{ inputs.mutate }}
+          REPORT: ${{ runner.temp }}/stryker/reports/mutation-report.json
+        run: |
+          if [ ! -f "$REPORT" ]; then
+            echo "No mutation report: Stryker did not finish. See the Stryker step's log." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          python3 -I - "$REPORT" >> "$GITHUB_STEP_SUMMARY" <<'PY'
+          import json, os, sys
+
+          report = json.load(open(sys.argv[1]))
+          detected = {"Killed", "Timeout"}
+          undetected = {"Survived", "NoCoverage"}
+
+          def tally(mutants):
+              counts = {}
+              for m in mutants:
+                  counts[m["status"]] = counts.get(m["status"], 0) + 1
+              det = sum(counts.get(s, 0) for s in detected)
+              und = sum(counts.get(s, 0) for s in undetected)
+              score = 100 * det / (det + und) if det + und else None
+              return counts, score
+
+          def fmt(score):
+              return "n/a" if score is None else f"{score:.2f}%"
+
+          rows = []
+          everything = []
+          for path, data in sorted(report["files"].items()):
+              mutants = data["mutants"]
+              everything += mutants
+              counts, score = tally(mutants)
+              if score is None:
+                  continue
+              name = path.split("/src/", 1)[-1]
+              rows.append(f"| `{name}` | {fmt(score)} | {counts.get('Killed', 0)} | {counts.get('Timeout', 0)} | {counts.get('Survived', 0)} | {counts.get('NoCoverage', 0)} |")
+
+          counts, score = tally(everything)
+          mutate = os.environ.get("MUTATE") or "default slice"
+          print(f"## Mutation score ({os.environ['CONFIG']}): {fmt(score)}")
+          print()
+          print(f"Mutate: `{mutate}`. Report only: the score does not fail the run. "
+                f"Killed {counts.get('Killed', 0)}, timeout {counts.get('Timeout', 0)}, survived {counts.get('Survived', 0)}, "
+                f"no coverage {counts.get('NoCoverage', 0)}, compile error {counts.get('CompileError', 0)}, ignored {counts.get('Ignored', 0)}.")
+          print()
+          print("| File | Score | Killed | Timeout | Survived | No coverage |")
+          print("|---|---|---|---|---|---|")
+          print("\n".join(rows))
+          PY
+
+      - name: Upload report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: mutation-report-${{ inputs.config || 'core' }}
+          path: ${{ runner.temp }}/stryker/reports/
+          if-no-files-found: ignore
+          retention-days: 30
