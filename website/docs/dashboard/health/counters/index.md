@@ -15,7 +15,7 @@ Each **state total** carries a **reason breakdown** written by the addon that ca
 | Key | Incremented when |
 |---|---|
 | `stats:succeeded` | A job's handler completes successfully. No reason breakdown — nothing stamps a reason on a success |
-| `stats:failed` | A job ends `Failed` — plus `-retry-exhausted` (a granted retry budget was spent) and `-saga` |
+| `stats:failed` | A job ends `Failed` — plus `-retry-exhausted` (a granted retry budget was spent), `-non-retryable` (the retry decision declined the remaining budget) and `-saga` |
 | `stats:deleted` | A job ends `Deleted` — plus `-timeout`, `-concurrency` (mutex/semaphore Skip), `-ratelimit`, `-saga` |
 | `stats:requeued` | A job goes back on the queue without finishing — plus `-retry`, `-concurrency` (Wait), `-ratelimit` (Wait), `-circuitbreaker`, `-saga`, `-manual` (dashboard requeue), `-recovery` (crash recovery) |
 | `stats:retried-jobs` | A job enters retry for the **first** time — distinct jobs, where `requeued-retry` counts events |

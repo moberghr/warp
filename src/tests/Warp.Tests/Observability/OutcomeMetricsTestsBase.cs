@@ -206,6 +206,108 @@ public abstract class OutcomeMetricsTestsBase : IAsyncLifetime
         AssertUmbrellaIsNotStored(counters);
     }
 
+    [TimedFact]
+    public async Task RetryDecisionFail_WithBudgetLeft_CountsFailedNonRetryableNotExhausted()
+    {
+        // Arrange — plenty of budget, but the decision declines it. Exhausted means "granted and spent"
+        // (§8.33); a declined retry is its own reason, and no retry event may be counted.
+        var queue = $"outcome-retry-decision-fail-{Guid.NewGuid():N}";
+        var jobId = await SeedThrowingJob(queue);
+        var worker = CreateWorker(queue, maxRetries: 3, retryDelays: [], decide: _ => RetryDecision.Fail);
+
+        // Act
+        await worker.GetAndProcessJob(CancellationToken.None);
+        await TestTasks.FlushCountersAsync(_counterBuffer, _fixture.CreateContext());
+
+        // Assert
+        var job = await ReadJob(jobId);
+        job.CurrentState.ShouldBe(State.Failed);
+        RetriedTimes(job).ShouldBe(0);
+
+        var counters = await ReadCounters();
+        Sum(counters, "stats:failed").ShouldBe(1);
+        Sum(counters, "stats:failed-non-retryable").ShouldBe(1);
+        HourlySum(counters, "stats:failed-non-retryable").ShouldBe(1);
+        Sum(counters, "stats:failed-retry-exhausted").ShouldBe(0);
+        Sum(counters, "stats:requeued").ShouldBe(0);
+        Sum(counters, "stats:retried-jobs").ShouldBe(0);
+        AssertAppendOnly(counters);
+        AssertUmbrellaIsNotStored(counters);
+    }
+
+    [TimedFact]
+    public async Task RetryDecisionRetryAfter_ReschedulesAtTheDecidedDelayAndCountsARetry()
+    {
+        // Arrange — the configured schedule says retry immediately; the decision asks for ten minutes.
+        var queue = $"outcome-retry-decision-after-{Guid.NewGuid():N}";
+        var jobId = await SeedThrowingJob(queue);
+        var worker = CreateWorker(queue, maxRetries: 3, retryDelays: [], decide: _ => RetryDecision.RetryAfter(TimeSpan.FromMinutes(10)));
+        var before = DateTime.UtcNow;
+
+        // Act
+        await worker.GetAndProcessJob(CancellationToken.None);
+        await TestTasks.FlushCountersAsync(_counterBuffer, _fixture.CreateContext());
+
+        // Assert
+        var job = await ReadJob(jobId);
+        job.CurrentState.ShouldBe(State.Scheduled);
+        job.ScheduleTime.ShouldBeGreaterThanOrEqualTo(before.AddMinutes(10).AddSeconds(-1));
+        job.ScheduleTime.ShouldBeLessThan(DateTime.UtcNow.AddMinutes(10).AddSeconds(1));
+        RetriedTimes(job).ShouldBe(1);
+
+        var counters = await ReadCounters();
+        Sum(counters, "stats:requeued-retry").ShouldBe(1);
+        Sum(counters, "stats:retried-jobs").ShouldBe(1);
+        Sum(counters, "stats:failed").ShouldBe(0);
+        AssertAppendOnly(counters);
+    }
+
+    [TimedFact]
+    public async Task RetryDecisionFail_OnceBudgetSpent_IsNotConsultedAndCountsExhausted()
+    {
+        // Arrange — one retry taken on the normal schedule, then the budget is gone: the decision can no
+        // longer decide anything, so the terminal failure is labelled exhausted as before.
+        var queue = $"outcome-retry-decision-spent-{Guid.NewGuid():N}";
+        var jobId = await SeedThrowingJob(queue);
+        var calls = 0;
+        var worker = CreateWorker(
+            queue,
+            maxRetries: 1,
+            retryDelays: [],
+            decide: _ =>
+            {
+                Interlocked.Increment(ref calls);
+
+                return RetryDecision.Retry;
+            });
+
+        await worker.GetAndProcessJob(CancellationToken.None);
+
+        // Act
+        await worker.GetAndProcessJob(CancellationToken.None);
+        await TestTasks.FlushCountersAsync(_counterBuffer, _fixture.CreateContext());
+
+        // Assert
+        (await ReadJob(jobId)).CurrentState.ShouldBe(State.Failed);
+        calls.ShouldBe(1);
+
+        var counters = await ReadCounters();
+        Sum(counters, "stats:failed-retry-exhausted").ShouldBe(1);
+        Sum(counters, "stats:failed-non-retryable").ShouldBe(0);
+    }
+
+    private static int RetriedTimes(Job job)
+    {
+        if (job.Metadata == null)
+        {
+            return 0;
+        }
+
+        var meta = MetadataSerializer.Deserialize(job.Metadata);
+
+        return meta.TryGetValue("RetriedTimes", out var value) ? Convert.ToInt32(value) : 0;
+    }
+
     private async Task<Guid> SeedThrowingJob(string queue)
     {
         var jobId = Guid.NewGuid();
@@ -238,7 +340,7 @@ public abstract class OutcomeMetricsTestsBase : IAsyncLifetime
             .AsNoTracking()
             .ToListAsync(Xunit.TestContext.Current.CancellationToken);
 
-    private WarpWorkerService<TestContext> CreateWorker(string queue, int maxRetries, int[] retryDelays)
+    private WarpWorkerService<TestContext> CreateWorker(string queue, int maxRetries, int[] retryDelays, Func<RetryDecisionContext, RetryDecision>? decide = null)
     {
         var queues = new[] { queue };
         var services = new ServiceCollection();
@@ -257,6 +359,7 @@ public abstract class OutcomeMetricsTestsBase : IAsyncLifetime
         {
             o.MaxRetries = maxRetries;
             o.Delays = retryDelays;
+            o.Decide = decide;
         });
 
         var workerConfig = new OptionsWrapper<WarpServerConfiguration>(new WarpServerConfiguration

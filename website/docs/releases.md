@@ -6,6 +6,10 @@ sidebar_position: 6
 
 ## 8.4.0 *unreleased*
 
+### Retry decision per exception
+
+`AddRetry` takes a `Decide` callback that chooses, per exception, what happens to a failed attempt: `RetryDecision.Retry` (the normal schedule), `RetryDecision.RetryAfter(delay)` (exactly that delay, e.g. from a `Retry-After` header) or `RetryDecision.Fail` (fail now without spending the remaining retries, e.g. a validation error or a 4xx). The context carries the exception, attempt number, retry budget, request and handler type. A declined retry is counted under a new reason, `stats:failed-non-retryable` (`OutcomeReason.NonRetryable`), so it is told apart from a spent budget (`retry-exhausted`). Without a callback nothing changes; no migration. See [Retries](patterns/jobs.md#deciding-per-exception).
+
 ### System topology page
 
 A new dashboard page, **Workloads → Topology**, draws the system as a graph over a time window: endpoints, recurring schedules, messages, batches, job types and handlers, outbound calls and webhooks, with "X led to Y" edges carrying throughput, error rate, p50/p95 and queue wait. One lane per application (by the application that executes a job), badges for SLO state, open circuit breakers, open issues and backlog, a compare with the previous window, and a click from any edge to the jobs behind it. It is the aggregate of the trace view and reads only the rows Warp already stores: no migration, nothing new recorded, nothing to enable. Outbound calls are attributed to jobs by trace and time, so those edges are marked approximate; the window is capped at job retention. See [System topology](features/topology.md).
