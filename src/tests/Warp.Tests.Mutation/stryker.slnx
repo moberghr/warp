@@ -6,4 +6,5 @@
   <Project Path="../../core/Warp.Worker/Warp.Worker.csproj" />
   <Project Path="../../core/Warp.SourceGenerator/Warp.SourceGenerator.csproj" />
   <Project Path="Warp.Tests.Mutation.csproj" />
+  <Project Path="../Warp.Tests/Warp.Tests.csproj" />
 </Solution>

@@ -16,6 +16,17 @@
       "json"
     ],
     "test-runner": "mtp",
+    "test-case-filter": "FullyQualifiedName~Warp.Tests.Mutation.",
+    "ignore-methods": [
+      "*Exception.ctor",
+      "*LogTrace",
+      "*LogDebug",
+      "*LogInformation",
+      "*LogWarning",
+      "*LogError",
+      "*LogCritical",
+      "Debug.WriteLine"
+    ],
     "concurrency": 4,
     "mutate": [
       "!**/Data/Entities/**",

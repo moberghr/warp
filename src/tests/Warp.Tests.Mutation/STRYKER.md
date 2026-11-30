@@ -2,12 +2,17 @@
 
 ## Overview
 
-Mutation testing for Warp uses a dedicated SQLite-only test project (`Warp.Tests.Mutation`). It needs no Docker: 266 tests (234 run, 32 skipped on SQLite) finish in about 12 seconds.
+Mutation testing for Warp runs two sets of tests, neither of which needs Docker:
+
+- **The SQLite runners** in this project (`Warp.Tests.Mutation`): 266 tests (234 run, 32 skipped on SQLite), about 12 seconds.
+- **The `Category=NoDb` tests of `Warp.Tests`**: 2,506 tests in 219 classes, about 40 seconds. They are most of the coverage of the pure-logic files (`ServerTaskSignals`, `MetricTiers`, `FinalizedParentsPayload` and the like). See [How the NoDb tests are included](#how-the-nodb-tests-are-included).
+
+Other details:
 
 - **Tool:** `dotnet-stryker` 5.2.0, pinned in the repo-root `dotnet-tools.json` (`dotnet tool restore`). Stryker 5 runs on the .NET 10 runtime.
 - **Runner:** `"test-runner": "mtp"` (Microsoft Testing Platform; xUnit v3 is MTP-only). It is still marked preview upstream.
+- **Entry point:** `run-stryker.sh`, which wraps `dotnet stryker`. Use it instead of a bare `dotnet stryker`, which runs only the SQLite runners.
 - **CI:** `.github/workflows/mutation.yml`, weekly plus manual runs. It reports the score and does not gate on it (see [CI](#ci)).
-- **Durations:** every run below took about 2–4 minutes locally. The 60-minute CI timeout leaves room for a slower runner and for whole-project runs.
 
 ## How to run
 
@@ -18,8 +23,8 @@ cd src/tests/Warp.Tests.Mutation
 # Check the project is green first (a red project makes every mutant look killed)
 dotnet run
 
-# CI slice (see below), about 2 min locally
-dotnet stryker --break-at 0 \
+# CI slice (see below), about 10-11 min locally
+./run-stryker.sh --break-at 0 \
   -m "**/Warp.Core/Publisher.cs" -m "**/Warp.Core/BatchPublisher.cs" \
   -m "**/Warp.Core/RecurringJobPublisher.cs" -m "**/Warp.Core/RecurringJobName.cs" \
   -m "**/Services/RecurringJobService.cs" -m "**/Services/ServerCommandService.cs" \
@@ -28,15 +33,89 @@ dotnet stryker --break-at 0 \
   -m "**/Events/ServerTaskSignals.cs" -m "**/Notifications/NotificationDispatch.cs" \
   -m "**/Notifications/FinalizedParentsPayload.cs" -m "**/Notifications/EnqueueNotifyingSave.cs"
 
-# Single file (fast feedback, ~2 min: most of it is the build and the coverage capture)
-dotnet stryker --break-at 0 -m "**/Services/JobGroupQueryService.cs"
+# Single file (about 7 min: the build, the initial test run and the per-test coverage capture are a fixed cost)
+./run-stryker.sh --break-at 0 -m "**/Services/JobGroupQueryService.cs"
 
-# Whole Warp.Core / Warp.Worker per config (long; most mutants have no SQLite coverage, see below)
-dotnet stryker
-dotnet stryker --config-file stryker-config.worker.json
+# Whole Warp.Core / Warp.Worker per config (Core took 48 min locally)
+./run-stryker.sh
+./run-stryker.sh --config-file stryker-config.worker.json
 ```
 
-`--break-at 0` keeps a low score from exiting 1. Without it the configs' `break` thresholds apply. Reports go to `StrykerOutput/<timestamp>/reports/` (`mutation-report.html`, `mutation-report.json`), which is gitignored.
+`--break-at 0` keeps a low score from exiting 1. Without it the configs' `break` thresholds apply. Reports go to `StrykerOutput/<timestamp>/reports/` (`mutation-report.html`, `mutation-report.json`), which is gitignored. The script also leaves the NoDb test list and the generated filter in `StrykerOutput/`.
+
+Where the time goes (CI slice, MacBook, `concurrency` 4): about 1 min to build, 6 min for the initial test run and the per-test coverage capture of the 2,772 tests, and 4 min to test the mutants. The fixed cost is the same for one file or fifteen.
+
+## How the NoDb tests are included
+
+The NoDb tests stay in `Warp.Tests` and run from its own assembly. They cannot be copied into this project, because Warp.Core, Warp.Worker and the provider packages grant `InternalsVisibleTo` to `Warp.Tests` only, and production code is not changed for mutation testing.
+
+`stryker.slnx` therefore lists `Warp.Tests` beside this project, and `test-case-filter` keeps its DB tests out:
+
+- **Stryker 5.2 cannot filter on a trait with xUnit v3.** Its MTP runner applies `test-case-filter` itself when the test app has no MTP `--filter` option (xUnit v3 has `--filter-trait` and similar instead). In that mode it accepts only `FullyQualifiedName`, `Name`, `DisplayName` and `ClassName`, and rejects `Category=NoDb` with "The test-case-filter property 'Category' is not supported". It also has no way to pass extra arguments to the test app.
+- **Class names cannot stand in for the category either.** Excluding `*_PostgreSql` and `*_SqlServer` (the generated DB classes) still leaves 34 hand-written DB tests, such as `PostgresLockProviderDataSourceTests` and `SqlServerCompatibilityLevelTests`.
+- **So `run-stryker.sh` asks xUnit which tests are NoDb:**
+  1. It builds `Warp.Tests` (`net10.0`).
+  2. It lists `--filter-trait Category=NoDb`. Listing never constructs a fixture, so no container starts.
+  3. It reduces that list to its classes and builds `FullyQualifiedName~Warp.Tests.Mutation.|FullyQualifiedName~<Ns.Class>.|...`. The trailing dot keeps `FooTests` from matching `FooTestsBase`.
+  4. It checks that the class filter selects exactly the NoDb tests out of the full list, using the same "contains" match Stryker uses. If a class mixed NoDb and DB tests, or one class name were a prefix of another, the script stops and prints the extra tests. Nothing runs that could start a container.
+  5. It passes the filter with `--test-case-filter`. The command line overrides the config's filter.
+- **The configs' own `test-case-filter` is `FullyQualifiedName~Warp.Tests.Mutation.`**, so a bare `dotnet stryker` runs only the SQLite runners. It never runs a DB test, even though `Warp.Tests` is in the solution.
+- **Stryker runs tests by UID.** It discovers every test in `Warp.Tests`, which constructs nothing. It then runs only the selected tests by UID. xUnit builds only the class and collection fixtures of the tests it runs, so the DB fixtures, and with them Testcontainers, are never created. Every run behind the numbers below was checked with `docker ps -a --filter label=org.testcontainers`: no container.
+- **New NoDb tests are picked up without any change here**, because the filter is rebuilt from the trait on every run. A new NoDb class with a DB-category test in it fails the script's check.
+
+## Ignore policy
+
+Mutations that no test should pin are ignored with `ignore-methods`, in both configs:
+
+| Pattern | What it covers |
+|---|---|
+| `*Exception.ctor` | Every argument of `new XxxException(...)`: messages and their interpolations. The `throw` itself is still mutated (statement removal), so a test must still show that the exception is thrown. |
+| `*LogTrace`, `*LogDebug`, `*LogInformation`, `*LogWarning`, `*LogError`, `*LogCritical` | The calls on `ILogger` (`_logger.LogWarning(...)`, `_logger?.LogWarning(...)`), including their message templates. Warp.Core has no `[LoggerMessage]` methods. |
+| `Debug.WriteLine` | Debugger-only diagnostics (the unsaved-outbox check's own failure). |
+
+`ignore-methods` ignores every mutation inside the matching call, and also the removal of the call statement. A removed log line or a changed exception message is never what a test should fail on.
+
+These stay mutated on purpose, because they are contracts and phase-2 tests should pin them:
+
+- Telemetry: `WarpTelemetry.*.Add(...)` tag names (`"queue"`, `"type"` and others), `Activity.SetTag(...)`.
+- `JobLog` rows: `EventType`, `Level` and `Message`, which are written through object initializers, not a logger.
+- Lock names and key patterns: `$"warp:recurring:{jobName}"`, `stats:` and other counter keys, LIKE patterns.
+
+A note on `JobLogger`: while a job runs, Information-and-above log lines go to the job's log too (`JobLoggerProvider`). The handlers' own `ILogger` lines are the point of that. Warp.Core's own log lines that reach a job log are diagnostics, not a contract, so the policy above still applies to them.
+
+In the CI slice the policy ignores 23 mutants: 13 in exception messages, 4 in logger calls, and 6 for `Debug.WriteLine`, including the removal of the two `catch` blocks that hold nothing else. In the whole of Warp.Core it ignores 533.
+
+## Equivalent mutants
+
+A mutant that no test can kill, because the mutated code behaves identically, is marked in the source:
+
+```csharp
+// Stryker disable once Statement : with both lists empty the loops below add nothing; the return only skips the lock
+return;
+```
+
+Rules:
+
+- **Only provable equivalence.** The reason must show that no caller can see a difference, for example a fast path that skips work that is a no-op anyway. "Hard to test" or "the test would be slow" is not a reason: such a mutant goes in the phase-2 list.
+- **`disable once <Mutator>` silences every mutation of that kind on the next statement**, not one replacement. Check the report before adding a comment. If the same statement has a killed mutant of the same kind, leave the equivalent one surviving and list it as a known equivalent instead. `FinalizedParentsPayload.cs` lines 106–107 are examples: `separator <= 0` is equivalent, but `separator > 0` on the same expression is killed.
+- The reason is the comment's text. Stryker reports it as the mutant's status reason.
+- **Disabling a `return;` statement brings back the removal of its `{ return; }` block**, which Stryker otherwise filters as "block already covered". Put the comment above the `if` and name both: `Statement,Block`.
+
+Marked so far (12 mutants, 2026-11-30):
+
+| File | Line(s) | Mutator | Why it is equivalent |
+|---|---|---|---|
+| `Events/ServerTaskSignals.cs` | `NoteFinalized` early return | Statement, Block | With both lists empty the loops add nothing; the return only skips the lock. |
+| `Events/ServerTaskSignals.cs` | `TakeSettledJobs` empty check | Block | The spread of the empty set is an empty array too, and `Clear` on it is a no-op. |
+| `Events/ServerTaskSignals.cs` | `Subscription.Dispose` and `PayloadSubscription.Dispose` second-call return | Statement, Block (×2) | `_wake` is null only after a first `Dispose`; `Remove(null)` finds nothing (the waker is never null) and `_wake` stays null. |
+| `Notifications/NotificationDispatch.cs` | `FireAsync` fast path | Logical, Statement, Block | It only skips a loop that is empty or calls the sealed `NullNotificationTransport`, whose `PublishAsync` does nothing. |
+| `Publisher.cs` | `RunPublishPipeline` no-behavior return | Block | With no behaviors the chain is a completed task and the same context is returned. |
+| `BatchPublisher.cs` | `RunPublishPipeline` no-behavior return | Block | With no behaviors the chain is a completed task and `context.Metadata` is the same dictionary. |
+
+Known equivalents left surviving (they cannot be marked without hiding a killed mutant):
+
+- `Notifications/FinalizedParentsPayload.cs:106`: `separator < 0` → `separator <= 0`. With separator 0 the parents part is empty, and the whole `;...` payload fails to decode the same way.
+- `Notifications/FinalizedParentsPayload.cs:107`: `separator < 0` → `separator <= 0`. With separator 0 the parents part has already failed to decode, so `&&` never reads the settled part.
 
 ## CI
 
@@ -48,54 +127,90 @@ dotnet stryker --config-file stryker-config.worker.json
   - `mutate`: optional comma-separated globs. When empty, `core` runs the slice and `worker` runs the whole configured project.
   - The inputs reach the script through `env`. They are never interpolated into `run:`.
 - **Report only:** `--break-at 0`, so the score never fails the run.
-- **What does fail the run:** the mutation project failing its own tests (a separate step runs it first, and `--break-on-initial-test-failure` is set), or Stryker erroring out (build failure, compile error, crash). Stryker 5.2 exits 1 on a compile error.
-- **Output:** the score and a per-file table go to the job summary. The HTML/JSON report is uploaded as the `mutation-report-<config>` artifact (30 days). The job timeout is 60 minutes.
+- **What does fail the run:**
+  - The mutation project failing its own tests. A separate step runs it first, and `--break-on-initial-test-failure` is set, which also covers the NoDb tests in Stryker's initial run.
+  - `run-stryker.sh` refusing the NoDb filter.
+  - Stryker erroring out (build failure, compile error, crash). Stryker 5.2 exits 1 on a compile error.
+- **Output:** the score and a per-file table go to the job summary. The HTML/JSON report is uploaded as the `mutation-report-<config>` artifact (30 days).
+- **Timeout:** 60 minutes. The slice takes about 11 minutes locally. A whole-Core run (48 minutes locally) will likely not fit on a 4-vCPU runner, so run it locally or with a narrower `mutate`.
 
 The slice is defined in `CORE_SLICE` in the workflow. Keep the two lists in step.
 
-## CI slice and baseline (2026-11-30, Stryker 5.2.0, local run)
+## CI slice and baseline (2026-11-30, Stryker 5.2.0)
 
-The slice is the 15 Warp.Core files that the remaining SQLite runners actually exercise. They were picked from a full Core run: every file with killed mutants, minus `ServiceConfiguration.cs` (DI registration, 605 survivors that say nothing) and the model-building helpers (`WarpStorageTypes`, `WarpModelGuard` and similar, which are hit only by `EnsureCreated`). It covers publishing, batch publishing, recurring jobs, dashboard stats and job-group queries, server commands and notification dispatch.
+The slice is the 15 Warp.Core files picked in #395 from the files the SQLite runners covered. It is unchanged here, so the before and after numbers compare the same mutants. With the NoDb tests in, more files are now worth a slice slot: see the whole-Core table and the phase-2 list.
 
-**Slice: 47.43%**, 566 mutants tested in **about 2 min** (2m06s and 1m49s on two runs) (MacBook, `concurrency` 4; expect longer on a 4-vCPU runner).
+**Slice: 47.15% → 60.29%**, 690 mutants scored, in about 10–11 min locally (10m02s and 10m33s on the last two runs; MacBook, `concurrency` 4; expect longer on a 4-vCPU runner).
+
+| Run | Score | Killed | Survived | No coverage | Mutants scored |
+|---|---|---|---|---|---|
+| Before: main, CI run 46385689844 (SQLite runners only) | 47.15% | 339 | 227 | 153 | 719 |
+| Ignore policy only (the before run without the 21 scored mutants it now ignores) | 48.57% | 339 | 220 | 139 | 698 |
+| NoDb tests + ignore policy (local, before the equivalent marks) | 59.60% | 416 | 208 | 74 | 698 |
+| After: NoDb tests + ignore policy + equivalent marks (local) | 60.29% | 416 | 201 | 73 | 690 |
+
+What changed, mutant by mutant (the same mutants compared between the before and the after run):
+
+- **The NoDb tests** killed 87 more mutants: 43 that survived before and 44 that had no coverage. Another 21 went from no coverage to survived. They are now covered but not pinned, and they are in the phase-2 list.
+- **The ignore policy** dropped 21 scored mutants (23 in all; the other 2 were not scored before either). They were 7 survivors and 14 with no coverage, all of them messages.
+- **The equivalent marks** dropped 8 scored mutants: 7 survived and 1 with no coverage. They mark 12 in all; the other 4 are `{ return; }` blocks that Stryker had hidden behind its "block already covered" filter until their statement mutant was disabled.
+- **One mutant went from killed to survived:** `Helper/JobHelper.cs:72`, `scheduleTime > now` → `scheduleTime < now`. On main two SQLite-runner tests killed it. It is in the phase-2 list to investigate: either a test that depends on timing, or the MTP runner's per-test coverage attribution.
+
+Per file (after):
 
 | File | Score | Killed | Survived | No coverage |
 |---|---|---|---|---|
-| `Services/ServerCommandService.cs` | 100.0% | 17 | 0 | 0 |
-| `Notifications/EnqueueNotifyingSave.cs` | 100.0% | 4 | 0 | 0 |
-| `Helper/JobHelper.cs` | 68.8% | 11 | 2 | 3 |
-| `Services/MetricTiers.cs` | 66.7% | 14 | 6 | 1 |
-| `Services/RecurringJobService.cs` | 55.9% | 19 | 15 | 0 |
 | `Services/DashboardStatsService.cs` | 53.4% | 87 | 47 | 29 |
-| `Notifications/NotificationDispatch.cs` | 51.2% | 22 | 12 | 9 |
-| `Publisher.cs` | 47.7% | 42 | 20 | 26 |
-| `Notifications/FinalizedParentsPayload.cs` | 43.6% | 24 | 12 | 19 |
-| `Events/ServerTaskSignals.cs` | 42.6% | 26 | 15 | 20 |
-| `RecurringJobName.cs` | 38.5% | 5 | 8 | 0 |
-| `RecurringJobPublisher.cs` | 38.1% | 8 | 5 | 8 |
-| `BatchPublisher.cs` | 36.7% | 33 | 32 | 25 |
-| `Services/BucketKeyFilters.cs` | 33.3% | 7 | 14 | 0 |
 | `Services/JobGroupQueryService.cs` | 30.6% | 22 | 37 | 13 |
+| `BatchPublisher.cs` | 51.2% | 43 | 31 | 10 |
+| `Publisher.cs` | 66.3% | 55 | 18 | 10 |
+| `Notifications/NotificationDispatch.cs` | 53.7% | 22 | 17 | 2 |
+| `Services/RecurringJobService.cs` | 57.6% | 19 | 14 | 0 |
+| `Services/BucketKeyFilters.cs` | 47.6% | 10 | 11 | 0 |
+| `RecurringJobPublisher.cs` | 44.4% | 8 | 5 | 5 |
+| `Events/ServerTaskSignals.cs` | 85.7% | 48 | 7 | 1 |
+| `Services/MetricTiers.cs` | 71.4% | 15 | 5 | 1 |
+| `Notifications/FinalizedParentsPayload.cs` | 90.9% | 50 | 5 | 0 |
+| `Helper/JobHelper.cs` | 73.3% | 11 | 2 | 2 |
+| `RecurringJobName.cs` | 71.4% | 5 | 2 | 0 |
+| `Notifications/EnqueueNotifyingSave.cs` | 100.0% | 4 | 0 | 0 |
+| `Services/ServerCommandService.cs` | 100.0% | 17 | 0 | 0 |
 
 **Whole projects** (same day, same machine):
 
 | Config | Score | Killed | Survived | No coverage | Duration |
 |---|---|---|---|---|---|
-| Core (`stryker-config.json`) | 4.30% | 460 | 1061 | 9170 | 4m01s |
-| Worker (`stryker-config.worker.json`) | 5.12% | 194 | 140 | 3471 | 1m58s |
+| Core, before (SQLite runners only, #395) | 4.30% | 460 | 1061 | 9170 | 4m01s |
+| Core, after (NoDb + ignore policy) | 47.10% | 5165 | 1865 | 3935 | 47m44s |
+| Worker, before (#395) | 5.12% | 194 | 140 | 3471 | 1m58s |
 
-Whole-project runs are cheap but their scores are not a useful signal: most mutants are NoCoverage on SQLite, and `ServiceConfiguration.cs` alone contributes 605 survivors. Use the slice, or a `mutate` glob, to judge test quality.
+Notes on the table:
+
+- **Killed** includes timeouts (25 in the Core after run).
+- The Core after run was made before the equivalent marks, which change 10 of its mutants.
+- The Worker config was not re-run here. Its scores still measure little, because the worker execute path needs provider SQL. See [Dropped runners](#dropped-runners-2026-11-30).
+
+The top surviving mutator kinds in the whole Core run, which is where phase-2 tests pay off most:
+
+- **No coverage:** equality (1,089), statement (614), string (351).
+- **Survived:** statement (479), equality (360), string (256), logical (147).
 
 The 2026-04-17 baseline (Core 99.60%, Worker 51.53%) is **no longer comparable**. It predates the 3.0 server-context change and the provider-SQL rework, and the runner set has shrunk since (see below).
+
+The per-file survivor list for phase 2 is `docs/plans/2026-11-30-mutation-phase-2-survivors.md`.
 
 ## Architecture
 
 - **`Warp.Tests.Mutation/`**: a separate test project with only the SQLite fixture. No Testcontainers, no Docker.
 - **`SqliteTestRunners.cs`**: a hand-curated list of `Warp.Tests` abstract bases, each run as a `_Sqlite` class on `SqliteFixture`.
 - **`Fixtures/SkipOnSqliteAttribute.cs`**: skips named inherited tests of a runner whose base is mostly SQLite-compatible. The tests are named with `nameof(Base.Method)`, so a rename breaks the build instead of silently un-skipping a test.
-- **`stryker-config.json`**: the Core config. It mutates `Warp.Core` and excludes entities, DTOs and interfaces.
-- **`stryker-config.worker.json`**: the Worker config. It mutates `Warp.Worker` and has lower thresholds.
-- **`stryker.slnx`**: a mini solution for Stryker that excludes `Warp.Tests`, which would otherwise start Docker containers. It declares its only solution platform as `AnyCPU` (no space). Stryker 5.2 passes the solution platform unchanged to its Buildalyzer analysis. With the default `Any CPU`, Warp.Worker then resolves Warp.Core's reference assembly at `obj/Any CPU/...`, which the real build never writes, and the Worker config dies with `FileNotFoundException`. With `solution` set, Stryker 5.1+ refuses `test-projects` ("Test projects cannot be specified when running Stryker in solution context"). The test project is found through the solution.
+- **`run-stryker.sh`**: the entry point. It builds the NoDb filter and calls `dotnet stryker` (see [How the NoDb tests are included](#how-the-nodb-tests-are-included)).
+- **`stryker-config.json`**: the Core config. It mutates `Warp.Core` and excludes entities, DTOs and interfaces. It also holds the ignore policy and the SQLite-only default filter.
+- **`stryker-config.worker.json`**: the Worker config. It mutates `Warp.Worker`, has lower thresholds, and shares the ignore policy and default filter.
+- **`stryker.slnx`**: a mini solution for Stryker that holds Warp.Core, Warp.Worker, the source generator, this project and `Warp.Tests`.
+  - It declares its only solution platform as `AnyCPU` (no space). Stryker 5.2 passes the solution platform unchanged to its Buildalyzer analysis. With the default `Any CPU`, Warp.Worker then resolves Warp.Core's reference assembly at `obj/Any CPU/...`, which the real build never writes, and the Worker config dies with `FileNotFoundException`.
+  - With `solution` set, Stryker 5.1+ refuses `test-projects` ("Test projects cannot be specified when running Stryker in solution context"). The test projects are found through the solution.
+  - Building the solution builds `Warp.Tests` for both TFMs, so the .NET 11 SDK is needed. Stryker itself uses `net10.0` (`target-framework`).
 - **`SqliteFixture`**: in-memory SQLite with `schema: null` (SQLite has no schema support).
 
 ## Dropped runners (2026-11-30)
@@ -115,11 +230,12 @@ These runners stay, with `[SkipOnSqlite]` on the tests that reach provider SQL:
 | `RecurringJobBug` | 1 | Requeue row lock |
 | `SpanPropagation` | 2 | Message claim |
 
-As a result, `JobCommandService`, `StaleJobRecovery`, `MessageRouter` and the worker execute path (`WarpWorkerService`, the dispatcher, the retry and concurrency pipelines) are now mostly **NoCoverage** under Stryker. A whole-project score is therefore dominated by code the SQLite runners cannot reach, and the Worker config in particular measures little. Those paths are covered by the PostgreSQL and SQL Server suites in `Warp.Tests`.
+As a result, `JobCommandService`, `StaleJobRecovery`, `MessageRouter` and the worker execute path (`WarpWorkerService`, the dispatcher, the retry and concurrency pipelines) are still mostly **NoCoverage** under Stryker, NoDb tests or not. Those paths are covered by the PostgreSQL and SQL Server suites in `Warp.Tests`, which Stryker does not run.
 
 ## Adding tests for new code
 
-When a new abstract base in `Warp.Tests` is SQLite-compatible (no worker claim, no row locks, no nested transactions), add one entry to `SqliteTestRunners.cs`:
+- **A NoDb test** (`[Trait("Category", "NoDb")]` in `Warp.Tests`) is picked up by the next `run-stryker.sh` run. Nothing to do here. Keep a class's tests all NoDb: the script refuses a class that mixes categories.
+- **A new SQLite-compatible abstract base** in `Warp.Tests` (no worker claim, no row locks, no nested transactions) needs one entry in `SqliteTestRunners.cs`:
 
 ```csharp
 [Collection<SqliteCollection>]
@@ -154,7 +270,7 @@ CI passes `--break-at 0` (report only), so the break value applies only to local
 
 - The `$schema` URL was dropped from both configs. Its old path (`.../src/Stryker.Core/Stryker.Core/stryker-config.schema.json`) returns 404, and Stryker.NET no longer publishes a schema.
 - 5.1 aborts on conflicting options, which is why `test-projects` was removed (see Architecture).
-- 5.1 supports `test-case-filter` with the MTP runner. Stryker applies it itself for xUnit v3. It is not used here: skips live in the test project so that `dotnet run` and Stryker agree.
+- `test-case-filter` with the MTP runner is applied by Stryker itself for xUnit v3, and supports only `FullyQualifiedName`, `Name`, `DisplayName` and `ClassName` (see [How the NoDb tests are included](#how-the-nodb-tests-are-included)). The SQLite runners' skips still live in the test project, so that `dotnet run` and Stryker agree.
 - `language-version` is deprecated (use `LangVersion` in the csproj). `--diag` replaces `dev-mode`.
 
 ### Known limitations
@@ -163,6 +279,7 @@ CI passes `--break-at 0` (report only), so the break value applies only to local
 - SQLite has no schema support, so `TestContext` uses `schema: null`.
 - SQLite doesn't support nested transactions.
 - The Stryker log shows several hundred `CompileError` mutants (for example around the `WarpMeterCollector` struct fields). Stryker's safe mode removes them, and they do not count toward the score.
+- The filter is about 15 KB of command line. That is fine on Linux and macOS, but on Windows it is half of `CreateProcess`'s 32K limit.
 - Kill the LSP (`csharp-ls`) before running if the IDE has the worktree open, because it locks `SourceGenerator.dll`.
 
 ## Troubleshooting
@@ -173,10 +290,16 @@ taskkill //F //PID $(tasklist | grep csharp-ls | awk '{print $2}')
 ```
 
 ### "Test projects cannot be specified when running Stryker in solution context"
-Remove `test-projects` from the config. With `solution` set, Stryker 5.1+ finds the test project through `stryker.slnx`.
+Remove `test-projects` from the config. With `solution` set, Stryker 5.1+ finds the test projects through `stryker.slnx`.
 
 ### Worker run fails with "Could not find file .../obj/Any CPU/Debug/net10.0/ref/Warp.Core.dll"
-`stryker.slnx` lost its `<Platform Name="AnyCPU" />` (see Architecture). The "simulated build failed ... Stryker may fail later" warnings for Warp.Worker and the test project are expected and harmless.
+`stryker.slnx` lost its `<Platform Name="AnyCPU" />` (see Architecture). The "simulated build failed ... Stryker may fail later" warnings for Warp.Worker and the test projects are expected and harmless.
 
-### Stryker picks up Warp.Tests (Docker containers)
-The `stryker.slnx` mini solution excludes `Warp.Tests`. Make sure the config has `"solution": "stryker.slnx"`.
+### "The test-case-filter property 'Category' is not supported"
+Stryker 5.2 cannot filter on an xUnit v3 trait. Use `run-stryker.sh`, which turns `Category=NoDb` into class names.
+
+### `run-stryker.sh`: "the class filter selects N tests but M are Category=NoDb"
+A NoDb class also holds DB tests, or one class's full name is a prefix of another's. The script prints the extra tests. Move them so each class has one category.
+
+### Did a run start containers?
+Check with `docker ps -a --filter label=org.testcontainers`. If one did, a DB test got through the filter: check `StrykerOutput/test-case-filter.txt`, and make sure the run went through `run-stryker.sh` or used the configs' default filter.

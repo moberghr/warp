@@ -95,6 +95,7 @@ public sealed class ServerTaskSignals<TContext>
     // parent it could not finish in one pass), which the re-run that follows its pass picks up.
     internal void NoteFinalized(IReadOnlyCollection<Guid> parentJobIds, IReadOnlyCollection<Guid> settledJobIds)
     {
+        // Stryker disable once Statement,Block : with both lists empty the loops below add nothing; the return only skips the lock
         if (parentJobIds.Count == 0 && settledJobIds.Count == 0)
         {
             return;
@@ -126,6 +127,7 @@ public sealed class ServerTaskSignals<TContext>
     {
         lock (_gate)
         {
+            // Stryker disable once Block : without the early return the spread of the empty set is an empty array too, and Clear on it is a no-op
             if (_settledJobs.Count == 0)
             {
                 return [];
@@ -346,6 +348,7 @@ public sealed class ServerTaskSignals<TContext>
 
         public void Dispose()
         {
+            // Stryker disable once Statement,Block : _wake is null only after a first Dispose; Remove(null) finds nothing (wake is never null) and _wake stays null
             if (_wake is null)
             {
                 return;
@@ -375,6 +378,7 @@ public sealed class ServerTaskSignals<TContext>
 
         public void Dispose()
         {
+            // Stryker disable once Statement,Block : _wake is null only after a first Dispose; Remove(null) finds nothing (wake is never null) and _wake stays null
             if (_wake is null)
             {
                 return;
