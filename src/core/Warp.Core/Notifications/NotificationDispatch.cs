@@ -41,6 +41,7 @@ internal static class NotificationDispatch
                 awaitedParents ??= [];
                 awaitedParents.Add(awaited);
 
+                // Stryker disable once Statement : the entry is Awaiting, so ShouldEmit (Enqueued only) is false and the next check continues anyway
                 continue;
             }
 

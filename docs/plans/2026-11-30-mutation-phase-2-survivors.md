@@ -4,6 +4,20 @@
 - **Slice score:** 60.29% (416 killed, 201 survived, 73 no coverage). It was 47.15% on main.
 - **Goal of phase 2:** write tests that kill these mutants, or show that one is equivalent and mark it (STRYKER.md, "Equivalent mutants"). Do not raise scores any other way: no new `ignore-methods` entries and no disable comments without a proof.
 
+## Result (2026-11-30)
+
+**Slice: 60.29% → 98.40%** (678 killed, 7 survived, 4 no coverage, 689 scored; 12m05s locally). Ten of the 15 files are at 100%. The per-file table, the 11 mutants left and the reason for each are in `src/tests/Warp.Tests.Mutation/STRYKER.md` ("Phase 2").
+
+- **`Helper/JobHelper.cs:72`:** neither a timing-dependent test nor a coverage misattribution. The `<` mutant survived on main too. The line has two "Equality mutation" mutants, and the phase-1 comparison, keyed on file, line and mutator name, crossed them. It survived because every publish test used the default schedule time, which is exactly `now`. `JobHelperTests` kills it.
+- **New equivalent marks (3):** the logger lookup in `MarkStaged` (`Publisher.cs`, `BatchPublisher.cs`) and the awaited-child `continue` in `NotificationDispatch.CapturePending`. Proofs in STRYKER.md.
+- **The unsaved-outbox conditions:** the plan's reason for them being non-equivalent (a disposed `ChangeTracker`) does not hold, because `Dispose` swallows that exception. They are still not equivalent: `WarpConfiguration` is mutable, and turning `WarnOnUnsavedStagedJobs` off after staging must silence the warning. `UnsavedOutboxWarningTests` pins that.
+- **Bugs found, not fixed** (each holds a mutant open):
+  1. 6-part (seconds) cron expressions pass validation and are documented, but `AddOrUpdateRecurringJob` and `RecurringJobScheduler` parse them without `CronFormat.IncludeSeconds`, so registering one throws `CronFormatException`.
+  2. `GetStatsHistory` does not clamp `hours` (unlike `GetCountersHistory`): `GET {prefix}/api/stats/history?hours=2147483647` throws `ArgumentOutOfRangeException`.
+  3. `DashboardStatistics.Pending` counts every job with `ScheduleTime < now`, in any state (completed and failed included). Nothing in the dashboard reads it.
+
+The list below is the phase-2 starting point, kept as it was.
+
 ## Read this first
 
 - **Contracts to pin, not to ignore.** Many survivors are values other code or operators read:

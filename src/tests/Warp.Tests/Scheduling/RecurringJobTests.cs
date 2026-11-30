@@ -663,6 +663,77 @@ public abstract class RecurringJobTestsBase : IAsyncLifetime
         result.Items[1].LastState.ShouldBe(State.Processing);
     }
 
+    [TimedFact]
+    public async Task GetRecurringJobs_SameNextExecution_OrdersByName()
+    {
+        // Arrange — inserted out of name order.
+        var next = DateTime.UtcNow.AddMinutes(1);
+        var ctx = _fixture.CreateContext();
+        AddRecurringJob(ctx, "b-report", next);
+        AddRecurringJob(ctx, "a-report", next);
+        await ctx.SaveChangesAsync(Xunit.TestContext.Current.CancellationToken);
+
+        // Act
+        var svc = new RecurringJobService<TestContext>(_fixture.CreateContext(), TimeProvider.System, new NullNotificationTransport(), TestTasks.NullSignals);
+        var result = await svc.GetRecurringJobs(new BaseListRequest { Page = 0, PageSize = 20 });
+
+        // Assert
+        result.Items.Select(x => x.Name).ShouldBe(["a-report", "b-report"]);
+    }
+
+    [TimedFact]
+    public async Task GetRecurringJobHistory_LiveAndCleanedUpRuns_NewestFirstWithTheJobsOrTheStampedState()
+    {
+        // Arrange — an older run whose job is still there (its live state wins over a stamped one), and a
+        // newer run whose job was cleaned up, which falls back to the state stamped before the delete.
+        var ctx = _fixture.CreateContext();
+        var rj = AddRecurringJob(ctx, "history-shape", DateTime.UtcNow.AddMinutes(1));
+        await ctx.SaveChangesAsync(Xunit.TestContext.Current.CancellationToken);
+        var liveJobId = AddJob(ctx, State.Processing);
+        ctx.Set<Job>().Local.Single(x => x.Id == liveJobId).Type = "Acme.Live";
+        ctx.Set<RecurringJobLog>().AddRange(
+            new RecurringJobLog { RecurringJobId = rj.Id, JobId = liveJobId, FinalState = State.Failed, CreatedAt = DateTime.UtcNow.AddMinutes(-2) },
+            new RecurringJobLog { RecurringJobId = rj.Id, JobId = null, FinalState = State.Completed, CreatedAt = DateTime.UtcNow.AddMinutes(-1) });
+        await ctx.SaveChangesAsync(Xunit.TestContext.Current.CancellationToken);
+
+        // Act
+        var svc = new RecurringJobService<TestContext>(_fixture.CreateContext(), TimeProvider.System, new NullNotificationTransport(), TestTasks.NullSignals);
+        var history = await svc.GetRecurringJobHistory("history-shape", new BaseListRequest { Page = 0, PageSize = 20 });
+
+        // Assert
+        history.Items.Select(x => (x.JobId, x.JobExists, x.Type, x.CurrentState)).ShouldBe(
+        [
+            (null, false, null, State.Completed),
+            ((Guid?)liveJobId, true, "Acme.Live", (State?)State.Processing),
+        ]);
+    }
+
+    [TimedFact]
+    public async Task TriggerRecurringJob_KnownJob_WritesACreatedInformationLogNamingBothIds()
+    {
+        // Arrange
+        var ctx = _fixture.CreateContext();
+        var rj = AddRecurringJob(ctx, "trigger-log", DateTime.UtcNow.AddMinutes(1));
+        await ctx.SaveChangesAsync(Xunit.TestContext.Current.CancellationToken);
+
+        // Act
+        var svc = new RecurringJobService<TestContext>(_fixture.CreateContext(), TimeProvider.System, new NullNotificationTransport(), TestTasks.NullSignals);
+        await svc.TriggerRecurringJob("trigger-log");
+
+        // Assert
+        var readCtx = _fixture.CreateContext();
+        var jobId = await readCtx.Set<RecurringJobLog>()
+            .Where(x => x.RecurringJobId == rj.Id)
+            .Select(x => x.JobId)
+            .SingleAsync(Xunit.TestContext.Current.CancellationToken);
+        var log = await readCtx.Set<JobLog>()
+            .Where(x => x.JobId == jobId)
+            .SingleAsync(Xunit.TestContext.Current.CancellationToken);
+        log.EventType.ShouldBe("Created");
+        log.Level.ShouldBe("Information");
+        log.Message.ShouldBe($"Job {jobId} was created from recurring job {rj.Id}");
+    }
+
     private static RecurringJob AddRecurringJob(TestContext ctx, string name, DateTime nextExecution)
     {
         var recurringJob = new RecurringJob

@@ -3,6 +3,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
+using Microsoft.Extensions.Time.Testing;
 using Shouldly;
 using Warp.Core;
 using Warp.Core.Data.Entities;
@@ -313,5 +314,57 @@ public abstract class HourlyStatsTestsBase : IAsyncLifetime
         var counters = await svc.GetCounters();
 
         counters.ShouldHaveSingleItem().Key.ShouldBe("jobstat:type:Acme.Work:succeeded");
+    }
+
+    [TimedFact]
+    public async Task GetCountersHistory_BucketsAroundTheWindowStart_ReturnsInWindowHoursOrderedByHourThenKey()
+    {
+        // Arrange — the clock sits on a whole hour, so the 24h window starts exactly on the 11-29 12:00
+        // bucket. The 11-29 11:00 bucket is on a day the SQL pre-filter reads, so only the hour cut drops it.
+        var noon = new DateTime(2026, 11, 30, 12, 0, 0, DateTimeKind.Utc);
+        var ctx = _fixture.CreateContext();
+        ctx.Set<Statistic>().AddRange(
+            new Statistic { Key = "addon:jobs:2026-11-29-11", Value = 100 },
+            new Statistic { Key = "addon:jobs:2026-11-29-12", Value = 7 },
+            new Statistic { Key = "addon:jobs:h1:2026-11-30-10", Value = 4 },
+            new Statistic { Key = "stats:failed:2026-11-30-10", Value = 2 });
+        ctx.Set<Counter>().AddRange(
+            new Counter { Key = "addon:jobs:h1:2026-11-30-10", Value = 1 },
+            new Counter { Key = "addon:jobs:h1:2026-11-30-10", Value = 2 },
+            new Counter { Key = "stats:failed:m5:2026-11-30-11-05", Value = 5 });
+        await ctx.SaveChangesAsync(Xunit.TestContext.Current.CancellationToken);
+
+        // Act
+        var svc = new DashboardStatsService<TestContext>(_fixture.CreateContext(), new FakeTimeProvider(new DateTimeOffset(noon)));
+        var history = await svc.GetCountersHistory(24);
+
+        // Assert
+        history.Select(x => (x.Hour, x.Key, x.Value)).ShouldBe(
+        [
+            (noon.AddHours(-24), "addon:jobs", 7L),
+            (noon.AddHours(-2), "addon:jobs", 7L),
+            (noon.AddHours(-2), "stats:failed", 2L),
+            (noon.AddHours(-1), "stats:failed", 5L),
+        ]);
+    }
+
+    [TimedFact]
+    public async Task GetCountersHistory_PcthRowWhoseBaseEndsInPcth_NeverReachesTheChart()
+    {
+        // Arrange — an unmarked hourly stamp right after ":pcth" leaves a base key that does not contain
+        // ":pcth:", so only the SQL LIKE '%:pcth:%' keeps these rows out, in both tables.
+        var noon = new DateTime(2026, 11, 30, 12, 0, 0, DateTimeKind.Utc);
+        var ctx = _fixture.CreateContext();
+        ctx.Set<Statistic>().Add(new Statistic { Key = "jobstat:type:Acme.Work:pcth:2026-11-30-10", Value = 888 });
+        ctx.Set<Counter>().Add(new Counter { Key = "qwait:queue:default:pcth:2026-11-30-11", Value = 999 });
+        ctx.Set<Statistic>().Add(new Statistic { Key = "stats:succeeded:2026-11-30-11", Value = 3 });
+        await ctx.SaveChangesAsync(Xunit.TestContext.Current.CancellationToken);
+
+        // Act
+        var svc = new DashboardStatsService<TestContext>(_fixture.CreateContext(), new FakeTimeProvider(new DateTimeOffset(noon)));
+        var history = await svc.GetCountersHistory(24);
+
+        // Assert
+        history.Select(x => x.Key).ShouldBe(["stats:succeeded"]);
     }
 }

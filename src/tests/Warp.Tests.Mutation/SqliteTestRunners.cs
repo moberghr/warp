@@ -154,3 +154,11 @@ public sealed class SpanPropagationTests_Sqlite(SqliteFixture fixture) : SpanPro
 [Collection<SqliteCollection>]
 [Trait("Category", "Sqlite")]
 public sealed class StatsTests_Sqlite(SqliteFixture fixture) : StatsTestsBase(fixture);
+
+[Collection<SqliteCollection>]
+[Trait("Category", "Sqlite")]
+public sealed class WorkerDetailTests_Sqlite(SqliteFixture fixture) : WorkerDetailTestsBase(fixture);
+
+[Collection<SqliteCollection>]
+[Trait("Category", "Sqlite")]
+public sealed class WorkerJobLogsTests_Sqlite(SqliteFixture fixture) : WorkerJobLogsTestsBase(fixture);

@@ -1,3 +1,4 @@
+using Microsoft.EntityFrameworkCore;
 using Shouldly;
 using Warp.Core;
 using Warp.Core.Data.Entities;
@@ -60,6 +61,29 @@ public abstract class WorkerJobLogsTestsBase : IAsyncLifetime
 
         page.Items.ShouldHaveSingleItem().Message.ShouldBe("first");
         page.HasMore.ShouldBeFalse();
+    }
+
+    [TimedFact]
+    public async Task GetWorkerJobLogs_SameTimestamp_BreaksTiesByIdDescending()
+    {
+        var workerId = Guid.NewGuid();
+        var jobId = Guid.NewGuid();
+        var at = DateTime.UtcNow.AddMinutes(-1);
+        var ctx = _fixture.CreateContext();
+        ctx.Set<Job>().Add(NewJob(jobId, "Acme.PlaceOrder"));
+        ctx.Set<JobLog>().AddRange(Enumerable.Range(0, 3).Select(x => Log(jobId, workerId, at, $"log {x}")));
+        await ctx.SaveChangesAsync(Xunit.TestContext.Current.CancellationToken);
+
+        // Guid order differs by provider, so the expected order is the database's own.
+        var expected = await _fixture.CreateContext().Set<JobLog>()
+            .OrderByDescending(x => x.Id)
+            .Select(x => x.Id)
+            .ToListAsync(Xunit.TestContext.Current.CancellationToken);
+
+        var svc = new DashboardStatsService<TestContext>(_fixture.CreateContext(), TimeProvider.System);
+        var page = await svc.GetWorkerJobLogs(workerId, new BaseListRequest { Page = 0, PageSize = 10 });
+
+        page.Items.Select(x => x.Id).ShouldBe(expected);
     }
 
     private static Job NewJob(Guid id, string type)

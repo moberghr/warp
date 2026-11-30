@@ -178,6 +178,97 @@ public sealed class UnsavedOutboxWarningTests
         sink.Warnings[0].ShouldContain("SaveChangesAsync");
     }
 
+    [TimedFact]
+    public async Task Dispose_WithAnUnsavedEnqueuedJob_LogsWarning()
+    {
+        var sink = new WarningSink();
+        await using var ctx = NewContext();
+        var publisher = NewPublisher(ctx, sink, new WarpConfiguration());
+
+        await publisher.Enqueue(new SingleHandlerJob());
+
+        publisher.Dispose();
+
+        sink.Warnings.Count.ShouldBe(1);
+    }
+
+    [TimedFact]
+    public async Task Dispose_CheckDisabledAfterStaging_DoesNotWarn()
+    {
+        // The setting is read when the scope ends, so turning the check off then silences it.
+        var sink = new WarningSink();
+        await using var ctx = NewContext();
+        var configuration = new WarpConfiguration();
+        var publisher = NewPublisher(ctx, sink, configuration);
+        await publisher.Enqueue(new SingleHandlerJob());
+        configuration.WarnOnUnsavedStagedJobs = false;
+
+        publisher.Dispose();
+
+        sink.Warnings.ShouldBeEmpty();
+    }
+
+    [TimedFact]
+    public async Task Dispose_BatchCheckDisabledAfterStaging_DoesNotWarn()
+    {
+        var sink = new WarningSink();
+        await using var ctx = NewContext();
+        var configuration = new WarpConfiguration();
+        var publisher = NewBatchPublisher(ctx, sink, configuration);
+        await publisher.StartNew([new SingleHandlerJob()]);
+        configuration.WarnOnUnsavedStagedJobs = false;
+
+        publisher.Dispose();
+
+        sink.Warnings.ShouldBeEmpty();
+    }
+
+    [TimedFact]
+    public async Task Dispose_BatchAfterSaveChanges_DoesNotWarn()
+    {
+        var sink = new WarningSink();
+        await using var ctx = NewContext();
+        var publisher = NewBatchPublisher(ctx, sink, new WarpConfiguration());
+        await publisher.StartNew([new SingleHandlerJob()]);
+        await publisher.SaveChangesAsync(Xunit.TestContext.Current.CancellationToken);
+
+        publisher.Dispose();
+
+        sink.Warnings.ShouldBeEmpty();
+    }
+
+    [TimedFact]
+    public async Task Dispose_BatchInsideAHandlerScopeWhoseHandlerThrew_DoesNotWarn()
+    {
+        var sink = new WarningSink();
+        await using var ctx = NewContext();
+        var publisher = NewBatchPublisher(ctx, sink, new WarpConfiguration());
+        JobExecutionContext.Current = new JobExecutionInfo
+        {
+            JobId = Guid.NewGuid(),
+            TraceId = Guid.NewGuid(),
+            HandlerFailed = true,
+        };
+
+        try
+        {
+            await publisher.StartNew([new SingleHandlerJob()]);
+
+            publisher.Dispose();
+
+            sink.Warnings.ShouldBeEmpty();
+        }
+        finally
+        {
+            JobExecutionContext.Current = null;
+        }
+    }
+
+    private static BatchPublisher<TestContext> NewBatchPublisher(TestContext ctx, WarningSink sink, WarpConfiguration configuration)
+    {
+        return new BatchPublisher<TestContext>(ctx, Options.Create(configuration), TimeProvider.System, NewProvider(sink), TestTasks.NullTransport, TestTasks.NullSignals);
+    }
+
     private static TestContext NewContext()
     {
         var options = new DbContextOptionsBuilder<TestContext>()

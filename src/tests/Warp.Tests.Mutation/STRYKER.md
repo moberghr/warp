@@ -4,8 +4,8 @@
 
 Mutation testing for Warp runs two sets of tests, neither of which needs Docker:
 
-- **The SQLite runners** in this project (`Warp.Tests.Mutation`): 266 tests (234 run, 32 skipped on SQLite), about 12 seconds.
-- **The `Category=NoDb` tests of `Warp.Tests`**: 2,506 tests in 219 classes, about 40 seconds. They are most of the coverage of the pure-logic files (`ServerTaskSignals`, `MetricTiers`, `FinalizedParentsPayload` and the like). See [How the NoDb tests are included](#how-the-nodb-tests-are-included).
+- **The SQLite runners** in this project (`Warp.Tests.Mutation`): 307 tests (275 run, 32 skipped on SQLite), about 12 seconds.
+- **The `Category=NoDb` tests of `Warp.Tests`**: 2,593 tests in 226 classes, about 40 seconds. They are most of the coverage of the pure-logic files (`ServerTaskSignals`, `MetricTiers`, `FinalizedParentsPayload` and the like). See [How the NoDb tests are included](#how-the-nodb-tests-are-included).
 
 Other details:
 
@@ -43,7 +43,7 @@ dotnet run
 
 `--break-at 0` keeps a low score from exiting 1. Without it the configs' `break` thresholds apply. Reports go to `StrykerOutput/<timestamp>/reports/` (`mutation-report.html`, `mutation-report.json`), which is gitignored. The script also leaves the NoDb test list and the generated filter in `StrykerOutput/`.
 
-Where the time goes (CI slice, MacBook, `concurrency` 4): about 1 min to build, 6 min for the initial test run and the per-test coverage capture of the 2,772 tests, and 4 min to test the mutants. The fixed cost is the same for one file or fifteen.
+Where the time goes (CI slice, MacBook, `concurrency` 4): about 1 min to build, 6 min for the initial test run and the per-test coverage capture of the 2,900 tests, and 4 min to test the mutants. The fixed cost is the same for one file or fifteen.
 
 ## How the NoDb tests are included
 
@@ -101,7 +101,7 @@ Rules:
 - The reason is the comment's text. Stryker reports it as the mutant's status reason.
 - **Disabling a `return;` statement brings back the removal of its `{ return; }` block**, which Stryker otherwise filters as "block already covered". Put the comment above the `if` and name both: `Statement,Block`.
 
-Marked so far (12 mutants, 2026-11-30):
+Marked so far (15 mutants: 12 in phase 1, 3 in phase 2, 2026-11-30):
 
 | File | Line(s) | Mutator | Why it is equivalent |
 |---|---|---|---|
@@ -111,11 +111,16 @@ Marked so far (12 mutants, 2026-11-30):
 | `Notifications/NotificationDispatch.cs` | `FireAsync` fast path | Logical, Statement, Block | It only skips a loop that is empty or calls the sealed `NullNotificationTransport`, whose `PublishAsync` does nothing. |
 | `Publisher.cs` | `RunPublishPipeline` no-behavior return | Block | With no behaviors the chain is a completed task and the same context is returned. |
 | `BatchPublisher.cs` | `RunPublishPipeline` no-behavior return | Block | With no behaviors the chain is a completed task and `context.Metadata` is the same dictionary. |
+| `Publisher.cs`, `BatchPublisher.cs` | `MarkStaged` logger lookup (`??=` → `=`) | Assignment (×2) | `MarkStaged` runs only inside a publish call, while the scope is alive; `AddLogging` registers `ILogger<>` as a singleton, so every lookup on that provider returns the same logger (or null each time without logging). Looking it up again logs to the same place. |
+| `Notifications/NotificationDispatch.cs` | `CapturePending` awaited-child `continue` | Statement | The entry is `Awaiting`, so `ShouldEmit` (`Enqueued` only) is false and the next check continues anyway. |
 
 Known equivalents left surviving (they cannot be marked without hiding a killed mutant):
 
 - `Notifications/FinalizedParentsPayload.cs:106`: `separator < 0` → `separator <= 0`. With separator 0 the parents part is empty, and the whole `;...` payload fails to decode the same way.
 - `Notifications/FinalizedParentsPayload.cs:107`: `separator < 0` → `separator <= 0`. With separator 0 the parents part has already failed to decode, so `&&` never reads the settled part.
+- `Services/JobGroupQueryService.cs:101`: `x.ParentJob != null ? x.ParentJob.Kind : null` → `true ? ...`. The projection runs as SQL, where a missing parent is a LEFT JOIN row of NULLs, so the parent's kind reads null either way. The `false` mutant on the same statement is killed.
+- `Services/RecurringJobService.cs:127`: `l.Job != null ? l.Job.Type : null` → `true ? ...`. The same LEFT JOIN argument; the `false` mutant on the statement is killed.
+- `RecurringJobPublisher.cs:115`: `format |= CronFormat.IncludeSeconds` → `format ^= ...`. `format` is always `CronFormat.Standard` (0) there, and `0 ^ 1 == 0 | 1`. The `&=` mutant on the same statement is not (it has no coverage, see phase 2 below).
 
 ## CI
 
@@ -138,6 +143,8 @@ The slice is defined in `CORE_SLICE` in the workflow. Keep the two lists in step
 
 ## CI slice and baseline (2026-11-30, Stryker 5.2.0)
 
+**Phase 2 (same day): 60.29% → 98.40%**, 689 mutants scored, 12m05s locally. See [Phase 2](#phase-2-2026-11-30) below; the phase-1 numbers follow it.
+
 The slice is the 15 Warp.Core files picked in #395 from the files the SQLite runners covered. It is unchanged here, so the before and after numbers compare the same mutants. With the NoDb tests in, more files are now worth a slice slot: see the whole-Core table and the phase-2 list.
 
 **Slice: 47.15% → 60.29%**, 690 mutants scored, in about 10–11 min locally (10m02s and 10m33s on the last two runs; MacBook, `concurrency` 4; expect longer on a 4-vCPU runner).
@@ -154,9 +161,9 @@ What changed, mutant by mutant (the same mutants compared between the before and
 - **The NoDb tests** killed 87 more mutants: 43 that survived before and 44 that had no coverage. Another 21 went from no coverage to survived. They are now covered but not pinned, and they are in the phase-2 list.
 - **The ignore policy** dropped 21 scored mutants (23 in all; the other 2 were not scored before either). They were 7 survivors and 14 with no coverage, all of them messages.
 - **The equivalent marks** dropped 8 scored mutants: 7 survived and 1 with no coverage. They mark 12 in all; the other 4 are `{ return; }` blocks that Stryker had hidden behind its "block already covered" filter until their statement mutant was disabled.
-- **One mutant went from killed to survived:** `Helper/JobHelper.cs:72`, `scheduleTime > now` → `scheduleTime < now`. On main two SQLite-runner tests killed it. It is in the phase-2 list to investigate: either a test that depends on timing, or the MTP runner's per-test coverage attribution.
+- **No mutant went from killed to survived.** An earlier version of this list named `Helper/JobHelper.cs:72` (`scheduleTime > now` → `scheduleTime < now`). That line has two "Equality mutation" mutants, and the comparison matched mutants by file, line and mutator name, so it crossed them. Main's report (CI run 46385689844) and every later run agree: `>=` and the negation are killed by two SQLite-runner tests, and `<` survived on main too. Nothing depended on timing or on the coverage attribution. It survived because every publish test used the default schedule time, which is exactly `now`. Phase 2 kills it with `JobHelperTests`.
 
-Per file (after):
+Per file (after phase 1; the phase-2 table below supersedes it):
 
 | File | Score | Killed | Survived | No coverage |
 |---|---|---|---|---|
@@ -198,6 +205,45 @@ The top surviving mutator kinds in the whole Core run, which is where phase-2 te
 The 2026-04-17 baseline (Core 99.60%, Worker 51.53%) is **no longer comparable**. It predates the 3.0 server-context change and the provider-SQL rework, and the runner set has shrunk since (see below).
 
 The per-file survivor list for phase 2 is `docs/plans/2026-11-30-mutation-phase-2-survivors.md`.
+
+### Phase 2 (2026-11-30)
+
+Tests that pin the contract values (telemetry tags, `JobLog` rows, lock names, LIKE patterns, windows and orderings) killed the phase-2 list. Most are NoDb tests on the EF Core in-memory provider, so Stryker runs them. The DB-backed ones were added to bases that already had a SQLite runner, plus two new runners (`WorkerDetailTests`, `WorkerJobLogsTests`). Every DB test also runs on PostgreSQL and SQL Server through `[GenerateDatabaseTests]`.
+
+| Run | Score | Killed | Survived | No coverage | Mutants scored |
+|---|---|---|---|---|---|
+| Before: end of phase 1 | 60.29% | 416 | 201 | 73 | 690 |
+| After: phase-2 tests + 3 new equivalent marks | 98.40% | 678 | 7 | 4 | 689 |
+
+The scored count drops by one, not three. The 3 new marks remove 3 survivors (one each in `Publisher.cs`, `BatchPublisher.cs` and `NotificationDispatch.cs`), but `Publisher.cs` and `BatchPublisher.cs` still score 83 and 84 mutants, as before, so each now scores one mutant the phase-1 run did not. Which mutant that is was not traced.
+
+| File | Before | After | Killed | Survived | No coverage |
+|---|---|---|---|---|---|
+| `BatchPublisher.cs` | 51.2% | 100.0% | 84 | 0 | 0 |
+| `Publisher.cs` | 66.3% | 100.0% | 83 | 0 | 0 |
+| `Events/ServerTaskSignals.cs` | 85.7% | 100.0% | 56 | 0 | 0 |
+| `Notifications/NotificationDispatch.cs` | 53.7% | 100.0% | 40 | 0 | 0 |
+| `Services/BucketKeyFilters.cs` | 47.6% | 100.0% | 21 | 0 | 0 |
+| `Services/MetricTiers.cs` | 71.4% | 100.0% | 21 | 0 | 0 |
+| `Helper/JobHelper.cs` | 73.3% | 100.0% | 15 | 0 | 0 |
+| `RecurringJobName.cs` | 71.4% | 100.0% | 7 | 0 | 0 |
+| `Services/ServerCommandService.cs` | 100.0% | 100.0% | 17 | 0 | 0 |
+| `Notifications/EnqueueNotifyingSave.cs` | 100.0% | 100.0% | 4 | 0 | 0 |
+| `Services/JobGroupQueryService.cs` | 30.6% | 98.6% | 71 | 1 | 0 |
+| `Services/DashboardStatsService.cs` | 53.4% | 97.5% | 159 | 2 | 2 |
+| `Notifications/FinalizedParentsPayload.cs` | 90.9% | 96.4% | 53 | 2 | 0 |
+| `Services/RecurringJobService.cs` | 57.6% | 93.9% | 31 | 2 | 0 |
+| `RecurringJobPublisher.cs` | 44.4% | 88.9% | 16 | 0 | 2 |
+
+What is left (11 mutants), and why:
+
+- **Known equivalents** (listed under [Equivalent mutants](#equivalent-mutants)): `FinalizedParentsPayload.cs:106` and `:107`, `JobGroupQueryService.cs:101`, `RecurringJobService.cs:127`, `RecurringJobPublisher.cs:115` (`^=`).
+- **Blocked on open bugs** (reported, not fixed in phase 2):
+  - `DashboardStatsService.cs:564` (×2): `DashboardStatistics.Pending` counts every job with `ScheduleTime < now` in any state. A test would pin that, so it waits for a decision on what Pending should mean.
+  - `DashboardStatsService.cs:367` (the `continue` after a key that does not classify): on a failed classify the bucket start is `DateTime.MinValue`, and the hour cut drops it unless the window starts exactly at `MinValue`. That needs a window of about 17.8 million hours, which `GetStatsHistory` accepts because, unlike `GetCountersHistory`, it does not clamp `hours`. `?hours=2147483647` makes it throw. With a clamp, this mutant is provably equivalent.
+  - `RecurringJobPublisher.cs:115` (`&=`): only a valid 6-part (seconds) cron reaches it, and registering one throws, because `AddOrUpdateRecurringJob` and `RecurringJobScheduler` parse the expression without `CronFormat.IncludeSeconds`. The docs promise 6-part expressions.
+- **Reachable only through a race**: `DashboardStatsService.cs:626` (`"Unknown"` server name). The worker's server row has a required FK with cascade delete, so the server is missing only if `ServerCleanup` deletes it between the method's two reads.
+- **Differs only on SQL Server**: `RecurringJobService.cs:115` (the empty-page return for an unknown name). Without it, the query runs with `RecurringJobId == null`, which matches nothing, and the page is the same, except for a negative `pageSize`, where SQL Server rejects `OFFSET ... FETCH -1`. SQLite and the in-memory provider accept it, so no test Stryker runs can tell.
 
 ## Architecture
 

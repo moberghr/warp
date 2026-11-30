@@ -84,4 +84,52 @@ public class MetricTiersTests
         MetricTiers.TryClassifyKey("qbacklog:default:depth", out _, out _, out _).ShouldBeFalse();    // gauge
         MetricTiers.TryClassifyKey("stats:succeeded", out _, out _, out _).ShouldBeFalse();           // no date
     }
+
+    [TimedFact]
+    public void TryParse_MarkedStamp_ReturnsAUtcInstant()
+    {
+        MetricTiers.TryParse(MetricTiers.HourlyMarker, "2026-08-02-14", out _, out var bucket).ShouldBeTrue();
+
+        bucket.Kind.ShouldBe(DateTimeKind.Utc);
+    }
+
+    [TimedFact]
+    public void TryParseLegacyHourly_Stamp_ReturnsAUtcInstant()
+    {
+        MetricTiers.TryParseLegacyHourly("2026-08-02-14", out var bucket).ShouldBeTrue();
+
+        bucket.Kind.ShouldBe(DateTimeKind.Utc);
+    }
+
+    [TimedFact]
+    public void TryClassifyKey_NoBucketSuffix_LeavesBaseKeyEmpty()
+    {
+        MetricTiers.TryClassifyKey("stats:succeeded", out var baseKey, out _, out _).ShouldBeFalse();
+
+        baseKey.ShouldBe(string.Empty);
+    }
+
+    [TimedFact]
+    public void TryClassifyKey_NoColon_ReturnsFalse()
+    {
+        MetricTiers.TryClassifyKey("2026-08-02-14", out _, out _, out _).ShouldBeFalse();
+    }
+
+    [TimedFact]
+    public void TryClassifyKey_StampAfterALeadingColonOnly_ReturnsFalse()
+    {
+        // A bucket needs a base key in front of it.
+        MetricTiers.TryClassifyKey(":2026-08-02-14", out _, out _, out _).ShouldBeFalse();
+    }
+
+    [TimedFact]
+    public void TryClassifyKey_MarkerAsTheFirstSegment_ClassifiesAsLegacyWithTheMarkerInTheBase()
+    {
+        // A marked bucket needs a non-empty base before its marker; without one the key falls back to the
+        // legacy unmarked shape, whose base is everything before the stamp.
+        MetricTiers.TryClassifyKey(":h1:2026-08-02-14", out var baseKey, out var tier, out _).ShouldBeTrue();
+
+        baseKey.ShouldBe(":h1");
+        tier.ShouldBe(MetricTier.Hourly);
+    }
 }
