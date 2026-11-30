@@ -1,13 +1,13 @@
 name: Mutation
 
-# Stryker.NET mutation testing over the SQLite-only Warp.Tests.Mutation project (src/tests/Warp.Tests.Mutation,
-# see STRYKER.md there). REPORT ONLY for now: the score goes to the job summary and the HTML/JSON report to an
-# artifact; a low score never fails the run (--break-at 0), but Stryker itself failing (build, compile error,
-# crashed test run) does.
+# Stryker.NET mutation testing over the SQLite runners (src/tests/Warp.Tests.Mutation) and the Category=NoDb tests
+# of Warp.Tests, through run-stryker.sh (see STRYKER.md there): no Docker, no database container. REPORT ONLY for
+# now: the score goes to the job summary and the HTML/JSON report to an artifact; a low score never fails the run
+# (--break-at 0), but Stryker itself failing (build, compile error, crashed test run) does.
 #
 # Weekly on Sunday 04:00 UTC, clear of test.yml (02:00 Monday) and perf.yml (03:00 Monday), over the default
-# slice below: the Warp.Core files the SQLite runners cover well. By hand (Actions > Mutation > Run workflow)
-# with any mutate globs and either config.
+# slice below: the Warp.Core files the SQLite runners and NoDb tests cover well. By hand (Actions > Mutation >
+# Run workflow) with any mutate globs and either config.
 on:
   schedule:
     - cron: '0 4 * * 0'
@@ -110,8 +110,8 @@ jobs:
               args+=(--mutate "$glob")
             fi
           done
-          printf 'dotnet stryker'; printf ' %q' "${args[@]}"; echo
-          dotnet stryker "${args[@]}"
+          printf './run-stryker.sh'; printf ' %q' "${args[@]}"; echo
+          ./run-stryker.sh "${args[@]}"
 
       - name: Summary
         if: always()
