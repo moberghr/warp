@@ -592,38 +592,45 @@ internal sealed class ClusterTaskScheduler<TContext> : IDisposable
             every = TimeSpan.FromSeconds(1);
         }
 
-        try
+        while (true)
         {
-            while (true)
+            // Every run ends by cancelling `stop`, almost always during this wait: waited without throwing, so
+            // a normal end raises no exception (one per server-task run on every server, all day).
+            await Task.Delay(every, _time, stop).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            if (stop.IsCancellationRequested)
             {
-                await Task.Delay(every, _time, stop);
-                try
-                {
-                    using var scope = _scopes.CreateScope();
-                    var context = scope.ServiceProvider.GetRequiredService<IWarpServerContext>().Context;
-                    var queries = scope.ServiceProvider.GetRequiredService<IWarpSqlQueries<TContext>>();
-                    var held = await queries.RenewClusterTaskLeaseAsync(context, entry.Name, _serverId, stop);
-                    if (!held)
-                    {
-                        // Another server has it now (this one stalled past its lease): stop, so it is not run twice.
-                        _logger.LogWarning("Server task {Name} lost its lease while running; cancelling this run", entry.Name);
-                        await run.CancelAsync();
+                return;
+            }
 
-                        return;
-                    }
-                }
-                catch (Exception ex) when (ex is not OperationCanceledException)
+            try
+            {
+                using var scope = _scopes.CreateScope();
+                var context = scope.ServiceProvider.GetRequiredService<IWarpServerContext>().Context;
+                var queries = scope.ServiceProvider.GetRequiredService<IWarpSqlQueries<TContext>>();
+                var held = await queries.RenewClusterTaskLeaseAsync(context, entry.Name, _serverId, stop);
+                if (!held)
                 {
-                    // Inside the loop, so the next renewal retries: one transient failure used to end the
-                    // renewals for the rest of the run, and a long run then outlived its lease while another
-                    // server ran the same task, with nothing left to notice and cancel this one.
-                    _logger.LogWarning(ex, "Failed to renew the lease of server task {Name}", entry.Name);
+                    // Another server has it now (this one stalled past its lease): stop, so it is not run twice.
+                    _logger.LogWarning("Server task {Name} lost its lease while running; cancelling this run", entry.Name);
+                    await run.CancelAsync();
+
+                    return;
                 }
             }
-        }
-        catch (OperationCanceledException)
-        {
-            // The run ended.
+            catch (Exception) when (stop.IsCancellationRequested)
+            {
+                // The run ended while the renewal statement was in flight: once it has, a failed renewal no
+                // longer matters. Not only OperationCanceledException: SQL Server reports a statement cancelled
+                // through its token as a SqlException ("Operation cancelled by user", #366).
+                return;
+            }
+            catch (Exception ex)
+            {
+                // Inside the loop, so the next renewal retries: one transient failure used to end the
+                // renewals for the rest of the run, and a long run then outlived its lease while another
+                // server ran the same task, with nothing left to notice and cancel this one.
+                _logger.LogWarning(ex, "Failed to renew the lease of server task {Name}", entry.Name);
+            }
         }
     }
 

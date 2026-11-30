@@ -1,7 +1,9 @@
 using System.Collections.Concurrent;
+using System.Reflection;
 using System.Threading.Channels;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Time.Testing;
 using Shouldly;
@@ -12,6 +14,7 @@ using Warp.Core.Data.Queries;
 using Warp.Core.Events;
 using Warp.Tests.Fixtures;
 using Warp.Tests.Helpers;
+using Warp.Tests.Observability;
 using Warp.Tests.TestData.Handlers;
 using Warp.Worker.Services;
 
@@ -429,6 +432,108 @@ public abstract class ClusterTaskSchedulerTestsBase : IAsyncLifetime
     }
 
     [TimedFact]
+    public async Task RunningTask_RunEndsWhileTheRenewalWaits_RaisesNoException()
+    {
+        // Every run ends by stopping its lease renewal, nearly always while the renewal waits for its next
+        // tick. That wait threw a TaskCanceledException at the end of every server-task run on every server.
+        // The marker flows into the run through the execution context, so the other provider's copy of this
+        // class, running at the same time, is not counted.
+        var task = new IdleTask(TimeSpan.FromHours(1));
+        using var scheduler = await BuildAsync(task);
+        var thrown = new ConcurrentQueue<Exception>();
+        var marker = new AsyncLocal<bool>();
+        void OnFirstChance(object? sender, System.Runtime.ExceptionServices.FirstChanceExceptionEventArgs e)
+        {
+            // The thread's own stack: an exception's StackTrace holds only the throwing frame at first chance.
+            if (marker.Value && new System.Diagnostics.StackTrace(1, false).ToString().Contains(nameof(ClusterTaskScheduler<TestContext>), StringComparison.Ordinal))
+            {
+                thrown.Enqueue(e.Exception);
+            }
+        }
+
+        AppDomain.CurrentDomain.FirstChanceException += OnFirstChance;
+        try
+        {
+            // Act
+            marker.Value = true;
+            await RunOnceAsync(scheduler, IdleTask.TaskName);
+        }
+        finally
+        {
+            marker.Value = false;
+            AppDomain.CurrentDomain.FirstChanceException -= OnFirstChance;
+        }
+
+        // Assert
+        task.Runs.ShouldBe(1);
+        thrown.ShouldBeEmpty();
+    }
+
+    [TimedFact]
+    public async Task RunningTask_ARenewalFails_LogsAWarningAndTheNextRenewalStillRuns()
+    {
+        // A failed renewal is retried at the next one (rule 6.23): one transient failure used to end the
+        // renewals for the rest of the run. The lease is renewed every third of the interval, here every second.
+        var clock = new TimerWatchingTimeProvider();
+        var logs = new CapturingLoggerProvider();
+        var renewals = new RenewalHook { FailFirst = true };
+        var task = new PinnedTask(TimeSpan.FromSeconds(3));
+        using var scheduler = await BuildAsync([task], TimeSpan.Zero, clock, renewals, logs);
+        await scheduler.PassAsync(Ct);
+        (await task.Barrier.Running.WaitAsync(TimeSpan.FromSeconds(5), Ct)).ShouldBeTrue("the task did not start");
+        var running = scheduler.RunningTask(PinnedTask.TaskName) ?? throw new InvalidOperationException("the task is not running");
+
+        try
+        {
+            // Act: the first renewal fails, the second goes through.
+            (await clock.WaitForTimerAsync(x => x == TimeSpan.FromSeconds(1), Ct)).ShouldBeTrue("the renewal did not start waiting");
+            clock.Advance(TimeSpan.FromSeconds(1));
+            (await clock.WaitForTimerAsync(x => x == TimeSpan.FromSeconds(1), Ct)).ShouldBeTrue("the renewals stopped after a failure");
+            clock.Advance(TimeSpan.FromSeconds(1));
+
+            // Assert
+            (await renewals.Renewed.WaitAsync(TimeSpan.FromSeconds(5), Ct)).ShouldBeTrue("the renewal after the failure did not run");
+            renewals.Calls.ShouldBe(2);
+            task.Cancelled.ShouldBeFalse();
+            logs.Logs.ShouldContain(x => x.Level == LogLevel.Warning && x.Message.StartsWith("Failed to renew the lease", StringComparison.Ordinal));
+        }
+        finally
+        {
+            task.Barrier.CanFinish.Release();
+            await running;
+        }
+
+        task.Cancelled.ShouldBeFalse();
+    }
+
+    [TimedFact]
+    public async Task RunningTask_RunEndsWhileARenewalIsInFlight_LogsNoWarning()
+    {
+        // A renewal statement cancelled by the end of the run fails as the provider reports it: SQL Server
+        // throws a SqlException ("Operation cancelled by user", #366), not an OperationCanceledException. Once
+        // the run has ended a failed renewal no longer matters, whatever the exception.
+        var clock = new TimerWatchingTimeProvider();
+        var logs = new CapturingLoggerProvider();
+        var renewals = new RenewalHook { HangUntilCancelled = true };
+        var task = new PinnedTask(TimeSpan.FromSeconds(3));
+        using var scheduler = await BuildAsync([task], TimeSpan.Zero, clock, renewals, logs);
+        await scheduler.PassAsync(Ct);
+        (await task.Barrier.Running.WaitAsync(TimeSpan.FromSeconds(5), Ct)).ShouldBeTrue("the task did not start");
+        var running = scheduler.RunningTask(PinnedTask.TaskName) ?? throw new InvalidOperationException("the task is not running");
+        (await clock.WaitForTimerAsync(x => x == TimeSpan.FromSeconds(1), Ct)).ShouldBeTrue("the renewal did not start waiting");
+        clock.Advance(TimeSpan.FromSeconds(1));
+        (await renewals.Started.WaitAsync(TimeSpan.FromSeconds(5), Ct)).ShouldBeTrue("the renewal statement did not start");
+
+        // Act
+        task.Barrier.CanFinish.Release();
+        await running;
+
+        // Assert
+        task.Runs.ShouldBe(1);
+        logs.Logs.ShouldNotContain(x => x.Level >= LogLevel.Warning);
+    }
+
+    [TimedFact]
     public async Task PassAsync_ServerFromBeforeTheLeaseHoldsTheOldLock_TaskDoesNotRun()
     {
         // While a server from before the lease is alive, a run also takes the task's old lock; when that
@@ -473,12 +578,18 @@ public abstract class ClusterTaskSchedulerTestsBase : IAsyncLifetime
 
     private Task<ClusterTaskScheduler<TestContext>> BuildAsync(IServerTask task) => BuildAsync([task], TimeSpan.Zero);
 
-    private async Task<ClusterTaskScheduler<TestContext>> BuildAsync(IServerTask[] tasks, TimeSpan signalInterval, TimeProvider? time = null)
+    private async Task<ClusterTaskScheduler<TestContext>> BuildAsync(
+        IServerTask[] tasks,
+        TimeSpan signalInterval,
+        TimeProvider? time = null,
+        RenewalHook? renewals = null,
+        CapturingLoggerProvider? logs = null)
     {
         var services = new ServiceCollection();
         services.AddScoped(_ => _fixture.CreateContext());
         services.AddTestServerContext<TestContext>();
-        services.AddSingleton(TestTasks.QueriesFor(_fixture.CreateContext()));
+        var queries = TestTasks.QueriesFor(_fixture.CreateContext());
+        services.AddSingleton(renewals == null ? queries : RenewalHookProxy.Wrap(queries, renewals));
         foreach (var task in tasks)
         {
             services.AddSingleton(task);
@@ -495,7 +606,7 @@ public abstract class ClusterTaskSchedulerTestsBase : IAsyncLifetime
             scopes,
             time ?? TimeProvider.System,
             serverId,
-            NullLogger.Instance,
+            logs?.CreateLogger(nameof(ClusterTaskScheduler<TestContext>)) ?? NullLogger.Instance,
             signalInterval,
             TimeSpan.FromMinutes(5));
         await scheduler.RegisterAsync(Ct);
@@ -722,6 +833,86 @@ public abstract class ClusterTaskSchedulerTestsBase : IAsyncLifetime
             catch (OperationCanceledException) when (!ct.IsCancellationRequested)
             {
                 return false;
+            }
+        }
+    }
+
+    // What the renewal statement does in a test: fail its first call, or hang until the run ends and then
+    // fail with an exception that is not an OperationCanceledException, as SQL Server's does.
+    private sealed class RenewalHook
+    {
+        private int _calls;
+
+        public bool FailFirst { get; init; }
+
+        public bool HangUntilCancelled { get; init; }
+
+        public int Calls => Volatile.Read(ref _calls);
+
+        public SemaphoreSlim Started { get; } = new(0);
+
+        public SemaphoreSlim Renewed { get; } = new(0);
+
+        public async Task<bool> RenewAsync(Func<Task<bool>> renew, CancellationToken ct)
+        {
+            var call = Interlocked.Increment(ref _calls);
+            Started.Release();
+            if (HangUntilCancelled)
+            {
+                await Task.Delay(Timeout.Infinite, ct).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+                throw new InvalidOperationException("Operation cancelled by user.");
+            }
+
+            if (FailFirst && call == 1)
+            {
+                throw new InvalidOperationException("A transient renewal failure.");
+            }
+
+            var held = await renew();
+            Renewed.Release();
+
+            return held;
+        }
+    }
+
+    // Forwards every query to the real provider's, except the lease renewal, which goes through the hook.
+    // Not sealed: DispatchProxy.Create derives from it.
+    private class RenewalHookProxy : DispatchProxy
+    {
+        private IWarpSqlQueries<TestContext> _target = null!;
+        private RenewalHook _hook = null!;
+
+        public static IWarpSqlQueries<TestContext> Wrap(IWarpSqlQueries<TestContext> target, RenewalHook hook)
+        {
+            var proxy = Create<IWarpSqlQueries<TestContext>, RenewalHookProxy>();
+            var self = (RenewalHookProxy)(object)proxy;
+            self._target = target;
+            self._hook = hook;
+
+            return proxy;
+        }
+
+        protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
+        {
+            ArgumentNullException.ThrowIfNull(targetMethod);
+            if (string.Equals(targetMethod.Name, nameof(IWarpSqlQueries<TestContext>.RenewClusterTaskLeaseAsync), StringComparison.Ordinal))
+            {
+                return _hook.RenewAsync(() => (Task<bool>)Forward(targetMethod, args)!, (CancellationToken)args![^1]!);
+            }
+
+            return Forward(targetMethod, args);
+        }
+
+        private object? Forward(MethodInfo targetMethod, object?[]? args)
+        {
+            try
+            {
+                return targetMethod.Invoke(_target, args);
+            }
+            catch (TargetInvocationException ex) when (ex.InnerException != null)
+            {
+                System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(ex.InnerException).Throw();
+                throw;
             }
         }
     }

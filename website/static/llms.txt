@@ -60,6 +60,7 @@ Facts an agent should get right:
 ## Observability
 
 - [Job Tracing](https://moberghr.github.io/warp/docs/features/tracing.md): TraceId and SpawnedByJobId: one trace across every job and message a request started
+- [System Topology](https://moberghr.github.io/warp/docs/features/topology.md): the system as a graph over a time window, aggregated from recorded traffic
 - [Multi-Application Observability](https://moberghr.github.io/warp/docs/features/applications.md): Many applications on one schema, each identified and filterable in the dashboard
 - [Queue Metrics](https://moberghr.github.io/warp/docs/features/queue-metrics.md): Queue wait and backlog depth per queue
 - [Error Grouping](https://moberghr.github.io/warp/docs/features/error-grouping.md): Failures from jobs, endpoints, adapters and the browser grouped into issues by fingerprint

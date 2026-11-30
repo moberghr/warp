@@ -12,13 +12,11 @@ A new dashboard page, **Workloads → Topology**, draws the system as a graph ov
 
 `GET {prefix}/api/jobs/by-type` takes optional `from`, `to`, `handler`, `spawnedByType`, `spawnedByHandler`, `parentType` and `parentHandler` filters; without them it is unchanged. They reach `IJobQueryService` through a new default member, `GetJobsByType(BaseListRequest, JobListFilter)`, so an existing implementation of the interface still compiles (it throws `NotSupportedException` for the new filters). `WarpDashboardPage` gains `Topology` for host menu layouts.
 
-## 8.3.0 *unreleased*
+## 8.3.0
 
-### Background writers also run on Warp's own context
+*2026-11-29*
 
-The writers that record in the background of any `AddWarp` process now use Warp's own context too, like the dashboard and admin services in 8.2: the adapter, endpoint and client-event call logs, custom metrics (`AddMetrics`), the application heartbeat (`ApplicationName`), the dropped-record reporter, the adapter rate limiter's shared lease, and the SLO and metric-board seeders (`AddSlo`, `AddMetricBoard`). No API change and no migration. None of them ran inside your transaction, so nothing changes there.
-
-**Behaviour change** only if you relied on your `DbContext`'s configuration seeing these writes: its interceptors, logging and execution strategy no longer apply to them, and their SQL logs at `Debug`. On PostgreSQL with a connection string they use Warp's `:warp-server` pool instead of yours (see [Connection pooling](operations/connection-pooling.md)). On a context whose provider Warp does not support for its own (EF Core in-memory or SQLite in your tests) they keep writing through your context.
+Warp now ships a **`net10.0` and a `net11.0` build** of every package, so a .NET 11 application runs on **EF Core 11** and Npgsql's EF provider 11 while a .NET 10 one keeps exactly the dependencies it had in 8.2 (EF Core 11 brings its own changes for your context, listed below). **`Warp.Adapters.Refit` works with Refit 17**, which 8.2 could not register or call. The **background writers** (call logs, custom metrics, heartbeat, seeders) **run on Warp's own context**, like the dashboard services in 8.2. **Less database work:** a waiting PostgreSQL lock takes one connection and one lock call instead of two, an idle server no longer sends empty lease claims, and SQL Server claims no longer come up short on small queues. **Quieter shutdown and server tasks:** no warning when a SQL Server push listener stops, and no first-chance exception at the end of every server-task run. **No migration** and no breaking API change; one *Behaviour change*, for application code that relied on its `DbContext`'s interceptors or logging seeing the background writes.
 
 ### .NET 11 and EF Core 11 supported
 
@@ -41,10 +39,6 @@ When you move an application to .NET 11, EF Core 11 and Npgsql 11 bring their ow
 - **Deadlocks on PostgreSQL.** Npgsql's EF provider 11 reports a serialization failure (`40001`) or deadlock (`40P01`) during `SaveChanges` as a `DbUpdateConcurrencyException` with the `PostgresException` inside. Warp handles both as failed writes, as before, not as a row another server took: a finalization that hits one is recorded as a failure, and a saga save that hits one is not retried as a version conflict. Your own code that catches `DbUpdateConcurrencyException` may now see them too.
 - **`IHost.RunAsync` throws when a `BackgroundService` fails** (.NET 11). With the default `BackgroundServiceExceptionBehavior.StopHost`, a hosted service that fails already stopped the host; now `RunAsync`/`StopAsync` also rethrow its exception, so the process exits non-zero. It applies to your own hosted services; Warp's catch and log a failed write at shutdown (the `WarpBackgroundService` log flush did not, and would have made a .NET 11 host's stop throw — fixed in 8.3).
 
-### SQL Server DB push: no warning at shutdown
-
-With `UseDatabasePush()` on SQL Server, stopping a host logged `Notification listener failed; reconnecting in 1s` at Warning, with a `SqlException` (`A severe error occurred on the current command`), whenever the listener was waiting for a notification. That was the listener's own wait being cancelled by the stop, not a failure. It now logs at `Debug`. The same error while the host is running still logs at Warning and the listener reconnects as before. PostgreSQL was not affected.
-
 ### Adapters: Refit 17 supported
 
 `Warp.Adapters.Refit` now works with Refit 11 through 17. The package minimum stays at Refit 11.0.1, so nothing changes for hosts on Refit 11–16.
@@ -55,6 +49,28 @@ A host on **Refit 17 with Warp 8.2 or earlier** could not use the Refit adapter 
 - **Every Refit call** through the adapter threw `TypeLoadException: Could not load type 'Refit.RestMethodInfo'`. Refit 17 no longer exposes that type.
 
 8.3 registers through `AddRefitGeneratedClient` on Refit 17 and through `AddRefitClient` on earlier versions. It picks the method once, at registration, never per call. Operation names come from Refit 17's `Refit.MethodName` request option, or from `RestMethodInfo` on earlier versions. On Refit 17, Refit's own generated-client rules apply, such as JSON metadata for body types. See [Supported Refit versions](features/adapters.md#supported-refit-versions).
+
+### Background writers also run on Warp's own context
+
+The writers that record in the background of any `AddWarp` process now use Warp's own context too, like the dashboard and admin services in 8.2: the adapter, endpoint and client-event call logs, custom metrics (`AddMetrics`), the application heartbeat (`ApplicationName`), the dropped-record reporter, the adapter rate limiter's shared lease, and the SLO and metric-board seeders (`AddSlo`, `AddMetricBoard`). No API change and no migration. None of them ran inside your transaction, so nothing changes there.
+
+**Behaviour change** only if you relied on your `DbContext`'s configuration seeing these writes: its interceptors, logging and execution strategy no longer apply to them, and their SQL logs at `Debug`. On PostgreSQL with a connection string they use Warp's `:warp-server` pool instead of yours (see [Connection pooling](operations/connection-pooling.md)). On a context whose provider Warp does not support for its own (EF Core in-memory or SQLite in your tests) they keep writing through your context.
+
+### Less database work
+
+No API change and no migration.
+
+- **PostgreSQL locks that wait take one connection and one lock call.** A busy lock with a wait timeout (rate limiting, recurring `AddOrUpdate`) used to try `pg_try_advisory_lock`, return that connection to the `:warp-locks` pool, and take another for a blocking `pg_advisory_lock`: two lock calls and two connection resets. It now waits on one connection, which halves the statements per rate-limit acquisition (16.8 to 8.9). Locks that don't wait (sagas, the message router, server tasks, the concurrency semaphore) are unchanged, and both kinds still exclude each other.
+- **An idle server no longer sends empty lease claims.** When an idle cluster task recorded its once-a-minute run, the scheduler treated it as a change and sent another lease claim that found nothing, about twelve a minute per server. It now looks again only after work, a rerun or a run request. Idle database load drops by 6% on PostgreSQL and 7–9% on SQL Server.
+- **SQL Server claims are compiled for a limit of one.** SQL Server caches the job claim's plan from its first compile. Compiled on a small table, the plan scanned and sorted the queue, locking every enqueued row before picking any, so concurrent claimers skipped them and got short or empty claims on small or quiet queues (nothing was lost). The job claim and the message router's claim now carry an `OPTIMIZE FOR` hint that compiles them for a limit of one, which changes the plan, never the result.
+
+### SQL Server DB push: no warning at shutdown
+
+With `UseDatabasePush()` on SQL Server, stopping a host logged `Notification listener failed; reconnecting in 1s` at Warning, with a `SqlException` (`A severe error occurred on the current command`), whenever the listener was waiting for a notification. That was the listener's own wait being cancelled by the stop, not a failure. It now logs at `Debug`. The same error while the host is running still logs at Warning and the listener reconnects as before. PostgreSQL was not affected.
+
+### Server tasks: no exception at the end of every run
+
+Each run of a cluster-wide server task renews its lease in the background, and ending the run stopped that renewal by cancelling its wait, which threw a `TaskCanceledException` that Warp then caught. That was one first-chance exception per server-task run on every server, all day, visible in a debugger, in exception counters and in APM tools. The renewal now stops without throwing. Nothing else changes: a renewal that finds another server holding the lease still cancels the run, and a renewal that fails is logged at Warning and retried at the next one.
 
 ## 8.2.0
 

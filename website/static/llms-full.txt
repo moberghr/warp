@@ -1503,6 +1503,10 @@ Always on. Failures from jobs, HTTP endpoints, outbound adapters and the browser
 - Settings on `WarpConfiguration`: `ErrorGroupRetention` (default 30 days), `ErrorGroupRetentionCount`, `MaxDistinctErrorGroups` (default 2000), `CaptureErrorSamples`, `InAppNamespaceDenylist`.
 - Detail: https://moberghr.github.io/warp/docs/features/error-grouping.md
 
+## System Topology
+
+Always on, read-only (8.4). The dashboard's **Topology** page (`GET {prefix}/api/topology?range=15m|1h|6h|24h&application=&compare=previous`, `ITopologyQueryService`) draws the system as a graph over a window: endpoints, recurring schedules, messages, batches, job types and handlers, outbound adapter operations and webhooks, with "X led to Y" edges (count, error rate, p50/p95, queue wait), one lane per executing application. It aggregates rows Warp already stores (the same links as the trace view): no schema change, nothing recorded. Outbound calls are attributed to the job running at that moment in their trace, so those edges are approximate; counts from sampled call logs are scaled (≈) or marked lower bounds (≥). The window is capped at `JobExpirationTimeout`; at most 20,000 jobs and 20,000 calls per read (newest first, reported when cut); cached 30 s per process. `GET {prefix}/api/jobs/by-type` takes optional `from`, `to`, `handler`, `spawnedByType`, `spawnedByHandler`, `parentType`, `parentHandler` to list the jobs behind one edge. Detail: https://moberghr.github.io/warp/docs/features/topology.md
+
 ## Queue Metrics
 
 Always on. Warp records how long each job waited before a worker claimed it (queue wait) and samples each queue's depth and oldest job age (`BacklogSampler`, every `BacklogSampleInterval`, default 60s). Meters: `warp.job.queue.wait` (histogram, ms), `warp.job.queue.depth`, `warp.job.queue.oldest_age_seconds`. Worker-side counters are buffered in memory and flushed every `CounterBufferFlushInterval` (default 2s), so dashboard statistics trail a job by up to that long. Detail: https://moberghr.github.io/warp/docs/features/queue-metrics.md
@@ -1586,14 +1590,18 @@ The changes that need action when coming from 7.7:
 
 Full list, including the rolling-deploy notes: https://moberghr.github.io/warp/docs/operations/upgrading-to-8.md
 
-## Upgrading to 8.1 and 8.2
+## Upgrading to 8.1, 8.2 and 8.3
 
-Both are additive: one migration each (generate with `dotnet ef migrations add`, apply before the new version starts), no breaking source change.
+All three are additive, with no breaking source change. 8.1 and 8.2 have one migration each (generate with `dotnet ef migrations add`, apply before the new version starts); 8.3 has none.
 
 - **8.1 webhooks:** attempts are bounded by `WebhookAttemptTimeout` (30 s), redirects are not followed, and `PublicAddressesOnly` is on by default (turn it off for local receivers and stubbed-client tests). New opt-ins: endpoint health, deduplication, cancel.
 - **8.1 security:** dashboard API writes need `X-Warp-Request`; `RequireLocalRequests()` also checks the `Host`; the login cookie is always `Secure`. `MapWarpHttp()` now returns a convention builder (rebuild libraries compiled against 8.0) and `[Authorize]` on a base handler class applies.
 - **8.2 webhooks:** deliveries run on `DefaultQueue` (or `w.Queue` / `WebhookSend.Queue`); a server runs them only if it drains that queue. Isolate them with your own `AddWorkerGroup`.
 - **8.2 dashboard and admin services** (`IJobQueryService`, `IJobCommandService`, `IRecurringJobService`, `IWebhookCommandService`, `IConcurrencyLimitManager`, `IRateLimitManager` and the rest) run on Warp's own context, not yours: they do not take part in your transaction (commit first, then call them; do not call them inside a `TransactionScope`), and your context's interceptors and execution strategy do not apply. `IPublisher`, `IBatchPublisher`, `IRecurringJobPublisher` and `IWebhookDispatcher` stay on your context. On EF Core in-memory or SQLite they fall back to your context.
+- **8.3 target frameworks:** every package ships `net10.0` and `net11.0` builds. A .NET 10 app keeps exactly its 8.2 dependencies (EF Core 10, Npgsql EF 10); a .NET 11 app gets EF Core 11, Npgsql EF 11 and Microsoft.Extensions 11. No Warp migration under either.
+- **8.3 on .NET 11 / EF Core 11** (changes from EF Core and Npgsql, not Warp): the first migration you add after upgrading also changes the model snapshot; `Migrate()` on a context with no migrations throws (`RelationalEventId.MigrationsNotFound`); EF Core 11 targets SQL Server compatibility level 160 and Npgsql EF 11 targets PostgreSQL 16 by default, while Warp's own contexts stay on 150 and 14 (set yours with `UseCompatibilityLevel(150)` or `SetPostgresVersion(14, 0)` on an older server); SqlClient 7 moved Entra ID authentication into `Microsoft.Data.SqlClient.Extensions.Azure`; Npgsql EF 11 reports `40001`/`40P01` during `SaveChanges` as `DbUpdateConcurrencyException` (Warp treats both as failed writes, not lost races); `IHost.RunAsync` rethrows a failed `BackgroundService`'s exception.
+- **8.3 Refit:** `Warp.Adapters.Refit` supports Refit 11 through 17 (minimum stays 11.0.1).
+- **8.3 background writers** (adapter, endpoint and client-event call logs, `AddMetrics`, the application heartbeat, the dropped-record reporter, the adapter rate limiter's lease, the `AddSlo`/`AddMetricBoard` seeders) run on Warp's own context. Behaviour change only if you relied on your context's interceptors, logging or execution strategy seeing these writes; on PostgreSQL with a connection string they use the `:warp-server` pool. On EF Core in-memory or SQLite they fall back to your context.
 
 Release notes: https://moberghr.github.io/warp/docs/releases.md
 

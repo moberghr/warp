@@ -62,6 +62,7 @@ public class TwoServersUnderLoadBenchmark
     private PostgresServerFixture _fixture = null!;
     private MeterListener? _claimListener;
     private long _iterationStarted;
+    private DateTime _iterationStartedUtc;
 
     [Params(2_000)]
     public int JobCount { get; set; }
@@ -128,6 +129,7 @@ public class TwoServersUnderLoadBenchmark
     public async Task DrainOnTwoServers()
     {
         _iterationStarted = Stopwatch.GetTimestamp();
+        _iterationStartedUtc = DateTime.UtcNow;
         await PublishAsync(plainJobs: JobCount - SlowJobs - (Batches * PerBatch * 2), slowJobs: SlowJobs, batches: Batches);
         await _fixture.WaitForCompletion();
     }
@@ -164,49 +166,67 @@ public class TwoServersUnderLoadBenchmark
                     {
                         WorkerId = x.Key!.Value,
                         Count = x.Count(),
+                        First = x.Min(y => y.Timestamp),
+                        Last = x.Max(y => y.Timestamp),
                     })
                 .ToListAsync();
 
-            var completed = completedBy
+            var byServer = completedBy
                 .Where(x => serverOf.ContainsKey(x.WorkerId))
                 .GroupBy(x => serverOf[x.WorkerId])
-                .ToDictionary(x => x.Key, x => (long)x.Sum(y => y.Count));
+                .ToList();
+            var completed = byServer.ToDictionary(x => x.Key, x => (long)x.Sum(y => y.Count));
+            var span = byServer.ToDictionary(x => x.Key, x => (First: x.Min(y => y.First), Last: x.Max(y => y.Last)));
 
-            return (Completed: completed, ServerOfGroup: groups.ToDictionary(x => x.Id.ToString(), x => x.ServerId, StringComparer.Ordinal));
+            return (Completed: completed, Span: span, ServerOfGroup: groups.ToDictionary(x => x.Id.ToString(), x => x.ServerId, StringComparer.Ordinal));
         });
 
         var servers = _fixture.ServerIds;
-        PrintClaimsPerServer(perServer.ServerOfGroup, servers, perServer.Completed);
+        PrintPerServer(perServer.ServerOfGroup, servers, perServer.Completed, perServer.Span);
         RoundTripCounter.Add(RoundTripCounter.Slot.FirstServerJobs, perServer.Completed.GetValueOrDefault(servers[0]));
         RoundTripCounter.Add(RoundTripCounter.Slot.SecondServerJobs, perServer.Completed.GetValueOrDefault(servers[1]));
     }
 
-    // One line per server: its claims (and how many came back empty), the jobs they returned, and when in the
-    // iteration it first and last got a job. Printed to the run's log, never measured.
-    private void PrintClaimsPerServer(Dictionary<string, Guid> serverOfGroup, IReadOnlyList<Guid> servers, Dictionary<Guid, long> completed)
+    // One line per server, in both worker modes: the jobs it completed and when its first and last completion
+    // were written (from the completion log rows), and in dispatcher mode its claims (and how many came back
+    // empty) and when in the iteration it first and last got a job. Printed to the run's log, never measured.
+    // It is there to explain a lopsided split (#369): a server whose last completion is well before the
+    // other's stopped taking work mid-drain (an empty claim sends it into its polling backoff), one whose first
+    // is late was woken late.
+    private void PrintPerServer(
+        Dictionary<string, Guid> serverOfGroup,
+        IReadOnlyList<Guid> servers,
+        Dictionary<Guid, long> completed,
+        Dictionary<Guid, (DateTime First, DateTime Last)> span)
     {
-        if (!UseDispatcher)
-        {
-            return;
-        }
-
         for (var i = 0; i < servers.Count; i++)
         {
-            var tallies = _claims
-                .Where(x => serverOfGroup.TryGetValue(x.Key, out var server) && server == servers[i])
-                .Select(x => x.Value)
-                .ToList();
-            var claims = tallies.Sum(x => x.Claims);
-            var empty = tallies.Sum(x => x.Empty);
-            var jobs = tallies.Sum(x => x.Jobs);
-            var first = tallies.Where(x => x.FirstJobAt > 0).Select(x => x.FirstJobAt).DefaultIfEmpty(0).Min();
-            var last = tallies.Select(x => x.LastJobAt).DefaultIfEmpty(0).Max();
+            var line = $"// Server {i + 1}: completed {completed.GetValueOrDefault(servers[i])}";
+            line += span.TryGetValue(servers[i], out var times)
+                ? $", first completion at {SinceStart(times.First)}, last at {SinceStart(times.Last)}"
+                : ", no completions";
 
-            Console.WriteLine(
-                $"// Server {i + 1}: completed {completed.GetValueOrDefault(servers[i])}, {claims} claims ({empty} empty) returning {jobs} jobs, "
-                + $"first job at {Since(first)}, last at {Since(last)}");
+            if (UseDispatcher)
+            {
+                var tallies = _claims
+                    .Where(x => serverOfGroup.TryGetValue(x.Key, out var server) && server == servers[i])
+                    .Select(x => x.Value)
+                    .ToList();
+                var claims = tallies.Sum(x => x.Claims);
+                var empty = tallies.Sum(x => x.Empty);
+                var jobs = tallies.Sum(x => x.Jobs);
+                var first = tallies.Where(x => x.FirstJobAt > 0).Select(x => x.FirstJobAt).DefaultIfEmpty(0).Min();
+                var last = tallies.Select(x => x.LastJobAt).DefaultIfEmpty(0).Max();
+                line += $"; {claims} claims ({empty} empty) returning {jobs} jobs, first job at {Since(first)}, last at {Since(last)}";
+            }
+
+            Console.WriteLine(line);
         }
     }
+
+    // A completion log row's time against the iteration's start. The row carries the server's database-clock
+    // time (rule 2.20) and the start is this process's, on the same machine: close enough to read a split.
+    private string SinceStart(DateTime timestamp) => $"{(timestamp - _iterationStartedUtc).TotalMilliseconds:N0} ms";
 
     private string Since(long timestamp) =>
         timestamp == 0 ? "never" : $"{Stopwatch.GetElapsedTime(_iterationStarted, timestamp).TotalMilliseconds:N0} ms";
