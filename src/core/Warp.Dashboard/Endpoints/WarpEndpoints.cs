@@ -59,8 +59,32 @@ public static class WarpEndpoints
 
         apiGroup.MapGet("jobs/failed/by-type", async ([FromServices] IJobQueryService jobQueryService, [AsParameters] BaseListRequest request, [FromQuery] string type) => await jobQueryService.GetFailedJobsByType(request, type));
 
-        apiGroup.MapGet("jobs/by-type", async ([FromServices] IJobQueryService jobQueryService, [AsParameters] BaseListRequest request, [FromQuery] string type, [FromQuery] string? state, [FromQuery] string? application) =>
-            await jobQueryService.GetJobsByType(request, type, Enum.TryParse<State>(state, ignoreCase: true, out var parsed) && Enum.IsDefined(parsed) ? parsed : null, application));
+        // The optional edge filters (§8.35) narrow the list to one topology edge; without them the list is unchanged.
+        apiGroup.MapGet("jobs/by-type", async ([FromServices] IJobQueryService jobQueryService, [AsParameters] BaseListRequest request, [FromQuery] string type, [FromQuery] string? state, [FromQuery] string? application, [AsParameters] JobEdgeFilterQuery edge) =>
+        {
+            var parsedState = Enum.TryParse<State>(state, ignoreCase: true, out var parsed) && Enum.IsDefined(parsed) ? parsed : (State?)null;
+            if (!edge.HasAny())
+            {
+                return await jobQueryService.GetJobsByType(request, type, parsedState, application);
+            }
+
+            return await jobQueryService.GetJobsByType(request, new JobListFilter
+            {
+                Type = type,
+                State = parsedState,
+                Application = application,
+                From = edge.From,
+                To = edge.To,
+                Handler = edge.Handler,
+                SpawnedByType = edge.SpawnedByType,
+                SpawnedByHandler = edge.SpawnedByHandler,
+                ParentType = edge.ParentType,
+                ParentHandler = edge.ParentHandler,
+                ParentKind = edge.ParentKind,
+                ParentUnnamed = edge.ParentUnnamed == true,
+                AnyVersion = edge.AnyVersion == true,
+            });
+        });
 
         apiGroup.MapPost("jobs/failed/delete-by-type", async ([FromServices] IJobCommandService jobCommandService, [FromQuery] string type) => await jobCommandService.DeleteFailedJobsByType(type));
 
@@ -95,6 +119,19 @@ public static class WarpEndpoints
             var trace = await svc.GetTrace(traceId, ct);
 
             return trace is null ? Results.NotFound() : Results.Ok(trace);
+        });
+
+        // System topology (§8.35): the aggregate of the trace view over a window, from the same existing rows.
+        apiGroup.MapGet("topology", async ([FromServices] ITopologyQueryService svc, [FromQuery] string? range, [FromQuery] DateTime? from, [FromQuery] DateTime? to, [FromQuery] string? application, [FromQuery] string? compare, CancellationToken ct) =>
+        {
+            try
+            {
+                return Results.Ok(await svc.GetTopology(new TopologyQuery { Range = range, From = from, To = to, Application = application, Compare = compare }, ct));
+            }
+            catch (TopologyQueryValidationException e)
+            {
+                return Results.BadRequest(new { error = e.Message });
+            }
         });
 
         apiGroup.MapGet("detail/{id}", async ([FromServices] IJobQueryService jobQueryService, Guid id) =>

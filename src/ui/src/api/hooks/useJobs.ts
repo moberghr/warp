@@ -1,3 +1,4 @@
+import type { JobEdgeFilter } from '@/types/topology';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import * as api from '@/api';
@@ -64,10 +65,10 @@ export function useFailedJobsByType(type: string, page: number, pageSize: number
   });
 }
 
-export function useJobsByType(type: string, page: number, pageSize: number, state?: string) {
+export function useJobsByType(type: string, page: number, pageSize: number, state?: string, edge?: JobEdgeFilter) {
   return useQuery({
-    queryKey: ['jobsByType', type, state ?? null, page, pageSize],
-    queryFn: () => api.getJobsByType(type, page, pageSize, state),
+    queryKey: ['jobsByType', type, state ?? null, page, pageSize, edge ?? null],
+    queryFn: () => api.getJobsByType(type, page, pageSize, state, edge),
     enabled: !!type,
   });
 }

@@ -14,7 +14,8 @@ import { useJobsByType } from '@/api/hooks/useJobs';
 import * as api from '@/api';
 import type { JobModel } from '@/types';
 import type { JobExecutionStatModel } from '@/types/applications';
-import { parseMetricsDimension, writeMetricsDimension, type JobMetricsDimension } from './jobsModel';
+import { parseJobListParams, parseMetricsDimension, writeJobListParams, writeMetricsDimension, type JobMetricsDimension } from './jobsModel';
+import { parseJobEdgeFilter } from '@/lib/topologyModel';
 
 // #1: the destination for a clickable job type — every job of a given type across all states.
 export default function JobsByTypePage() {
@@ -32,7 +33,20 @@ export default function JobsByTypePage() {
   const setDimension = (next: JobMetricsDimension) =>
     setSearchParams((prev) => writeMetricsDimension(prev, next), { replace: true });
 
-  const { data, isLoading, isError } = useJobsByType(type, page, pageSize);
+  // Opened from a topology edge (§8.35): the list is narrowed to that pair and window.
+  const edge = useMemo(() => parseJobEdgeFilter(searchParams), [searchParams]);
+  // Only the edge keys go: the metrics dimension stays, and the unfiltered list opens on its first page.
+  const clearEdge = () => {
+    setSearchParams((prev) => {
+      const next = new URLSearchParams(prev);
+      // anyVersion stays: the type in the path is a topology name without an assembly version.
+      for (const key of ['from', 'to', 'handler', 'spawnedByType', 'spawnedByHandler', 'parentType', 'parentHandler', 'parentKind', 'parentUnnamed']) next.delete(key);
+
+      return writeJobListParams(next, { ...parseJobListParams(next), page: 0 });
+    }, { replace: true });
+  };
+
+  const { data, isLoading, isError } = useJobsByType(type, page, pageSize, undefined, edge);
 
   // Durable execution metrics (folded Statistic aggregates) for the header — these survive Job-row cleanup,
   // so the numbers stay meaningful even after the live rows below have been expired.
@@ -93,6 +107,24 @@ export default function JobsByTypePage() {
         </h1>
         <span className="text-sm text-muted-foreground">{data.totalCount} total</span>
       </div>
+
+      {edge && Object.keys(edge).some((x) => x !== 'anyVersion') && (
+        <div className="mb-4 flex flex-wrap items-center gap-2 rounded-md border bg-muted/30 px-3 py-2 text-xs">
+          <span className="font-medium">Topology edge</span>
+          {edge.spawnedByType && <span>published by <span className="font-mono">{shortType(edge.spawnedByType)}</span></span>}
+          {edge.spawnedByHandler && <span>published by handler <span className="font-mono">{shortType(edge.spawnedByHandler)}</span></span>}
+          {edge.parentType && <span>child of <span className="font-mono">{edge.parentKind === 'Batch' ? edge.parentType : shortType(edge.parentType)}</span></span>}
+          {edge.parentUnnamed === 'true' && <span>child of an unnamed batch</span>}
+          {edge.parentHandler && <span>continuing handler <span className="font-mono">{shortType(edge.parentHandler)}</span></span>}
+          {edge.handler && <span>handled by <span className="font-mono">{shortType(edge.handler)}</span></span>}
+          {edge.from && edge.to && (
+            <span className="text-muted-foreground">
+              created {new Date(edge.from).toLocaleString(DASHBOARD_LOCALE)} – {new Date(edge.to).toLocaleString(DASHBOARD_LOCALE)}
+            </span>
+          )}
+          <button type="button" onClick={clearEdge} className="ml-auto text-primary hover:underline">Show all of this type</button>
+        </div>
+      )}
 
       <MetricsHeader stat={stat} dimension={dimension} onDimensionChange={setDimension} />
 

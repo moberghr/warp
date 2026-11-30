@@ -1503,6 +1503,10 @@ Always on. Failures from jobs, HTTP endpoints, outbound adapters and the browser
 - Settings on `WarpConfiguration`: `ErrorGroupRetention` (default 30 days), `ErrorGroupRetentionCount`, `MaxDistinctErrorGroups` (default 2000), `CaptureErrorSamples`, `InAppNamespaceDenylist`.
 - Detail: https://moberghr.github.io/warp/docs/features/error-grouping.md
 
+## System Topology
+
+Always on, read-only (8.4). The dashboard's **Topology** page (`GET {prefix}/api/topology?range=15m|1h|6h|24h&application=&compare=previous`, `ITopologyQueryService`) draws the system as a graph over a window: endpoints, recurring schedules, messages, batches, job types and handlers, outbound adapter operations and webhooks, with "X led to Y" edges (count, error rate, p50/p95, queue wait), one lane per executing application. It aggregates rows Warp already stores (the same links as the trace view): no schema change, nothing recorded. Outbound calls are attributed to the job running at that moment in their trace, so those edges are approximate; counts from sampled call logs are scaled (≈) or marked lower bounds (≥). The window is capped at `JobExpirationTimeout`; at most 20,000 jobs and 20,000 calls per read (newest first, reported when cut); cached 30 s per process. `GET {prefix}/api/jobs/by-type` takes optional `from`, `to`, `handler`, `spawnedByType`, `spawnedByHandler`, `parentType`, `parentHandler` to list the jobs behind one edge. Detail: https://moberghr.github.io/warp/docs/features/topology.md
+
 ## Queue Metrics
 
 Always on. Warp records how long each job waited before a worker claimed it (queue wait) and samples each queue's depth and oldest job age (`BacklogSampler`, every `BacklogSampleInterval`, default 60s). Meters: `warp.job.queue.wait` (histogram, ms), `warp.job.queue.depth`, `warp.job.queue.oldest_age_seconds`. Worker-side counters are buffered in memory and flushed every `CounterBufferFlushInterval` (default 2s), so dashboard statistics trail a job by up to that long. Detail: https://moberghr.github.io/warp/docs/features/queue-metrics.md

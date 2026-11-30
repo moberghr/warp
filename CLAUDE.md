@@ -79,7 +79,7 @@ Detailed rules in `.claude/rules/` (auto-loaded by Claude Code):
 | `git-workflow.md` | Hierarchical branches, imperative commits, analyzer-clean builds | §7.x |
 | `project-specific.md` | Job lifecycle, cancellation, concurrency/timeout, metadata conventions, enums-from-1, notifier post-commit rule, append-only outcome stats | §8.1–§8.7, §8.11–§8.16, §8.25, §8.33 |
 | `addons.md` | Rate limit + policy resolution, recurring jobs, source generators, sagas, background services (path-scoped) | §8.8–§8.10, §8.17, §8.18 |
-| `observability.md` | Adapters, webhooks, endpoints, multi-app, sinks, queue metrics, client, trace, issues, retention tiers, SLOs, custom metrics, outbound adapters §2.15 (path-scoped: loads only when touching those areas) | §8.19–§8.34 |
+| `observability.md` | Adapters, webhooks, endpoints, multi-app, sinks, queue metrics, client, trace, issues, retention tiers, SLOs, custom metrics, system topology, outbound adapters §2.15 (path-scoped: loads only when touching those areas) | §8.19–§8.35 |
 
 Reference docs (read on-demand by skills and review agents):
 

@@ -2,22 +2,22 @@
 paths:
   - "src/core/Warp.Core/{Adapters,Webhooks,Endpoints,ClientObservability,ErrorGrouping,Metrics,Slo,Observability,Notifiers,Buffering}/**"
   - "src/core/Warp.Core/Application*.cs"
-  - "src/core/Warp.Core/Services/*{Metric,Slo,ErrorGroup,Deploy,Application,Trace,QueueWait,QueueBacklog,Backlog,Dropped,Statistic,JobStats,Adapter,Endpoint,ClientEvent,Webhook,Annotation,Board,Counter,DashboardStats}*.cs"
-  - "src/core/Warp.Core/Models/*{Metric,Slo,Error,Deploy,Application,Instance,Trace,Queue,Adapter,Endpoint,Client,Webhook,Annotation,Board}*.cs"
+  - "src/core/Warp.Core/Services/*{Metric,Slo,ErrorGroup,Deploy,Application,Trace,Topology,QueueWait,QueueBacklog,Backlog,Dropped,Statistic,JobStats,Adapter,Endpoint,ClientEvent,Webhook,Annotation,Board,Counter,DashboardStats}*.cs"
+  - "src/core/Warp.Core/Models/*{Metric,Slo,Error,Deploy,Application,Instance,Trace,Topology,Queue,Adapter,Endpoint,Client,Webhook,Annotation,Board}*.cs"
   - "src/core/Warp.Core/Data/Entities/*{Metric,Slo,Error,Application,Adapter,Endpoint,ClientEvent,Webhook,Statistic,Counter}*.cs"
   - "src/core/Warp.Worker/Services/*{Slo,Metric,ErrorGroup,Statistic,Backlog,Counter}*.cs"
   - "src/core/Warp.Http/{Observability,ClientObservability}/**"
   - "src/core/Warp.Adapters.Http/**"
   - "src/core/Warp.Adapters.Refit/**"
   - "src/core/Warp.Dashboard/Endpoints/**"
-  - "src/tests/Warp.Tests/{Adapters,Applications,ClientObservability,Endpoints,ErrorGrouping,Metrics,Notifiers,Observability,Slo,Trace,Webhooks}/**"
-  - "src/ui/src/pages/{adapters,applications,client,counters,endpoints,issues,metrics,slo,trace,webhooks,servers}/**"
+  - "src/tests/Warp.Tests/{Adapters,Applications,ClientObservability,Endpoints,ErrorGrouping,Metrics,Notifiers,Observability,Slo,Topology,Trace,Webhooks}/**"
+  - "src/ui/src/pages/{adapters,applications,client,counters,endpoints,issues,metrics,slo,topology,trace,webhooks,servers}/**"
   - "src/ui/src/demo/**"
-  - "src/ui/src/lib/{metricUnit,deployMarkerPlugin}*"
-  - "website/docs/features/{adapters,webhooks,endpoint-observability,applications,observability-sinks,queue-metrics,client-observability,tracing,error-grouping,metrics-retention,slo-error-budget,custom-metrics,operational-notifications}.md"
+  - "src/ui/src/lib/{metricUnit,deployMarkerPlugin,topologyModel,topologyLayout}*"
+  - "website/docs/features/{adapters,webhooks,endpoint-observability,applications,observability-sinks,queue-metrics,client-observability,tracing,error-grouping,metrics-retention,slo-error-budget,custom-metrics,operational-notifications,topology}.md"
 ---
 
-# Observability Features (§8.19–§8.34)
+# Observability Features (§8.19–§8.35)
 
 > Loaded only when touching observability code. Rules only — rationale, history, measurements and full rot-guard lists live in `.claude/references/design-notes/<section>-*.md`; read the note before changing that area. §8.25 (notifiers / post-commit rule) and §8.33 (append-only outcome stats, worker lockstep) are always loaded from `project-specific.md`.
 
@@ -57,6 +57,8 @@ paths:
   - **Reads** sum on read across EVERY tier overlapping the range; the still-filling bucket is `Incomplete` and excluded from headlines. One `MetricFilter` matcher shared by page, SLOs and board. The `{version}` pseudo-tag is rejected in stored SLO/board filters. **Units are displayed only through `src/ui/src/lib/metricUnit.ts`** — never print `instrument.unit` raw.
   - **Boards** (`MetricBoard`, `MetricBoardTile`): tile kinds Value/Ratio/Chart/Slo; validation shared via `MetricBoardValidation`; `MaxTiles` 48 per board, `MaxChartTiles` 12, `MaxBoards` 100. Every board/tile write and the seeder run under transaction lock `warp:metric-board` (timeout → 503). Default board = `IsDefault`, created once, renamable, never deletable; Default's tiles stored with `BoardId = null`. Names unique ignoring case, enforced in memory. Seeder matches by `SeedKey` then name, never the Default board for a named seed. Tile edit with omitted `boardId` keeps its board. Board window cut at the fine bucket (`CompleteUntil`); batched read stays flat in tile count. SLO delete cascades its tiles + annotations under the board lock.
   - **Annotations** (`MetricAnnotation`): note text + author only (author from the authenticated principal, never the body; text never logged); kept forever; **acknowledged noise requires a COVERING note active at window end** (overlap only decides display).
+
+- **§8.35** **System topology** (`ITopologyQueryService.GetTopology`, `GET .../topology`, spec `docs/specs/2026-11-29-system-topology.md`) is the AGGREGATE of the trace view over a window, read from EXISTING rows only. **Phase 1 adds no column, no index (not on `SpawnedByJobId`: parents are read child → parent by primary key), no write path and nothing on the worker path — do not add one here; recording edges at write time is phase 2.** Job rows: one query per (kind, state) on `(Kind, CurrentState, CreateTime)`, newest first, capped (`DefaultMaxJobRows` 20,000; calls `DefaultMaxAdapterRows` 20,000) with `CoveredFrom`/`AdapterRowsTruncated` reported, never a silent cut. Window clamped to `JobExpirationTimeout` (failed jobs outlive it: a longer window skews error rates); `compare=previous` refused past retention. Id lists go as ONE parameter (`EF.Parameter(...).Contains`, chunks of 5,000): EF's per-id expansion cost SQL Server ~85 ms compile per list. Outbound calls are attributed by trace + execution-interval overlap and marked `exact: false`; endpoint and adapter numbers are the WINDOW's rows, successes scaled by the counter/row keep ratio counted over the same whole hours (never hour-snapped counters as a count), `estimated`; a failure-row deficit means trimmed/dropped rows, `lowerBound` — endpoint → job edges are never scaled (the jobs are real rows). Node ids drop the assembly Version/Culture/PublicKeyToken (`NormalizeTypeName`); the job list matches them with `JobListFilter.AnyVersion`. The `ExecuteWebhookDelivery` executor is collapsed into a webhook node; its payload is the **only** `Job.Message` read (Warp's own `{ DeliveryId }`, never returned or logged, §1.2). Names and numbers only. Badges only where the key names the node exactly. Cached per window (30 s, `TopologyCache`, shared in-flight reads); filter/fold/compare per request. Registered by `AddWarp`. Guards: `TopologyQueryTestsBase`, `TopologyCallsTestsBase`, `TopologyLanesTestsBase`, `JobListEdgeFilterTestsBase`, `TopologyUnitTests`; cost: `TopologyMeasurementTestsBase` (explicit).
 
 ## Outbound Adapters — architecture (moved from `architecture.md`)
 

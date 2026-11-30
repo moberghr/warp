@@ -246,7 +246,7 @@ describe('gateEntries — group gating', () => {
   it('never gates an ungated group', () => {
     const workloads = gatedGroups(addons).find((x) => x.label === 'Workloads');
 
-    expect(workloads?.items).toHaveLength(4);
+    expect(workloads?.items).toHaveLength(5);
   });
 });
 
@@ -381,7 +381,7 @@ describe('applyMenuLayout', () => {
       'Dashboard', 'Jobs', 'Issues', 'Recurring', 'Applications', '[More]',
     ]);
     expect(groupsOf(entries)[0].items.map((x) => x.page)).toEqual([
-      'messages', 'batches', 'services', 'adapters', 'endpoints',
+      'messages', 'batches', 'services', 'topology', 'adapters', 'endpoints',
       'client', 'webhooks', 'concurrency', 'ratelimits', 'sagas', 'slo', 'metrics', 'counters',
     ]);
   });

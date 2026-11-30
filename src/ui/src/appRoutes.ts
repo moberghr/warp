@@ -45,6 +45,7 @@ const WebhookGroupDetailPage = lazy(() => import('@/pages/webhooks/WebhookGroupD
 const WebhookDetailPage = lazy(() => import('@/pages/webhooks/WebhookDetailPage'));
 const WorkerDetailPage = lazy(() => import('@/pages/workers/WorkerDetailPage'));
 const TracePage = lazy(() => import('@/pages/trace/TracePage'));
+const TopologyPage = lazy(() => import('@/pages/topology/TopologyPage'));
 const DetailPage = lazy(() => import('@/pages/detail/DetailPage'));
 
 export const appRoutes: { path: string; element: ReactNode }[] = [
@@ -59,6 +60,7 @@ export const appRoutes: { path: string; element: ReactNode }[] = [
   { path: '/recurring/:id', element: createElement(RecurringDetailPage) },
   { path: '/recurring', element: createElement(RecurringPage) },
   { path: '/trace/:traceId/:highlightId?', element: createElement(TracePage) },
+  { path: '/topology', element: createElement(TopologyPage) },
   { path: '/workers/:id', element: createElement(WorkerDetailPage) },
   // Server-instance detail keeps its own route (worker groups / pause live here); the Applications list links server instances straight to it.
   { path: '/servers/:id', element: createElement(ServerDetailPage) },

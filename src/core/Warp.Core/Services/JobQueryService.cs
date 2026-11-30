@@ -59,6 +59,13 @@ public interface IJobQueryService
 
     Task<PagedList<JobModel>> GetJobsByType(BaseListRequest request, string type, State? state, string? application = null);
 
+    /// <summary>
+    /// Jobs of one type narrowed to a topology edge (§8.35): created in a window, run by a handler, and/or published by
+    /// (<c>SpawnedByJobId</c>) or children of (<c>ParentJobId</c>) a job of a given type or handler. A default member,
+    /// so an existing implementation of this interface keeps compiling; Warp's own implements it.
+    /// </summary>
+    Task<PagedList<JobModel>> GetJobsByType(BaseListRequest request, JobListFilter filter) => throw new NotSupportedException("This IJobQueryService does not support the topology edge filters.");
+
     Task<JobExecutionMetricsModel> GetJobExecutionMetrics(string? application = null);
 
     Task<QueueMetricsModel> GetQueueMetrics(string? application = null);
@@ -510,18 +517,87 @@ public class JobQueryService<TContext> : IJobQueryService
     // #1: all jobs of a given type across states (newest-first by create time), with an optional state
     // filter. Backs the clickable job type in the dashboard. Ordered by create time (not finished time)
     // because the result mixes terminal and in-flight jobs.
-    public async Task<PagedList<JobModel>> GetJobsByType(BaseListRequest request, string type, State? state, string? application = null)
-    {
-        var jobs = Jobs().Where(x => x.Type == type);
+    public Task<PagedList<JobModel>> GetJobsByType(BaseListRequest request, string type, State? state, string? application = null)
+        => GetJobsByType(request, new JobListFilter { Type = type, State = state, Application = application });
 
-        if (state is { } s)
+    public async Task<PagedList<JobModel>> GetJobsByType(BaseListRequest request, JobListFilter filter)
+    {
+        var type = TypeMatch.For(filter.Type, filter.AnyVersion);
+        var jobs = type.Pattern is { } typePattern
+            ? Jobs().Where(x => EF.Functions.Like(x.Type!, typePattern, TypeMatch.Escape))
+            : Jobs().Where(x => x.Type == filter.Type);
+
+        if (filter.State is { } s)
         {
             jobs = jobs.Where(x => x.CurrentState == s);
         }
 
-        if (!string.IsNullOrEmpty(application))
+        if (!string.IsNullOrEmpty(filter.Application))
         {
-            jobs = jobs.Where(x => x.Application == application);
+            jobs = jobs.Where(x => x.Application == filter.Application);
+        }
+
+        if (filter.From is { } from)
+        {
+            jobs = jobs.Where(x => x.CreateTime >= from);
+        }
+
+        if (filter.To is { } to)
+        {
+            jobs = jobs.Where(x => x.CreateTime < to);
+        }
+
+        if (!string.IsNullOrEmpty(filter.Handler))
+        {
+            var handler = TypeMatch.For(filter.Handler, filter.AnyVersion);
+            jobs = handler.Pattern is { } pattern
+                ? jobs.Where(x => EF.Functions.Like(x.HandlerType!, pattern, TypeMatch.Escape))
+                : jobs.Where(x => x.HandlerType == filter.Handler);
+        }
+
+        // The parent is matched by primary key from the child (Where, not a projection: §5.2 is about Select).
+        var parents = _context.Set<Job>();
+        if (!string.IsNullOrEmpty(filter.SpawnedByType))
+        {
+            var spawnedBy = TypeMatch.For(filter.SpawnedByType, filter.AnyVersion);
+            jobs = spawnedBy.Pattern is { } pattern
+                ? jobs.Where(x => parents.Where(y => y.Id == x.SpawnedByJobId).Where(y => EF.Functions.Like(y.Type!, pattern, TypeMatch.Escape)).Any())
+                : jobs.Where(x => parents.Where(y => y.Id == x.SpawnedByJobId).Where(y => y.Type == filter.SpawnedByType).Any());
+        }
+
+        if (!string.IsNullOrEmpty(filter.SpawnedByHandler))
+        {
+            var spawnedBy = TypeMatch.For(filter.SpawnedByHandler, filter.AnyVersion);
+            jobs = spawnedBy.Pattern is { } pattern
+                ? jobs.Where(x => parents.Where(y => y.Id == x.SpawnedByJobId).Where(y => EF.Functions.Like(y.HandlerType!, pattern, TypeMatch.Escape)).Any())
+                : jobs.Where(x => parents.Where(y => y.Id == x.SpawnedByJobId).Where(y => y.HandlerType == filter.SpawnedByHandler).Any());
+        }
+
+        if (!string.IsNullOrEmpty(filter.ParentType))
+        {
+            var parent = TypeMatch.For(filter.ParentType, filter.AnyVersion);
+            jobs = parent.Pattern is { } pattern
+                ? jobs.Where(x => parents.Where(y => y.Id == x.ParentJobId).Where(y => EF.Functions.Like(y.Type!, pattern, TypeMatch.Escape)).Any())
+                : jobs.Where(x => parents.Where(y => y.Id == x.ParentJobId).Where(y => y.Type == filter.ParentType).Any());
+        }
+
+        if (!string.IsNullOrEmpty(filter.ParentHandler))
+        {
+            var parent = TypeMatch.For(filter.ParentHandler, filter.AnyVersion);
+            jobs = parent.Pattern is { } pattern
+                ? jobs.Where(x => parents.Where(y => y.Id == x.ParentJobId).Where(y => EF.Functions.Like(y.HandlerType!, pattern, TypeMatch.Escape)).Any())
+                : jobs.Where(x => parents.Where(y => y.Id == x.ParentJobId).Where(y => y.HandlerType == filter.ParentHandler).Any());
+        }
+
+        if (filter.ParentKind is { } parentKind)
+        {
+            jobs = jobs.Where(x => parents.Where(y => y.Id == x.ParentJobId).Where(y => y.Kind == parentKind).Any());
+        }
+
+        // An unnamed batch stores no Type: its children are matched by a parent with none.
+        if (filter.ParentUnnamed)
+        {
+            jobs = jobs.Where(x => parents.Where(y => y.Id == x.ParentJobId).Where(y => y.Type == null).Any());
         }
 
         return await OrderByCreateTimeDescending(jobs)

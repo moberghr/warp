@@ -12,6 +12,7 @@ import {
   Layers,
   LayoutDashboard,
   Mail,
+  Network,
   MonitorSmartphone,
   RefreshCw,
   Server,
@@ -46,7 +47,8 @@ export type NavPageId =
   | 'slo'
   | 'metrics'
   | 'counters'
-  | 'applications';
+  | 'applications'
+  | 'topology';
 
 export interface NavItem {
   to: string;
@@ -93,6 +95,7 @@ export const NAV_GROUPS: NavGroup[] = [
       { to: '/batches/processing', label: 'Batches', icon: Layers, hint: 'grouped jobs', page: 'batches' },
       { to: '/recurring', label: 'Recurring', icon: RefreshCw, hint: 'cron schedules', page: 'recurring' },
       { to: '/services', label: 'Services', icon: Activity, hint: 'background services', page: 'services' },
+      { to: '/topology', label: 'Topology', icon: Network, hint: 'what leads to what', page: 'topology' },
     ],
   },
   {
