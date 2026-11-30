@@ -88,6 +88,43 @@ Failed jobs are retried automatically. Crash requeues (server died mid-execution
 
 `JitterFactor` is a multiplicative, global-only jitter applied to each computed delay: `delay * (1 + JitterFactor * rand(-1, 1))`. Clamped to `[0, 1]`. Useful when many jobs fail at the same time (e.g. downstream outage) to spread their retry attempts and avoid a thundering herd.
 
+### Deciding per exception
+
+By default every exception is retried the same way. `Decide` lets you choose per exception: retry on the
+normal schedule, retry after a specific delay, or fail now without spending the remaining retries:
+
+```csharp
+opt.AddRetry(o =>
+{
+    o.MaxRetries = 5;
+    o.Decide = ctx => ctx.Exception switch
+    {
+        ValidationException => RetryDecision.Fail,
+        HttpRequestException { StatusCode: HttpStatusCode.TooManyRequests } => RetryDecision.RetryAfter(TimeSpan.FromMinutes(2)),
+        HttpRequestException { StatusCode: >= HttpStatusCode.BadRequest and < HttpStatusCode.InternalServerError } => RetryDecision.Fail,
+        _ => RetryDecision.Retry,
+    };
+});
+```
+
+The context carries `Exception`, `Attempt` (1 = the first execution), `MaxRetries` (the job's resolved
+budget), `RequestType`, `HandlerType` and `JobId`, so rules for one job type go in the same callback.
+
+| Decision | What happens |
+|---|---|
+| `RetryDecision.Retry` | The normal schedule: `Delays`, `JitterFactor`, one retry spent. |
+| `RetryDecision.RetryAfter(delay)` | Rescheduled after exactly `delay` (no jitter, so a `Retry-After` value is honoured), one retry spent. |
+| `RetryDecision.Fail` | The job is `Failed` now, no retry spent. Counted as `stats:failed-non-retryable`, not `retry-exhausted`. |
+
+- The callback runs only for a failed attempt that **still has budget**. It can spend the budget or decline it,
+  never add to it: once the retries are used up the job fails as `retry-exhausted`, as before, without calling it.
+- A callback that throws, or returns `null`, means `Retry`; the throw is logged at Warning and the handler's
+  exception stays the job's failure.
+- With `AddTimeout()` in `Fail` mode, the `TimeoutException` reaches the callback like any other exception
+  and is retried unless you return `Fail` for it.
+- A circuit breaker counts a `Fail` decision as one failure, the same as that job exhausting its retries.
+- The callback is global; there is no per-handler variant. Match on `ctx.RequestType` / `ctx.HandlerType`.
+
 ## Named Queues
 
 ```csharp

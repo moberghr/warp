@@ -204,6 +204,8 @@ Only `failed` and `deleted` sit under the umbrella. A **requeue is not a termina
 | `Saga` | `saga` | Busy, version conflict, missing correlation, or a moot timeout |
 | `Manual` | `manual` | Operator requeue from the dashboard |
 | `Recovery` | `recovery` | Crash recovery re-queued work whose worker stopped responding |
+| `CircuitBreaker` | `circuitbreaker` | The breaker held the job back and rescheduled it |
+| `NonRetryable` | `non-retryable` | The retry decision (`RetryOptions.Decide`) failed the job with budget left |
 
 A custom pipeline behaviour may set `Reason` on any outcome it constructs:
 

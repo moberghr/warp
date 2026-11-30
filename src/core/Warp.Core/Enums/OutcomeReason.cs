@@ -44,4 +44,7 @@ public enum OutcomeReason
 
     /// <summary>Circuit breaker — the group is open, so the attempt was rescheduled past the reset window.</summary>
     CircuitBreaker = 9,
+
+    /// <summary>The retry decision (<c>RetryOptions.Decide</c>) chose to fail with retry budget left.</summary>
+    NonRetryable = 10,
 }

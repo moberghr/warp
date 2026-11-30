@@ -258,6 +258,16 @@ Priority: per-enqueue metadata > handler attribute > job attribute > global Retr
 
 `JitterFactor` (global only, default `0.0`, clamped to `[0, 1]`) applies multiplicative random jitter to each computed delay: `delay * (1 + JitterFactor * rand(-1, 1))`. Spreads retries to avoid thundering herds when many jobs fail at the same time.
 
+**Per-exception decision** (`RetryOptions.Decide`, global only): `Func<RetryDecisionContext, RetryDecision>`. Context: `Exception`, `Attempt` (1-based), `MaxRetries`, `RequestType`, `HandlerType`, `JobId`. Return `RetryDecision.Retry` (normal schedule), `RetryDecision.RetryAfter(TimeSpan)` (exact delay, no jitter, spends a retry) or `RetryDecision.Fail` (fail now, no retry spent, `OutcomeReason.NonRetryable` → `stats:failed-non-retryable`). Called only while budget remains (never grants retries; exhaustion stays `retry-exhausted`). A throwing or `null`-returning callback = `Retry` (throw logged at Warning). Timeout `Fail` mode's `TimeoutException` reaches it; default is retry.
+
+```csharp
+opt.AddRetry(o =>
+{
+    o.MaxRetries = 5;
+    o.Decide = ctx => ctx.Exception is ValidationException ? RetryDecision.Fail : RetryDecision.Retry;
+});
+```
+
 ### Named queues
 
 ```csharp
@@ -555,7 +565,7 @@ public class RetryBehavior<T> : IPipelineBehavior<T, Unit> where T : IJob { ... 
 
 ### Short-circuiting from a behavior
 
-To override the default outcome (e.g., refuse retry, mark as deleted), construct a new `JobOutcome` and assign it to `IJobContext.Outcome` — `JobOutcome` is init-only by design, so you cannot mutate an existing instance:
+To stop a retry for certain exceptions use `RetryOptions.Decide` (see Retries): a behaviour registered after `AddRetry` sits inside it, and Retry replaces its outcome while budget remains. To override the default outcome otherwise (e.g., mark as deleted), construct a new `JobOutcome` and assign it to `IJobContext.Outcome` — `JobOutcome` is init-only by design, so you cannot mutate an existing instance:
 
 ```csharp
 public class RefuseRetryBehavior<T> : IPipelineBehavior<T, Unit> where T : IJob
