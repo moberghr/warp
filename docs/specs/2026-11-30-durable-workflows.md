@@ -118,7 +118,7 @@ Names must be unique per run and constant across replays. A step name is part of
 
 | Concept | Storage | Notes |
 |---|---|---|
-| **Run** | A `Job` row with `Kind = Workflow` (new, `4`). `Type` = workflow name, `Message` = input JSON, `Metadata` = pinned version and run key, `TraceId` = the run's trace. | Never claimed: workers fetch `Kind=Job` only (§2.2). While active it is `Awaiting`, never `Processing`, so claim and stale recovery never touch it. Terminal state written by the final slice. A run key gets a unique index, giving idempotent start. |
+| **Run** | A `Job` row with `Kind = Workflow` (new, `4`). `Type` = workflow name, `Message` = input JSON, `Metadata` = pinned version and run key, `TraceId` = the run's trace. | Never claimed: workers fetch `Kind=Job` only (§2.2). While active it is `Awaiting`, never `Processing`. Claim and stale recovery cannot touch it: both providers' `LockStaleProcessingJobsAsync` SQL states `Kind = 1 AND CurrentState = Processing` as literals (verified 2026-11-30). Terminal state written by the final slice. A run key gets a unique index, giving idempotent start. |
 | **Slice** | A `Kind=Job` row of Warp's own type `WorkflowResume { RunId }` (payload is Warp's own, holds no host data, the webhook executor precedent). | One execution of `RunAsync` from the top until it completes, fails or suspends. Handled by `WorkflowResumeHandler` (an `IPolicyExemptHandler`, like the saga proxy, so the run-level retry addon does not stack on step retries). A slice always **completes** when it suspends. It does not requeue itself, so suspension is not an outcome-stats requeue (§8.33). |
 | **Step history** | `WorkflowStep` (decision 2) | Read in one query per slice (`RunId` index) and replayed in memory. |
 
@@ -197,7 +197,7 @@ On replay, each `ctx.*` call is matched to the next recorded step by `(Name, Kin
 
 ### 3.9 Cancellation
 
-`workflows.Cancel(runId)` sets `CancellationMode = Graceful` on the run row and stages a cancel slice. It reuses the existing `DeleteJob` semantics (§8.5) for children: in-flight `Call` jobs are deleted through `JobCommandService.DeleteJob`, which names their parents for the Orchestrator. The cancel slice replays to the current point, and the pending `ctx.*` call throws `OperationCanceledException`. Code in `catch`/`finally` may run compensation steps; `ctx.IsCancellationRequested` is true. A running inline step gets its token cancelled through the slice job's own `CancellationMode`, which the `RunningJobMonitor` already handles. When the code exits, the run becomes `Deleted` (`wfstat:{name}:cancelled`). Deleting the run row from the job list does the same.
+`workflows.Cancel(runId)` sets `CancellationMode = Graceful` on the run row and stages a cancel slice. It reuses the existing `DeleteJob` semantics (§8.5) for children: in-flight `Call` jobs are deleted through `JobCommandService.DeleteJob`, which names their parents for the Orchestrator. The cancel slice replays to the current point, and the pending `ctx.*` call throws `OperationCanceledException`. Code in `catch`/`finally` may run compensation steps; `ctx.IsCancellationRequested` is true. A running inline step gets its token cancelled through the slice job's own `CancellationMode`, which the `RunningJobMonitor` already handles. When the code exits, the run becomes `Deleted` (`wfstat:{name}:cancelled`). The generic job commands must not act on a run row directly; see section 3.12.
 
 ### 3.10 Recurring workflows
 
@@ -213,6 +213,23 @@ On replay, each `ctx.*` call is matched to the next recorded step by `(Name, Kin
 
 The graph shows what ran, not what could run: code cannot be drawn statically. This is a deliberate difference from TickerQ, stated in the docs.
 
+### 3.12 `JobKind.Workflow` audit (verified 2026-11-30)
+
+Every reader of `JobKind` in `src/core` and `src/ui/src` was checked for what a `Kind = 4` row does.
+
+| Reader | What a run row does today | Action |
+|---|---|---|
+| Claim, `StaleJobRecovery`, `BacklogSampler` | Filter `Kind = Job` as a literal. They never see it. | None. |
+| `Orchestrator` (`ReadyParentsQuery`, named-parent check) | Branches are Message and Batch only. Named parents are filtered by kind in memory. A run row has no children. | None. |
+| `NotificationDispatch.CapturePending` | Announces only Added `Job`/`Message` rows. A run is created `Awaiting`, so there is nothing to announce. | None. |
+| `JobQueryService` / `DashboardStatsService` job lists, `JobGroupQueryService` (messages/batches) | Filter to their own kinds. Runs appear in none of them. | Runs get their own list (`/warp/workflows`, section 3.11). |
+| **`JobCommandService.RequeueJob` / `BulkRequeueJobs`** | **No kind guard.** A failed run would flip to `Enqueued`, and no worker claims `Kind = 4`, so it would sit there forever. | Phase 2: a `Kind = Workflow` id is routed to `IWorkflowClient.Retry` (stage a fresh slice that replays). The bulk path partitions runs out first. Test: `RequeueJob_WorkflowRun_StagesSliceNotEnqueued`. |
+| **`JobCommandService.DeleteJob` / `BulkDeleteJobs`** | An `Awaiting` row is deleted on the spot. The run would be gone with no cancel slice, so no compensation runs, and its pending slice or wait would be orphaned. | Phase 2: routed to `IWorkflowClient.Cancel` (section 3.9). Test: `DeleteJob_WorkflowRun_RunsCancelSliceThenDeleted`. |
+| `JobCommandService.CancelBatch` | Refuses any non-batch. | None. |
+| `TopologyQueryService` step 1 | Loads only kinds 1–3, so slices appear as `external → WorkflowResume` root jobs. | Phase 5: load kind 4, collapse slices into the run's `workflow` node (the webhook-executor collapse precedent, topology decision 21). |
+| `TopologyGraphBuilder.Identity` | Falls through to a `job` node. | Phase 5: a `workflow` arm. |
+| UI `kindLabel` / `kindIcon` (`DetailPage.tsx`, `TracePage.tsx`) | Fall back to "Job". This is wrong but harmless. | Phase 5: a "Workflow" label and icon, and the detail page links to the run page. |
+
 ## 4. Risks
 
 | Risk | Mitigation |
@@ -223,7 +240,7 @@ The graph shows what ran, not what could run: code cannot be drawn statically. T
 | Event router becomes a hot table scan | §6.11-style single-index queries, plan guards (`WorkflowEventRouterPlanTests`), bounded ticks. |
 | Row growth: one slice row per resume | Slices are short-lived `Completed` jobs, expired like any job. Long sleeps add one row each, not one per poll. |
 | Overlap with sagas confuses users | A "workflow or saga?" docs section. Sagas unchanged. |
-| A new `JobKind` breaks a reader that assumes three kinds | Grep every `JobKind` switch and `Kind ==` (dashboard, topology decision 2, trace, stats). Guard: `JobKindExhaustivenessTests`. |
+| A new `JobKind` breaks a reader that assumes three kinds | Audit done (section 3.12). Two readers would leave runs stuck or skip compensation; both get a fix in phase 2. Guard: `JobKindExhaustivenessTests`. |
 
 ## 5. Test plan (§4.x style)
 
@@ -262,7 +279,7 @@ The total is about **14–16 engineer-weeks**. Phases 2–5 land on `feat/durabl
 ## 7. Open questions (need a decision)
 
 1. **Is A approved over B, and is the B builder dropped for good?** The recommendation is yes: phase 1 takes only result passing and `OnlyOnFailed`.
-2. **Run storage: a new `JobKind.Workflow` row, or a separate `WorkflowRun` table?** The recommendation is the kind: it reuses cleanup, `TraceId`, the job list, delete/cancel and failed-kept-forever (§8.2). It costs an audit of every `JobKind` reader.
+2. **Run storage: a new `JobKind.Workflow` row, or a separate `WorkflowRun` table?** The recommendation is the kind: it reuses expiry cleanup, `TraceId`, the row lock and failed-kept-forever (§8.2). It does **not** reuse the job list (`Kind = Job` only) or the generic requeue/delete, which need the routing in section 3.12. The audit is done (section 3.12).
 3. **Unmatched events:** how long are they kept (default 7 d)? Should a publish with no waiter and no future waiter be visible as "dropped" (like §8.32)?
 4. **Step results on `TContext`** (exactly-once for DB-local steps, saga precedent), or on the Warp context (simpler, at-least-once for everything)? The recommendation is `TContext`.
 5. **Dashboard payloads:** show step results and event payloads like `Job.Message` (current parity), or hide them behind an opt-in `ShowWorkflowPayloads`?
