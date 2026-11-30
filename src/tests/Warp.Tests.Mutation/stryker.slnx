@@ -1,6 +1,9 @@
 <Solution>
-  <Project Path="../Warp.Core/Warp.Core.csproj" />
-  <Project Path="../Warp.Worker/Warp.Worker.csproj" />
-  <Project Path="../Warp.SourceGenerator/Warp.SourceGenerator.csproj" />
+  <Configurations>
+    <Platform Name="AnyCPU" />
+  </Configurations>
+  <Project Path="../../core/Warp.Core/Warp.Core.csproj" />
+  <Project Path="../../core/Warp.Worker/Warp.Worker.csproj" />
+  <Project Path="../../core/Warp.SourceGenerator/Warp.SourceGenerator.csproj" />
   <Project Path="Warp.Tests.Mutation.csproj" />
 </Solution>
