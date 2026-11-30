@@ -70,28 +70,19 @@ internal static class TopologyPostProcess
     public static TopologyModel View(TopologyModel graph, TopologyModel? previous, string? application, int maxNodes = MaxNodes)
     {
         var (nodes, edges) = Filter(graph.Nodes, graph.Edges, application);
-        var (folded, foldedEdges, foldedCount) = Fold(nodes, edges, maxNodes);
+        var plan = FoldPlan(nodes, edges, maxNodes);
+        var (folded, foldedEdges) = ApplyFold(nodes, edges, plan);
 
-        TopologyCompareModel? compare = null;
-        if (previous is not null)
-        {
-            var (previousNodes, previousEdges) = Filter(previous.Nodes, previous.Edges, application);
-            compare = new TopologyCompareModel
-            {
-                From = previous.From,
-                To = previous.To,
-                Truncated = previous.Truncated,
-                Nodes = previousNodes.ToDictionary(x => x.Id, x => new TopologySnapshotModel(x.Count, x.ErrorRate, x.P95Ms), StringComparer.Ordinal),
-                Edges = previousEdges.ToDictionary(EdgeKey, x => new TopologySnapshotModel(x.Count, x.ErrorRate, x.P95Ms), StringComparer.Ordinal),
-            };
-        }
+        // The previous window is folded with the SAME plan, so a folded {other} node and its merged edges compare with
+        // the sum of the same members rather than reading "new" every time.
+        var compare = previous is null ? null : Compare(previous, application, plan);
 
         return graph with
         {
             Application = string.IsNullOrEmpty(application) ? null : application,
             Nodes = folded,
             Edges = foldedEdges,
-            FoldedNodes = foldedCount,
+            FoldedNodes = plan.Count,
             Compare = compare,
         };
     }
@@ -122,32 +113,60 @@ internal static class TopologyPostProcess
         return ([.. nodes.Where(x => kept.Contains(x.Id))], keptEdges);
     }
 
-    // Folds the lowest-traffic job nodes of each lane into one `{other}` node per lane until the graph has at most
-    // maxNodes nodes. A folded node's percentiles are dropped (they cannot be merged).
     public static (List<TopologyNodeModel> Nodes, List<TopologyEdgeModel> Edges, int Folded) Fold(List<TopologyNodeModel> nodes, List<TopologyEdgeModel> edges, int maxNodes)
     {
+        var plan = FoldPlan(nodes, edges, maxNodes);
+        var (folded, foldedEdges) = ApplyFold(nodes, edges, plan);
+
+        return (folded, foldedEdges, plan.Count);
+    }
+
+    // The fold plan maps each folded node to one "other" node per kind and lane (id: kind, OtherName, application),
+    // so the graph has at most maxNodes nodes. Endpoints that link to nothing go first (a busy API has many routes that
+    // start no job), then the lowest-traffic job nodes.
+    public static Dictionary<string, string> FoldPlan(List<TopologyNodeModel> nodes, List<TopologyEdgeModel> edges, int maxNodes)
+    {
+        var plan = new Dictionary<string, string>(StringComparer.Ordinal);
         if (nodes.Count <= maxNodes)
         {
-            return (nodes, edges, 0);
+            return plan;
         }
 
-        var candidates = nodes
+        var linked = edges
+            .SelectMany(x => new[] { x.Source, x.Target })
+            .ToHashSet(StringComparer.Ordinal);
+        var unlinkedEndpoints = nodes
+            .Where(x => string.Equals(x.Kind, TopologyNodeKinds.Endpoint, StringComparison.Ordinal))
+            .Where(x => !linked.Contains(x.Id))
+            .OrderBy(x => x.Count)
+            .ThenBy(x => x.Id, StringComparer.Ordinal);
+        var jobs = nodes
             .Where(x => string.Equals(x.Kind, TopologyNodeKinds.Job, StringComparison.Ordinal))
             .OrderBy(x => x.Count)
-            .ThenBy(x => x.Id, StringComparer.Ordinal)
-            .ToList();
-        var foldInto = new Dictionary<string, string>(StringComparer.Ordinal);
-        var otherNodes = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var node in candidates)
+            .ThenBy(x => x.Id, StringComparer.Ordinal);
+        var others = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var node in unlinkedEndpoints.Concat(jobs))
         {
-            if (nodes.Count - foldInto.Count + otherNodes.Count <= maxNodes)
+            if (nodes.Count - plan.Count + others.Count <= maxNodes)
             {
                 break;
             }
 
-            var other = $"{TopologyNodeKinds.Job}:{OtherName}:{node.Application}";
-            foldInto[node.Id] = other;
-            otherNodes.Add(other);
+            var other = $"{node.Kind}:{OtherName}:{node.Application}";
+            plan[node.Id] = other;
+            others.Add(other);
+        }
+
+        return plan;
+    }
+
+    // A folded node's percentiles are dropped (they cannot be merged); counts and the error rate's terms are summed.
+    public static (List<TopologyNodeModel> Nodes, List<TopologyEdgeModel> Edges) ApplyFold(IReadOnlyList<TopologyNodeModel> nodes, IReadOnlyList<TopologyEdgeModel> edges, Dictionary<string, string> plan)
+    {
+        var foldInto = plan;
+        if (foldInto.Count == 0)
+        {
+            return ([.. nodes], [.. edges]);
         }
 
         var keptNodes = nodes
@@ -160,7 +179,7 @@ internal static class TopologyPostProcess
                 new TopologyNodeModel
                 {
                     Id = x.Key,
-                    Kind = TopologyNodeKinds.Job,
+                    Kind = x.First().Kind,
                     Name = $"{OtherName} ({x.Count()})",
                     FullName = OtherName,
                     Application = x.First().Application,
@@ -179,7 +198,22 @@ internal static class TopologyPostProcess
                 : MergeEdges(x.Key.Source, x.Key.Target, [.. x]))
             .ToList();
 
-        return ([.. keptNodes, .. others], mergedEdges, foldInto.Count);
+        return ([.. keptNodes, .. others], mergedEdges);
+    }
+
+    private static TopologyCompareModel Compare(TopologyModel previous, string? application, Dictionary<string, string> plan)
+    {
+        var (previousNodes, previousEdges) = Filter(previous.Nodes, previous.Edges, application);
+        var (nodes, edges) = ApplyFold(previousNodes, previousEdges, plan);
+
+        return new TopologyCompareModel
+        {
+            From = previous.From,
+            To = previous.To,
+            Truncated = previous.Truncated,
+            Nodes = nodes.ToDictionary(x => x.Id, x => new TopologySnapshotModel(x.Count, x.ErrorRate, x.P95Ms), StringComparer.Ordinal),
+            Edges = edges.ToDictionary(EdgeKey, x => new TopologySnapshotModel(x.Count, x.ErrorRate, x.P95Ms), StringComparer.Ordinal),
+        };
     }
 
     private static double? Rate(long errors, long denominator) => denominator <= 0 ? null : (double)errors / denominator;
@@ -301,9 +335,9 @@ internal static class TopologyPostProcess
             TopologyNodeKinds.Adapter => data.Issues.GetValueOrDefault((ErrorSource.Adapter, node.FullName)),
             _ => 0,
         };
-        long? backlog = isJob && node.Queues.Count > 0
+        var backlog = isJob && node.Queues.Count > 0
             ? node.Queues.Sum(x => data.Backlog.GetValueOrDefault(x))
-            : null;
+            : (long?)null;
 
         if (slo is null && !circuitOpen && issues == 0 && backlog is null)
         {
@@ -316,10 +350,11 @@ internal static class TopologyPostProcess
     // Type-scoped objectives name the job's Type (the jobstat id); queue-scoped ones a queue the node's jobs ran on.
     private static string? WorstSlo(TopologyNodeModel node, TopologyBadgeData data, bool typeScoped)
     {
-        var sanitized = JobStatsKeys.Sanitize(node.FullName);
+        // The objective names the stored (versioned) type; nodes are keyed without the version.
+        var type = node.FullName;
         var matching = data.Slos
             .Where(x => x.Application is null || string.Equals(x.Application, node.Application, StringComparison.Ordinal))
-            .Where(x => (typeScoped && TypeScopedSlos.Contains(x.Kind) && string.Equals(x.Dimension, sanitized, StringComparison.Ordinal))
+            .Where(x => (typeScoped && TypeScopedSlos.Contains(x.Kind) && string.Equals(TopologyGraphBuilder.NormalizeTypeName(x.Dimension), type, StringComparison.Ordinal))
                 || (QueueScopedSlos.Contains(x.Kind) && node.Queues.Contains(x.Dimension, StringComparer.Ordinal)))
             .Select(x => x.State)
             .ToList();

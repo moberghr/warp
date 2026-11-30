@@ -1,3 +1,5 @@
+using Warp.Core.Enums;
+
 namespace Warp.Dashboard.Endpoints;
 
 // The optional topology-edge filters (§8.35) of `GET jobs/by-type`, bound from the query string.
@@ -17,11 +19,20 @@ internal sealed class JobEdgeFilterQuery
 
     public string? ParentHandler { get; set; }
 
+    public JobKind? ParentKind { get; set; }
+
+    public bool? ParentUnnamed { get; set; }
+
+    public bool? AnyVersion { get; set; }
+
     public bool HasAny() => From is not null
         || To is not null
         || !string.IsNullOrEmpty(Handler)
         || !string.IsNullOrEmpty(SpawnedByType)
         || !string.IsNullOrEmpty(SpawnedByHandler)
         || !string.IsNullOrEmpty(ParentType)
-        || !string.IsNullOrEmpty(ParentHandler);
+        || !string.IsNullOrEmpty(ParentHandler)
+        || ParentKind is not null
+        || ParentUnnamed == true
+        || AnyVersion == true;
 }

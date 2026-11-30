@@ -26,6 +26,8 @@ export interface TopologyNode {
   name: string;
   fullName: string;
   application: string | null;
+  /** Adapter nodes: the adapter's name (it may contain dots, so it is never split from the operation). */
+  adapter: string | null;
   otherApplications: string[];
   identifiedBy: 'type' | 'handler' | null;
   queues: string[];
@@ -38,7 +40,7 @@ export interface TopologyNode {
   p50Ms: number | null;
   p95Ms: number | null;
   inFlight: number;
-  statsSource: 'rows' | 'counters';
+  statsSource: 'rows';
   estimated: boolean;
   lowerBound: boolean;
   successesNotRecorded: boolean;
@@ -113,4 +115,10 @@ export interface JobEdgeFilter {
   spawnedByHandler?: string;
   parentType?: string;
   parentHandler?: string;
+  /** 'Message' or 'Batch'. */
+  parentKind?: string;
+  /** 'true': the parent has no Type (a batch published without a name). */
+  parentUnnamed?: string;
+  /** 'true': match type and handler names in any assembly version (node names carry none). */
+  anyVersion?: string;
 }

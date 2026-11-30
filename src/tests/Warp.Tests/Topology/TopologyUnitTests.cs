@@ -252,6 +252,100 @@ public class TopologyUnitTests
         reads.ShouldBe(1);
     }
 
+    // Two requests that miss at the same moment (both released by one barrier) share one read.
+    [TimedFact]
+    public async Task Cache_SimultaneousMisses_ShareOneRead()
+    {
+        var cache = new TopologyCache(new FakeTimeProvider(new DateTimeOffset(Now)));
+        var key = new TopologyCacheKey(Now.AddHours(-1), Now);
+        var gate = new TaskCompletionSource<TopologyModel>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var start = new Barrier(2);
+        var reads = 0;
+
+        Task<TopologyModel> Read(CancellationToken ct)
+        {
+            Interlocked.Increment(ref reads);
+
+            return gate.Task;
+        }
+
+        Task<TopologyModel> Request()
+        {
+            start.SignalAndWait(Ct);
+
+            return cache.GetOrCreate(key, Read, Ct);
+        }
+
+        var first = Task.Run(Request, Ct);
+        var second = Task.Run(Request, Ct);
+        while (Volatile.Read(ref reads) == 0)
+        {
+            await Task.Yield();
+        }
+
+        gate.SetResult(new TopologyModel());
+
+        (await second).ShouldBeSameAs(await first);
+        reads.ShouldBe(1);
+    }
+
+    [TimedTheory]
+    [InlineData("Shop.Send, Shop, Version=1.2.0.0, Culture=neutral, PublicKeyToken=null", "Shop.Send, Shop")]
+    [InlineData("Shop.Wrap`1[[Shop.Msg, Shop, Version=1.0.0.0, Culture=neutral, PublicKeyToken=abc]], Shop, Version=1.0.0.0, Culture=neutral, PublicKeyToken=abc", "Shop.Wrap`1[[Shop.Msg, Shop]], Shop")]
+    [InlineData("Shop.Send", "Shop.Send")]
+    public void NormalizeTypeName_DropsVersionCultureAndToken(string stored, string expected)
+    {
+        TopologyGraphBuilder.NormalizeTypeName(stored).ShouldBe(expected);
+    }
+
+    [TimedTheory]
+    [InlineData("Shop.Send, Shop", true, "Shop.Send, Shop%")]
+    [InlineData("Shop.Wrap`1[[Shop.Msg, Shop]], Shop", true, "Shop.Wrap`1\\[\\[Shop.Msg, Shop%]%], Shop%")]
+    [InlineData("Shop_Send, Shop", true, "Shop\\_Send, Shop%")]
+    [InlineData("Shop.Send, Shop", false, null)]
+    [InlineData("Shop.Send", true, null)]
+    [InlineData("Shop.Send, Shop, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null", true, null)]
+    public void TypeMatch_AnyVersion_BuildsAnEscapedPatternOnlyForUnversionedQualifiedNames(string value, bool anyVersion, string? pattern)
+    {
+        TypeMatch.For(value, anyVersion).Pattern.ShouldBe(pattern);
+    }
+
+    // Unlinked endpoints fold before job nodes (a busy API has many routes that start nothing), into one per lane.
+    [TimedFact]
+    public void Fold_UnlinkedEndpoints_FoldFirstPerLane()
+    {
+        var nodes = new List<TopologyNodeModel>
+        {
+            Node("endpoint:GET a", TopologyNodeKinds.Endpoint, 50),
+            Node("endpoint:GET b", TopologyNodeKinds.Endpoint, 60),
+            Node("endpoint:POST c", TopologyNodeKinds.Endpoint, 1),
+            Node("job:A", TopologyNodeKinds.Job, 1),
+        };
+        var edges = new List<TopologyEdgeModel> { Edge("endpoint:POST c", "job:A", 1) };
+
+        var (folded, _, count) = TopologyPostProcess.Fold(nodes, edges, maxNodes: 3);
+
+        count.ShouldBe(2);
+        folded.Select(x => x.Id).ShouldBe(["endpoint:POST c", "job:A", "endpoint:{other}:app"], ignoreOrder: true);
+    }
+
+    // The previous window is folded with the same plan: a folded node compares with the sum of the same members.
+    [TimedFact]
+    public void View_ComparingFoldedNodes_PreviousIsTheSumOfTheSameMembers()
+    {
+        var graph = new TopologyModel
+        {
+            Nodes = [Node("job:A", TopologyNodeKinds.Job, 100), Node("job:B", TopologyNodeKinds.Job, 2), Node("job:C", TopologyNodeKinds.Job, 3)],
+            Edges = [],
+        };
+        var previous = graph with { Nodes = [Node("job:A", TopologyNodeKinds.Job, 90), Node("job:B", TopologyNodeKinds.Job, 4), Node("job:C", TopologyNodeKinds.Job, 5)] };
+
+        var view = TopologyPostProcess.View(graph, previous, application: null, maxNodes: 2);
+
+        view.Compare.ShouldNotBeNull();
+        view.Compare!.Nodes["job:{other}:app"].Count.ShouldBe(9);
+    }
+
     [TimedFact]
     public async Task Cache_SharedReadFails_WaiterReadsForItself()
     {

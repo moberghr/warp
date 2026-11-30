@@ -13,6 +13,7 @@ const ORDER_PLACED = 'Acme.Orders.OrderPlaced, Acme.Orders';
 function node(partial: Partial<TopologyNode> & Pick<TopologyNode, 'id' | 'kind' | 'name' | 'fullName' | 'count'>): TopologyNode {
   return {
     application: null,
+    adapter: partial.kind === 'adapter' ? partial.fullName.slice(0, partial.fullName.indexOf('.')) : null,
     otherApplications: [],
     identifiedBy: partial.kind === 'job' ? 'type' : null,
     queues: partial.kind === 'job' ? ['default'] : [],
@@ -52,7 +53,7 @@ function edge(partial: Partial<TopologyEdge> & Pick<TopologyEdge, 'source' | 'ta
 }
 
 export const demoTopologyNodes: TopologyNode[] = [
-  node({ id: 'endpoint:POST /orders', kind: 'endpoint', name: 'POST /orders', fullName: 'POST /orders', application: API, count: 4210, errors: 21, errorRate: 21 / 4210, p50Ms: 38, p95Ms: 142, statsSource: 'counters', badges: { slo: null, circuitOpen: false, openIssues: 1, backlog: null } }),
+  node({ id: 'endpoint:POST /orders', kind: 'endpoint', name: 'POST /orders', fullName: 'POST /orders', application: API, count: 4210, errors: 21, errorRate: 21 / 4210, p50Ms: 38, p95Ms: 142, badges: { slo: null, circuitOpen: false, openIssues: 1, backlog: null } }),
   node({ id: `message:${ORDER_PLACED}`, kind: 'message', name: 'OrderPlaced', fullName: ORDER_PLACED, application: API, count: 1630 }),
   node({ id: 'job:Acme.Inventory.ReserveStockHandler, Acme.Inventory', kind: 'job', name: 'ReserveStockHandler', fullName: 'Acme.Inventory.ReserveStockHandler, Acme.Inventory', identifiedBy: 'handler', application: WORKER, count: 1630, errors: 4, errorRate: 4 / 1630, p50Ms: 22, p95Ms: 91 }),
   node({ id: 'job:Acme.Payments.ChargePaymentHandler, Acme.Payments', kind: 'job', name: 'ChargePaymentHandler', fullName: 'Acme.Payments.ChargePaymentHandler, Acme.Payments', identifiedBy: 'handler', application: WORKER, count: 1630, errors: 41, errorRate: 41 / 1630, p50Ms: 310, p95Ms: 1240, badges: { slo: 'Warning', circuitOpen: false, openIssues: 2, backlog: 37 } }),

@@ -45,7 +45,7 @@ internal sealed record TopologyAdapterCall(
 internal sealed record TopologySampling(double Scale, bool SuccessesNotRecorded, bool LowerBound);
 
 // An endpoint's counter totals over the hour-snapped window, and whether its rows are sampled or trimmed.
-internal sealed record TopologyEndpointCounters(long Calls, long Errors, bool Sampled, bool LowerBound);
+internal sealed record TopologyEndpointStats(long Successes, long Failures, string? Application, TopologySampling Sampling);
 
 // One `ExecuteWebhookDelivery` run and the delivery it worked on.
 internal sealed record TopologyWebhookRun(Guid DeliveryId, string EventType, WebhookDeliveryStatus Status);
@@ -71,7 +71,7 @@ internal sealed class TopologyGraphInput
     public IReadOnlyDictionary<Guid, IReadOnlyList<TopologyEndpointCall>> EndpointCallsByTrace { get; init; } = new Dictionary<Guid, IReadOnlyList<TopologyEndpointCall>>();
 
     // Endpoint counters by `"{METHOD} {route}"`; every endpoint with traffic in the window, used or not.
-    public IReadOnlyDictionary<string, TopologyEndpointCounters> EndpointCounters { get; init; } = new Dictionary<string, TopologyEndpointCounters>(StringComparer.Ordinal);
+    public IReadOnlyDictionary<string, TopologyEndpointStats> EndpointStats { get; init; } = new Dictionary<string, TopologyEndpointStats>(StringComparer.Ordinal);
 
     // Outbound calls in the covered window (`warp-webhooks` excluded: those are the webhook nodes).
     public IReadOnlyList<TopologyAdapterCall> AdapterCalls { get; init; } = [];

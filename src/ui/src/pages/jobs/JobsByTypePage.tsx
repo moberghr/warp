@@ -39,7 +39,8 @@ export default function JobsByTypePage() {
   const clearEdge = () => {
     setSearchParams((prev) => {
       const next = new URLSearchParams(prev);
-      for (const key of ['from', 'to', 'handler', 'spawnedByType', 'spawnedByHandler', 'parentType', 'parentHandler']) next.delete(key);
+      // anyVersion stays: the type in the path is a topology name without an assembly version.
+      for (const key of ['from', 'to', 'handler', 'spawnedByType', 'spawnedByHandler', 'parentType', 'parentHandler', 'parentKind', 'parentUnnamed']) next.delete(key);
 
       return writeJobListParams(next, { ...parseJobListParams(next), page: 0 });
     }, { replace: true });
@@ -107,12 +108,13 @@ export default function JobsByTypePage() {
         <span className="text-sm text-muted-foreground">{data.totalCount} total</span>
       </div>
 
-      {edge && (
+      {edge && Object.keys(edge).some((x) => x !== 'anyVersion') && (
         <div className="mb-4 flex flex-wrap items-center gap-2 rounded-md border bg-muted/30 px-3 py-2 text-xs">
           <span className="font-medium">Topology edge</span>
           {edge.spawnedByType && <span>published by <span className="font-mono">{shortType(edge.spawnedByType)}</span></span>}
           {edge.spawnedByHandler && <span>published by handler <span className="font-mono">{shortType(edge.spawnedByHandler)}</span></span>}
-          {edge.parentType && <span>child of <span className="font-mono">{shortType(edge.parentType)}</span></span>}
+          {edge.parentType && <span>child of <span className="font-mono">{edge.parentKind === 'Batch' ? edge.parentType : shortType(edge.parentType)}</span></span>}
+          {edge.parentUnnamed === 'true' && <span>child of an unnamed batch</span>}
           {edge.parentHandler && <span>continuing handler <span className="font-mono">{shortType(edge.parentHandler)}</span></span>}
           {edge.handler && <span>handled by <span className="font-mono">{shortType(edge.handler)}</span></span>}
           {edge.from && edge.to && (

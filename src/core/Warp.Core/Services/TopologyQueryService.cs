@@ -97,9 +97,12 @@ public sealed partial class TopologyQueryService<TContext> : ITopologyQueryServi
                 .OfType<Guid>());
         var endpoints = await LoadEndpoints(traces, ct);
 
+        // Counters are hourly: the keep ratio compares counters and rows over the whole hours around the covered window.
         var spanStart = new DateTime(coveredFrom.Year, coveredFrom.Month, coveredFrom.Day, coveredFrom.Hour, 0, 0, DateTimeKind.Utc);
-        var endpointCounters = await LoadEndpointCounters(spanStart, window.To, endpoints.Values.SelectMany(x => x), ct);
-        var adapterSampling = await LoadAdapterSampling(spanStart, window.To, adapterCalls.Select(x => x.AdapterName).Distinct(StringComparer.Ordinal), ct);
+        var lastHour = new DateTime(window.To.Year, window.To.Month, window.To.Day, window.To.Hour, 0, 0, DateTimeKind.Utc);
+        var spanEnd = lastHour == window.To ? window.To : lastHour.AddHours(1);
+        var endpointStats = await LoadEndpointStats(coveredFrom, window.To, spanStart, spanEnd, ct);
+        var adapterSampling = await LoadAdapterSampling(spanStart, spanEnd, adapterCalls.Select(x => x.AdapterName).Distinct(StringComparer.Ordinal), ct);
 
         var (nodes, edges) = TopologyGraphBuilder.Build(new TopologyGraphInput
         {
@@ -109,7 +112,7 @@ public sealed partial class TopologyQueryService<TContext> : ITopologyQueryServi
             Executions = executions,
             RecurringByJob = recurring,
             EndpointCallsByTrace = endpoints,
-            EndpointCounters = endpointCounters,
+            EndpointStats = endpointStats,
             AdapterCalls = adapterCalls,
             AdapterRowsTruncated = adapterTruncated,
             AdapterSampling = adapterSampling,

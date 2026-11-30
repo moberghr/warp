@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using Warp.Core.Enums;
 using Warp.Core.Models;
 
@@ -13,23 +14,35 @@ namespace Warp.Core.Services;
 // - An outbound call goes to the job of its trace whose execution contains the call's start (the innermost,
 // i.e. latest-starting, one), else the trace's endpoint request, else the trace's root job, else external.
 // Approximate.
-internal static class TopologyGraphBuilder
+internal static partial class TopologyGraphBuilder
 {
     public const string ExternalId = TopologyNodeKinds.External;
 
     // Below this an observed keep ratio is rounding, not sampling.
     private const double SampledThreshold = 1.01;
 
+    // The executor's Type is stored assembly-qualified; the assembly version in it changes between releases.
+    private const string WebhookExecutorTypePrefix = "Warp.Core.Webhooks.ExecuteWebhookDelivery,";
+
     public static (IReadOnlyList<TopologyNodeModel> Nodes, IReadOnlyList<TopologyEdgeModel> Edges) Build(TopologyGraphInput input) => new Graph(input).Run();
+
+    // Job.Type/HandlerType are assembly-qualified WITH the assembly version (and culture, public key token), so a deploy
+    // that bumps the version would split every type into two nodes. Node identity drops those three parts everywhere,
+    // generic arguments included: `Shop.Send, Shop, Version=1.2.0.0, Culture=neutral, PublicKeyToken=null` => `Shop.Send, Shop`.
+    public static string NormalizeTypeName(string name) => VersionParts().Replace(name, string.Empty);
+
+    public static bool IsWebhookExecutor(string? type) => type is not null && type.StartsWith(WebhookExecutorTypePrefix, StringComparison.Ordinal);
 
     // A message-routed job is identified by its handler (one message type fans out to several handlers); every
     // other job by its type. Routed = its `ParentJobId` parent is a message.
     public static (string Kind, string FullName) Identity(JobKind kind, string? type, string? handlerType, Guid? parentJobId, Func<Guid, JobKind?> kindOf) => kind switch
     {
-        JobKind.Message => (TopologyNodeKinds.Message, type ?? "Message"),
-        JobKind.Batch => (TopologyNodeKinds.Batch, type ?? "Batch"),
-        _ when handlerType is not null && parentJobId is { } parent && kindOf(parent) == JobKind.Message => (TopologyNodeKinds.Job, handlerType),
-        _ => (TopologyNodeKinds.Job, type ?? "Job"),
+        JobKind.Message => (TopologyNodeKinds.Message, NormalizeTypeName(type ?? "Message")),
+
+        // A batch's Type is its free-text NAME (null when unnamed), not a type: kept as is, "" for an unnamed batch.
+        JobKind.Batch => (TopologyNodeKinds.Batch, type ?? string.Empty),
+        _ when handlerType is not null && parentJobId is { } parent && kindOf(parent) == JobKind.Message => (TopologyNodeKinds.Job, NormalizeTypeName(handlerType)),
+        _ => (TopologyNodeKinds.Job, NormalizeTypeName(type ?? "Job")),
     };
 
     // The type name without namespace, generic arguments or assembly: `Shop.Jobs.SendInvoice, Shop` ⇒ `SendInvoice`.
@@ -83,6 +96,9 @@ internal static class TopologyGraphBuilder
     // The endpoint identity, in the same form as its counter key (`EndpointCounterKeys.NormalizeRoute`; the row's template is already normalised).
     public static string EndpointName(string method, string routeTemplate) => $"{method.ToUpperInvariant()} {routeTemplate}";
 
+    [GeneratedRegex(@",\s*(?:Version|Culture|PublicKeyToken)=[^,\]]*", RegexOptions.CultureInvariant, matchTimeoutMilliseconds: 1000)]
+    private static partial Regex VersionParts();
+
     private static double? Rate(long errors, long denominator) => denominator == 0 ? null : (double)errors / denominator;
 
     private static bool IsWebhookFailure(WebhookDeliveryStatus status) => status is WebhookDeliveryStatus.Exhausted or WebhookDeliveryStatus.Parked;
@@ -108,7 +124,9 @@ internal static class TopologyGraphBuilder
 
         public (IReadOnlyList<TopologyNodeModel> Nodes, IReadOnlyList<TopologyEdgeModel> Edges) Run()
         {
-            foreach (var job in _input.Jobs.Where(x => !_input.WebhookRuns.ContainsKey(x.Id)))
+            // Every webhook executor stays out of the job nodes, also one whose delivery was swept or whose payload did
+            // not parse (no run): it is drawn through its webhook node or not at all.
+            foreach (var job in _input.Jobs.Where(x => !IsWebhookExecutor(x.Type)))
             {
                 var execution = _input.Executions.GetValueOrDefault(job.Id);
                 var target = JobNode(job);
@@ -124,9 +142,9 @@ internal static class TopologyGraphBuilder
             AddWebhooks();
             AddAdapterCalls();
 
-            foreach (var (name, counters) in _input.EndpointCounters)
+            foreach (var (name, stats) in _input.EndpointStats)
             {
-                Node(TopologyNodeKinds.Endpoint, name).EndpointCounters = counters;
+                Node(TopologyNodeKinds.Endpoint, name).EndpointStats = stats;
             }
 
             var nodeModels = _nodes.Values
@@ -264,7 +282,7 @@ internal static class TopologyGraphBuilder
         {
             var intervals = _input.Jobs
                 .Where(x => x.TraceId is not null)
-                .Where(x => !_input.WebhookRuns.ContainsKey(x.Id))
+                .Where(x => !IsWebhookExecutor(x.Type))
                 .Where(x => _input.Executions.ContainsKey(x.Id))
                 .GroupBy(x => x.TraceId!.Value)
                 .ToDictionary(x => x.Key, x => x.Select(y => (Job: y, Execution: _input.Executions[y.Id])).ToList());
@@ -272,7 +290,7 @@ internal static class TopologyGraphBuilder
                 .Where(x => x.TraceId is not null)
                 .Where(x => x.ParentJobId is null)
                 .Where(x => x.SpawnedByJobId is null)
-                .Where(x => !_input.WebhookRuns.ContainsKey(x.Id))
+                .Where(x => !IsWebhookExecutor(x.Type))
                 .GroupBy(x => x.TraceId!.Value)
                 .ToDictionary(x => x.Key, x => x.MinBy(y => y.CreateTime)!);
 
@@ -287,6 +305,7 @@ internal static class TopologyGraphBuilder
                 }
 
                 target.Sampling = sampling;
+                target.AdapterName = call.AdapterName;
                 target.Stats.AddCall(call.Outcome, call.DurationMs);
                 target.CountApplication(call.Application);
 
@@ -474,7 +493,9 @@ internal static class TopologyGraphBuilder
 
         public Stats Stats { get; } = new();
 
-        public TopologyEndpointCounters? EndpointCounters { get; set; }
+        public TopologyEndpointStats? EndpointStats { get; set; }
+
+        public string? AdapterName { get; set; }
 
         public TopologySampling? Sampling { get; set; }
 
@@ -531,16 +552,23 @@ internal static class TopologyGraphBuilder
         public TopologyNodeModel ToModel()
         {
             Stats.Seal();
-            var isTypeName = Kind is TopologyNodeKinds.Job or TopologyNodeKinds.Message or TopologyNodeKinds.Batch;
+            var isTypeName = Kind is TopologyNodeKinds.Job or TopologyNodeKinds.Message;
             var (count, errors, executed, inFlight) = Totals();
+            var sampling = Sampling ?? EndpointStats?.Sampling;
+            var name = isTypeName ? ShortName(fullName) : fullName;
+            if (string.Equals(Kind, TopologyNodeKinds.Batch, StringComparison.Ordinal) && fullName.Length == 0)
+            {
+                name = "Unnamed batch";
+            }
 
             return new TopologyNodeModel
             {
                 Id = Id,
                 Kind = Kind,
-                Name = isTypeName ? ShortName(fullName) : fullName,
+                Name = name,
                 FullName = fullName,
-                Application = _applications.Count == 0 ? null : _applications.MaxBy(x => x.Value).Key,
+                Application = EndpointStats?.Application ?? (_applications.Count == 0 ? null : _applications.MaxBy(x => x.Value).Key),
+                Adapter = AdapterName,
                 IdentifiedBy = _identifiedBy ?? (string.Equals(Kind, TopologyNodeKinds.Job, StringComparison.Ordinal) ? "type" : null),
                 Queues = [.. _queues],
                 Count = count,
@@ -550,22 +578,26 @@ internal static class TopologyGraphBuilder
                 P50Ms = Stats.P50,
                 P95Ms = Stats.P95,
                 InFlight = inFlight,
-                StatsSource = EndpointCounters is null ? TopologyStatsSources.Rows : TopologyStatsSources.Counters,
-                Estimated = Sampling is { Scale: > SampledThreshold },
-                LowerBound = Sampling?.LowerBound == true || EndpointCounters?.LowerBound == true,
-                SuccessesNotRecorded = Sampling?.SuccessesNotRecorded == true,
+                StatsSource = TopologyStatsSources.Rows,
+                Estimated = sampling is { Scale: > SampledThreshold },
+                LowerBound = sampling?.LowerBound == true,
+                SuccessesNotRecorded = sampling?.SuccessesNotRecorded == true,
                 Attempts = string.Equals(Kind, TopologyNodeKinds.Webhook, StringComparison.Ordinal) ? Stats.Attempts : null,
                 Statuses = WebhookStatuses?.ToDictionary(x => x.Key.ToString(), x => x.Value, StringComparer.Ordinal),
             };
         }
 
-        // Endpoint counters count every call (rows are sampled); a webhook's deliveries created in the window are
-        // read from the delivery rows (a delivery whose runs all fall outside the window still counts).
+        // An endpoint is its WINDOW rows, successes scaled by the route's keep ratio (failures are always kept); a
+        // webhook's deliveries created in the window are read from the delivery rows (a delivery whose runs all fall
+        // outside the window still counts).
         private (long Count, long Errors, long Executed, long InFlight) Totals()
         {
-            if (EndpointCounters is { } counters)
+            if (EndpointStats is { } stats)
             {
-                return (counters.Calls, counters.Errors, counters.Calls, 0);
+                var scale = stats.Sampling.Scale > SampledThreshold ? stats.Sampling.Scale : 1;
+                var calls = stats.Failures + (long)Math.Round(stats.Successes * scale);
+
+                return (calls, stats.Failures, calls, 0);
             }
 
             if (WebhookStatuses is { } statuses)
@@ -598,7 +630,8 @@ internal static class TopologyGraphBuilder
 
             // An endpoint whose rows are sampled (or trimmed) misses the jobs of every request it did not keep: those
             // land on external. The count it shows is what was linked, so a lower bound, not an estimate.
-            var sourceRowsIncomplete = Source.EndpointCounters is { } counters && (counters.Sampled || counters.LowerBound);
+            var sourceRowsIncomplete = Source.EndpointStats?.Sampling is { } sampled
+                && (sampled.Scale > SampledThreshold || sampled.LowerBound || sampled.SuccessesNotRecorded);
 
             return new TopologyEdgeModel
             {

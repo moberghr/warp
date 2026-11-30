@@ -522,7 +522,10 @@ public class JobQueryService<TContext> : IJobQueryService
 
     public async Task<PagedList<JobModel>> GetJobsByType(BaseListRequest request, JobListFilter filter)
     {
-        var jobs = Jobs().Where(x => x.Type == filter.Type);
+        var type = TypeMatch.For(filter.Type, filter.AnyVersion);
+        var jobs = type.Pattern is { } typePattern
+            ? Jobs().Where(x => EF.Functions.Like(x.Type!, typePattern, TypeMatch.Escape))
+            : Jobs().Where(x => x.Type == filter.Type);
 
         if (filter.State is { } s)
         {
@@ -546,29 +549,55 @@ public class JobQueryService<TContext> : IJobQueryService
 
         if (!string.IsNullOrEmpty(filter.Handler))
         {
-            jobs = jobs.Where(x => x.HandlerType == filter.Handler);
+            var handler = TypeMatch.For(filter.Handler, filter.AnyVersion);
+            jobs = handler.Pattern is { } pattern
+                ? jobs.Where(x => EF.Functions.Like(x.HandlerType!, pattern, TypeMatch.Escape))
+                : jobs.Where(x => x.HandlerType == filter.Handler);
         }
 
         // The parent is matched by primary key from the child (Where, not a projection: §5.2 is about Select).
         var parents = _context.Set<Job>();
         if (!string.IsNullOrEmpty(filter.SpawnedByType))
         {
-            jobs = jobs.Where(x => parents.Any(p => p.Id == x.SpawnedByJobId && p.Type == filter.SpawnedByType));
+            var spawnedBy = TypeMatch.For(filter.SpawnedByType, filter.AnyVersion);
+            jobs = spawnedBy.Pattern is { } pattern
+                ? jobs.Where(x => parents.Where(y => y.Id == x.SpawnedByJobId).Where(y => EF.Functions.Like(y.Type!, pattern, TypeMatch.Escape)).Any())
+                : jobs.Where(x => parents.Where(y => y.Id == x.SpawnedByJobId).Where(y => y.Type == filter.SpawnedByType).Any());
         }
 
         if (!string.IsNullOrEmpty(filter.SpawnedByHandler))
         {
-            jobs = jobs.Where(x => parents.Any(p => p.Id == x.SpawnedByJobId && p.HandlerType == filter.SpawnedByHandler));
+            var spawnedBy = TypeMatch.For(filter.SpawnedByHandler, filter.AnyVersion);
+            jobs = spawnedBy.Pattern is { } pattern
+                ? jobs.Where(x => parents.Where(y => y.Id == x.SpawnedByJobId).Where(y => EF.Functions.Like(y.HandlerType!, pattern, TypeMatch.Escape)).Any())
+                : jobs.Where(x => parents.Where(y => y.Id == x.SpawnedByJobId).Where(y => y.HandlerType == filter.SpawnedByHandler).Any());
         }
 
         if (!string.IsNullOrEmpty(filter.ParentType))
         {
-            jobs = jobs.Where(x => parents.Any(p => p.Id == x.ParentJobId && p.Type == filter.ParentType));
+            var parent = TypeMatch.For(filter.ParentType, filter.AnyVersion);
+            jobs = parent.Pattern is { } pattern
+                ? jobs.Where(x => parents.Where(y => y.Id == x.ParentJobId).Where(y => EF.Functions.Like(y.Type!, pattern, TypeMatch.Escape)).Any())
+                : jobs.Where(x => parents.Where(y => y.Id == x.ParentJobId).Where(y => y.Type == filter.ParentType).Any());
         }
 
         if (!string.IsNullOrEmpty(filter.ParentHandler))
         {
-            jobs = jobs.Where(x => parents.Any(p => p.Id == x.ParentJobId && p.HandlerType == filter.ParentHandler));
+            var parent = TypeMatch.For(filter.ParentHandler, filter.AnyVersion);
+            jobs = parent.Pattern is { } pattern
+                ? jobs.Where(x => parents.Where(y => y.Id == x.ParentJobId).Where(y => EF.Functions.Like(y.HandlerType!, pattern, TypeMatch.Escape)).Any())
+                : jobs.Where(x => parents.Where(y => y.Id == x.ParentJobId).Where(y => y.HandlerType == filter.ParentHandler).Any());
+        }
+
+        if (filter.ParentKind is { } parentKind)
+        {
+            jobs = jobs.Where(x => parents.Where(y => y.Id == x.ParentJobId).Where(y => y.Kind == parentKind).Any());
+        }
+
+        // An unnamed batch stores no Type: its children are matched by a parent with none.
+        if (filter.ParentUnnamed)
+        {
+            jobs = jobs.Where(x => parents.Where(y => y.Id == x.ParentJobId).Where(y => y.Type == null).Any());
         }
 
         return await OrderByCreateTimeDescending(jobs)

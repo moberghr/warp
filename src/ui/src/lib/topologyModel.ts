@@ -151,7 +151,7 @@ export function nodeLink(node: TopologyNode, graph: Pick<TopologyGraph, 'edges' 
     case 'endpoint':
       return `/endpoints/${encodeURIComponent(encodeUrlSafeId(node.fullName))}`;
     case 'adapter':
-      return `/adapters/${encodeURIComponent(adapterName(node.fullName))}`;
+      return `/adapters/${encodeURIComponent(node.adapter ?? node.fullName)}`;
     case 'webhook':
       return `/webhooks/group/type/${encodeURIComponent(node.fullName)}`;
     case 'recurring':
@@ -166,7 +166,7 @@ export function nodeLink(node: TopologyNode, graph: Pick<TopologyGraph, 'edges' 
       if (node.identifiedBy === 'handler' && graph.edges.filter((x) => x.target === node.id && x.kind === 'routed').length > 1) return null;
       const target = jobTarget(node, graph);
 
-      return jobListUrl(target.type, target.filter);
+      return jobListUrl(target.type, { ...target.filter, anyVersion: 'true' });
     }
     default:
       return null;
@@ -195,7 +195,8 @@ export function edgeLink(edge: TopologyEdge, graph: Pick<TopologyGraph, 'nodes' 
   const { type, filter } = edge.kind === 'routed' && source
     ? { type: source.fullName, filter: { handler: target.fullName } }
     : jobTarget(target, graph);
-  const window: JobEdgeFilter = { from: graph.coveredFrom, to: graph.to };
+  // Node names carry no assembly version; the job rows do, so the list matches any version.
+  const window: JobEdgeFilter = { from: graph.coveredFrom, to: graph.to, anyVersion: 'true' };
   const pair: JobEdgeFilter = {};
   if (source && (edge.kind === 'published' || edge.kind === 'continuation')) {
     const byHandler = source.identifiedBy === 'handler';
@@ -207,8 +208,14 @@ export function edgeLink(edge: TopologyEdge, graph: Pick<TopologyGraph, 'nodes' 
     } else {
       pair.parentType = source.fullName;
     }
-  } else if (source && (edge.kind === 'routed' || edge.kind === 'batch')) {
+  } else if (source && edge.kind === 'routed') {
+    pair.parentKind = 'Message';
     pair.parentType = source.fullName;
+  } else if (source && edge.kind === 'batch') {
+    // A batch's name is free text, and an unnamed batch stores none: its children are matched by a nameless batch parent.
+    pair.parentKind = 'Batch';
+    if (source.fullName === '') pair.parentUnnamed = 'true';
+    else pair.parentType = source.fullName;
   }
 
   return jobListUrl(type, { ...filter, ...window, ...pair });
@@ -227,7 +234,7 @@ export function jobListUrl(type: string, filter: JobEdgeFilter = {}): string {
 
 /** Reads the edge filters back from the job list's query string. */
 export function parseJobEdgeFilter(params: URLSearchParams): JobEdgeFilter | undefined {
-  const keys: (keyof JobEdgeFilter)[] = ['from', 'to', 'handler', 'spawnedByType', 'spawnedByHandler', 'parentType', 'parentHandler'];
+  const keys: (keyof JobEdgeFilter)[] = ['from', 'to', 'handler', 'spawnedByType', 'spawnedByHandler', 'parentType', 'parentHandler', 'parentKind', 'parentUnnamed', 'anyVersion'];
   const filter: JobEdgeFilter = {};
   let any = false;
   for (const key of keys) {
@@ -284,11 +291,6 @@ export function delta(current: number, previous: number | undefined): number | n
   return (current - previous) / previous;
 }
 
-function adapterName(fullName: string): string {
-  const dot = fullName.indexOf('.');
-
-  return dot > 0 ? fullName.slice(0, dot) : fullName;
-}
 
 // A job node's list: a type node lists its type; a handler node lists the message type it was routed from,
 // narrowed to that handler.

@@ -230,6 +230,23 @@ public abstract class TopologyQueryTestsBase : IAsyncLifetime
         result.Nodes.Single(x => string.Equals(x.Id, "job:Shop.FulfilmentHandler, Shop", StringComparison.Ordinal)).Count.ShouldBe(0);
     }
 
+    // A deploy mid-window bumps the assembly version stored in Job.Type: still one node, named without the version.
+    [TimedFact]
+    public async Task GetTopology_SameTypeTwoAssemblyVersions_OneNode()
+    {
+        var ctx = _fixture.CreateContext();
+        ctx.Set<Job>().AddRange(
+            NewJob("Shop.Send, Shop, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null", Now.AddMinutes(-30)),
+            NewJob("Shop.Send, Shop, Version=2.0.0.0, Culture=neutral, PublicKeyToken=null", Now.AddMinutes(-10)));
+        await ctx.SaveChangesAsync(Ct);
+
+        var result = await Service().GetTopology(LastHour, Ct);
+
+        var node = result.Nodes.Single(x => string.Equals(x.Kind, TopologyNodeKinds.Job, StringComparison.Ordinal));
+        node.Id.ShouldBe("job:Shop.Send, Shop");
+        node.Count.ShouldBe(2);
+    }
+
     [TimedFact]
     public async Task GetTopology_MoreJobsThanRowCap_KeepsNewestAndReportsCoveredFrom()
     {

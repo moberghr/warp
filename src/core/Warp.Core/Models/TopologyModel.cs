@@ -97,6 +97,9 @@ public sealed record TopologyNodeModel
     /// <summary>The node's lane: the executing application for a job/handler node, else the publisher, endpoint owner or caller.</summary>
     public string? Application { get; init; }
 
+    /// <summary>Adapter nodes: the adapter's name (an adapter name may itself contain dots, so it is not split from the operation).</summary>
+    public string? Adapter { get; init; }
+
     /// <summary>Other applications that also execute this job/handler in the window.</summary>
     public IReadOnlyList<string> OtherApplications { get; init; } = [];
 
@@ -125,7 +128,7 @@ public sealed record TopologyNodeModel
     /// <summary>Jobs not yet finished (enqueued, scheduled, awaiting, processing).</summary>
     public long InFlight { get; init; }
 
-    /// <summary>Where the numbers come from: <c>rows</c> (the window's rows) or <c>counters</c> (hour-snapped aggregates).</summary>
+    /// <summary>Where the numbers come from: <c>rows</c>, the window's rows (call counts scaled by the counter/row keep ratio where sampled).</summary>
     public string StatsSource { get; init; } = TopologyStatsSources.Rows;
 
     /// <summary>Call counts scaled up from sampled rows (an adapter whose successful rows are sampled).</summary>
@@ -231,5 +234,4 @@ public static class TopologyEdgeKinds
 public static class TopologyStatsSources
 {
     public const string Rows = "rows";
-    public const string Counters = "counters";
 }

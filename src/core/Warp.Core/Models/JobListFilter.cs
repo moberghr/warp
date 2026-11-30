@@ -29,4 +29,17 @@ public sealed record JobListFilter
     public string? ParentType { get; init; }
 
     public string? ParentHandler { get; init; }
+
+    /// <summary>The parent's kind (a message for a routed job, a batch for a batch child).</summary>
+    public JobKind? ParentKind { get; init; }
+
+    /// <summary>The parent has no Type: a batch published without a name.</summary>
+    public bool ParentUnnamed { get; init; }
+
+    /// <summary>
+    /// Match the type and handler names in any assembly version: the topology names a type without the
+    /// <c>Version</c>, <c>Culture</c> and <c>PublicKeyToken</c> parts the job rows carry, so one node covers every deploy.
+    /// Applies only to assembly-qualified names given without a version; any other name is matched exactly.
+    /// </summary>
+    public bool AnyVersion { get; init; }
 }

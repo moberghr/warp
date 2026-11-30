@@ -14,7 +14,7 @@ Open it from **Workloads → Topology** in the dashboard.
 
 ## What is on the graph
 
-**Nodes**, left to right:
+**Nodes**, left to right (a type is one node across deploys: the assembly version is not part of its name):
 
 | Column | Nodes |
 |---|---|
@@ -53,8 +53,8 @@ The page lists whichever of these apply above the graph.
 
 - **Window and job retention.** Completed jobs are deleted after `JobExpirationTimeout` (1 day by default), failed jobs are kept. A window reaching further back would show mostly failures, so the window is capped at the retention, and longer presets are disabled. **Compare to previous** needs both windows inside retention (1 h compares with the hour before; with the default retention, up to 12 h).
 - **Row caps.** A request reads at most the newest 20,000 jobs and 20,000 outbound calls of the window. Past that the graph covers the newest part of the window and says how much. Measured at 1 M jobs a day: under a second on PostgreSQL and SQL Server.
-- **Sampling.** Endpoint and adapter `SampleRate` drops successful rows only. Endpoint and adapter *counters* count every call, so endpoint nodes show counter totals and adapter counts are scaled by the kept ratio (**≈**). An endpoint → job edge of a sampled route is a floor (**≥**): the jobs of requests whose row was not kept enter through *external*.
-- **Call-log retention** (`AdapterCallLogRetentionCount`, `EndpointCallLogRetentionCount`) can trim rows inside the window; those counts are marked **≥**.
+- **Sampling.** Endpoint and adapter `SampleRate` drops successful rows only. The hourly *counters* count every call, so endpoint and adapter counts are the window's rows with the successes scaled by the share of rows kept over the same hours (**≈**). An endpoint → job edge of a sampled route is a floor (**≥**): the jobs of requests whose row was not kept enter through *external*.
+- **Call-log retention** (`AdapterCallLogRetentionCount`, `EndpointCallLogRetentionCount`) can trim rows inside the window. Failures are never sampled, so fewer failure rows than the counters saw means rows were trimmed or dropped; those counts are marked **≥**.
 - **What must be recorded.** Jobs, messages, batches and recurring jobs always appear. Endpoints need [endpoint observability](./endpoint-observability.md); outbound calls need `AddAdapters()` with the database sink; lanes need `ApplicationName`.
 - The graph is computed per window and cached for 30 seconds per process; the page refreshes every 30 seconds.
 

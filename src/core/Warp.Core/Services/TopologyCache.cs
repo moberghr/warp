@@ -20,35 +20,46 @@ internal sealed class TopologyCache
 
     public int Count => _entries.Count;
 
+    // AddOrUpdate decides atomically which entry a key holds, and the entry's read is a Lazy that only the winner's
+    // first await starts: two requests that miss at the same moment share one read instead of racing two.
     public async Task<TopologyModel> GetOrCreate(TopologyCacheKey key, Func<CancellationToken, Task<TopologyModel>> read, CancellationToken ct)
     {
         var now = _timeProvider.GetUtcNow();
-
-        if (_entries.TryGetValue(key, out var existing) && (!existing.Task.IsCompleted || now - existing.CreatedAt < Ttl))
+        var candidate = new Entry(new Lazy<Task<TopologyModel>>(() => read(ct), LazyThreadSafetyMode.ExecutionAndPublication), now);
+        var entry = _entries.AddOrUpdate(key, candidate, (_, current) => IsUsable(current, now) ? current : candidate);
+        var owner = ReferenceEquals(entry, candidate);
+        if (owner)
         {
-            try
-            {
-                return await existing.Task.WaitAsync(ct);
-            }
-            catch (Exception) when (!ct.IsCancellationRequested)
-            {
-                _entries.TryRemove(new KeyValuePair<TopologyCacheKey, Entry>(key, existing));
-            }
+            Trim(now);
         }
-
-        var entry = new Entry(read(ct), now);
-        _entries[key] = entry;
-        Trim(now);
 
         try
         {
-            return await entry.Task;
+            return owner ? await entry.Read.Value : await entry.Read.Value.WaitAsync(ct);
+        }
+        catch (Exception) when (!owner && !ct.IsCancellationRequested)
+        {
+            // The shared read failed or its request was cancelled: never inherit that, read again for this request.
+            _entries.TryRemove(new KeyValuePair<TopologyCacheKey, Entry>(key, entry));
+
+            return await GetOrCreate(key, read, ct);
         }
         catch
         {
             _entries.TryRemove(new KeyValuePair<TopologyCacheKey, Entry>(key, entry));
             throw;
         }
+    }
+
+    // A read still running is always shared; a finished one only while fresh and successful.
+    private static bool IsUsable(Entry entry, DateTimeOffset now)
+    {
+        if (!entry.Read.IsValueCreated || !entry.Read.Value.IsCompleted)
+        {
+            return true;
+        }
+
+        return entry.Read.Value.IsCompletedSuccessfully && now - entry.CreatedAt < Ttl;
     }
 
     private void Trim(DateTimeOffset now)
@@ -58,7 +69,7 @@ internal sealed class TopologyCache
             return;
         }
 
-        foreach (var stale in _entries.Where(x => x.Value.Task.IsCompleted && now - x.Value.CreatedAt >= Ttl).ToList())
+        foreach (var stale in _entries.Where(x => !IsUsable(x.Value, now)).ToList())
         {
             _entries.TryRemove(stale);
         }
@@ -69,7 +80,7 @@ internal sealed class TopologyCache
         }
     }
 
-    private sealed record Entry(Task<TopologyModel> Task, DateTimeOffset CreatedAt);
+    private sealed record Entry(Lazy<Task<TopologyModel>> Read, DateTimeOffset CreatedAt);
 }
 
 internal readonly record struct TopologyCacheKey(DateTime From, DateTime To);

@@ -21,7 +21,7 @@ import type { TopologyEdge, TopologyGraph, TopologyNode } from '@/types/topology
 
 function node(id: string, kind: TopologyNode['kind'], extra: Partial<TopologyNode> = {}): TopologyNode {
   return {
-    id, kind, name: id, fullName: id.slice(id.indexOf(':') + 1), application: null, otherApplications: [], identifiedBy: kind === 'job' ? 'type' : null,
+    id, kind, name: id, fullName: id.slice(id.indexOf(':') + 1), application: null, adapter: null, otherApplications: [], identifiedBy: kind === 'job' ? 'type' : null,
     queues: [], badges: null, count: 1, errors: 0, errorRate: 0, finished: 1, p50Ms: null, p95Ms: null, inFlight: 0, statsSource: 'rows',
     estimated: false, lowerBound: false, successesNotRecorded: false, attempts: null, statuses: null, ...extra,
   };
@@ -130,14 +130,14 @@ describe('links', () => {
   const message = node('message:Shop.OrderPlaced', 'message');
   const handler = node('job:Shop.BillingHandler', 'job', { identifiedBy: 'handler' });
   const ship = node('job:Shop.Ship', 'job');
-  const g = graph([message, handler, ship, node('endpoint:POST api/orders', 'endpoint'), node('adapter:stripe.Charge', 'adapter')], [
+  const g = graph([message, handler, ship, node('endpoint:POST api/orders', 'endpoint'), node('adapter:stripe.Charge', 'adapter', { adapter: 'stripe' })], [
     edge(message.id, handler.id, 'routed'),
     edge(handler.id, ship.id, 'published'),
     edge(handler.id, 'adapter:stripe.Charge', 'call', { exact: false }),
   ]);
 
   it('opens a routed handler as its message type narrowed to the handler', () => {
-    expect(nodeLink(handler, g)).toBe('/jobs/by-type/Shop.OrderPlaced?handler=Shop.BillingHandler');
+    expect(nodeLink(handler, g)).toBe('/jobs/by-type/Shop.OrderPlaced?handler=Shop.BillingHandler&anyVersion=true');
   });
 
   it('opens an endpoint by its url-safe route id and an adapter by its name', () => {
@@ -153,6 +153,7 @@ describe('links', () => {
     expect(url.searchParams.get('spawnedByHandler')).toBe('Shop.BillingHandler');
     expect(url.searchParams.get('from')).toBe(g.coveredFrom);
     expect(url.searchParams.get('to')).toBe(g.to);
+    expect(url.searchParams.get('anyVersion')).toBe('true');
   });
 
   it('opens a routed edge as the message type, its parent type and the handler', () => {
@@ -160,7 +161,27 @@ describe('links', () => {
 
     expect(url.pathname).toBe('/jobs/by-type/Shop.OrderPlaced');
     expect(url.searchParams.get('parentType')).toBe('Shop.OrderPlaced');
+    expect(url.searchParams.get('parentKind')).toBe('Message');
     expect(url.searchParams.get('handler')).toBe('Shop.BillingHandler');
+  });
+
+  // Adapter names may contain dots ('api.stripe.com'): the link uses the node's adapter, never a split of its name.
+  it('opens an adapter whose name has dots by its own name', () => {
+    const dotted = node('adapter:api.stripe.com.POST /v1/charges', 'adapter', { adapter: 'api.stripe.com' });
+
+    expect(nodeLink(dotted, graph([dotted], []))).toBe('/adapters/api.stripe.com');
+  });
+
+  // An unnamed batch stores no Type: its edge filters on a nameless batch parent, not on a placeholder name.
+  it('opens an edge from an unnamed batch with the parent-unnamed filter', () => {
+    const batch = node('batch:', 'batch', { fullName: '', name: 'Unnamed batch' });
+    const child = node('job:Shop.ImportRow', 'job');
+    const b = graph([batch, child], [edge(batch.id, child.id, 'batch')]);
+    const url = new URL(edgeLink(b.edges[0], b)!, 'http://x');
+
+    expect(url.searchParams.get('parentKind')).toBe('Batch');
+    expect(url.searchParams.get('parentUnnamed')).toBe('true');
+    expect(url.searchParams.has('parentType')).toBe(false);
   });
 
   it('opens a call edge as the adapter page', () => {

@@ -105,7 +105,7 @@ function TopologyNodeCard({ data }: NodeProps) {
         <span className="truncate text-sm font-medium" title={node.fullName}>{node.name}</span>
       </div>
       <div className="mt-1 flex items-center gap-3 text-xs text-muted-foreground tabular-nums">
-        <span title={node.statsSource === 'counters' ? 'From the hourly counters' : 'From the rows in the window'}>
+        <span title={node.estimated ? 'Scaled up from sampled rows' : 'From the rows in the window'}>
           {countMarker(node)}{formatCount(node.count)}
         </span>
         <span className={tone === 'bad' ? 'text-destructive' : tone === 'warn' ? 'text-amber-600 dark:text-amber-400' : ''}>{formatRate(node.errorRate)}</span>
@@ -502,7 +502,7 @@ function NodeStats({ node }: { node: TopologyNode }) {
       {node.inFlight > 0 && <Row label="In flight" value={node.inFlight.toLocaleString(DASHBOARD_LOCALE)} />}
       {node.attempts !== null && <Row label="Attempts" value={node.attempts.toLocaleString(DASHBOARD_LOCALE)} />}
       {node.statuses && Object.entries(node.statuses).map(([status, count]) => <Row key={status} label={status} value={count.toLocaleString(DASHBOARD_LOCALE)} />)}
-      <Row label="Source" value={node.statsSource === 'counters' ? 'hourly counters' : 'rows in window'} />
+      <Row label="Source" value={node.estimated ? 'rows in window, scaled for sampling' : 'rows in window'} />
       {node.application && <Row label="Application" value={node.application} />}
     </div>
   );

@@ -53,10 +53,12 @@ public sealed partial class TopologyQueryService<TContext>
                 continue;
             }
 
-            if (!executors.TryGetValue((dimension, id), out var applications))
+            // The jobstat id is the stored type name with its assembly version; nodes are keyed without it.
+            var type = TopologyGraphBuilder.NormalizeTypeName(id);
+            if (!executors.TryGetValue((dimension, type), out var applications))
             {
                 applications = new Dictionary<string, long>(StringComparer.Ordinal);
-                executors[(dimension, id)] = applications;
+                executors[(dimension, type)] = applications;
             }
 
             applications[application] = applications.GetValueOrDefault(application) + value;

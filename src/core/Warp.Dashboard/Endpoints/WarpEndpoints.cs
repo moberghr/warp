@@ -80,6 +80,9 @@ public static class WarpEndpoints
                 SpawnedByHandler = edge.SpawnedByHandler,
                 ParentType = edge.ParentType,
                 ParentHandler = edge.ParentHandler,
+                ParentKind = edge.ParentKind,
+                ParentUnnamed = edge.ParentUnnamed == true,
+                AnyVersion = edge.AnyVersion == true,
             });
         });
 
