@@ -1,6 +1,6 @@
 # Plan — Queue-wait latency + backlog SLIs
 
-**Date:** 2026-07-26 · **Slug:** `queue-wait-backlog` · **Spec:** `docs/specs/2026-07-26-queue-wait-backlog.md` · **Release:** 3.7.0
+**Date:** 2026-07-26 · **Slug:** `queue-wait-backlog` · **Spec:** [#421](https://github.com/moberghr/warp/issues/421) · **Release:** 3.7.0
 
 Rigor: **HIGH** (5 batches; new external contract — API endpoint, dashboard page, config; hot-path touch). Plan-only until the Phase 2.5 gate.
 

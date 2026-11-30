@@ -1,6 +1,6 @@
 # Plan: HTTP Exposure for Warp Handlers
 
-Spec: [`docs/specs/2026-05-06-http-request.md`](../specs/2026-05-06-http-request.md).
+Spec: [#404](https://github.com/moberghr/warp/issues/404).
 
 `Warp.Http` is a standalone package — **independent of `Warp.UI`**. Scope is **`IRequest<T>` and `IStreamRequest<T>` only**; `IJob` and `IMessage` cannot be HTTP-exposed.
 

@@ -1,7 +1,7 @@
 # Plan — Requeue / outcome metrics taxonomy
 
-Spec: `docs/specs/2026-08-05-requeue-outcome-metrics.md`
-Sidecar: `docs/specs/2026-08-05-requeue-outcome-metrics.json`
+Spec: [#424](https://github.com/moberghr/warp/issues/424)
+Sidecar: in the comments of #424
 
 Nine batches across two PRs. R1–R3 land on `fix/requeue-stats` and are independently shippable; T1–T6 land on `feat/outcome-reason-metrics`, cut after PR1 merges.
 

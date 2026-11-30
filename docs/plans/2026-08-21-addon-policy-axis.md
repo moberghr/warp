@@ -1,6 +1,6 @@
 # Plan — Addon policy axis (handler-declared policy, jobs + message handlers)
 
-Spec: `docs/specs/2026-08-21-addon-policy-axis.md` (+ `.json` sidecar). Scope: new-feature. Branch: `feat/addon-policy-axis`.
+Spec: [#425](https://github.com/moberghr/warp/issues/425) (+ `.json` sidecar). Scope: new-feature. Branch: `feat/addon-policy-axis`.
 
 ## Batch 1 — Resolver + startup validation (NoDb)
 

@@ -1,6 +1,6 @@
 # Plan: Realtime dashboard push via SignalR
 
-Spec: `docs/specs/2026-05-12-realtime-dashboard-signalr.md`. Implementation is broken into 5 batches that each compile + test cleanly. The backend batches (1, 2) and the docs batch (5) can be done independently of the frontend (3, 4); 4 depends on 3 (which adds the SignalR client + store).
+Spec: [#410](https://github.com/moberghr/warp/issues/410). Implementation is broken into 5 batches that each compile + test cleanly. The backend batches (1, 2) and the docs batch (5) can be done independently of the frontend (3, 4); 4 depends on 3 (which adds the SignalR client + store).
 
 ## Batch 1 — Backend: hub, broadcaster, addon registration
 

@@ -1,6 +1,6 @@
 # Plan: OpenTelemetry — Spec-Compliant Coverage
 
-Spec: [`docs/specs/2026-05-07-otel-broaden-coverage.md`](../specs/2026-05-07-otel-broaden-coverage.md).
+Spec: [#405](https://github.com/moberghr/warp/issues/405).
 
 Anchor on the OTel messaging convention. No invented surface.
 

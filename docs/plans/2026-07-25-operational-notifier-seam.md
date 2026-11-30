@@ -1,6 +1,6 @@
 # Plan — Operational-event notifier seam (`IWarpNotifier`)
 
-**Date:** 2026-07-25 · **Slug:** `operational-notifier-seam` · **Spec:** `docs/specs/2026-07-25-operational-notifier-seam.md`
+**Date:** 2026-07-25 · **Slug:** `operational-notifier-seam` · **Spec:** [#419](https://github.com/moberghr/warp/issues/419)
 
 Rigor: **HIGH** (3 batches → hard-trigger floor; external public contract added). Plan-only — no code until the Phase 2.5 gate is approved.
 

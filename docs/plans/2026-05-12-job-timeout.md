@@ -1,6 +1,6 @@
 # Plan: Job Timeout
 
-Spec: `docs/specs/2026-05-12-job-timeout.md`.
+Spec: [#409](https://github.com/moberghr/warp/issues/409).
 
 ## Change manifest
 
@@ -91,7 +91,7 @@ Checkpoint: full `dotnet test` green; manual diff review.
 
 ## Approval gate hand-off
 
-Spec: `docs/specs/2026-05-12-job-timeout.md`.
+Spec: [#409](https://github.com/moberghr/warp/issues/409).
 Plan: `docs/plans/2026-05-12-job-timeout.md`.
 Todo: `tasks/todo.md`.
 Scope: small feature. Inline implementation path. ~9 new files of code + ~3 modifications + 1 new docs page.

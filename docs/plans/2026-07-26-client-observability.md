@@ -1,6 +1,6 @@
 # Plan — Client (frontend) observability
 
-*Spec: `docs/specs/2026-07-26-client-observability.md` · branch `feat/client-observability` · target 3.8.0*
+*Spec: [#420](https://github.com/moberghr/warp/issues/420) · branch `feat/client-observability` · target 3.8.0*
 
 Built as a faithful mirror of endpoint observability (§8.21) + adapters (§8.19). Batches are dependency-ordered; each is verified before the next. Full suite both providers + review, then STOP for approval before merge/release.
 

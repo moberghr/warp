@@ -1,6 +1,6 @@
 # Warp.Adapters v1 — Implementation Plan
 
-Spec: `docs/specs/2026-07-09-warp-adapters.md` (+ `.json` sidecar — authoritative manifest/batches). Scope: new-feature. Security impact: pii-exposure (opt-in capture). Rigor: **MAX** (8 batches, ~61-file manifest, security_impact ≠ none, 16 public contracts) → subagent-per-batch, full Stage 2 review, no auto-proceed.
+Spec: [#416](https://github.com/moberghr/warp/issues/416) (+ `.json` sidecar — authoritative manifest/batches). Scope: new-feature. Security impact: pii-exposure (opt-in capture). Rigor: **MAX** (8 batches, ~61-file manifest, security_impact ≠ none, 16 public contracts) → subagent-per-batch, full Stage 2 review, no auto-proceed.
 
 Out of scope (hard): webhooks spec (2026-07-10, depends on this), shared circuit breaker, replay, SOAPAction fallback, GraphQL generator, worker hot path (§0.2).
 

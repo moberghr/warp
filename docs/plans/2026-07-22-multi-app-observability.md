@@ -1,6 +1,6 @@
 # Plan — Multi-Application Observability (shared-database Warp)
 
-**Spec:** `docs/specs/2026-07-22-multi-app-observability.md`
+**Spec:** [#418](https://github.com/moberghr/warp/issues/418)
 **Branch:** `feat/multi-app-observability` (off `main`)
 **Rigor:** MAX. **Order matters** — schema first, behavior next, dashboard/docs last. Each batch builds analyzer-clean and adds its own tests (TDD); a final batch covers cross-cutting integration + back-compat.
 
