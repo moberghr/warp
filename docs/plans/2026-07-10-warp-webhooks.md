@@ -1,6 +1,6 @@
 # Warp.Adapters.Webhooks — Implementation Plan
 
-Spec: `docs/specs/2026-07-10-warp-webhooks.md` (+ `.json` sidecar — authoritative). Scope: new-feature. Security impact: pii-exposure + secrets-change (payloads stored; per-delivery signing secrets at rest, redacted on read). Rigor: **MAX** (6 batches, ~43-file manifest, security ≠ none) → subagent-per-batch, full Stage 2 review.
+Spec: [#417](https://github.com/moberghr/warp/issues/417) (+ `.json` sidecar — authoritative). Scope: new-feature. Security impact: pii-exposure + secrets-change (payloads stored; per-delivery signing secrets at rest, redacted on read). Rigor: **MAX** (6 batches, ~43-file manifest, security ≠ none) → subagent-per-batch, full Stage 2 review.
 
 Depends on: Warp.Adapters v1 (implemented, uncommitted on this branch) — uses `CorrelationId`, groups, `RecordCalls`, per-adapter `CallLogRetention`, `AdapterRegistrationEntry` seam. Out of scope (hard): subscriptions/fan-out modeling, endpoint auto-disable, per-endpoint keyed rate limiting, FIFO ordering, receiving webhooks, worker hot path (§0.2).
 
@@ -36,7 +36,7 @@ Same as adapters plan: `dotnet build src/Warp.slnx` (analyzer-clean), `dotnet te
 **Acceptance:** WSC11; nav hidden when flag false; demo renders list + detail + redeliver affordance.
 
 ### W6 — Docs + rules
-**Files:** `website/docs/features/webhooks.md` (boundary table verbatim, migration path from hand-rolled implementations, Hangfire coexistence, cadence precision note, secrets-at-rest stance), `.claude/rules/project-specific.md` (+§8.20), `CLAUDE.md` (ships-as), `docs/specs/2026-07-09-warp-adapters.md` cross-link check.
+**Files:** `website/docs/features/webhooks.md` (boundary table verbatim, migration path from hand-rolled implementations, Hangfire coexistence, cadence precision note, secrets-at-rest stance), `.claude/rules/project-specific.md` (+§8.20), `CLAUDE.md` (ships-as), [#416](https://github.com/moberghr/warp/issues/416) cross-link check.
 **Acceptance:** WSC10 (full suite green) + npm build; docs cover the required sections.
 
 ## Verification map

@@ -1,6 +1,6 @@
 # Plan: WarpBackgroundService — dashboard-visible BackgroundService analog
 
-Spec: `docs/specs/2026-05-17-warp-background-service.md`. JSON sidecar: `docs/specs/2026-05-17-warp-background-service.json`.
+Spec: [#412](https://github.com/moberghr/warp/issues/412). JSON sidecar: in the comments of #412.
 
 **9 batches. Subagent path applies** (manifest > 6 files, `security_impact = low` because of dashboard auth surface + log capture).
 

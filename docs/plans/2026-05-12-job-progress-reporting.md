@@ -1,6 +1,6 @@
 # Plan — Job Progress Reporting
 
-**Spec:** `docs/specs/2026-05-12-job-progress-reporting.md`
+**Spec:** [#408](https://github.com/moberghr/warp/issues/408)
 
 ## Approach Summary
 

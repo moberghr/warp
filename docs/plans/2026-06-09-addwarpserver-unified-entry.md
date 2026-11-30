@@ -1,6 +1,6 @@
 # Plan — Unify under `AddWarpServer<TContext>()`
 
-Spec: `docs/specs/2026-06-09-addwarpserver-unified-entry.md`
+Spec: [#413](https://github.com/moberghr/warp/issues/413)
 
 ## Batch 1 — Rename sweep + obsolete aliases
 Scripted global rename across `src/**/*.cs` (core, tests, benchmarks, demo): token `WarpWorkerConfiguration` → `WarpServerConfiguration`, `WarpWorkerBuilder` → `WarpServerBuilder`. Rename file `WarpWorkerBuilder.cs` → `WarpServerBuilder.cs`; drop `sealed` on the builder. Then add the two `[Obsolete]` subclass aliases (after the sweep, so they aren't rewritten). Build must be analyzer-clean — TreatWarningsAsErrors turns any missed old-name reference (now obsolete) into an error, which is the safety net.

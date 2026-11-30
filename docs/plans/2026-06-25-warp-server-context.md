@@ -1,6 +1,6 @@
 # Plan — Warp server context (isolate server-internal DB work)
 
-Spec: `docs/specs/2026-06-25-warp-server-context.md`
+Spec: [#415](https://github.com/moberghr/warp/issues/415)
 Prototype (decision #1 validated): `WarpServerContext.cs`, `WarpServerModel.cs`, `WarpServerContextPrototypeTests.cs`.
 
 ## Shape of the change

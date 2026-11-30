@@ -1,6 +1,6 @@
 # Plan: Custom application metrics (`System.Diagnostics.Metrics` collector, `metric_point` store, metric SLOs)
 
-- **Spec:** `docs/specs/2026-11-13-custom-application-metrics.md` (sidecar `.json`). It supersedes the 2026-11-12 spec and plan.
+- **Spec:** [#427](https://github.com/moberghr/warp/issues/427) (sidecar `.json`). It supersedes the 2026-11-12 spec and plan.
 - **Branch:** `feat/custom-application-metrics`. One PR, shipping as 7.5.0. **No push** (§0.1).
 - **Rigor:** MAX (score 38: 11 batches, 63 files that contain logic, `pii-exposure`, external contracts capped at +4), so the subagent path is used and every Stage 2 lane runs.
 - **Verification commands** are quoted from `CLAUDE.md` § Tech Stack:

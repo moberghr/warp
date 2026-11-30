@@ -1,6 +1,6 @@
 # Plan: Unified concurrency control — `[Mutex]` + `[Semaphore]` over a shared primitive
 
-Spec: `docs/specs/2026-05-08-semaphore.md`. JSON sidecar: `docs/specs/2026-05-08-semaphore.json`. Brainstorm: `docs/specs/2026-05-08-semaphore-brainstorm.md`.
+Spec: [#407](https://github.com/moberghr/warp/issues/407). JSON sidecar: in the comments of #407. Brainstorm: [#406](https://github.com/moberghr/warp/issues/406).
 
 8 batches. Subagent path applies (manifest > 6, security_impact = low).
 

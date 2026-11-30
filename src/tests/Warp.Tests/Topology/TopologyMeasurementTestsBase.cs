@@ -13,7 +13,7 @@ using Warp.Tests.Fixtures;
 namespace Warp.Tests.Topology;
 
 /// <summary>
-/// Not a regression test: the cost measurement the topology spec asks for (§8.35, docs/specs/2026-11-29-system-topology.md).
+/// Not a regression test: the cost measurement the topology spec asks for (§8.35, https://github.com/moberghr/warp/issues/432).
 /// Seeds a day of jobs (10 % messages with 3 routed handlers each, 30 % published by a handler, the rest roots;
 /// 5 % failed, 5 % enqueued; a terminal log per finished job; one outbound call per finished root job) with set-based SQL, then times the read for 1 h and
 /// 24 h with a cold cache, twice (the second run has the database's buffers warm). Explicit, so it never runs in CI:

@@ -1,6 +1,6 @@
 # Plan — Service-only deployment (`AddWarpBackgroundServices`)
 
-Spec: `docs/specs/2026-06-09-service-only-background-services.md`
+Spec: [#414](https://github.com/moberghr/warp/issues/414)
 
 ## Batch 1 — Production code
 
