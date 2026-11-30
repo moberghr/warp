@@ -36,10 +36,10 @@ public class DashboardStatsService<TContext> : IDashboardStatsService
     where TContext : DbContext
 {
     /// <summary>
-    /// Longest counters-history window served: the default daily retention (90 days) plus a margin.
+    /// Longest stats/counters-history window served: the default daily retention (90 days) plus a margin.
     /// The window comes from the query string, so it is clamped rather than trusted.
     /// </summary>
-    private const int MaxCountersHistoryHours = 92 * 24;
+    private const int MaxHistoryHours = 92 * 24;
 
     /// <summary>
     /// Windows longer than this many days match any bucket key instead of one pattern per day, so the
@@ -336,6 +336,7 @@ public class DashboardStatsService<TContext> : IDashboardStatsService
 
     public async Task<List<StatsHistoryPoint>> GetStatsHistory(int hours = 24)
     {
+        hours = Math.Clamp(hours, 1, MaxHistoryHours);
         var since = _timeProvider.GetUtcNow().UtcDateTime.AddHours(-hours);
 
         var aggregated = await _context.Set<Statistic>()
@@ -498,7 +499,7 @@ public class DashboardStatsService<TContext> : IDashboardStatsService
     {
         // All hourly buckets within the window, merged from Statistic + pending Counter rows so
         // a freshly-written counter row shows up immediately even if the aggregator hasn't run.
-        hours = Math.Clamp(hours, 1, MaxCountersHistoryHours);
+        hours = Math.Clamp(hours, 1, MaxHistoryHours);
         var now = _timeProvider.GetUtcNow().UtcDateTime;
         var since = now.AddHours(-hours);
 

@@ -1,4 +1,3 @@
-using Cronos;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
@@ -114,7 +113,7 @@ public sealed class RecurringJobScheduler<TContext> : IServerTask
                 continue;
             }
 
-            var nextExecution = CronExpression.Parse(recurringJob.Cron!)
+            var nextExecution = WarpCron.Parse(recurringJob.Cron!)
                 .GetNextOccurrence(DateTime.SpecifyKind(now, DateTimeKind.Utc));
 
             if (recurringJob.DisabledAt != null)

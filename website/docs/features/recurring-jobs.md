@@ -74,6 +74,8 @@ Standard 5-part cron (minute, hour, day, month, weekday) and 6-part with seconds
 0 0 * * 1       Every Monday at midnight
 */5 * * * *     Every 5 minutes
 0 9 * * 1-5     Weekdays at 9 AM
+*/30 * * * * *  Every 30 seconds (6-part: the first field is seconds)
+0 */5 * * * *   Every 5 minutes, on the minute
 ```
 
 ## Policy attributes on recurring job types

@@ -617,7 +617,7 @@ Failed jobs never auto-expire, so everything reaching the sweep was `Completed` 
 
 ### Cron expressions
 
-The dashboard's Schedule column shows the expression read back in plain English (`0 8 * * *` = "At 08:00 AM") with the raw expression on hover; the column header names whichever half is in the cell (Schedule / Cron) and clicking it swaps them, persisted per browser. Next/Last Execution show relative text ("in 10 minutes") with the exact instant on hover. Cron-derived timestamps render to the minute, since an occurrence is only ever minute-aligned. An expression that cannot be parsed has no reading and displays as itself. The detail page header shows expression and reading together.
+The dashboard's Schedule column shows the expression read back in plain English (`0 8 * * *` = "At 08:00 AM") with the raw expression on hover; the column header names whichever half is in the cell (Schedule / Cron) and clicking it swaps them, persisted per browser. Next/Last Execution show relative text ("in 10 minutes") with the exact instant on hover. Cron-derived timestamps render to the minute (a 6-part, seconds-based schedule's exact instant is on hover). An expression that cannot be parsed has no reading and displays as itself. The detail page header shows expression and reading together.
 
 Standard 5-part (minute, hour, day, month, weekday) and 6-part with seconds:
 
@@ -628,6 +628,8 @@ Standard 5-part (minute, hour, day, month, weekday) and 6-part with seconds:
 0 0 * * 1       Every Monday at midnight
 */5 * * * *     Every 5 minutes
 0 9 * * 1-5     Weekdays at 9 AM
+*/30 * * * * *  Every 30 seconds (6-part: the first field is seconds)
+0 */5 * * * *   Every 5 minutes, on the minute
 ```
 
 ### Update
