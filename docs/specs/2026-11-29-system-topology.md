@@ -135,7 +135,16 @@ Errors: `from >= to` or unknown `range` → 400; `compare` partly outside retent
 | 100k | SQL Server | 1h / 24h | 577–718 / 504–523 | 107–119 / 448–494 | 15 / 72 MB |
 | 1M | SQL Server | 1h / 24h | 613–696 / 667–669 | 413–419 / 654–1,103 | 63 / 104 MB |
 
-  **Batch 3 re-measurement** (adds the executing-application counters and the four badge reads), taken while the machine was under a load average of 20–30 from other work, so slower across the board and noisier than the rows above: PostgreSQL 100k 547/247 ms (1h), 505/518 (24h); 1M 361/351, 884/837. SQL Server 100k 713/291, 865/480; 1M 1,204/871, 1,211/1,320. All under the 1.5 s budget; to be re-run on a quiet machine before merge.
+  **Final measurement (2026-11-30, after the review fixes and the merge of main; quiet machine, load average 2–10, two runs).** Same seed as the batch 2 re-measurement. This replaces the batch 3 numbers, which were taken under load. Range = min–max over the two runs.
+
+| Jobs | Provider | Range | Run 1 ms | Run 2 ms | Allocated |
+|---|---|---|---|---|---|
+| 100k | PostgreSQL | 1h / 24h | 358–365 / 231–285 | 71–75 / 217–226 | 15 / 51 MB |
+| 1M | PostgreSQL | 1h / 24h | 343–414 / 288–303 | 223–232 / 246–327 | 49 / 57 MB |
+| 100k | SQL Server | 1h / 24h | 695–1,290 / 422–477 | 120–141 / 425–538 | 16 / 64 MB |
+| 1M | SQL Server | 1h / 24h | 644–651 / 535–537 | 397–423 / 507–531 | 62 / 77 MB |
+
+  All under the 1.5 s budget; the 1,290 ms SQL Server outlier is the very first read of the first run (cold plan cache right after the containers started). Allocation at 1M/24h fell from ~80 to 57 MB (PostgreSQL) and ~105 to 77 MB (SQL Server) with the early floor on the job-row queries.
 
   Before the single-parameter lists, SQL Server took 1,331–2,766 ms (1M) and 1,437–2,078 ms (100k, 24h); a per-step timing showed ~60 % of it in the terminal-`JobLog` lookup (10 × 2,000-parameter `IN` lists), the rest in the `RecurringJobLog` lookup. PostgreSQL was somewhat faster with per-id parameters (100k/24h: 202–237 ms instead of 471–665 ms; 1M/24h: 267–295 ms instead of 345–453 ms; the 1h cases about the same). One code path for both providers is kept (Core does not branch on the provider, §1.6), since PostgreSQL stays well under budget either way. Every case is under the 1.5 s budget, so `MaxJobRows` stays at 20,000 and no index is added. The cost is bounded by the cap, not by table size: 1M is no slower than 100k once both are capped. With 30 s caching, a page refreshing every 30 s costs one such read per process every 30 s.
 
