@@ -369,6 +369,8 @@ public sealed class Publisher<TContext> : IPublisher, IDisposable
         var context = new PublishContext<T> { Job = job, Metadata = metadata };
 
         var behaviors = _serviceProvider.GetServices<IPublishPipelineBehavior<T>>().ToArray();
+
+        // Stryker disable once Block : with no behaviors the chain is a completed task and the same context is returned
         if (behaviors.Length == 0)
         {
             return context;

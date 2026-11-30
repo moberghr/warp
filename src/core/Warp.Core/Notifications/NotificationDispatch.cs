@@ -84,6 +84,7 @@ internal static class NotificationDispatch
         IReadOnlyList<Notification> notifications,
         CancellationToken ct = default)
     {
+        // Stryker disable once Logical,Statement,Block : the fast path only skips a loop that is empty or calls the sealed NullNotificationTransport, whose PublishAsync does nothing
         if (notifications.Count == 0 || transport is NullNotificationTransport)
         {
             return;

@@ -234,6 +234,8 @@ public sealed class BatchPublisher<TContext> : IBatchPublisher, IDisposable
         var context = new PublishContext<T> { Job = job, Metadata = metadata };
 
         var behaviors = _serviceProvider.GetServices<IPublishPipelineBehavior<T>>().ToArray();
+
+        // Stryker disable once Block : with no behaviors the chain is a completed task and context.Metadata is this same dictionary
         if (behaviors.Length == 0)
         {
             return metadata;
