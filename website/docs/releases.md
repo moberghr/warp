@@ -16,6 +16,11 @@ A new dashboard page, **Workloads → Topology**, draws the system as a graph ov
 
 `GET {prefix}/api/jobs/by-type` takes optional `from`, `to`, `handler`, `spawnedByType`, `spawnedByHandler`, `parentType` and `parentHandler` filters; without them it is unchanged. They reach `IJobQueryService` through a new default member, `GetJobsByType(BaseListRequest, JobListFilter)`, so an existing implementation of the interface still compiles (it throws `NotSupportedException` for the new filters). `WarpDashboardPage` gains `Topology` for host menu layouts.
 
+### Fixes
+
+- **Recurring jobs with a 6-part (seconds) cron can be registered.** `AddOrUpdateRecurringJob` accepted a 6-part expression such as `*/30 * * * * *` but then parsed it as a 5-part one and threw `CronFormatException`; the scheduler had the same bug. Registration and scheduling now share one parser that reads 6 parts as seconds + the standard five.
+- **`GET {prefix}/api/stats/history` clamps `hours`** to the same range as `stats/counters/history` (1 hour to 92 days). A huge value such as `hours=2147483647` returned a 500.
+
 ## 8.3.0
 
 *2026-11-29*

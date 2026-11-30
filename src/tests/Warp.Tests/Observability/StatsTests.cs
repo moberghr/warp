@@ -38,6 +38,21 @@ public abstract class StatsTestsBase : IAsyncLifetime
     }
 
     [TimedFact]
+    public async Task GetStatsHistory_HugeWindow_ClampedInsteadOfFailing()
+    {
+        // ?hours=2147483647 reached AddHours(-hours) unclamped and threw (a 500 from the endpoint).
+        var ctx = _fixture.CreateContext();
+        var hourKey = $"stats:succeeded:{DateTime.UtcNow.AddHours(-1):yyyy-MM-dd-HH}";
+        ctx.Set<Statistic>().Add(new Statistic { Key = hourKey, Value = 3 });
+        await ctx.SaveChangesAsync(Xunit.TestContext.Current.CancellationToken);
+
+        var svc = new DashboardStatsService<TestContext>(_fixture.CreateContext(), TimeProvider.System);
+        var history = await svc.GetStatsHistory(int.MaxValue);
+
+        history.ShouldContain(p => p.Succeeded == 3);
+    }
+
+    [TimedFact]
     public async Task GetWarpStatus_ReturnsCorrectCounts()
     {
         // Arrange
