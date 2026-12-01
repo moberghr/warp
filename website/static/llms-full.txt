@@ -1602,9 +1602,9 @@ The changes that need action when coming from 7.7:
 
 Full list, including the rolling-deploy notes: https://moberghr.github.io/warp/docs/operations/upgrading-to-8.md
 
-## Upgrading to 8.1, 8.2 and 8.3
+## Upgrading to 8.1 through 8.4
 
-All three are additive, with no breaking source change. 8.1 and 8.2 have one migration each (generate with `dotnet ef migrations add`, apply before the new version starts); 8.3 has none.
+All four are additive, with no breaking source change. 8.1 and 8.2 have one migration each (generate with `dotnet ef migrations add`, apply before the new version starts); 8.3 and 8.4 have none.
 
 - **8.1 webhooks:** attempts are bounded by `WebhookAttemptTimeout` (30 s), redirects are not followed, and `PublicAddressesOnly` is on by default (turn it off for local receivers and stubbed-client tests). New opt-ins: endpoint health, deduplication, cancel.
 - **8.1 security:** dashboard API writes need `X-Warp-Request`; `RequireLocalRequests()` also checks the `Host`; the login cookie is always `Secure`. `MapWarpHttp()` now returns a convention builder (rebuild libraries compiled against 8.0) and `[Authorize]` on a base handler class applies.
@@ -1614,6 +1614,9 @@ All three are additive, with no breaking source change. 8.1 and 8.2 have one mig
 - **8.3 on .NET 11 / EF Core 11** (changes from EF Core and Npgsql, not Warp): the first migration you add after upgrading also changes the model snapshot; `Migrate()` on a context with no migrations throws (`RelationalEventId.MigrationsNotFound`); EF Core 11 targets SQL Server compatibility level 160 and Npgsql EF 11 targets PostgreSQL 16 by default, while Warp's own contexts stay on 150 and 14 (set yours with `UseCompatibilityLevel(150)` or `SetPostgresVersion(14, 0)` on an older server); SqlClient 7 moved Entra ID authentication into `Microsoft.Data.SqlClient.Extensions.Azure`; Npgsql EF 11 reports `40001`/`40P01` during `SaveChanges` as `DbUpdateConcurrencyException` (Warp treats both as failed writes, not lost races); `IHost.RunAsync` rethrows a failed `BackgroundService`'s exception.
 - **8.3 Refit:** `Warp.Adapters.Refit` supports Refit 11 through 17 (minimum stays 11.0.1).
 - **8.3 background writers** (adapter, endpoint and client-event call logs, `AddMetrics`, the application heartbeat, the dropped-record reporter, the adapter rate limiter's lease, the `AddSlo`/`AddMetricBoard` seeders) run on Warp's own context. Behaviour change only if you relied on your context's interceptors, logging or execution strategy seeing these writes; on PostgreSQL with a connection string they use the `:warp-server` pool. On EF Core in-memory or SQLite they fall back to your context.
+- **8.4 custom `IWarpSqlQueries`:** `CompleteJobsAsync` is now called without a transaction when nothing else is saved with the completions and must be atomic on its own (jobs and their log rows commit together or not at all). A single statement is; an implementation issuing several statements must open its own transaction when `context.Database.CurrentTransaction` is null. When a caller's transaction is present, join it as before.
+- **8.4 dispatcher completions:** a busy worker group writes completions when `CompletionBatchSize` is reached or after `CompletionFlushInterval`, not once per claim; an idle group (short claim or paused) still writes at once. Under load a finished job can show `Processing` for up to `CompletionFlushInterval` longer.
+- **8.4 `IJobQueryService`:** new default member `GetJobsByType(BaseListRequest, JobListFilter)`; existing implementations still compile (they throw `NotSupportedException` for the new filters).
 
 Release notes: https://moberghr.github.io/warp/docs/releases.md
 
