@@ -1,6 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Time.Testing;
 using Shouldly;
 using Warp.Core;
 using Warp.Core.Data;
@@ -55,6 +56,47 @@ public abstract class CompletionBatchTestsBase : IAsyncLifetime
         (context, jobs, owners, logs, ct) => jobs.Any(x => x.Id == poisonId)
             ? throw new DbUpdateException("Injected failure: the database refused this job's completion")
             : CompleteJobs(context, jobs, owners, logs, ct);
+
+    // Wraps the completion statement and records, for every write, the test phase it ran in: a write that
+    // happened too early shows up as the wrong phase, without waiting to prove a negative.
+    private sealed class PhaseRecorder(string initial)
+    {
+        private readonly List<string> _phases = [];
+        private string _phase = initial;
+
+        public string Phase
+        {
+            get => Volatile.Read(ref _phase);
+            set => Volatile.Write(ref _phase, value);
+        }
+
+        public SemaphoreSlim Written { get; } = new(0);
+
+        public IReadOnlyList<string> Phases
+        {
+            get
+            {
+                lock (_phases)
+                {
+                    return [.. _phases];
+                }
+            }
+        }
+
+        public CompletionBatch.CompleteJobs Wrap(CompletionBatch.CompleteJobs inner) =>
+            async (context, jobs, owners, logs, ct) =>
+            {
+                lock (_phases)
+                {
+                    _phases.Add(Phase);
+                }
+
+                var written = await inner(context, jobs, owners, logs, ct);
+                Written.Release();
+
+                return written;
+            };
+    }
 
     private sealed class NoDeadlockClassifier : IDatabaseExceptionClassifier
     {
@@ -190,6 +232,83 @@ public abstract class CompletionBatchTestsBase : IAsyncLifetime
 
         await flusher.StopAsync(Xunit.TestContext.Current.CancellationToken);
         state.ShouldBe(State.Completed);
+    }
+
+    [TimedFact]
+    public async Task SlotReleased_GroupWhoseLastClaimCameBackFull_HoldsTheCompletionUntilTheGroupIsIdle()
+    {
+        // Rule 6.13: nothing outstanding is not enough. A group whose last claim came back full is busy (with
+        // prefetch off it runs dry between every two claims), so the worker returning its last slot writes
+        // nothing; the dispatcher's short claim makes it idle, and only then is the buffer written. The fake
+        // clock never moves, so the interval timer cannot write it either.
+        var recorder = new PhaseRecorder("busy");
+        var time = new FakeTimeProvider(_time.GetUtcNow());
+        var batch = new CompletionBatch(CreateScopeFactory(), time, NullLogger.Instance, NoDeadlocks, batchSize: 50, flushInterval: TimeSpan.FromMilliseconds(100), _counterBuffer, recorder.Wrap(CompleteJobs));
+        using var availability = new DispatcherWorkerAvailability(workerCount: 1, prefetchCount: 0);
+        using var flusher = new CompletionFlusher<TestContext>(batch, availability, time, new ServerTaskSignals<TestContext>(), new NullNotificationTransport(), NullLogger.Instance, DispatcherDiagnostics.GroupTag(Guid.Empty));
+        flusher.Start();
+        var job = await InsertProcessingJob();
+        availability.Reserve(1);
+        availability.ClaimEnded(drained: false);
+        await flusher.AddAsync(MakeEntry(job));
+
+        // Act — the worker hands back the group's last slot.
+        flusher.SlotReleased(availability.Release());
+
+        // Assert — held and not due; then the next claim comes back empty and the group is idle.
+        batch.Count.ShouldBe(1);
+        flusher.IsDue().ShouldBeFalse("a busy group that ran dry was treated as idle");
+        recorder.Phase = "idle";
+        availability.ClaimEnded(drained: true);
+        (await recorder.Written.WaitAsync(TimeSpan.FromSeconds(5), Xunit.TestContext.Current.CancellationToken)).ShouldBeTrue("the idle group's buffer was never written");
+        await flusher.StopAsync(Xunit.TestContext.Current.CancellationToken);
+        recorder.Phases.ShouldBe(["idle"]);
+    }
+
+    [TimedFact]
+    public async Task ClaimEnded_IdleGroupWithNothingBuffered_DoesNotMarkTheNextBurstsBufferDue()
+    {
+        // An idle group reports itself idle on every empty poll. A buffer's number stays the same until it is
+        // drained, so marking the EMPTY buffer due marked the first buffer of the next burst due before it had
+        // filled, and any wake (here an older buffer's timer) then wrote it early, a busy group included.
+        var recorder = new PhaseRecorder("first");
+        var time = new FakeTimeProvider(_time.GetUtcNow());
+        var batch = new CompletionBatch(CreateScopeFactory(), time, NullLogger.Instance, NoDeadlocks, batchSize: 50, flushInterval: TimeSpan.FromMilliseconds(100), _counterBuffer, recorder.Wrap(CompleteJobs));
+        using var availability = new DispatcherWorkerAvailability(workerCount: 1, prefetchCount: 0);
+        using var flusher = new CompletionFlusher<TestContext>(batch, availability, time, new ServerTaskSignals<TestContext>(), new NullNotificationTransport(), NullLogger.Instance, DispatcherDiagnostics.GroupTag(Guid.Empty));
+        flusher.Start();
+        var ct = Xunit.TestContext.Current.CancellationToken;
+
+        // A first buffer, written when the group goes idle; its timer (due at +100 ms) stays pending.
+        availability.Reserve(1);
+        availability.ClaimEnded(drained: false);
+        await flusher.AddAsync(MakeEntry(await InsertProcessingJob()));
+        flusher.SlotReleased(availability.Release());
+        time.Advance(TimeSpan.FromMilliseconds(50));
+        availability.ClaimEnded(drained: true);
+        (await recorder.Written.WaitAsync(TimeSpan.FromSeconds(5), ct)).ShouldBeTrue("the first buffer was never written");
+
+        // The idle group polls again with nothing buffered, then a burst starts: busy, one completion (its own
+        // timer is due at +150 ms).
+        availability.ClaimEnded(drained: true);
+        availability.Reserve(1);
+        availability.ClaimEnded(drained: false);
+        await flusher.AddAsync(MakeEntry(await InsertProcessingJob()));
+
+        // Act — the first buffer's timer fires (the fake clock runs its continuation inside Advance); that
+        // buffer is already written.
+        recorder.Phase = "stale timer";
+        time.Advance(TimeSpan.FromMilliseconds(50));
+        flusher.SlotReleased(availability.Release());
+
+        // Assert — held and not due: a wake now would write nothing. Then still held until the group is idle.
+        batch.Count.ShouldBe(1);
+        flusher.IsDue().ShouldBeFalse("the idle report on the empty buffer marked the next burst's buffer due");
+        recorder.Phase = "idle";
+        availability.ClaimEnded(drained: true);
+        (await recorder.Written.WaitAsync(TimeSpan.FromSeconds(5), ct)).ShouldBeTrue("the second buffer was never written");
+        await flusher.StopAsync(ct);
+        recorder.Phases.ShouldBe(["first", "idle"]);
     }
 
     [TimedFact]

@@ -32,8 +32,9 @@ internal readonly record struct FlushedJobs(IReadOnlyCollection<Guid> Parents, I
 
 /// <summary>
 /// The buffer of pending completions of one dispatcher worker GROUP (rule 6.13). Flushes all buffered
-/// entries in a single transaction when the size or time threshold is reached, when the group has
-/// nothing left running, or on shutdown. One per group, not per worker: a worker's own buffer was
+/// entries in one set-based statement (inside a transaction only when an error occurrence is saved with
+/// them) when the size or time threshold is reached, when the group is idle (nothing outstanding and its
+/// last claim came back short), or on shutdown. One per group, not per worker: a worker's own buffer was
 /// flushed every time that worker found the channel empty for a moment, which at ten workers was a
 /// transaction for every two jobs.
 /// <para>
@@ -171,14 +172,16 @@ internal sealed class CompletionBatch
 
     public TimeSpan FlushInterval => _flushInterval;
 
-    // The number of the buffer currently filling.
-    internal long Generation
+    // The number of the buffer currently filling, or null while it holds nothing. Read with the count under one
+    // lock: a buffer number is only handed out once a completion is in it, since the number stays the same until
+    // a drain, and marking an empty buffer due would mark the first buffer of the next burst due before it filled.
+    internal long? HeldGeneration
     {
         get
         {
             lock (_gate)
             {
-                return _generation;
+                return _buffer.Count > 0 ? _generation : null;
             }
         }
     }

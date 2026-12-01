@@ -227,9 +227,16 @@ internal sealed class CompletionFlusher<TContext> : IDisposable
 
     private void Wake() => _wake.Writer.TryWrite(true);
 
+    // Only a buffer that holds completions is marked: an idle report on an empty buffer (every empty poll) would
+    // otherwise mark the number the next burst's first buffer fills under, and a wake for any reason would then
+    // write that buffer early. The wake stays: the loop re-checks the triggers.
     private void FlushIdleGroup()
     {
-        MarkDue(_batch.Generation);
+        if (_batch.HeldGeneration is { } generation)
+        {
+            MarkDue(generation);
+        }
+
         Wake();
     }
 
@@ -268,7 +275,8 @@ internal sealed class CompletionFlusher<TContext> : IDisposable
         }
     }
 
-    private bool IsDue() =>
+    // Internal for CompletionBatchTests: whether a wake right now would write the buffer.
+    internal bool IsDue() =>
         _batch.IsFull
         || (_availability.Outstanding == 0 && _availability.IsDrained)
         || _batch.Holds(Interlocked.Read(ref _dueGeneration));
