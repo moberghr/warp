@@ -483,6 +483,59 @@ public abstract class CompletionBatchTestsBase : IAsyncLifetime
     }
 
     [TimedFact]
+    public async Task FlushAsync_NothingToSaveButTheCompletions_WritesThemWithoutATransaction()
+    {
+        // The completion is atomic by itself, so a batch with nothing else to save opens no transaction:
+        // on PostgreSQL that is a BEGIN and a COMMIT saved per flush, most of a lightly loaded worker's
+        // statements per job.
+        var openTransactions = new List<bool>();
+        var batch = new CompletionBatch(CreateScopeFactory(), _time, NullLogger.Instance, NoDeadlocks, batchSize: 10, flushInterval: TimeSpan.FromSeconds(10), _counterBuffer, Recording(openTransactions));
+        var job = await InsertProcessingJob();
+        batch.Add(MakeEntry(job));
+
+        await batch.FlushAsync();
+
+        openTransactions.ShouldBe([false]);
+        var row = await _fixture.CreateContext().Set<Job>().AsNoTracking().SingleAsync(x => x.Id == job.Id, Xunit.TestContext.Current.CancellationToken);
+        row.CurrentState.ShouldBe(State.Completed);
+    }
+
+    [TimedFact]
+    public async Task FlushAsync_AnErrorOccurrenceInTheBatch_WritesTheCompletionInTheTransactionThatSavesIt()
+    {
+        // The occurrence row is saved by EF after the completion statement; the two commit together.
+        var openTransactions = new List<bool>();
+        var batch = new CompletionBatch(CreateScopeFactory(), _time, NullLogger.Instance, NoDeadlocks, batchSize: 10, flushInterval: TimeSpan.FromSeconds(10), _counterBuffer, Recording(openTransactions));
+        var job = await InsertProcessingJob();
+        var owner = OwnerOf(job);
+        job.CurrentState = State.Failed;
+        job.CurrentWorkerId = null;
+        job.LastKeepAlive = null;
+        var occurrence = ErrorOccurrenceFactory.FromException(
+            ErrorSource.Job,
+            new InvalidOperationException("boom"),
+            "TestRequest",
+            job.TraceId,
+            application: null,
+            _time.GetUtcNow().UtcDateTime);
+        batch.Add(new PendingCompletion(job, owner, [], [], occurrence));
+
+        await batch.FlushAsync();
+
+        openTransactions.ShouldBe([true]);
+        (await _fixture.CreateContext().Set<ErrorOccurrence>().CountAsync(Xunit.TestContext.Current.CancellationToken)).ShouldBe(1);
+    }
+
+    // The provider's statement, noting whether the flush had a transaction open when it ran.
+    private static CompletionBatch.CompleteJobs Recording(List<bool> openTransactions) =>
+        (context, jobs, owners, logs, ct) =>
+        {
+            openTransactions.Add(context.Database.CurrentTransaction is not null);
+
+            return CompleteJobs(context, jobs, owners, logs, ct);
+        };
+
+    [TimedFact]
     public async Task FlushAsync_WhenEmpty_IsNoOp()
     {
         // Arrange

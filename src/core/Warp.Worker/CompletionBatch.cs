@@ -303,20 +303,25 @@ internal sealed class CompletionBatch
                     }
                 }
 
+                // A transaction only when an error occurrence has to commit with the batch. The completion
+                // is atomic by itself (IWarpSqlQueries.CompleteJobsAsync), so a batch with nothing else to
+                // save sends no BEGIN and no COMMIT: two statements per flush on PostgreSQL, which on a
+                // lightly loaded worker (a job or two per flush) was most of its per-job statement count.
                 // No savepoint around the save (rule 6.12): a failure abandons this transaction and the
                 // split below starts new ones.
                 context.Database.AutoSavepointsEnabled = false;
-                await using var transaction = await context.Database.BeginTransactionAsync(cancellationToken);
+                await using var transaction = occurrences
+                    ? await context.Database.BeginTransactionAsync(cancellationToken)
+                    : null;
 
                 // In id order, so two statements that ever touch the same rows lock them the same way round.
                 Array.Sort(finished, static (x, y) => x.Job.Id.CompareTo(y.Job.Id));
                 var written = await _completeJobs(context, [.. finished.Select(x => x.Job)], [.. finished.Select(x => x.Owner)], logs, cancellationToken);
-                if (occurrences)
+                if (transaction is not null)
                 {
                     await context.SaveChangesAsync(cancellationToken);
+                    await transaction.CommitAsync(cancellationToken);
                 }
-
-                await transaction.CommitAsync(cancellationToken);
 
                 // Only once the batch has COMMITTED do its increments become real, so a rolled-back or
                 // retried batch cannot leave them counted. A job the statement skipped, because its row

@@ -215,7 +215,9 @@ public interface IWarpSqlQueries<TContext>
     /// </para>
     /// <para>
     /// Through the change tracker the same flush is one UPDATE and one INSERT per row. Runs on the
-    /// context's connection and joins its current transaction; the caller owns the transaction.
+    /// context's connection and joins its current transaction when there is one. Without one it is still
+    /// atomic: the jobs and their log rows commit together or not at all (one statement on PostgreSQL; on
+    /// SQL Server, whose form is two statements, the provider wraps them in a transaction of its own).
     /// </para>
     /// </summary>
     Task<IReadOnlyCollection<Guid>> CompleteJobsAsync(DbContext context, IReadOnlyList<Job> jobs, IReadOnlyList<JobRunOwner> owners, IReadOnlyList<JobLog> logs, CancellationToken ct);
