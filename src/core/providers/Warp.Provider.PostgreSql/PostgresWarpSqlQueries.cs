@@ -825,11 +825,12 @@ public sealed class PostgresWarpSqlQueries<TContext> : IWarpSqlQueries<TContext>
         public int Mode { get; set; }
     }
 
-    // Warp's DateTime columns are timestamptz holding UTC (rule 5.12). The kind is stated outright: the
-    // values come from the clock or back out of those columns, and Npgsql rejects an unspecified kind.
     // No name: a positional parameter ($n), bound by its place in the command's parameter list.
     private static NpgsqlParameter<T> Positional<T>(T value) => new() { TypedValue = value };
 
+    // Warp's DateTime columns are timestamptz holding UTC (rule 5.12). The kind is stated outright: the
+    // values come from the clock or back out of those columns, and Npgsql rejects an unspecified kind.
+    // An empty name makes it positional, like Positional.
     private static NpgsqlParameter<DateTime?[]> Timestamps(string name, IEnumerable<DateTime?> values) =>
         new(name, [.. values.Select(x => x is { } value ? DateTime.SpecifyKind(value, DateTimeKind.Utc) : (DateTime?)null)])
         {
