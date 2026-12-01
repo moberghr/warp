@@ -426,6 +426,9 @@ public static class ServiceConfiguration
                 var logging = sp.GetService<WarpCommandLogging>();
                 WarpContextOptions.Configure(options, sp, configurator, demoteCommandLogging: logging is null || !logging.Enabled);
                 WarpContextOptions.CopyCommandTimeout(options, sp.GetRequiredService<WarpDatabaseConnection<TContext>>().Options);
+                options.UseWarpServerModel(
+                    sp.GetRequiredService<IOptions<WarpConfiguration>>().Value,
+                    sp.GetRequiredService<IWarpServerModelNames>());
             });
 
         services.TryAddSingleton<WarpContextSelection<TContext>>();

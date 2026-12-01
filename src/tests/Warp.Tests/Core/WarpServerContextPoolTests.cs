@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.Extensions.DependencyInjection;
 using Moq;
 using Shouldly;
@@ -58,6 +59,37 @@ public class WarpServerContextPoolTests
         leased.ChangeTracker.AutoDetectChangesEnabled.ShouldBeTrue();
         leased.Database.AutoSavepointsEnabled.ShouldBeTrue();
         leased.ChangeTracker.Entries().ShouldBeEmpty();
+    }
+
+    [TimedFact]
+    public void ServerContext_TwoHostsInOneProcess_ShareEfsInternalServiceProvider()
+    {
+        // EF caches one internal service provider per distinct options shape, process-wide, and throws
+        // ManyServiceProvidersCreatedWarning past twenty. A host process that builds many hosts (an
+        // application's WebApplicationFactory tests) must not add one per host, or its own DbContext throws.
+        using var first = BuildProvider();
+        using var second = BuildProvider();
+
+        using var firstScope = first.CreateScope();
+        using var secondScope = second.CreateScope();
+        var firstContext = firstScope.ServiceProvider.GetRequiredService<IWarpServerContext>().Context;
+        var secondContext = secondScope.ServiceProvider.GetRequiredService<IWarpServerContext>().Context;
+
+        firstContext.GetService<IModelSource>().ShouldBeSameAs(secondContext.GetService<IModelSource>());
+    }
+
+    [TimedFact]
+    public void ServerContextAndWarpContext_InOneHost_ShareEfsInternalServiceProvider()
+    {
+        // The two Warp contexts must keep ONE options shape: a second shape is a second cached EF provider per
+        // host configuration, which pushed a test process that builds many hosts past EF's twenty.
+        using var provider = BuildProvider();
+        using var scope = provider.CreateScope();
+
+        var server = scope.ServiceProvider.GetRequiredService<IWarpServerContext>().Context;
+        var warp = scope.ServiceProvider.GetRequiredService<WarpContext<TestContext>>();
+
+        server.GetService<IModelSource>().ShouldBeSameAs(warp.GetService<IModelSource>());
     }
 
     private static ServiceProvider BuildProvider()
