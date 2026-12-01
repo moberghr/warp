@@ -7,6 +7,7 @@ using Shouldly;
 using Warp.Core;
 using Warp.Core.Data.Queries;
 using Warp.Core.Entities;
+using Warp.Core.Enums;
 using Warp.Core.Events;
 using Warp.Tests.Helpers;
 using Warp.Worker;
@@ -95,6 +96,46 @@ public class WarpDispatcherResilienceTests
 
             var claimedAfterResume = await claimSeen.WaitAsync(TimeSpan.FromSeconds(2), Xunit.TestContext.Current.CancellationToken);
             claimedAfterResume.ShouldBeTrue("the dispatcher did not start claiming after the group was resumed");
+        }
+        finally
+        {
+            await dispatcher.StopAsync(CancellationToken.None);
+        }
+    }
+
+    [TimedFact]
+    public async Task ExecuteAsync_GroupPausedAfterAFullClaim_ReportsTheGroupIdleOnceNothingIsOutstanding()
+    {
+        // Rule 6.13: a paused group claims nothing, so the jobs it still runs are its last for now and their
+        // completions must not wait for the interval timer. Its last claim was FULL (one job for one worker), so
+        // only the pause can make it idle; the claim count proves no short claim did it instead.
+        var claims = 0;
+        var queries = MockClaim(() => Interlocked.Increment(ref claims) == 1
+            ? [new Job { Id = Guid.NewGuid(), Kind = JobKind.Job, Type = "t", Message = "{}", Queue = "default" }]
+            : []);
+
+        var groupId = Guid.NewGuid();
+        using var pauseState = new CountingPauseStateHolder();
+        await using var provider = BuildProvider(queries);
+        using var dispatcher = CreateDispatcher(provider, pauseState, groupId);
+        using var idle = new SemaphoreSlim(0);
+        dispatcher.Availability.OnIdle(() => idle.Release());
+
+        await dispatcher.StartAsync(CancellationToken.None);
+        try
+        {
+            // The job is in the channel (delivered after the claim was reported) and nobody reads it.
+            (await dispatcher.JobReader.WaitToReadAsync(Xunit.TestContext.Current.CancellationToken)).ShouldBeTrue();
+            dispatcher.Availability.IsDrained.ShouldBeFalse("a full claim leaves the group busy");
+
+            // Act — pause first, then the job's worker hands its slot back, which wakes the dispatcher.
+            pauseState.Update(serverPaused: false, new Dictionary<Guid, bool> { [groupId] = true });
+            dispatcher.Availability.Release();
+
+            // Assert
+            (await idle.WaitAsync(TimeSpan.FromSeconds(5), Xunit.TestContext.Current.CancellationToken)).ShouldBeTrue("the paused group was never reported idle");
+            dispatcher.Availability.IsDrained.ShouldBeTrue();
+            Volatile.Read(ref claims).ShouldBe(1);
         }
         finally
         {

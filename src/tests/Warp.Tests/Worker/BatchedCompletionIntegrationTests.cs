@@ -390,7 +390,7 @@ public abstract class BatchedCompletionIntegrationTestsBase : IntegrationTestBas
     }
 
     [TimedFact]
-    public async Task GivenClaimsThatComeBackFull_WhenTheGroupRunsDryBetweenThem_ThenCompletionsWaitAndAreWrittenTogetherOnceTheQueueIsEmpty()
+    public async Task GivenClaimsThatComeBackFull_WhenTheGroupRunsDryBetweenThem_ThenItsCompletionsWaitUntilTheQueueIsEmpty()
     {
         // Arrange — two workers, no prefetch, a batch and a flush interval the test never reaches: only the
         // idle trigger can write. Four parked jobs: the first claim takes two of two (full), and when both
@@ -423,7 +423,8 @@ public abstract class BatchedCompletionIntegrationTestsBase : IntegrationTestBas
         }
 
         // The queue is empty now: the next claim comes back short and the group is idle, so all four are
-        // written at once, long before the five-minute timer.
+        // written, long before the five-minute timer. (One statement or two is not asserted here: CompletionBatchTests
+        // pins what the busy and idle reports do to the buffer.)
         foreach (var id in ids)
         {
             await server.WaitForJobState(id, State.Completed, TimeSpan.FromSeconds(3));
