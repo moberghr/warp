@@ -14,8 +14,9 @@ namespace Warp.Worker;
 /// worker waits on the database for a job it has already finished, and the group never has two flushes
 /// in flight. While a write runs, the next buffer fills behind it.
 /// <para>
-/// A buffer is flushed when it is full, when the group has nothing left claimed, or when its own timer
-/// (started by its first completion) fires and it is still waiting. Whoever sees a trigger wakes the
+/// A buffer is flushed when it is full, when the group is idle (nothing left claimed and its last claim came
+/// back short, <see cref="DispatcherWorkerAvailability.IsDrained"/>), or when its own timer (started by its
+/// first completion) fires and it is still waiting. Whoever sees a trigger wakes the
 /// loop, and the loop checks the triggers again before it writes, so a stale wake writes nothing.
 /// </para>
 /// </summary>
@@ -76,6 +77,9 @@ internal sealed class CompletionFlusher<TContext> : IDisposable
         _signals = signals;
         _notificationTransport = notificationTransport;
         _logger = logger;
+
+        // The dispatcher's claim came back short with nothing outstanding: the group is idle now.
+        _availability.OnIdle(FlushIdleGroup);
     }
 
     public void Start()
@@ -156,17 +160,22 @@ internal sealed class CompletionFlusher<TContext> : IDisposable
 
     /// <summary>
     /// Called by a worker after it hands its slot back, with the jobs still outstanding at that moment:
-    /// when the group had nothing left claimed, what is buffered is written, so the last job of a burst
-    /// and a lone job never wait for the timer. The buffer is marked due here, like a timer marks its
-    /// own: by the time the loop runs, the dispatcher may have claimed the next job, and a live read of
-    /// the outstanding count would then leave this completion waiting for the timer.
+    /// when the group had nothing left claimed AND its last claim came back short, the group is idle and
+    /// what is buffered is written, so the last job of a burst and a lone job never wait for the timer.
+    /// A group whose last claim came back FULL is busy: with prefetch off it runs dry between every two
+    /// claims, and writing there was one completion statement and one commit per claim (about 8.6 jobs
+    /// each at 1x10, where Acta wrote ~128). Its completions wait for the size and interval triggers; if
+    /// the next claim then comes back short, the dispatcher reports the group idle
+    /// (<see cref="DispatcherWorkerAvailability.ClaimEnded"/>) and the buffer is written then. The buffer
+    /// is marked due here, like a timer marks its own: by the time the loop runs, the dispatcher may have
+    /// claimed the next job, and a live read of the outstanding count would then leave this completion
+    /// waiting for the timer.
     /// </summary>
     public void SlotReleased(int remaining)
     {
-        if (remaining == 0)
+        if (remaining == 0 && _availability.IsDrained)
         {
-            MarkDue(_batch.Generation);
-            Wake();
+            FlushIdleGroup();
         }
     }
 
@@ -218,6 +227,12 @@ internal sealed class CompletionFlusher<TContext> : IDisposable
 
     private void Wake() => _wake.Writer.TryWrite(true);
 
+    private void FlushIdleGroup()
+    {
+        MarkDue(_batch.Generation);
+        Wake();
+    }
+
     private async Task WakeWhenDueAsync(long generation)
     {
         try
@@ -255,7 +270,7 @@ internal sealed class CompletionFlusher<TContext> : IDisposable
 
     private bool IsDue() =>
         _batch.IsFull
-        || _availability.Outstanding == 0
+        || (_availability.Outstanding == 0 && _availability.IsDrained)
         || _batch.Holds(Interlocked.Read(ref _dueGeneration));
 
     private async Task RunAsync()

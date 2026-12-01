@@ -341,12 +341,13 @@ public abstract class BatchedCompletionIntegrationTestsBase : IntegrationTestBas
     [TimedFact]
     public async Task GivenACompletionWriteThatHangs_WhenTheWorkerHasAnotherJob_ThenItRunsIt()
     {
-        // Arrange — one worker, no prefetch: the first job is claimed alone, and when it finishes the
-        // group has nothing claimed, so its completion is written at once. That write is held where it
-        // announces itself (the notification transport, the last step of a flush). The worker must not
-        // be the one waiting on it: the second job, claimed once the first one's slot is free, has to
-        // start while the write is still held. When the worker wrote completions itself, it sat in that
-        // write and the second job waited.
+        // Arrange — one worker, no prefetch, batch size one: the first job's completion fills its buffer,
+        // so it is written at once. (Not the idle trigger: the first claim took one job of one, a full
+        // claim, so the group is busy, rule 6.13.) That write is held where it announces itself (the
+        // notification transport, the last step of a flush). The worker must not be the one waiting on
+        // it: the second job, claimed once the first one's slot is free, has to start while the write is
+        // still held. When the worker wrote completions itself, it sat in that write and the second job
+        // waited.
         const string isolatedQueue = "batch-flusher-off-worker";
         var barrier = new BarrierSignal();
         var transport = new HoldFirstFinalizedTransport();
@@ -358,7 +359,7 @@ public abstract class BatchedCompletionIntegrationTestsBase : IntegrationTestBas
                 config.WorkerCount = 1;
                 config.PrefetchCount = 0;
                 config.Queues = [isolatedQueue];
-                config.CompletionBatchSize = 50;
+                config.CompletionBatchSize = 1;
                 config.CompletionFlushInterval = TimeSpan.FromMinutes(5);
             },
             services =>
@@ -387,6 +388,74 @@ public abstract class BatchedCompletionIntegrationTestsBase : IntegrationTestBas
         await server.WaitForJobState(ids[0], State.Completed, TimeSpan.FromSeconds(5));
         await server.WaitForJobState(ids[1], State.Completed, TimeSpan.FromSeconds(5));
     }
+
+    [TimedFact]
+    public async Task GivenClaimsThatComeBackFull_WhenTheGroupRunsDryBetweenThem_ThenCompletionsWaitAndAreWrittenTogetherOnceTheQueueIsEmpty()
+    {
+        // Arrange — two workers, no prefetch, a batch and a flush interval the test never reaches: only the
+        // idle trigger can write. Four parked jobs: the first claim takes two of two (full), and when both
+        // finish the group has nothing claimed but is busy, because its last claim came back full. The next
+        // claim takes the other two (full again). Before this rule (6.13) the first pair was written the
+        // moment the group ran dry: one completion statement and one commit per claim.
+        const string isolatedQueue = "batch-busy-coalesces";
+        var barrier = new BarrierSignal();
+        await using var server = await WarpTestServer.StartAsync(Fixture, IdleTriggerOnly(isolatedQueue), services => services.AddSingleton(barrier));
+        var ids = await InsertInOrderAsync(isolatedQueue, new BarrierRequest(), new BarrierRequest(), new BarrierRequest(), new BarrierRequest());
+        var ct = Xunit.TestContext.Current.CancellationToken;
+
+        try
+        {
+            (await barrier.Running.WaitAsync(TimeSpan.FromSeconds(5), ct)).ShouldBeTrue("the first job never started");
+            (await barrier.Running.WaitAsync(TimeSpan.FromSeconds(5), ct)).ShouldBeTrue("the second job never started");
+            barrier.CanFinish.Release(2);
+
+            // Act — the second claim is running, so the first pair finished and the group ran dry between them.
+            (await barrier.Running.WaitAsync(TimeSpan.FromSeconds(5), ct)).ShouldBeTrue("the third job never started");
+            (await barrier.Running.WaitAsync(TimeSpan.FromSeconds(5), ct)).ShouldBeTrue("the fourth job never started");
+
+            // Assert — still buffered: no trigger fired for the busy group.
+            (await server.GetJob(ids[0])).CurrentState.ShouldBe(State.Processing);
+            (await server.GetJob(ids[1])).CurrentState.ShouldBe(State.Processing);
+        }
+        finally
+        {
+            barrier.CanFinish.Release(2);
+        }
+
+        // The queue is empty now: the next claim comes back short and the group is idle, so all four are
+        // written at once, long before the five-minute timer.
+        foreach (var id in ids)
+        {
+            await server.WaitForJobState(id, State.Completed, TimeSpan.FromSeconds(3));
+        }
+    }
+
+    [TimedFact]
+    public async Task GivenAClaimThatTookTheLastJobsExactly_WhenTheyFinish_ThenTheirCompletionsAreWrittenAtOnce()
+    {
+        // Arrange — two workers, two jobs: the only claim is full, so the group is busy when both finish; the
+        // claim after them comes back empty and must write the buffer then. With the flush interval at five
+        // minutes, nothing else can (rule 6.13: no path leaves the last completions waiting on an idle queue).
+        const string isolatedQueue = "batch-last-claim-full";
+        await using var server = await WarpTestServer.StartAsync(Fixture, IdleTriggerOnly(isolatedQueue));
+
+        // Act
+        var ids = await InsertInOrderAsync(isolatedQueue, new UnitRequest(), new UnitRequest());
+
+        // Assert
+        await server.WaitForJobState(ids[0], State.Completed, TimeSpan.FromSeconds(3));
+        await server.WaitForJobState(ids[1], State.Completed, TimeSpan.FromSeconds(3));
+    }
+
+    private static Action<WarpServerBuilder<TestContext>> IdleTriggerOnly(string queue) => config =>
+    {
+        config.UseDispatcher = true;
+        config.WorkerCount = 2;
+        config.PrefetchCount = 0;
+        config.Queues = [queue];
+        config.CompletionBatchSize = 50;
+        config.CompletionFlushInterval = TimeSpan.FromMinutes(5);
+    };
 
     // Holds the first JobFinalized publish (the end of the first completion flush) until released.
     private sealed class HoldFirstFinalizedTransport : IWarpNotificationTransport
