@@ -16,6 +16,27 @@ namespace Warp.Tests.Worker;
 [Trait("Category", "NoDb")]
 public class DispatcherWorkerAvailabilityTests
 {
+    [TimedTheory]
+    [InlineData(true, 0, true)]
+    [InlineData(true, 1, false)]
+    [InlineData(false, 0, false)]
+    public void ClaimEnded_ReportsTheGroupIdle_OnlyWhenTheClaimCameBackShortAndNothingIsOutstanding(bool drained, int outstanding, bool expectIdle)
+    {
+        // Rule 6.13: a group that ran dry after a FULL claim is busy, and a short claim whose own jobs still
+        // run is not idle yet (the worker that returns the last slot reports it).
+        using var availability = new DispatcherWorkerAvailability(workerCount: 2, prefetchCount: 0);
+        availability.Reserve(outstanding);
+        var idle = 0;
+        availability.OnIdle(() => idle++);
+
+        // Act
+        availability.ClaimEnded(drained);
+
+        // Assert
+        idle.ShouldBe(expectIdle ? 1 : 0);
+        availability.IsDrained.ShouldBe(drained);
+    }
+
     [TimedFact]
     public async Task WaitForFreeSlotAsync_AFullGroupFreesASlot_WakesTheDispatcher()
     {
