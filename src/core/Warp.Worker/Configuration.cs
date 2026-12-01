@@ -363,8 +363,9 @@ public class WarpServerConfiguration : WarpConfiguration
     /// <summary>
     /// Dispatcher-mode only. The completions of a worker group's jobs are buffered together and written
     /// by one flusher per group; the buffer is written once it holds this many, when its oldest entry
-    /// has waited <see cref="CompletionFlushInterval"/>, or as soon as the group has nothing left
-    /// running. Defaults to 50.
+    /// has waited <see cref="CompletionFlushInterval"/>, or as soon as the group is idle: nothing
+    /// outstanding and its last claim came back short. A busy group (its last claim came back full) is
+    /// written by size and interval only. Defaults to 50.
     /// <para>
     /// Completions that arrive while a write is in flight wait for the next one, so a buffer can hold
     /// more than this; it is then written in statements of at most four times this many jobs. Set to 1
@@ -384,8 +385,9 @@ public class WarpServerConfiguration : WarpConfiguration
     /// <summary>
     /// Dispatcher-mode only. Maximum time a buffered completion may wait before being flushed.
     /// The timer starts when the first entry is added to an empty buffer. Defaults to 100ms.
-    /// The buffer is shared by the workers of a group, and is also flushed as soon as the group has no job
-    /// left running, so a lone job does not wait for this.
+    /// The buffer is shared by the workers of a group, and is also flushed as soon as the group is idle
+    /// (nothing outstanding and its last claim came back short), so a lone job and the last job of a burst
+    /// do not wait for this. Under load, a completion waits up to this long before it is written.
     /// <para>
     /// A longer interval batches more completions (lower DB overhead) but widens the duplicate-execution
     /// window on worker crash. See <see cref="CompletionBatchSize"/> for the crash-safety trade-off.

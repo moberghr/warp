@@ -116,10 +116,11 @@ public class WarpDispatcherWorker<TContext> : BackgroundService
                     remaining = _availability.Release();
                 }
 
-                // The group's flusher writes the completion (rule 6.13); this worker only tells it when
-                // the group had nothing left claimed as this slot came back, and goes straight back to the
-                // channel. From the count Release returned, not a later read: the dispatcher, woken by the
-                // freed slot, may already have claimed the next job.
+                // The group's flusher writes the completion (rule 6.13); this worker only tells it how many
+                // jobs the group still had claimed as this slot came back (the flusher writes at once only
+                // when that is none AND the group's last claim came back short), and goes straight back to
+                // the channel. From the count Release returned, not a later read: the dispatcher, woken by
+                // the freed slot, may already have claimed the next job.
                 _flusher.SlotReleased(remaining);
 
                 if (busySince != 0)
