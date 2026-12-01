@@ -266,9 +266,10 @@ public class StorageTypeConventionTests
         var configuration = new WarpConfiguration();
         configuration.EntityConfigurators.Add((modelBuilder, _) =>
             modelBuilder.Entity<Job>().Property<DateTime>("AddonAuditedAt"));
-        services.AddDbContext<WarpServerContext<ConfiguratorHostContext>>(x => x.UseNpgsql(PostgresConnection));
+        services.AddDbContext<WarpServerContext<ConfiguratorHostContext>>((sp, x) => x
+            .UseNpgsql(PostgresConnection)
+            .UseWarpServerModel(configuration, sp.GetRequiredService<IWarpServerModelNames>()));
         services.AddDbContext<ConfiguratorHostContext>(x => x.UseNpgsql(PostgresConnection));
-        services.AddSingleton<IOptions<WarpConfiguration>>(Options.Create(configuration));
         services.AddSingleton<IWarpServerModelNames>(sp =>
             new WarpServerModelNames<ConfiguratorHostContext>(sp.GetRequiredService<IServiceScopeFactory>()));
 
@@ -298,8 +299,8 @@ public class StorageTypeConventionTests
     {
         var services = new ServiceCollection();
         services.AddDbContext<HostileConventionContext>(x => Provider(x, sqlServer).UseSnakeCaseNamingConvention());
-        services.AddDbContext<WarpServerContext<HostileConventionContext>>(x => Provider(x, sqlServer));
-        services.AddSingleton<IOptions<WarpConfiguration>>(Options.Create(new WarpConfiguration()));
+        services.AddDbContext<WarpServerContext<HostileConventionContext>>((sp, x) => Provider(x, sqlServer)
+            .UseWarpServerModel(new WarpConfiguration(), sp.GetRequiredService<IWarpServerModelNames>()));
         services.AddSingleton<IWarpServerModelNames>(sp =>
             new WarpServerModelNames<HostileConventionContext>(sp.GetRequiredService<IServiceScopeFactory>()));
 

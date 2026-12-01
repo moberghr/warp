@@ -87,9 +87,9 @@ public sealed class WarpServerContextPrototypeTests
         services.AddDbContext<SnakeContext>(x => x
             .UseNpgsql(DummyConnection)
             .UseSnakeCaseNamingConvention());
-        services.AddDbContext<WarpServerContext<SnakeContext>>(x => x
-            .UseNpgsql(DummyConnection));
-        services.AddSingleton<IOptions<WarpConfiguration>>(Options.Create(new WarpConfiguration()));
+        services.AddDbContext<WarpServerContext<SnakeContext>>((sp, x) => x
+            .UseNpgsql(DummyConnection)
+            .UseWarpServerModel(new WarpConfiguration(), sp.GetRequiredService<IWarpServerModelNames>()));
         services.AddSingleton<IWarpServerModelNames>(sp =>
             new WarpServerModelNames<SnakeContext>(sp.GetRequiredService<IServiceScopeFactory>()));
 

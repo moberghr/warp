@@ -1,0 +1,85 @@
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using Moq;
+using Shouldly;
+using Warp.Core;
+using Warp.Core.Data.Queries;
+using Warp.Core.Entities;
+using Warp.Tests.TestData;
+using Warp.Tests.TestData.Handlers;
+using Warp.Worker;
+
+namespace Warp.Tests.Core;
+
+/// <summary>
+/// The server context is pooled (each claim, completion flush, monitor tick and server-task pass leases one
+/// from a fresh scope; building one per scope was the largest thing the dispatcher allocated per job). These
+/// pin the two halves of that: a lease reuses the instance, and nothing a lease changes reaches the next one.
+/// The worker sets per-lease state on these contexts (the dispatcher's no-tracking claim, MessageRouter's
+/// AutoDetectChangesEnabled, the finalizing transactions' AutoSavepointsEnabled), so a pool that kept it
+/// would hand a later lease a context that silently skips change detection or tracking.
+/// </summary>
+[Trait("Category", "NoDb")]
+public class WarpServerContextPoolTests
+{
+    [TimedFact]
+    public void ServerContext_LeasedAgainAfterItsScopeEnds_IsTheSamePooledInstance()
+    {
+        using var provider = BuildProvider();
+
+        DbContext first;
+        using (var scope = provider.CreateScope())
+        {
+            first = scope.ServiceProvider.GetRequiredService<IWarpServerContext>().Context;
+        }
+
+        using var next = provider.CreateScope();
+        next.ServiceProvider.GetRequiredService<IWarpServerContext>().Context.ShouldBeSameAs(first);
+    }
+
+    [TimedFact]
+    public void ServerContext_LeaseThatChangedPerLeaseSettings_HandsTheNextLeaseTheDefaults()
+    {
+        using var provider = BuildProvider();
+
+        using (var scope = provider.CreateScope())
+        {
+            var context = scope.ServiceProvider.GetRequiredService<IWarpServerContext>().Context;
+            context.ChangeTracker.QueryTrackingBehavior = QueryTrackingBehavior.NoTracking;
+            context.ChangeTracker.AutoDetectChangesEnabled = false;
+            context.Database.AutoSavepointsEnabled = false;
+            context.Set<Job>().Attach(new Job { Id = Guid.NewGuid(), Type = "t", Queue = "default" });
+        }
+
+        using var next = provider.CreateScope();
+        var leased = next.ServiceProvider.GetRequiredService<IWarpServerContext>().Context;
+
+        leased.ChangeTracker.QueryTrackingBehavior.ShouldBe(QueryTrackingBehavior.TrackAll);
+        leased.ChangeTracker.AutoDetectChangesEnabled.ShouldBeTrue();
+        leased.Database.AutoSavepointsEnabled.ShouldBeTrue();
+        leased.ChangeTracker.Entries().ShouldBeEmpty();
+    }
+
+    private static ServiceProvider BuildProvider()
+    {
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddDbContext<TestContext>(x => x.UseInMemoryDatabase($"pool-{Guid.NewGuid():N}"));
+        services.AddSingleton(Mock.Of<IWarpSqlQueries<TestContext>>());
+        services.AddSingleton(Mock.Of<IWarpLockProvider>());
+        services.AddSingleton<IWarpServerContextConfigurator>(new InMemoryServerContextConfigurator());
+        services.AddWarpServer<TestContext>();
+
+        return services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true });
+    }
+
+    private sealed class InMemoryServerContextConfigurator : IWarpServerContextConfigurator
+    {
+        private readonly string _database = $"pool-server-{Guid.NewGuid():N}";
+
+        public void Configure(DbContextOptionsBuilder optionsBuilder, IServiceProvider applicationServices)
+        {
+            optionsBuilder.UseInMemoryDatabase(_database);
+        }
+    }
+}
