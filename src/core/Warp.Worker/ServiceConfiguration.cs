@@ -255,7 +255,7 @@ public static class ServiceConfiguration
         // dispatcher allocated per job. A returned context is reset by EF (change tracker cleared; the per-lease
         // QueryTrackingBehavior, AutoDetectChangesEnabled and AutoSavepointsEnabled restored; the connection
         // closed), so nothing a lease sets reaches the next. The model inputs travel on the options
-        // (UseWarpServerModel): EF pools only a context whose one constructor takes the options alone. NEVER
+        // (UseWarpServerModel, applied for both contexts by WarpContextOptions.Configure): EF pools only a context whose one constructor takes the options alone. NEVER
         // keep a server context past the scope that leased it: once returned it belongs to the next lease.
         WarpContextOptions.Register<WarpServerContext<TContext>>(
             services,
@@ -269,9 +269,6 @@ public static class ServiceConfiguration
 
                 var serverConfig = sp.GetService<IOptions<WarpServerConfiguration>>()?.Value;
                 WarpContextOptions.Configure(options, sp, configurator, demoteCommandLogging: serverConfig is null || !serverConfig.EnableServerCommandLogging);
-                options.UseWarpServerModel(
-                    sp.GetRequiredService<IOptions<WarpConfiguration>>().Value,
-                    sp.GetRequiredService<IWarpServerModelNames>());
             },
             pooled: true);
 

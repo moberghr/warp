@@ -3,6 +3,7 @@ using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 
 namespace Warp.Core;
 
@@ -52,7 +53,9 @@ internal static class WarpContextOptions
         services.Remove(addedForwarder);
     }
 
-    // The connection from the provider, Warp's save interceptor, and the logging both Warp contexts share.
+    // The connection from the provider, Warp's save interceptor, the model inputs and the logging both Warp
+    // contexts share. Built here, once, for both: the two must keep ONE options shape (rule 2.14), or each gets
+    // its own cached EF service provider and a process building many hosts goes past EF's twenty.
     public static void Configure(
         DbContextOptionsBuilder options,
         IServiceProvider applicationServices,
@@ -61,6 +64,9 @@ internal static class WarpContextOptions
     {
         configurator.Configure(options, applicationServices);
         options.AddWarpInterceptors();
+        options.UseWarpServerModel(
+            applicationServices.GetRequiredService<IOptions<WarpConfiguration>>().Value,
+            applicationServices.GetRequiredService<IWarpServerModelNames>());
 
         // One ConfigureWarnings call rather than one per setting: each call clones EF's options extensions.
         options.ConfigureWarnings(x =>
