@@ -1,5 +1,4 @@
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.Options;
 using Warp.Core.Entities;
 
 namespace Warp.Core;
@@ -13,17 +12,16 @@ namespace Warp.Core;
 internal sealed class WarpServerContext<TContext> : DbContext, IWarpServerContext
     where TContext : DbContext
 {
-    private readonly WarpConfiguration _configuration;
-    private readonly IWarpServerModelNames _modelNames;
+    private readonly WarpServerModelExtension _model;
 
-    public WarpServerContext(
-        DbContextOptions<WarpServerContext<TContext>> options,
-        IOptions<WarpConfiguration> configuration,
-        IWarpServerModelNames modelNames)
+    // The only constructor, taking the options alone: the context is pooled (AddServerHostCore), and EF
+    // pools only that shape. What the model needs travels on the options (UseWarpServerModel).
+    public WarpServerContext(DbContextOptions<WarpServerContext<TContext>> options)
         : base(options)
     {
-        _configuration = configuration.Value;
-        _modelNames = modelNames;
+        _model = options.FindExtension<WarpServerModelExtension>()
+            ?? throw new InvalidOperationException(
+                "The Warp server context's options carry no model configuration; register it with UseWarpServerModel.");
     }
 
     public DbContext Context => this;
@@ -34,7 +32,7 @@ internal sealed class WarpServerContext<TContext> : DbContext, IWarpServerContex
 
         // Mirror TContext's full model build, then pin the resolved physical names so the server context maps
         // to the same tables.
-        WarpMirrorModel.Apply(modelBuilder, _configuration, _modelNames);
+        WarpMirrorModel.Apply(modelBuilder, _model.Configuration, _model.ModelNames);
 
         // The run id guards single-worker finalization, which saves the claimed row through this context
         // (#347): a job taken back and claimed again carries another run id, so the save updates nothing.

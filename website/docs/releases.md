@@ -16,6 +16,18 @@ A new dashboard page, **Workloads → Topology**, draws the system as a graph ov
 
 `GET {prefix}/api/jobs/by-type` takes optional `from`, `to`, `handler`, `spawnedByType`, `spawnedByHandler`, `parentType` and `parentHandler` filters; without them it is unchanged. They reach `IJobQueryService` through a new default member, `GetJobsByType(BaseListRequest, JobListFilter)`, so an existing implementation of the interface still compiles (it throws `NotSupportedException` for the new filters). `WarpDashboardPage` gains `Topology` for host menu layouts.
 
+### Less work per job in dispatcher mode
+
+- **Less allocation.** Warp's server context is pooled: every claim, completion write and monitor tick used to build a new EF context. Counter keys are cached and a job's log and progress buffers are created only when the handler uses them. Measured with an empty handler, 100,000 jobs, dispatcher mode and prefetch off: 17.2 → 9.8 KB per job at 8 servers × 16 workers, 24.8 → 11.5 KB at 1 server × 10 workers. A handler that does real work allocates on its own, so the relative drop is smaller.
+- **Fewer statements per completion write.** A write with nothing else to save sends no `BEGIN`/`COMMIT` (the completion statement is atomic on its own), and PostgreSQL binds its parameters by position, so Npgsql no longer re-parses it.
+- **A busy worker group writes completions by size and interval, not once per claim.** A group used to write its buffered completions every time it had nothing left claimed; with prefetch off a busy group gets there between every two claims, so it wrote one statement and one commit per claim. It now writes at once only when it is idle (its last claim came back short, or it is paused); a busy group's completions are written when `CompletionBatchSize` is reached or after `CompletionFlushInterval` (100 ms). Locally at 2 × 4 workers: about 50 jobs per completion write instead of 2.5, and 0.45 transactions per job instead of 0.80. A lone job and the last job of a burst are still written immediately; under load a finished job can show `Processing` for up to `CompletionFlushInterval` longer.
+
+No migration, no configuration change.
+
+### Upgrading
+
+- **Custom `IWarpSqlQueries` implementations:** `CompleteJobsAsync` is now called without a transaction when nothing else is saved with the completions, and must be atomic on its own: the jobs and their log rows commit together or not at all. A single statement is; an implementation that issues several statements must open its own transaction when `context.Database.CurrentTransaction` is null (the built-in SQL Server provider does). When a caller's transaction is present, join it as before.
+
 ### Fixes
 
 - **Recurring jobs with a 6-part (seconds) cron can be registered.** `AddOrUpdateRecurringJob` accepted a 6-part expression such as `*/30 * * * * *` but then parsed it as a 5-part one and threw `CronFormatException`; the scheduler had the same bug. Registration and scheduling now share one parser that reads 6 parts as seconds + the standard five.

@@ -72,8 +72,8 @@ internal static class QueueWaitKeys
     /// </summary>
     public static List<Counter> Build(string queue, double waitMs, string? application, string tierSuffix)
     {
-        var counters = new List<Counter>();
-        var q = Sanitize(queue);
+        // Sized for the most a claim adds (six, plus four under an application).
+        var counters = new List<Counter>(10);
 
         // Clamp before the int cast: a genuinely stuck queue (the case this SLI exists to surface) can exceed
         // int.MaxValue ms (~24.8 days), and an unchecked cast would wrap to a negative value and poison the
@@ -81,26 +81,24 @@ internal static class QueueWaitKeys
         var durMs = (int)Math.Min(int.MaxValue, Math.Round(Math.Max(0, waitMs), MidpointRounding.AwayFromZero));
         var bucket = BucketFor(durMs);
 
-        counters.Add(new Counter { Key = Total(q, CountToken), Value = 1 });
-        counters.Add(new Counter { Key = History(q, CountToken, tierSuffix), Value = 1 });
-        counters.Add(new Counter { Key = Total(q, DurationToken), Value = durMs });
-        counters.Add(new Counter { Key = History(q, DurationToken, tierSuffix), Value = durMs });
+        counters.Add(new Counter { Key = Key(KeyKind.Total, queue, CountToken, 0, null, tierSuffix), Value = 1 });
+        counters.Add(new Counter { Key = Key(KeyKind.History, queue, CountToken, 0, null, tierSuffix), Value = 1 });
+        counters.Add(new Counter { Key = Key(KeyKind.Total, queue, DurationToken, 0, null, tierSuffix), Value = durMs });
+        counters.Add(new Counter { Key = Key(KeyKind.History, queue, DurationToken, 0, null, tierSuffix), Value = durMs });
 
         // Lifetime pct (dashboard all-time percentiles) + tiered pcth (windowed percentiles, §8.30).
-        counters.Add(new Counter { Key = Pct(q, bucket), Value = 1 });
-        counters.Add(new Counter { Key = PctHistory(q, bucket, tierSuffix), Value = 1 });
+        counters.Add(new Counter { Key = Key(KeyKind.Pct, queue, string.Empty, bucket, null, tierSuffix), Value = 1 });
+        counters.Add(new Counter { Key = Key(KeyKind.PctHistory, queue, string.Empty, bucket, null, tierSuffix), Value = 1 });
 
         if (application is null)
         {
             return counters;
         }
 
-        var app = Sanitize(application);
-
-        counters.Add(new Counter { Key = AppTotal(app, q, CountToken), Value = 1 });
-        counters.Add(new Counter { Key = AppHistory(app, q, CountToken, tierSuffix), Value = 1 });
-        counters.Add(new Counter { Key = AppTotal(app, q, DurationToken), Value = durMs });
-        counters.Add(new Counter { Key = AppHistory(app, q, DurationToken, tierSuffix), Value = durMs });
+        counters.Add(new Counter { Key = Key(KeyKind.AppTotal, queue, CountToken, 0, application, tierSuffix), Value = 1 });
+        counters.Add(new Counter { Key = Key(KeyKind.AppHistory, queue, CountToken, 0, application, tierSuffix), Value = 1 });
+        counters.Add(new Counter { Key = Key(KeyKind.AppTotal, queue, DurationToken, 0, application, tierSuffix), Value = durMs });
+        counters.Add(new Counter { Key = Key(KeyKind.AppHistory, queue, DurationToken, 0, application, tierSuffix), Value = durMs });
 
         return counters;
     }
@@ -219,4 +217,38 @@ internal static class QueueWaitKeys
 
         return true;
     }
+
+    private static readonly TierKeyCache<KeyLookup> KeyCache = new();
+
+    // Every claim from a queue builds the same keys within a tier bucket (TierKeyCache).
+    private static string Key(KeyKind kind, string queue, string token, int bucket, string? application, string tierSuffix) =>
+        KeyCache.GetOrAdd(tierSuffix, new KeyLookup(kind, queue, token, bucket, application), BuildKey);
+
+    private static string BuildKey(KeyLookup lookup, string tierSuffix)
+    {
+        var q = Sanitize(lookup.Queue);
+        var app = lookup.Application is null ? null : Sanitize(lookup.Application);
+
+        return lookup.Kind switch
+        {
+            KeyKind.Total => Total(q, lookup.Token),
+            KeyKind.History => History(q, lookup.Token, tierSuffix),
+            KeyKind.Pct => Pct(q, lookup.Bucket),
+            KeyKind.PctHistory => PctHistory(q, lookup.Bucket, tierSuffix),
+            KeyKind.AppTotal => AppTotal(app!, q, lookup.Token),
+            _ => AppHistory(app!, q, lookup.Token, tierSuffix),
+        };
+    }
+
+    private enum KeyKind
+    {
+        Total = 1,
+        History = 2,
+        Pct = 3,
+        PctHistory = 4,
+        AppTotal = 5,
+        AppHistory = 6,
+    }
+
+    private readonly record struct KeyLookup(KeyKind Kind, string Queue, string Token, int Bucket, string? Application);
 }

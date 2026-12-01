@@ -129,6 +129,9 @@ public class WarpDispatcher<TContext> : BackgroundService
                 {
                     if (_pauseStateHolder.IsPaused(_workerGroupId))
                     {
+                        // A paused group claims nothing: the jobs it still runs are its last for now, so
+                        // their completions are written as soon as the group has none left (rule 6.13).
+                        _availability.ClaimEnded(drained: true);
                         currentDelay = floor;
                         await _signal.WaitAsync(floor, stoppingToken);
                         continue;
@@ -257,6 +260,8 @@ public class WarpDispatcher<TContext> : BackgroundService
 
         if (jobs.Count == 0)
         {
+            _availability.ClaimEnded(drained: true);
+
             return FetchResult.Empty;
         }
 
@@ -265,6 +270,11 @@ public class WarpDispatcher<TContext> : BackgroundService
         // slot is released exactly once: by the worker that finishes it, or below for a job we
         // claimed but could not hand over.
         _availability.Reserve(jobs.Count);
+
+        // After the reservation, so a short claim's own jobs keep the group from reading as idle until they
+        // finish. A full claim means the queue may hold more: the group is busy, and its completions wait
+        // for the batch-size and interval triggers instead of being written once per claim (rule 6.13).
+        _availability.ClaimEnded(drained: jobs.Count < available);
 
         // The atomic claim already committed State=Processing for every row in `jobs`. Delivering
         // them to the channel is a separate, interruptible phase: each WriteAsync is an await

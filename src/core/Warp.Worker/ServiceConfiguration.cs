@@ -248,6 +248,15 @@ public static class ServiceConfiguration
         // supplied by the provider (UsePostgreSql/UseSqlServer) from TContext's options; the model
         // (names + ExcludeFromMigrations) is built in WarpServerContext.OnModelCreating. Its names come from
         // IWarpServerModelNames, registered by AddWarp (the Warp context uses them too).
+        //
+        // POOLED: claims, completion flushes, the job monitor and every server-task pass each take a server
+        // context from a fresh scope, and building one cost about 13 KB (EF's per-context service scope and the
+        // service-provider cache lookup comparing every options extension), the largest single item the
+        // dispatcher allocated per job. A returned context is reset by EF (change tracker cleared; the per-lease
+        // QueryTrackingBehavior, AutoDetectChangesEnabled and AutoSavepointsEnabled restored; the connection
+        // closed), so nothing a lease sets reaches the next. The model inputs travel on the options
+        // (UseWarpServerModel, applied for both contexts by WarpContextOptions.Configure): EF pools only a context whose one constructor takes the options alone. NEVER
+        // keep a server context past the scope that leased it: once returned it belongs to the next lease.
         WarpContextOptions.Register<WarpServerContext<TContext>>(
             services,
             (sp, options) =>
@@ -260,7 +269,8 @@ public static class ServiceConfiguration
 
                 var serverConfig = sp.GetService<IOptions<WarpServerConfiguration>>()?.Value;
                 WarpContextOptions.Configure(options, sp, configurator, demoteCommandLogging: serverConfig is null || !serverConfig.EnableServerCommandLogging);
-            });
+            },
+            pooled: true);
 
         // The Warp context (AddWarp) logs its commands the same way as the server context.
         services.TryAddSingleton(sp => new WarpCommandLogging(sp.GetService<IOptions<WarpServerConfiguration>>()?.Value.EnableServerCommandLogging == true));

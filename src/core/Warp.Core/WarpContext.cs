@@ -1,5 +1,4 @@
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.Options;
 
 namespace Warp.Core;
 
@@ -12,23 +11,22 @@ namespace Warp.Core;
 internal sealed class WarpContext<TContext> : DbContext
     where TContext : DbContext
 {
-    private readonly WarpConfiguration _configuration;
-    private readonly IWarpServerModelNames _modelNames;
+    private readonly WarpServerModelExtension _model;
 
-    public WarpContext(
-        DbContextOptions<WarpContext<TContext>> options,
-        IOptions<WarpConfiguration> configuration,
-        IWarpServerModelNames modelNames)
+    // Options alone, like the server context: the model inputs travel on the options (UseWarpServerModel), so
+    // the two contexts keep ONE options shape and share EF's cached internal service provider.
+    public WarpContext(DbContextOptions<WarpContext<TContext>> options)
         : base(options)
     {
-        _configuration = configuration.Value;
-        _modelNames = modelNames;
+        _model = options.FindExtension<WarpServerModelExtension>()
+            ?? throw new InvalidOperationException(
+                "The Warp context's options carry no model configuration; register it with UseWarpServerModel.");
     }
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         base.OnModelCreating(modelBuilder);
 
-        WarpMirrorModel.Apply(modelBuilder, _configuration, _modelNames);
+        WarpMirrorModel.Apply(modelBuilder, _model.Configuration, _model.ModelNames);
     }
 }

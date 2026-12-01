@@ -187,8 +187,8 @@ public sealed class PostgresWarpSqlQueries<TContext> : IWarpSqlQueries<TContext>
                     ""{_n.Metadata}"" = c.metadata,
                     ""{_n.RunId}"" = NULL
                 FROM unnest(
-                        @ids, @states, @cancels, @workers, @keepalives, @expires, @handlers, @schedules, @metadatas,
-                        @owners, @claimers, @claimed_keepalives, @runs)
+                        $1, $2, $3, $4, $5, $6, $7, $8, $9,
+                        $10, $11, $12, $13)
                     AS c(id, state, cancel, worker, keepalive, expire, handler, schedule, metadata, owner, claimer, claimed_keepalive, run)
                 WHERE t.""{_n.Id}"" = c.id
                   AND t.""{_n.CurrentState}"" = {(int)State.Processing}
@@ -203,8 +203,8 @@ public sealed class PostgresWarpSqlQueries<TContext> : IWarpSqlQueries<TContext>
                 ""{log.Exception}"", ""{log.DurationMs}"", ""{log.WorkerId}"", ""{log.Name}"", ""{log.Value}"")
             SELECT l.id, l.job_id, l.event_type, l.at, l.level, l.message, l.exception, l.duration_ms, l.worker_id, l.name, l.value
             FROM unnest(
-                    @log_ids, @log_jobs, @log_events, @log_times, @log_levels, @log_messages,
-                    @log_exceptions, @log_durations, @log_workers, @log_names, @log_values)
+                    $14, $15, $16, $17, $18, $19,
+                    $20, $21, $22, $23, $24)
                 AS l(id, job_id, event_type, at, level, message, exception, duration_ms, worker_id, name, value)
             WHERE l.job_id IN (SELECT id FROM done)
             )
@@ -601,32 +601,35 @@ public sealed class PostgresWarpSqlQueries<TContext> : IWarpSqlQueries<TContext>
             cmd.Transaction = (NpgsqlTransaction?)context.Database.CurrentTransaction?.GetDbTransaction();
             cmd.CommandText = _completeJobsSql;
 
-            // One array per column, one element per row: the statement unnests them back into rows.
-            cmd.Parameters.Add(new NpgsqlParameter<Guid[]>("ids", [.. jobs.Select(x => x.Id)]));
-            cmd.Parameters.Add(new NpgsqlParameter<int[]>("states", [.. jobs.Select(x => (int)x.CurrentState)]));
-            cmd.Parameters.Add(new NpgsqlParameter<int[]>("cancels", [.. jobs.Select(x => (int)x.CancellationMode)]));
-            cmd.Parameters.Add(new NpgsqlParameter<Guid?[]>("workers", [.. jobs.Select(x => x.CurrentWorkerId)]));
-            cmd.Parameters.Add(Timestamps("keepalives", jobs.Select(x => x.LastKeepAlive)));
-            cmd.Parameters.Add(Timestamps("expires", jobs.Select(x => x.ExpireAt)));
-            cmd.Parameters.Add(new NpgsqlParameter<string?[]>("handlers", [.. jobs.Select(x => x.HandlerType)]));
-            cmd.Parameters.Add(Timestamps("schedules", jobs.Select(x => (DateTime?)x.ScheduleTime)));
-            cmd.Parameters.Add(new NpgsqlParameter<string?[]>("metadatas", [.. jobs.Select(x => x.Metadata)]));
-            cmd.Parameters.Add(new NpgsqlParameter<Guid[]>("owners", [.. owners.Select(x => x.WorkerId)]));
-            cmd.Parameters.Add(new NpgsqlParameter<Guid?[]>("claimers", [.. owners.Select(x => x.ClaimedBy)]));
-            cmd.Parameters.Add(Timestamps("claimed_keepalives", owners.Select(x => x.ClaimedKeepAlive)));
-            cmd.Parameters.Add(new NpgsqlParameter<Guid?[]>("runs", [.. owners.Select(x => x.RunId)]));
+            // One array per column, one element per row: the statement unnests them back into rows. The
+            // parameters are POSITIONAL ($1..$24, in the order added here): with named ones Npgsql parses and
+            // rewrites the whole statement text on every flush, which was most of what a flush allocated
+            // besides the arrays themselves. A positional command is sent as written.
+            cmd.Parameters.Add(Positional<Guid[]>([.. jobs.Select(x => x.Id)]));
+            cmd.Parameters.Add(Positional<int[]>([.. jobs.Select(x => (int)x.CurrentState)]));
+            cmd.Parameters.Add(Positional<int[]>([.. jobs.Select(x => (int)x.CancellationMode)]));
+            cmd.Parameters.Add(Positional<Guid?[]>([.. jobs.Select(x => x.CurrentWorkerId)]));
+            cmd.Parameters.Add(Timestamps(string.Empty, jobs.Select(x => x.LastKeepAlive)));
+            cmd.Parameters.Add(Timestamps(string.Empty, jobs.Select(x => x.ExpireAt)));
+            cmd.Parameters.Add(Positional<string?[]>([.. jobs.Select(x => x.HandlerType)]));
+            cmd.Parameters.Add(Timestamps(string.Empty, jobs.Select(x => (DateTime?)x.ScheduleTime)));
+            cmd.Parameters.Add(Positional<string?[]>([.. jobs.Select(x => x.Metadata)]));
+            cmd.Parameters.Add(Positional<Guid[]>([.. owners.Select(x => x.WorkerId)]));
+            cmd.Parameters.Add(Positional<Guid?[]>([.. owners.Select(x => x.ClaimedBy)]));
+            cmd.Parameters.Add(Timestamps(string.Empty, owners.Select(x => x.ClaimedKeepAlive)));
+            cmd.Parameters.Add(Positional<Guid?[]>([.. owners.Select(x => x.RunId)]));
 
-            cmd.Parameters.Add(new NpgsqlParameter<Guid[]>("log_ids", [.. logs.Select(x => x.Id)]));
-            cmd.Parameters.Add(new NpgsqlParameter<Guid[]>("log_jobs", [.. logs.Select(x => x.JobId)]));
-            cmd.Parameters.Add(new NpgsqlParameter<string[]>("log_events", [.. logs.Select(x => x.EventType)]));
-            cmd.Parameters.Add(Timestamps("log_times", logs.Select(x => (DateTime?)x.Timestamp)));
-            cmd.Parameters.Add(new NpgsqlParameter<string[]>("log_levels", [.. logs.Select(x => x.Level)]));
-            cmd.Parameters.Add(new NpgsqlParameter<string[]>("log_messages", [.. logs.Select(x => x.Message)]));
-            cmd.Parameters.Add(new NpgsqlParameter<string?[]>("log_exceptions", [.. logs.Select(x => x.Exception)]));
-            cmd.Parameters.Add(new NpgsqlParameter<double?[]>("log_durations", [.. logs.Select(x => x.DurationMs)]));
-            cmd.Parameters.Add(new NpgsqlParameter<Guid?[]>("log_workers", [.. logs.Select(x => x.WorkerId)]));
-            cmd.Parameters.Add(new NpgsqlParameter<string?[]>("log_names", [.. logs.Select(x => x.Name)]));
-            cmd.Parameters.Add(new NpgsqlParameter<short?[]>("log_values", [.. logs.Select(x => x.Value)]));
+            cmd.Parameters.Add(Positional<Guid[]>([.. logs.Select(x => x.Id)]));
+            cmd.Parameters.Add(Positional<Guid[]>([.. logs.Select(x => x.JobId)]));
+            cmd.Parameters.Add(Positional<string[]>([.. logs.Select(x => x.EventType)]));
+            cmd.Parameters.Add(Timestamps(string.Empty, logs.Select(x => (DateTime?)x.Timestamp)));
+            cmd.Parameters.Add(Positional<string[]>([.. logs.Select(x => x.Level)]));
+            cmd.Parameters.Add(Positional<string[]>([.. logs.Select(x => x.Message)]));
+            cmd.Parameters.Add(Positional<string?[]>([.. logs.Select(x => x.Exception)]));
+            cmd.Parameters.Add(Positional<double?[]>([.. logs.Select(x => x.DurationMs)]));
+            cmd.Parameters.Add(Positional<Guid?[]>([.. logs.Select(x => x.WorkerId)]));
+            cmd.Parameters.Add(Positional<string?[]>([.. logs.Select(x => x.Name)]));
+            cmd.Parameters.Add(Positional<short?[]>([.. logs.Select(x => x.Value)]));
 
             var written = new List<Guid>(jobs.Count);
             await using var reader = await cmd.ExecuteReaderAsync(ct);
@@ -822,8 +825,12 @@ public sealed class PostgresWarpSqlQueries<TContext> : IWarpSqlQueries<TContext>
         public int Mode { get; set; }
     }
 
+    // No name: a positional parameter ($n), bound by its place in the command's parameter list.
+    private static NpgsqlParameter<T> Positional<T>(T value) => new() { TypedValue = value };
+
     // Warp's DateTime columns are timestamptz holding UTC (rule 5.12). The kind is stated outright: the
     // values come from the clock or back out of those columns, and Npgsql rejects an unspecified kind.
+    // An empty name makes it positional, like Positional.
     private static NpgsqlParameter<DateTime?[]> Timestamps(string name, IEnumerable<DateTime?> values) =>
         new(name, [.. values.Select(x => x is { } value ? DateTime.SpecifyKind(value, DateTimeKind.Utc) : (DateTime?)null)])
         {

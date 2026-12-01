@@ -1,4 +1,5 @@
 using System.Data;
+using System.Data.Common;
 using System.Text;
 using System.Text.Json;
 using Microsoft.Data.SqlClient;
@@ -612,17 +613,23 @@ public sealed class SqlServerWarpSqlQueries<TContext> : IWarpSqlQueries<TContext
 
         try
         {
+            // Here the completion is two statements (the update, then the log rows it allows), so without
+            // the caller's transaction it takes one of its own: the contract is that a flush commits whole.
+            // The caller opens none for a batch with nothing else to save, which on PostgreSQL, where the
+            // completion is one statement, saves a BEGIN and a COMMIT per flush.
+            var ambient = context.Database.CurrentTransaction?.GetDbTransaction();
+            await using var own = ambient is null ? await conn.BeginTransactionAsync(ct) : null;
+
             await using var cmd = conn.CreateCommand();
-            cmd.Transaction = context.Database.CurrentTransaction?.GetDbTransaction();
+            cmd.Transaction = ambient ?? own;
             cmd.CommandText = _completeJobsSql;
             AddJson(cmd, "@jobs", WriteJson([.. jobs.Select((x, i) => (Job: x, Owner: owners[i]))], WriteJob));
             AddJson(cmd, "@logs", WriteJson(logs, WriteLog));
 
-            var written = new List<Guid>(jobs.Count);
-            await using var reader = await cmd.ExecuteReaderAsync(ct);
-            while (await reader.ReadAsync(ct))
+            var written = await ReadWrittenAsync(cmd, jobs.Count, ct);
+            if (own is not null)
             {
-                written.Add(reader.GetGuid(0));
+                await own.CommitAsync(ct);
             }
 
             return written;
@@ -1023,5 +1030,18 @@ public sealed class SqlServerWarpSqlQueries<TContext> : IWarpSqlQueries<TContext
         {
             await context.Database.CloseConnectionAsync();
         }
+    }
+
+    // Read and disposed before the caller commits: SqlClient refuses a commit while a reader is open.
+    private static async Task<List<Guid>> ReadWrittenAsync(DbCommand command, int capacity, CancellationToken ct)
+    {
+        var written = new List<Guid>(capacity);
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+        {
+            written.Add(reader.GetGuid(0));
+        }
+
+        return written;
     }
 }

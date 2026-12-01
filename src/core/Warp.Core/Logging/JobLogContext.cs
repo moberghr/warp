@@ -12,9 +12,10 @@ internal class JobLogCollector
     private const long MinStepTicks = TimeSpan.TicksPerMicrosecond;
 
     /// <summary>
-    /// Lines captured since the last <see cref="Drain"/>.
+    /// Lines captured since the last <see cref="Drain"/>. Created by the first line: most handlers log
+    /// nothing, and an empty queue still allocated its first segment (about 1 KB) for every job.
     /// </summary>
-    private readonly ConcurrentQueue<JobLog> _entries = new();
+    private ConcurrentQueue<JobLog>? _entries;
 
     /// <summary>
     /// Ticks of the last timestamp handed out, so the next one can be made strictly later.
@@ -29,7 +30,7 @@ internal class JobLogCollector
 
     public void Add(string level, string message, string? exception = null)
     {
-        _entries.Enqueue(new JobLog
+        Entries.Enqueue(new JobLog
         {
             JobId = JobId,
             Timestamp = NextTimestamp(),
@@ -42,8 +43,14 @@ internal class JobLogCollector
 
     public List<JobLog> Drain()
     {
+        var entries = Volatile.Read(ref _entries);
+        if (entries is null)
+        {
+            return [];
+        }
+
         var list = new List<JobLog>();
-        while (_entries.TryDequeue(out var entry))
+        while (entries.TryDequeue(out var entry))
         {
             list.Add(entry);
         }
@@ -56,9 +63,11 @@ internal class JobLogCollector
     {
         foreach (var line in lines)
         {
-            _entries.Enqueue(line);
+            Entries.Enqueue(line);
         }
     }
+
+    private ConcurrentQueue<JobLog> Entries => LazyInitializer.EnsureInitialized(ref _entries);
 
     /// <summary>
     /// The clock, or one microsecond past the previous stamp if the clock has not moved that far.

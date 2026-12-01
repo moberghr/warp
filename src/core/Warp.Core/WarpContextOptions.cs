@@ -3,6 +3,7 @@ using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 
 namespace Warp.Core;
 
@@ -12,8 +13,9 @@ internal static class WarpContextOptions
     // Registers a Warp-owned context with options built ONCE (optionsLifetime Singleton), not per context: every
     // claim, flush and server-task pass creates one, and rebuilding the options (the configurator, the interceptor,
     // ConfigureWarnings cloning EF's options extensions) cost several KB per context. Nothing in them varies by scope.
-    // Idempotent: AddWarp runs twice under AddWarpServer.
-    public static void Register<TOwned>(IServiceCollection services, Action<IServiceProvider, DbContextOptionsBuilder> configure)
+    // Idempotent: AddWarp runs twice under AddWarpServer. Pooled (the server context, whose constructor takes the
+    // options alone), a scope LEASES a context and returns it when the scope ends, reset by EF.
+    public static void Register<TOwned>(IServiceCollection services, Action<IServiceProvider, DbContextOptionsBuilder> configure, bool pooled = false)
         where TOwned : DbContext
     {
         if (services.Any(x => x.ServiceType == typeof(TOwned)))
@@ -27,7 +29,14 @@ internal static class WarpContextOptions
             .Where(x => x.ServiceType == typeof(DbContextOptions))
             .ToList();
 
-        services.AddDbContext<TOwned>(configure, contextLifetime: ServiceLifetime.Scoped, optionsLifetime: ServiceLifetime.Singleton);
+        if (pooled)
+        {
+            services.AddDbContextPool<TOwned>(configure);
+        }
+        else
+        {
+            services.AddDbContext<TOwned>(configure, contextLifetime: ServiceLifetime.Scoped, optionsLifetime: ServiceLifetime.Singleton);
+        }
 
         // AddDbContext also appends a non-generic DbContextOptions forwarder (plain Add, not TryAdd) carrying
         // TOwned as its ContextType. That enumeration — GetServices<DbContextOptions>().Select(o => o.ContextType)
@@ -44,7 +53,9 @@ internal static class WarpContextOptions
         services.Remove(addedForwarder);
     }
 
-    // The connection from the provider, Warp's save interceptor, and the logging both Warp contexts share.
+    // The connection from the provider, Warp's save interceptor, the model inputs and the logging both Warp
+    // contexts share. Built here, once, for both: the two must keep ONE options shape (rule 2.14), or each gets
+    // its own cached EF service provider and a process building many hosts goes past EF's twenty.
     public static void Configure(
         DbContextOptionsBuilder options,
         IServiceProvider applicationServices,
@@ -53,6 +64,9 @@ internal static class WarpContextOptions
     {
         configurator.Configure(options, applicationServices);
         options.AddWarpInterceptors();
+        options.UseWarpServerModel(
+            applicationServices.GetRequiredService<IOptions<WarpConfiguration>>().Value,
+            applicationServices.GetRequiredService<IWarpServerModelNames>());
 
         // One ConfigureWarnings call rather than one per setting: each call clones EF's options extensions.
         options.ConfigureWarnings(x =>

@@ -32,8 +32,9 @@ internal readonly record struct FlushedJobs(IReadOnlyCollection<Guid> Parents, I
 
 /// <summary>
 /// The buffer of pending completions of one dispatcher worker GROUP (rule 6.13). Flushes all buffered
-/// entries in a single transaction when the size or time threshold is reached, when the group has
-/// nothing left running, or on shutdown. One per group, not per worker: a worker's own buffer was
+/// entries in one set-based statement (inside a transaction only when an error occurrence is saved with
+/// them) when the size or time threshold is reached, when the group is idle (nothing outstanding and its
+/// last claim came back short), or on shutdown. One per group, not per worker: a worker's own buffer was
 /// flushed every time that worker found the channel empty for a moment, which at ten workers was a
 /// transaction for every two jobs.
 /// <para>
@@ -171,14 +172,16 @@ internal sealed class CompletionBatch
 
     public TimeSpan FlushInterval => _flushInterval;
 
-    // The number of the buffer currently filling.
-    internal long Generation
+    // The number of the buffer currently filling, or null while it holds nothing. Read with the count under one
+    // lock: a buffer number is only handed out once a completion is in it, since the number stays the same until
+    // a drain, and marking an empty buffer due would mark the first buffer of the next burst due before it filled.
+    internal long? HeldGeneration
     {
         get
         {
             lock (_gate)
             {
-                return _generation;
+                return _buffer.Count > 0 ? _generation : null;
             }
         }
     }
@@ -303,20 +306,25 @@ internal sealed class CompletionBatch
                     }
                 }
 
+                // A transaction only when an error occurrence has to commit with the batch. The completion
+                // is atomic by itself (IWarpSqlQueries.CompleteJobsAsync), so a batch with nothing else to
+                // save sends no BEGIN and no COMMIT: two statements per flush on PostgreSQL, which on a
+                // lightly loaded worker (a job or two per flush) was most of its per-job statement count.
                 // No savepoint around the save (rule 6.12): a failure abandons this transaction and the
                 // split below starts new ones.
                 context.Database.AutoSavepointsEnabled = false;
-                await using var transaction = await context.Database.BeginTransactionAsync(cancellationToken);
+                await using var transaction = occurrences
+                    ? await context.Database.BeginTransactionAsync(cancellationToken)
+                    : null;
 
                 // In id order, so two statements that ever touch the same rows lock them the same way round.
                 Array.Sort(finished, static (x, y) => x.Job.Id.CompareTo(y.Job.Id));
                 var written = await _completeJobs(context, [.. finished.Select(x => x.Job)], [.. finished.Select(x => x.Owner)], logs, cancellationToken);
-                if (occurrences)
+                if (transaction is not null)
                 {
                     await context.SaveChangesAsync(cancellationToken);
+                    await transaction.CommitAsync(cancellationToken);
                 }
-
-                await transaction.CommitAsync(cancellationToken);
 
                 // Only once the batch has COMMITTED do its increments become real, so a rolled-back or
                 // retried batch cannot leave them counted. A job the statement skipped, because its row

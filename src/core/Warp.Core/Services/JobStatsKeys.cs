@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using System.Globalization;
 using Warp.Core.Data.Entities;
 using Warp.Core.Entities;
@@ -297,10 +296,7 @@ internal static class JobStatsKeys
     // history and duration pair.
     internal const int MaxPerDimension = 10;
 
-    // Distinct keys cached within one tier bucket; past it keys are built per job, as before.
-    private const int MaxCachedKeys = 10_000;
-
-    private static volatile KeyCache _keyCache = new(string.Empty);
+    private static readonly TierKeyCache<KeyLookup> KeyCache = new();
 
     private static void AppendDimension(List<Counter> counters, string dimension, string? rawId, string outcomeToken, double? durationMs, string? application, string tierSuffix)
     {
@@ -343,42 +339,24 @@ internal static class JobStatsKeys
     }
 
     // One finalized job builds ~20 keys, each embedding the job's assembly-qualified type and handler
-    // names, and they are the same for every job of that type and outcome within a tier bucket: building
-    // them per job was the largest share of the strings the worker allocated. They are cached per tier
-    // bucket (the cache starts over when the bucket changes, so it does not grow with time) and capped.
-    private static string Key(KeyKind kind, string dimension, string rawId, string token, int bucket, string? application, string tierSuffix)
+    // names, the same for every job of that type and outcome within a tier bucket (TierKeyCache).
+    private static string Key(KeyKind kind, string dimension, string rawId, string token, int bucket, string? application, string tierSuffix) =>
+        KeyCache.GetOrAdd(tierSuffix, new KeyLookup(kind, dimension, rawId, token, bucket, application), BuildKey);
+
+    private static string BuildKey(KeyLookup lookup, string tierSuffix)
     {
-        var cache = _keyCache;
-        if (!string.Equals(cache.TierSuffix, tierSuffix, StringComparison.Ordinal))
-        {
-            cache = new KeyCache(tierSuffix);
-            _keyCache = cache;
-        }
+        var id = Sanitize(lookup.RawId);
+        var app = lookup.Application is null ? null : Sanitize(lookup.Application);
 
-        var lookup = new KeyLookup(kind, dimension, rawId, token, bucket, application);
-        if (cache.Keys.TryGetValue(lookup, out var key))
+        return lookup.Kind switch
         {
-            return key;
-        }
-
-        var id = Sanitize(rawId);
-        var app = application is null ? null : Sanitize(application);
-        key = kind switch
-        {
-            KeyKind.Total => Total(dimension, id, token),
-            KeyKind.History => History(dimension, id, token, tierSuffix),
-            KeyKind.Pct => Pct(dimension, id, bucket),
-            KeyKind.PctHistory => PctHistory(dimension, id, bucket, tierSuffix),
-            KeyKind.AppTotal => AppTotal(app!, dimension, id, token),
-            _ => AppHistory(app!, dimension, id, token, tierSuffix),
+            KeyKind.Total => Total(lookup.Dimension, id, lookup.Token),
+            KeyKind.History => History(lookup.Dimension, id, lookup.Token, tierSuffix),
+            KeyKind.Pct => Pct(lookup.Dimension, id, lookup.Bucket),
+            KeyKind.PctHistory => PctHistory(lookup.Dimension, id, lookup.Bucket, tierSuffix),
+            KeyKind.AppTotal => AppTotal(app!, lookup.Dimension, id, lookup.Token),
+            _ => AppHistory(app!, lookup.Dimension, id, lookup.Token, tierSuffix),
         };
-
-        if (cache.Keys.Count < MaxCachedKeys)
-        {
-            cache.Keys.TryAdd(lookup, key);
-        }
-
-        return key;
     }
 
     private enum KeyKind
@@ -392,11 +370,4 @@ internal static class JobStatsKeys
     }
 
     private readonly record struct KeyLookup(KeyKind Kind, string Dimension, string RawId, string Token, int Bucket, string? Application);
-
-    private sealed class KeyCache(string tierSuffix)
-    {
-        public string TierSuffix { get; } = tierSuffix;
-
-        public ConcurrentDictionary<KeyLookup, string> Keys { get; } = new();
-    }
 }

@@ -24,6 +24,14 @@ public sealed class DispatcherWorkerAvailability : IDisposable
     private int _outstanding;
     private long _freedAt;
 
+    // 1 while the group's last claim came back short (fewer jobs than it asked for, none included): the queue
+    // had nothing more for it, so the group reaching nothing outstanding means it is idle (rule 6.13). Starts
+    // drained: before the first claim nothing is on its way. Written and read with full fences on both sides
+    // (Interlocked here, the outstanding counter's own Interlocked ops), so a claim that comes back short and
+    // a worker that returns the last slot cannot both miss each other.
+    private int _drained = 1;
+    private Action? _idle;
+
     public DispatcherWorkerAvailability(int workerCount, int prefetchCount)
     {
         Capacity = workerCount + prefetchCount;
@@ -82,6 +90,31 @@ public sealed class DispatcherWorkerAvailability : IDisposable
         if (after < Capacity && after + count >= Capacity)
         {
             SignalSlotFreed();
+        }
+    }
+
+    /// <summary>
+    /// Whether the group's last claim came back short: only then is nothing outstanding an idle group.
+    /// </summary>
+    internal bool IsDrained => Volatile.Read(ref _drained) == 1;
+
+    /// <summary>
+    /// The group's completion flusher, called when the group turns idle with nothing outstanding.
+    /// </summary>
+    internal void OnIdle(Action callback) => _idle = callback;
+
+    /// <summary>
+    /// Called by the dispatcher after each claim, once the claimed jobs are reserved: <paramref name="drained"/>
+    /// when it came back short (empty included), or while the group is paused (it will claim nothing). A
+    /// group that turns drained with nothing outstanding is idle now, and its buffered completions are
+    /// written; otherwise the worker that returns the last slot sees the flag (<see cref="IsDrained"/>).
+    /// </summary>
+    internal void ClaimEnded(bool drained)
+    {
+        Interlocked.Exchange(ref _drained, drained ? 1 : 0);
+        if (drained && Volatile.Read(ref _outstanding) == 0)
+        {
+            _idle?.Invoke();
         }
     }
 
