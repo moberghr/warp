@@ -4,7 +4,11 @@ sidebar_position: 6
 
 # Releases
 
-## 8.4.0 *unreleased*
+## 8.4.0
+
+*2026-12-01*
+
+**Retries can decide per exception:** an `AddRetry` `Decide` callback retries on the normal schedule, retries after an exact delay (a `Retry-After` header) or fails at once without spending the remaining retries, counted under its own `stats:failed-non-retryable` reason. A new dashboard page, **System topology**, draws endpoints, schedules, messages, jobs, handlers, outbound calls and webhooks as a graph with throughput, errors and latency on every edge, from rows Warp already stores. **Less work per job in dispatcher mode:** Warp's server context is pooled, which roughly halves the allocation per job, and a busy worker group writes its completions by size and interval instead of once per claim. **Two fixes:** recurring jobs with a 6-part (seconds) cron can be registered, and `stats/history` no longer returns a 500 for a huge `hours`. **No migration** and no configuration change; one upgrade note, for custom `IWarpSqlQueries.CompleteJobsAsync` implementations, which may now be called without a transaction.
 
 ### Retry decision per exception
 
