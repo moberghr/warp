@@ -11,13 +11,15 @@ internal class JobProgressCollector
 
     public Guid? WorkerId { get; set; }
 
-    private readonly ConcurrentDictionary<string, int> _current = new();
+    // Created by the first report: most handlers report none, and an empty ConcurrentDictionary still
+    // allocated its buckets for every job.
+    private ConcurrentDictionary<string, int>? _current;
     private readonly Dictionary<string, int> _lastDrained = [];
     private readonly Lock _drainLock = new();
 
     public void Report(string name, int percent)
     {
-        _current[name] = percent;
+        LazyInitializer.EnsureInitialized(ref _current)[name] = percent;
     }
 
     // A failed save lost these rows: forget that they were drained, so the next drain writes each again
@@ -37,7 +39,8 @@ internal class JobProgressCollector
     {
         // Hot path: jobs that don't call ReportProgress hit this every monitor tick.
         // Skip the lock + allocation when there's nothing to drain.
-        if (_current.IsEmpty)
+        var current = Volatile.Read(ref _current);
+        if (current is null || current.IsEmpty)
         {
             return [];
         }
@@ -46,7 +49,7 @@ internal class JobProgressCollector
         {
             var rows = new List<JobLog>();
             var now = TimeProvider.GetUtcNow().UtcDateTime;
-            foreach (var kvp in _current)
+            foreach (var kvp in current)
             {
                 if (_lastDrained.TryGetValue(kvp.Key, out var last) && last == kvp.Value)
                 {
