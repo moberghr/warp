@@ -1,5 +1,4 @@
 using Microsoft.EntityFrameworkCore;
-using Warp.Bridge.Sqs;
 using Warp.Core;
 
 namespace Warp.Tests;
@@ -25,8 +24,5 @@ public class TestContext : DbContext
         // customizer routes through, so fixture-built contexts get an identical schema +
         // converters. This is also the sanctioned design-time pattern consumers use.
         modelBuilder.ApplyWarpModel(_schema);
-
-        // The SQS bridge's inbox, so its listener tests find the table in every test database.
-        modelBuilder.ApplySqsBridgeModel(_schema);
     }
 }

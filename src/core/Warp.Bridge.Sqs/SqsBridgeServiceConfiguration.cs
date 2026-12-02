@@ -3,7 +3,6 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Logging;
-using Microsoft.Extensions.Options;
 using Warp.Core;
 using Warp.Core.BackgroundServices;
 
@@ -37,7 +36,7 @@ public static class SqsBridgeServiceConfiguration
 
     /// <summary>
     /// Receives from the SQS queue at <paramref name="queueUrl"/> and turns each message into a Warp job,
-    /// de-duplicated through the bridge's inbox table. Runs as a <see cref="WarpBackgroundService"/> on every
+    /// de-duplicated through Core's inbox table (<c>ReceivedMessage</c>). Runs as a <see cref="WarpBackgroundService"/> on every
     /// server, so register it on <c>AddWarpServer</c>.
     /// </summary>
     public static IWarpBuilder<TContext> AddSqsListener<TContext>(this IWarpBuilder<TContext> builder, string queueUrl, Action<SqsListenerOptions> configure)
@@ -73,28 +72,5 @@ public static class SqsBridgeServiceConfiguration
     private static void AddBridgeCore(IWarpBuilder builder)
     {
         builder.Services.TryAddSingleton<IAmazonSQS>(_ => new AmazonSQSClient());
-
-        if (builder.Services.Any(x => x.ServiceType == typeof(SqsBridgeMarker)))
-        {
-            return;
-        }
-
-        builder.Services.AddSingleton<SqsBridgeMarker>();
-        AddEntityConfigurator(builder.Configuration);
-
-        // EntityConfigurators are read from IOptions<WarpConfiguration> only. When AddWarp ran first, that is
-        // AddWarp's configuration, not this (server) builder's, so the inbox would be missing from the model.
-        var registered = builder.Services
-            .LastOrDefault(x => x.ServiceType == typeof(IOptions<WarpConfiguration>))
-            ?.ImplementationInstance as IOptions<WarpConfiguration>;
-        if (registered is not null && !ReferenceEquals(registered.Value, builder.Configuration))
-        {
-            AddEntityConfigurator(registered.Value);
-        }
     }
-
-    private static void AddEntityConfigurator(WarpConfiguration configuration) =>
-        configuration.EntityConfigurators.Add((modelBuilder, schema) => modelBuilder.ApplySqsBridgeModel(schema));
-
-    private sealed class SqsBridgeMarker;
 }

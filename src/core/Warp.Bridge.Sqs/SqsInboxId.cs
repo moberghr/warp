@@ -4,7 +4,7 @@ using System.Text;
 namespace Warp.Bridge.Sqs;
 
 // RFC 9562 UUIDv5 of the queue URL and the message's key: the same message received twice on the same queue
-// gives the same inbox id, on any server.
+// gives the same ReceivedMessage id (Core's inbox), on any server.
 internal static class SqsInboxId
 {
     private static readonly Guid Namespace = new("6f0d6c7e-3f5b-4d55-9a0e-8f3c3b0b6a41");

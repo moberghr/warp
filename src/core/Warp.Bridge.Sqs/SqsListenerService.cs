@@ -5,6 +5,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Warp.Core;
 using Warp.Core.BackgroundServices;
+using Warp.Core.Data.Entities;
 using Warp.Core.Helper;
 
 namespace Warp.Bridge.Sqs;
@@ -216,9 +217,10 @@ internal sealed class SqsListenerService<TContext> : WarpBackgroundService
                 Metadata = BuildMetadata(item.Message, mapped),
             });
 
-            context.Set<SqsInboxEntry>().Add(new SqsInboxEntry
+            context.Set<ReceivedMessage>().Add(new ReceivedMessage
             {
                 Id = item.InboxId,
+                Source = _options.QueueUrl,
                 ReceivedAt = now,
             });
         }
@@ -281,7 +283,7 @@ internal sealed class SqsListenerService<TContext> : WarpBackgroundService
         await using var scope = _scopes.CreateAsyncScope();
 
         return await scope.ServiceProvider.GetRequiredService<TContext>()
-            .Set<SqsInboxEntry>()
+            .Set<ReceivedMessage>()
             .AsNoTracking()
             .Where(x => x.Id == inboxId)
             .AnyAsync(ct);

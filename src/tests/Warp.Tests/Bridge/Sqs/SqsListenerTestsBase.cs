@@ -8,6 +8,7 @@ using Shouldly;
 using Warp.Bridge.Sqs;
 using Warp.Core;
 using Warp.Core.BackgroundServices;
+using Warp.Core.Data.Entities;
 using Warp.Core.Entities;
 using Warp.Core.Enums;
 using Warp.Provider.PostgreSql;
@@ -70,7 +71,7 @@ public abstract class SqsListenerTestsBase : IAsyncLifetime
         job.Metadata.ShouldNotBeNull();
         job.Metadata.ShouldContain("\"sqs.tenant-hint\":\"t1\"");
         job.Metadata.ShouldContain("\"tenant\":\"acme\"");
-        (await _fixture.CreateContext().Set<SqsInboxEntry>().CountAsync(CT)).ShouldBe(1);
+        (await _fixture.CreateContext().Set<ReceivedMessage>().CountAsync(CT)).ShouldBe(1);
         (await CountMessagesAsync(queueUrl)).ShouldBe(0);
     }
 
@@ -164,7 +165,7 @@ public abstract class SqsListenerTestsBase : IAsyncLifetime
 
         outcome.ShouldBe(new SqsPollOutcome(Received: 1, Created: 0, Duplicates: 0, Unmapped: 1, Failed: 0, DeleteFailures: 0));
         (await _fixture.CreateContext().Set<Job>().CountAsync(CT)).ShouldBe(0);
-        (await _fixture.CreateContext().Set<SqsInboxEntry>().CountAsync(CT)).ShouldBe(0);
+        (await _fixture.CreateContext().Set<ReceivedMessage>().CountAsync(CT)).ShouldBe(0);
         (await CountMessagesAsync(queueUrl)).ShouldBe(1);
     }
 
@@ -208,7 +209,7 @@ public abstract class SqsListenerTestsBase : IAsyncLifetime
         outcome.Created.ShouldBe(1);
         var job = await _fixture.CreateContext().Set<Job>().AsNoTracking().SingleAsync(CT);
         JsonSerializer.Deserialize<SqsPurchaseEvent>(job.Message!)!.OrderId.ShouldBe("o-sns");
-        var inbox = await _fixture.CreateContext().Set<SqsInboxEntry>().AsNoTracking().SingleAsync(CT);
+        var inbox = await _fixture.CreateContext().Set<ReceivedMessage>().AsNoTracking().SingleAsync(CT);
         inbox.Id.ShouldBe(SqsInboxId.Create(queueUrl, published.MessageId));
         var metadata = await SingleJobMetadataAsync();
         metadata[SqsMetadataKeys.SnsMessageId].GetString().ShouldBe(published.MessageId);

@@ -9,6 +9,7 @@ using Shouldly;
 using Warp.Bridge.Sqs;
 using Warp.Core;
 using Warp.Core.BackgroundServices;
+using Warp.Core.Data.Entities;
 using Warp.Core.Entities;
 using Warp.Tests.Fixtures;
 
@@ -82,7 +83,7 @@ public sealed class SqsListenerFaultTests : IAsyncLifetime
 
         outcome.ShouldBe(new SqsPollOutcome(Received: 1, Created: 1, Duplicates: 0, Unmapped: 0, Failed: 0, DeleteFailures: 1));
         (await CountAsync<Job>()).ShouldBe(1);
-        (await CountAsync<SqsInboxEntry>()).ShouldBe(1);
+        (await CountAsync<ReceivedMessage>()).ShouldBe(1);
     }
 
     [TimedFact]
