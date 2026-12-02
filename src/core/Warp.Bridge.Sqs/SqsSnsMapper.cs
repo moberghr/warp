@@ -1,23 +1,24 @@
 using System.Text.Json;
+using Warp.Core.Bridging;
 
 namespace Warp.Bridge.Sqs;
 
 /// <summary>
 /// Unwraps the SNS notification envelope (a subscription without raw delivery): the inner mapper sees
 /// <c>Message</c> as the body, the envelope's <c>MessageAttributes</c> merged over the SQS ones, and the SNS
-/// <c>MessageId</c> as the de-duplication key.
+/// <c>MessageId</c> as the de-duplication key; the topic is recorded as the message's <see cref="BridgeVia"/>.
 /// </summary>
-public sealed class SqsSnsMapper : ISqsMessageMapper
+public sealed class SqsSnsMapper : IBridgeMessageMapper
 {
-    private readonly ISqsMessageMapper _inner;
+    private readonly IBridgeMessageMapper _inner;
 
-    internal SqsSnsMapper(ISqsMessageMapper inner)
+    internal SqsSnsMapper(IBridgeMessageMapper inner)
     {
         _inner = inner;
     }
 
     /// <inheritdoc />
-    public SqsMapResult Map(SqsInboundMessage message)
+    public BridgeMapResult Map(BridgeInboundMessage message)
     {
         ArgumentNullException.ThrowIfNull(message);
 
@@ -28,7 +29,7 @@ public sealed class SqsSnsMapper : ISqsMessageMapper
         }
         catch (JsonException)
         {
-            return SqsMapResult.Unmapped("body is not an SNS envelope (not JSON)");
+            return BridgeMapResult.Unmapped("body is not an SNS envelope (not JSON)");
         }
 
         using (document)
@@ -42,7 +43,7 @@ public sealed class SqsSnsMapper : ISqsMessageMapper
                 || !root.TryGetProperty("MessageId", out var messageId)
                 || messageId.ValueKind != JsonValueKind.String)
             {
-                return SqsMapResult.Unmapped("body is not an SNS notification envelope");
+                return BridgeMapResult.Unmapped("body is not an SNS notification envelope");
             }
 
             var attributes = new Dictionary<string, string>(message.Attributes, StringComparer.Ordinal);
@@ -59,10 +60,10 @@ public sealed class SqsSnsMapper : ISqsMessageMapper
                 }
             }
 
-            var topicArn = root.TryGetProperty("TopicArn", out var topic) && topic.ValueKind == JsonValueKind.String ? topic.GetString() : null;
-            var snsMessageId = messageId.GetString();
+            var topicArn = root.TryGetProperty("TopicArn", out var topic) && topic.ValueKind == JsonValueKind.String ? topic.GetString()! : string.Empty;
+            var snsMessageId = messageId.GetString()!;
 
-            return _inner.Map(new SqsInboundMessage(message.MessageId, inner.GetString()!, attributes, snsMessageId, snsMessageId, topicArn));
+            return _inner.Map(new BridgeInboundMessage(message.MessageId, inner.GetString()!, attributes, snsMessageId, new BridgeVia("sns", topicArn, snsMessageId)));
         }
     }
 }

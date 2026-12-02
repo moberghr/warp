@@ -1,21 +1,12 @@
-using System.Text.Json;
+using Warp.Core.Bridging;
 
 namespace Warp.Bridge.Sqs;
 
-/// <summary>The built-in message mappers.</summary>
+/// <summary>AWS envelope mappers. The broker-neutral ones are in <see cref="BridgeMappers"/>.</summary>
 public static class SqsMappers
 {
-    /// <summary>The type comes from the message attribute <paramref name="attributeName"/>; the body is JSON
-    /// (web defaults: camelCase, case-insensitive, unless <paramref name="jsonOptions"/> says otherwise).</summary>
-    public static SqsTypeAttributeMapper TypeAttribute(string attributeName = SqsAttributeNames.DefaultType, JsonSerializerOptions? jsonOptions = null)
-    {
-        ArgumentException.ThrowIfNullOrWhiteSpace(attributeName);
-
-        return new SqsTypeAttributeMapper(attributeName, jsonOptions);
-    }
-
     /// <summary>Unwraps the SNS envelope, then applies <paramref name="inner"/>.</summary>
-    public static SqsSnsMapper Sns(ISqsMessageMapper inner)
+    public static SqsSnsMapper Sns(IBridgeMessageMapper inner)
     {
         ArgumentNullException.ThrowIfNull(inner);
 

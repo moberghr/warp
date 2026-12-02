@@ -8,11 +8,13 @@ using Shouldly;
 using Warp.Bridge.Sqs;
 using Warp.Core;
 using Warp.Core.BackgroundServices;
+using Warp.Core.Bridging;
 using Warp.Core.Data.Entities;
 using Warp.Core.Entities;
 using Warp.Core.Enums;
 using Warp.Provider.PostgreSql;
 using Warp.Provider.SqlServer;
+using Warp.Tests.Bridging;
 using Warp.Tests.Fixtures;
 using MessageAttributeValue = Amazon.SQS.Model.MessageAttributeValue;
 
@@ -62,14 +64,14 @@ public abstract class SqsListenerTestsBase : IAsyncLifetime
 
         var outcome = await listener.PollOnceAsync(CT);
 
-        outcome.ShouldBe(new SqsPollOutcome(Received: 1, Created: 1, Duplicates: 0, Unmapped: 0, Failed: 0, DeleteFailures: 0));
+        outcome.ShouldBe(new BridgePollOutcome(Received: 1, Created: 1, Duplicates: 0, Unmapped: 0, Failed: 0, AcknowledgeFailures: 0));
         var job = await _fixture.CreateContext().Set<Job>().AsNoTracking().SingleAsync(CT);
         job.Queue.ShouldBe(WarpQueue);
         job.CurrentState.ShouldBe(State.Enqueued);
-        job.Type.ShouldBe(typeof(SqsPurchaseEvent).AssemblyQualifiedName);
-        JsonSerializer.Deserialize<SqsPurchaseEvent>(job.Message!)!.OrderId.ShouldBe("o-1");
+        job.Type.ShouldBe(typeof(BridgePurchaseEvent).AssemblyQualifiedName);
+        JsonSerializer.Deserialize<BridgePurchaseEvent>(job.Message!)!.OrderId.ShouldBe("o-1");
         job.Metadata.ShouldNotBeNull();
-        job.Metadata.ShouldContain("\"sqs.tenant-hint\":\"t1\"");
+        job.Metadata.ShouldContain("\"attr.tenant-hint\":\"t1\"");
         job.Metadata.ShouldContain("\"tenant\":\"acme\"");
         (await _fixture.CreateContext().Set<ReceivedMessage>().CountAsync(CT)).ShouldBe(1);
         (await CountMessagesAsync(queueUrl)).ShouldBe(0);
@@ -79,7 +81,7 @@ public abstract class SqsListenerTestsBase : IAsyncLifetime
     public async Task PollOnceAsync_TraceParentAttribute_JobContinuesTheSendersTrace()
     {
         var (queueUrl, _) = await SharedFlociContainer.CreateQueueAsync(_sqs, "in", ct: CT);
-        await SendPurchaseAsync(queueUrl, "o-1", extraAttributes: new() { [SqsAttributeNames.TraceParent] = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01" });
+        await SendPurchaseAsync(queueUrl, "o-1", extraAttributes: new() { [BridgeAttributeNames.TraceParent] = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01" });
         var listener = CreateListener(queueUrl);
 
         await listener.PollOnceAsync(CT);
@@ -105,7 +107,7 @@ public abstract class SqsListenerTestsBase : IAsyncLifetime
 
         var outcome = await listener.PollOnceAsync(CT);
 
-        outcome.ShouldBe(new SqsPollOutcome(Received: 1, Created: 0, Duplicates: 1, Unmapped: 0, Failed: 0, DeleteFailures: 0));
+        outcome.ShouldBe(new BridgePollOutcome(Received: 1, Created: 0, Duplicates: 1, Unmapped: 0, Failed: 0, AcknowledgeFailures: 0));
         (await _fixture.CreateContext().Set<Job>().CountAsync(CT)).ShouldBe(1);
         (await CountMessagesAsync(queueUrl)).ShouldBe(0);
     }
@@ -123,9 +125,9 @@ public abstract class SqsListenerTestsBase : IAsyncLifetime
 
         var outcome = await listener.PollOnceAsync(CT);
 
-        outcome.ShouldBe(new SqsPollOutcome(Received: 2, Created: 1, Duplicates: 1, Unmapped: 0, Failed: 0, DeleteFailures: 0));
+        outcome.ShouldBe(new BridgePollOutcome(Received: 2, Created: 1, Duplicates: 1, Unmapped: 0, Failed: 0, AcknowledgeFailures: 0));
         var orders = (await _fixture.CreateContext().Set<Job>().AsNoTracking().Select(x => x.Message).ToListAsync(CT))
-            .Select(x => JsonSerializer.Deserialize<SqsPurchaseEvent>(x!)!.OrderId)
+            .Select(x => JsonSerializer.Deserialize<BridgePurchaseEvent>(x!)!.OrderId)
             .Order(StringComparer.Ordinal);
         orders.ShouldBe(["o-1", "o-2"]);
         (await CountMessagesAsync(queueUrl)).ShouldBe(0);
@@ -136,13 +138,13 @@ public abstract class SqsListenerTestsBase : IAsyncLifetime
     {
         var (queueUrl, _) = await SharedFlociContainer.CreateQueueAsync(_sqs, "in", ct: CT);
         var senderJobId = Guid.NewGuid().ToString();
-        await SendPurchaseAsync(queueUrl, "o-1", extraAttributes: new() { [SqsAttributeNames.WarpMessageId] = senderJobId });
-        await SendPurchaseAsync(queueUrl, "o-1", extraAttributes: new() { [SqsAttributeNames.WarpMessageId] = senderJobId });
+        await SendPurchaseAsync(queueUrl, "o-1", extraAttributes: new() { [BridgeAttributeNames.WarpMessageId] = senderJobId });
+        await SendPurchaseAsync(queueUrl, "o-1", extraAttributes: new() { [BridgeAttributeNames.WarpMessageId] = senderJobId });
         var listener = CreateListener(queueUrl);
 
         var outcome = await listener.PollOnceAsync(CT);
 
-        outcome.ShouldBe(new SqsPollOutcome(Received: 2, Created: 1, Duplicates: 1, Unmapped: 0, Failed: 0, DeleteFailures: 0));
+        outcome.ShouldBe(new BridgePollOutcome(Received: 2, Created: 1, Duplicates: 1, Unmapped: 0, Failed: 0, AcknowledgeFailures: 0));
         (await _fixture.CreateContext().Set<Job>().CountAsync(CT)).ShouldBe(1);
         (await CountMessagesAsync(queueUrl)).ShouldBe(0);
     }
@@ -163,7 +165,7 @@ public abstract class SqsListenerTestsBase : IAsyncLifetime
 
         var outcome = await listener.PollOnceAsync(CT);
 
-        outcome.ShouldBe(new SqsPollOutcome(Received: 1, Created: 0, Duplicates: 0, Unmapped: 1, Failed: 0, DeleteFailures: 0));
+        outcome.ShouldBe(new BridgePollOutcome(Received: 1, Created: 0, Duplicates: 0, Unmapped: 1, Failed: 0, AcknowledgeFailures: 0));
         (await _fixture.CreateContext().Set<Job>().CountAsync(CT)).ShouldBe(0);
         (await _fixture.CreateContext().Set<ReceivedMessage>().CountAsync(CT)).ShouldBe(0);
         (await CountMessagesAsync(queueUrl)).ShouldBe(1);
@@ -198,22 +200,22 @@ public abstract class SqsListenerTestsBase : IAsyncLifetime
             new PublishRequest
             {
                 TopicArn = topic.TopicArn,
-                Message = JsonSerializer.Serialize(new SqsPurchaseEvent { OrderId = "o-sns", Amount = 5 }),
+                Message = JsonSerializer.Serialize(new BridgePurchaseEvent { OrderId = "o-sns", Amount = 5 }),
                 MessageAttributes = new() { ["Type"] = new Amazon.SimpleNotificationService.Model.MessageAttributeValue { DataType = "String", StringValue = "PurchaseEvent" } },
             },
             CT);
-        var listener = CreateListener(queueUrl, x => x.Mapper = SqsMappers.Sns(SqsMappers.TypeAttribute().Map<SqsPurchaseEvent>("PurchaseEvent")));
+        var listener = CreateListener(queueUrl, x => x.Mapper = SqsMappers.Sns(BridgeMappers.TypeAttribute().Map<BridgePurchaseEvent>("PurchaseEvent")));
 
         var outcome = await listener.PollOnceAsync(CT);
 
         outcome.Created.ShouldBe(1);
         var job = await _fixture.CreateContext().Set<Job>().AsNoTracking().SingleAsync(CT);
-        JsonSerializer.Deserialize<SqsPurchaseEvent>(job.Message!)!.OrderId.ShouldBe("o-sns");
+        JsonSerializer.Deserialize<BridgePurchaseEvent>(job.Message!)!.OrderId.ShouldBe("o-sns");
         var inbox = await _fixture.CreateContext().Set<ReceivedMessage>().AsNoTracking().SingleAsync(CT);
-        inbox.Id.ShouldBe(SqsInboxId.Create(queueUrl, published.MessageId));
+        inbox.Id.ShouldBe(BridgeInboxId.Create(queueUrl, published.MessageId));
         var metadata = await SingleJobMetadataAsync();
-        metadata[SqsMetadataKeys.SnsMessageId].GetString().ShouldBe(published.MessageId);
-        metadata[SqsMetadataKeys.SnsTopicArn].GetString().ShouldBe(topic.TopicArn);
+        metadata[BridgeMetadataKeys.SourceViaMessageId].GetString().ShouldBe(published.MessageId);
+        metadata[BridgeMetadataKeys.SourceViaAddress].GetString().ShouldBe(topic.TopicArn);
     }
 
     [TimedFact]
@@ -222,18 +224,18 @@ public abstract class SqsListenerTestsBase : IAsyncLifetime
         var (queueUrl, _) = await SharedFlociContainer.CreateQueueAsync(_sqs, "in", ct: CT);
         var senderJobId = Guid.NewGuid().ToString();
         var before = DateTime.UtcNow.AddMinutes(-1);
-        var sent = await SendPurchaseAsync(queueUrl, "o-1", extraAttributes: new() { [SqsAttributeNames.WarpMessageId] = senderJobId });
+        var sent = await SendPurchaseAsync(queueUrl, "o-1", extraAttributes: new() { [BridgeAttributeNames.WarpMessageId] = senderJobId });
         var listener = CreateListener(queueUrl);
 
         await listener.PollOnceAsync(CT);
 
         var metadata = await SingleJobMetadataAsync();
-        metadata[SqsMetadataKeys.SourceQueueUrl].GetString().ShouldBe(queueUrl);
-        metadata[SqsMetadataKeys.MessageId].GetString().ShouldBe(sent.MessageId);
-        metadata[SqsMetadataKeys.SenderWarpMessageId].GetString().ShouldBe(senderJobId);
-        metadata[SqsMetadataKeys.ReceiveCount].GetInt32().ShouldBe(1);
-        metadata[SqsMetadataKeys.SentTimestamp].GetDateTime().ShouldBeGreaterThan(before);
-        metadata.ContainsKey(SqsMetadataKeys.SnsMessageId).ShouldBeFalse();
+        metadata[BridgeMetadataKeys.SourceAddress].GetString().ShouldBe(queueUrl);
+        metadata[BridgeMetadataKeys.SourceMessageId].GetString().ShouldBe(sent.MessageId);
+        metadata[BridgeMetadataKeys.SourceSenderJobId].GetString().ShouldBe(senderJobId);
+        metadata[BridgeMetadataKeys.SourceAttempt].GetInt32().ShouldBe(1);
+        metadata[BridgeMetadataKeys.SourceSentAt].GetDateTime().ShouldBeGreaterThan(before);
+        metadata.ContainsKey(BridgeMetadataKeys.SourceViaKind).ShouldBeFalse();
     }
 
     [TimedFact]
@@ -250,7 +252,7 @@ public abstract class SqsListenerTestsBase : IAsyncLifetime
         job.ParentSpanId.ShouldBeNull();
     }
 
-    private SqsListenerService<TestContext> CreateListener(string queueUrl, Action<SqsListenerOptions>? configure = null)
+    private BridgeListenerService<TestContext> CreateListener(string queueUrl, Action<SqsListenerOptions>? configure = null)
     {
         using var probe = _fixture.CreateContext();
         var connectionString = probe.Database.GetConnectionString()!;
@@ -285,7 +287,7 @@ public abstract class SqsListenerTestsBase : IAsyncLifetime
             {
                 x.Queue = WarpQueue;
                 x.WaitTimeSeconds = 1;
-                x.Mapper = SqsMappers.TypeAttribute().Map<SqsPurchaseEvent>("PurchaseEvent");
+                x.Mapper = BridgeMappers.TypeAttribute().Map<BridgePurchaseEvent>("PurchaseEvent");
                 configure?.Invoke(x);
             });
         });
@@ -294,7 +296,7 @@ public abstract class SqsListenerTestsBase : IAsyncLifetime
         _providers.Add(provider);
 
         return provider.GetServices<WarpBackgroundService>()
-            .OfType<SqsListenerService<TestContext>>()
+            .OfType<BridgeListenerService<TestContext>>()
             .Single();
     }
 

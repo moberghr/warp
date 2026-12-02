@@ -5,7 +5,9 @@ using Amazon.SQS.Model;
 using Microsoft.Extensions.DependencyInjection;
 using Shouldly;
 using Warp.Bridge.Sqs;
+using Warp.Core.Bridging;
 using Warp.Core.Enums;
+using Warp.Tests.Bridging;
 using Warp.Tests.Fixtures;
 
 namespace Warp.Tests.Bridge.Sqs;
@@ -29,10 +31,10 @@ public abstract class SqsOutboundTestsBase : IntegrationTestBase
         var (queueUrl, _) = await SharedFlociContainer.CreateQueueAsync(sqs, "out", ct: CT);
         await using var server = await WarpTestServer.StartAsync(
             Fixture,
-            config => config.UseSqsBridge(x => x.Send<SqsOutboundCommand>().ToQueue(queueUrl).TypeAttribute("MessageType", "OrderShipped")),
+            config => config.UseSqsBridge(x => x.Send<BridgeOutboundCommand>().ToQueue(queueUrl).TypeAttribute("MessageType", "OrderShipped")),
             services => services.AddSingleton<IAmazonSQS>(sqs));
         var publisher = server.CreatePublisher();
-        var jobId = await publisher.Enqueue(new SqsOutboundCommand { OrderId = "o-42" });
+        var jobId = await publisher.Enqueue(new BridgeOutboundCommand { OrderId = "o-42" });
         await publisher.SaveChangesAsync(CT);
 
         await server.WaitForJobState(jobId, State.Completed);
@@ -42,14 +44,14 @@ public abstract class SqsOutboundTestsBase : IntegrationTestBase
             CT);
         received.Messages.ShouldNotBeNull();
         var message = received.Messages.ShouldHaveSingleItem();
-        JsonSerializer.Deserialize<SqsOutboundCommand>(message.Body)!.OrderId.ShouldBe("o-42");
+        JsonSerializer.Deserialize<BridgeOutboundCommand>(message.Body)!.OrderId.ShouldBe("o-42");
         message.MessageAttributes["MessageType"].StringValue.ShouldBe("OrderShipped");
-        message.MessageAttributes[SqsAttributeNames.WarpMessageId].StringValue.ShouldBe(jobId.ToString());
+        message.MessageAttributes[BridgeAttributeNames.WarpMessageId].StringValue.ShouldBe(jobId.ToString());
         var job = await server.GetJob(jobId);
-        ActivityContext.TryParse(message.MessageAttributes[SqsAttributeNames.TraceParent].StringValue, null, out var trace).ShouldBeTrue();
+        ActivityContext.TryParse(message.MessageAttributes[BridgeAttributeNames.TraceParent].StringValue, null, out var trace).ShouldBeTrue();
         new Guid(trace.TraceId.ToHexString()).ShouldBe(job.TraceId!.Value);
         var metadata = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(job.Metadata!)!;
-        metadata[SqsMetadataKeys.TargetQueueUrl].GetString().ShouldBe(queueUrl);
-        metadata[SqsMetadataKeys.SentMessageId].GetString().ShouldBe(message.MessageId);
+        metadata[BridgeMetadataKeys.TargetAddress].GetString().ShouldBe(queueUrl);
+        metadata[BridgeMetadataKeys.TargetMessageId].GetString().ShouldBe(message.MessageId);
     }
 }

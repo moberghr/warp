@@ -1,57 +1,52 @@
-using Microsoft.Extensions.DependencyInjection;
 using Warp.Core;
+using Warp.Core.Bridging;
 using Warp.Core.Handlers;
 
 namespace Warp.Bridge.Sqs;
 
-/// <summary>Configures the job types the bridge sends to SQS. Passed to <c>UseSqsBridge</c>.</summary>
+/// <summary>Configures the job types sent to SQS. Passed to <c>UseSqsBridge</c>.</summary>
 public sealed class SqsBridgeBuilder
 {
-    private readonly List<Action> _validations = [];
+    private readonly List<Action<IWarpBuilder>> _registrations = [];
 
-    internal SqsBridgeBuilder(IServiceCollection services)
+    internal SqsBridgeBuilder()
     {
-        Services = services;
     }
 
-    internal IServiceCollection Services { get; }
-
-    internal List<SqsSendRegistration> Registrations { get; } = [];
-
     /// <summary>
-    /// Sends every enqueued <typeparamref name="T"/> to SQS: the bridge registers itself as the
-    /// type's <see cref="IJobHandler{T}"/>, so the job row is the outbox row and a failed send is an
-    /// ordinary Warp job failure. A type sent this way cannot also have a local handler; the host
-    /// fails at startup if it does.
+    /// Sends every enqueued <typeparamref name="T"/> to SQS through Warp's bridge send: the job row is the outbox
+    /// row and a failed send is an ordinary job failure. A type sent this way cannot also have a local handler.
     /// </summary>
     public SqsSendTargetBuilder<T> Send<T>()
         where T : class, IJob
     {
-        if (Services.Any(x => x.ServiceType == typeof(SqsSendTarget<T>)))
+        var target = new SqsSendTargetBuilder<T>();
+        _registrations.Add(builder =>
         {
-            throw new InvalidOperationException($"{typeof(T).Name} is already sent by the SQS bridge; call Send<{typeof(T).Name}>() once.");
-        }
-
-        var target = new SqsSendTarget<T>();
-        Services.AddSingleton(target);
-        Services.AddTransient<IJobHandler<T>, SqsSendHandler<T>>();
-        Registrations.Add(new SqsSendRegistration(typeof(T), typeof(IJobHandler<T>), typeof(SqsSendHandler<T>)));
-        _validations.Add(() =>
-        {
-            if (target.QueueUrl is null)
+            var queueUrl = target.QueueUrl
+                ?? throw new InvalidOperationException($"Send<{typeof(T).Name}>() needs a target: call ToQueue(url).");
+            builder.AddBridgeSend<T>(SqsBridgeBroker.Kind, queueUrl, x =>
             {
-                throw new InvalidOperationException($"Send<{typeof(T).Name}>() needs a target: call ToQueue(url).");
-            }
+                if (target.TypeAttributeName is { } name)
+                {
+                    x.TypeAttributeName = name;
+                }
+
+                if (target.TypeAttributeValue is { } value)
+                {
+                    x.TypeAttributeValue = value;
+                }
+            });
         });
 
-        return new SqsSendTargetBuilder<T>(target);
+        return target;
     }
 
-    internal void Validate()
+    internal void Apply(IWarpBuilder builder)
     {
-        foreach (var validation in _validations)
+        foreach (var registration in _registrations)
         {
-            validation();
+            registration(builder);
         }
     }
 }
