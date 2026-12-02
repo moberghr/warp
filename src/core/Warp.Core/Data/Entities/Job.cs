@@ -4,7 +4,18 @@ namespace Warp.Core.Entities;
 
 public class Job
 {
-    public Guid Id { get; set; } = Warp.Core.Data.WarpId.Next();
+    // Not _id / m_id, so EF does not take it as the property's backing field and reads and writes Id itself.
+    private Guid? _assignedId;
+
+    /// <summary>
+    /// The job's id: a new time-ordered id (<c>WarpId</c>) the first time it is read, unless one was set. A row
+    /// read from the database sets it, so materializing a job (every claim) generates nothing.
+    /// </summary>
+    public Guid Id
+    {
+        get => _assignedId ??= Warp.Core.Data.WarpId.Next();
+        set => _assignedId = value;
+    }
 
     public JobKind Kind { get; set; } = JobKind.Job;
 
