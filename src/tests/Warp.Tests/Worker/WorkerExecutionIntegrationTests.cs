@@ -314,9 +314,13 @@ public abstract class WorkerExecutionIntegrationTestsBase : IntegrationTestBase
         }
         finally
         {
-            // Let the orphaned handler end; nothing is waiting for it any more.
             barrier.CanFinish.Release();
         }
+
+        // When the handler returns, its worker still finalizes the job (the row goes to Completed, the
+        // host is gone). Wait for that, so it cannot write while the next test resets the database.
+        (await server.WaitForWorkToEndAsync(TimeSpan.FromSeconds(5)))
+            .ShouldBeTrue("the orphaned worker did not finish");
     }
 
     [TimedTheory]

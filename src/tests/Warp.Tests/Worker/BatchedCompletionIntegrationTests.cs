@@ -208,6 +208,10 @@ public abstract class BatchedCompletionIntegrationTestsBase : IntegrationTestBas
         jobs.Count.ShouldBe(5);
         jobs.Take(4).ShouldAllBe(j => j.CurrentState == State.Completed);
         jobs[4].CurrentState.ShouldBe(State.Processing);
+
+        // The released orphan's worker goes on after the host is gone; wait for it to end before returning.
+        (await server.WaitForWorkToEndAsync(TimeSpan.FromSeconds(5)))
+            .ShouldBeTrue("the orphaned worker did not finish");
     }
 
     [TimedFact]
