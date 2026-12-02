@@ -124,6 +124,20 @@ const config: Config = {
     ],
   ],
 
+  // Full-text search, indexed at build time and served as static files: no external service or API key.
+  themes: [
+    [
+      '@easyops-cn/docusaurus-search-local',
+      {
+        hashed: true,
+        indexBlog: false,
+        docsRouteBasePath: '/docs',
+        explicitSearchResultPath: true,
+        searchResultContextMaxLength: 60,
+      },
+    ],
+  ],
+
   presets: [
     [
       'classic',
