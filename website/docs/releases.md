@@ -8,7 +8,7 @@ sidebar_position: 6
 
 *2026-12-02*
 
-**Less CPU per job.** A dispatcher worker spends less on each job outside your handler: the claim no longer goes through EF Core's query pipeline, a job's per-type statistics travel as one record instead of a dozen counter keys, and ids no longer cost a system call each. Measured on an 8-vCPU Linux VM (8 servers × 16 workers, 100,000 jobs, PostgreSQL): **18% less worker CPU per job** with an empty handler, **11–14% less allocated per job** and fewer garbage collections. With a handler that does real work, worker CPU per job is unchanged: the handler dominates. **No migration**, no configuration change and no breaking API change; one new public type, `JobRowQuery`, which the providers use to run their claim.
+**Less worker overhead per job.** A dispatcher worker spends less on each job outside your handler: the claim no longer goes through EF Core's query pipeline, a job's per-type statistics travel as one record instead of a dozen counter keys, and ids no longer cost a system call each. Measured on an 8-vCPU Linux VM (8 servers × 16 workers, 100,000 jobs, PostgreSQL): **18% less worker CPU per job** with an empty handler, **11–14% less allocated per job** and fewer garbage collections. With a handler that does real work, worker CPU per job is unchanged, because the handler dominates. Jobs per second do not change: the statements and commits per job are the same. **No migration**, no configuration change and no breaking API change; one new public type, `JobRowQuery`, which the providers use to run their claim.
 
 ### Less CPU per job
 
