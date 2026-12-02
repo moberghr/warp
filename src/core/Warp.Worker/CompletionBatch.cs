@@ -15,14 +15,16 @@ namespace Warp.Worker;
 /// <summary>
 /// A single job completion waiting to be persisted: the mutated <see cref="Job"/> entity, the run that
 /// finished it (the write is skipped once the row is no longer that run's, <see cref="JobRunOwner"/>),
-/// the counters to insert, and the log entries to insert (final state log + any drained handler logs).
+/// the counters to insert, and the log entries to insert (final state log + any drained handler logs). The
+/// per-type / per-handler statistics travel as one <see cref="JobStatSample"/>, expanded into keys at the flush.
 /// </summary>
 internal readonly record struct PendingCompletion(
     Job Job,
     JobRunOwner Owner,
     IReadOnlyList<Counter> Counters,
     IReadOnlyList<JobLog> Logs,
-    ErrorOccurrence? Occurrence = null);
+    ErrorOccurrence? Occurrence = null,
+    JobStatSample? Stats = null);
 
 /// <summary>
 /// What a flush took, for the wake that follows it (rule 6.11): the distinct parents of the flushed
@@ -335,6 +337,7 @@ internal sealed class CompletionBatch
                 // increments the same ~20 keys, and adding each job's increments one by one contended on the
                 // buffer's per-key locks with every other worker of the process.
                 var totals = new Dictionary<string, long>(StringComparer.Ordinal);
+                JobStatTally? stats = null;
                 for (var i = start; i < start + count; i++)
                 {
                     if (writtenIds != null && !writtenIds.Contains(entries[i].Job.Id))
@@ -350,7 +353,15 @@ internal sealed class CompletionBatch
                     {
                         totals[counter.Key] = totals.GetValueOrDefault(counter.Key) + counter.Value;
                     }
+
+                    if (entries[i].Stats is { } sample)
+                    {
+                        (stats ??= new JobStatTally()).Add(sample);
+                    }
                 }
+
+                // The jobs' type/handler statistics, summed per distinct sample and spelled out as keys once.
+                stats?.ExpandInto((key, value) => totals[key] = totals.GetValueOrDefault(key) + value);
 
                 foreach (var (key, value) in totals)
                 {

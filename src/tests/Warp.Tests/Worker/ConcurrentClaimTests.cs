@@ -307,6 +307,111 @@ public abstract class ConcurrentClaimTestsBase : IAsyncLifetime
     }
 
     [TimedFact]
+    public async Task ClaimEnqueuedJobs_OnATrackingContext_ReturnsTheClaimedRowsTrackedAsUnchanged()
+    {
+        // Single-worker mode claims on a tracking context and finalizes the claimed entity through EF, with
+        // RunId as its concurrency token: the rows must come back tracked, as a tracking query returned them.
+        var ids = await SeedJobs(2, "default");
+        await using var ctx = _fixture.CreateContext();
+
+        // Act
+        var claimed = await Warp.Tests.Helpers.TestTasks.QueriesFor(ctx).ClaimEnqueuedJobsAsync(
+            ctx,
+            ["default"],
+            Guid.NewGuid(),
+            DateTime.UtcNow,
+            2,
+            watermark: null,
+            Xunit.TestContext.Current.CancellationToken);
+
+        // Assert
+        claimed.Select(x => x.Id).ShouldBe(ids, ignoreOrder: true);
+        claimed.ShouldAllBe(x => ctx.Entry(x).State == EntityState.Unchanged);
+        claimed.ShouldAllBe(x => ctx.Entry(x).Property(y => y.RunId).OriginalValue == x.RunId);
+    }
+
+    [TimedFact]
+    public async Task ClaimEnqueuedJobs_EveryMappedProperty_ReadsBackAsEfReadsTheRow()
+    {
+        // The claim reads its rows without EF's query pipeline (JobRowQuery), with setters built from the
+        // model. Every mapped property, value converters included, must read back exactly as an EF query reads
+        // the same row, so a column added to Job cannot silently come back empty from a claim.
+        var ct = Xunit.TestContext.Current.CancellationToken;
+        var now = DateTime.UtcNow;
+        var parentId = Guid.NewGuid();
+        var jobId = Guid.NewGuid();
+        await using (var arrange = _fixture.CreateContext())
+        {
+            arrange.Set<Job>().Add(new Job
+            {
+                Id = parentId,
+                Kind = JobKind.Batch,
+                CurrentState = State.Awaiting,
+                Type = "parent",
+                CreateTime = now,
+                ScheduleTime = now,
+            });
+            arrange.Set<Job>().Add(new Job
+            {
+                Id = jobId,
+                Kind = JobKind.Job,
+                Application = "app",
+                Type = typeof(UnitRequest).AssemblyQualifiedName,
+                Message = "{\"a\":1}",
+                CreateTime = now.AddSeconds(-2),
+                ScheduleTime = now.AddSeconds(-1),
+                CurrentState = State.Enqueued,
+                Queue = "default",
+                ParentJobId = parentId,
+                HandlerType = "handler",
+                ExpireAt = now.AddDays(1),
+                TraceId = Guid.NewGuid(),
+                SpawnedByJobId = Guid.NewGuid(),
+                JobCount = 7,
+                ContinuationOptions = ContinuationOptions.OnAnyFinishedState,
+                CancellationMode = CancellationMode.Graceful,
+                Metadata = "{\"m\":2}",
+                ParentSpanId = "span",
+            });
+            await arrange.SaveChangesAsync(ct);
+        }
+
+        await using var ctx = _fixture.CreateContext();
+        ctx.ChangeTracker.QueryTrackingBehavior = QueryTrackingBehavior.NoTracking;
+
+        // Act
+        var claimed = (await Warp.Tests.Helpers.TestTasks.QueriesFor(ctx).ClaimEnqueuedJobsAsync(
+            ctx,
+            ["default"],
+            Guid.NewGuid(),
+            now,
+            1,
+            watermark: null,
+            ct)).Single();
+
+        // Assert
+        await using var read = _fixture.CreateContext();
+        var stored = await read.Set<Job>()
+            .AsNoTracking()
+            .Where(x => x.Id == jobId)
+            .SingleAsync(ct);
+        var properties = read.Model.FindEntityType(typeof(Job))!.GetProperties()
+            .Where(x => x.PropertyInfo is not null)
+            .ToList();
+        properties.Count.ShouldBeGreaterThan(20);
+        foreach (var property in properties)
+        {
+            var expected = property.PropertyInfo!.GetValue(stored);
+            var actual = property.PropertyInfo.GetValue(claimed);
+            actual.ShouldBe(expected, property.Name);
+            if (expected is DateTime expectedTime)
+            {
+                ((DateTime)actual!).Kind.ShouldBe(expectedTime.Kind, property.Name);
+            }
+        }
+    }
+
+    [TimedFact]
     public async Task ClaimEnqueuedMessages_WhileAnotherClaimIsOpen_ClaimsTheNextBatch()
     {
         // The message router claims inside its own transaction, and its claim has the job claim's lock shape

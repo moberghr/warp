@@ -327,9 +327,9 @@ public class WarpDispatcherWorker<TContext> : BackgroundService
                 job.CurrentState = State.Completed;
             }
 
-            var (counters, finalLogs) = BuildFinalization(job, null, durationMs, successOutcome, totalDeadlineUtc, incomingAttempts);
+            var (counters, finalLogs, stats) = BuildFinalization(job, null, durationMs, successOutcome, totalDeadlineUtc, incomingAttempts);
             var logs = CollectLogs(finalLogs, logCollector, progressCollector, processingLog).ToArray();
-            await AddCompletionAsync(new PendingCompletion(job, owner, counters, logs), cancellationToken);
+            await AddCompletionAsync(new PendingCompletion(job, owner, counters, logs, Stats: stats), cancellationToken);
         }
         catch (OperationCanceledException) when (jobCts.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
         {
@@ -452,7 +452,7 @@ public class WarpDispatcherWorker<TContext> : BackgroundService
             _logger.LogError(e, "Error executing job {id}", job.Id);
             monitoring.Dispose();
 
-            var (counters, finalLogs) = BuildFinalization(job, e, errorDurationMs, outcome, totalDeadlineUtc, incomingAttempts);
+            var (counters, finalLogs, stats) = BuildFinalization(job, e, errorDurationMs, outcome, totalDeadlineUtc, incomingAttempts);
             var logs = CollectLogs(finalLogs, logCollector, progressCollector, processingLog).ToArray();
 
             // Every caught exception (retry or terminal) feeds the error-grouping inbox — no fingerprint on the
@@ -462,7 +462,7 @@ public class WarpDispatcherWorker<TContext> : BackgroundService
                 ? ErrorOccurrenceFactory.FromException(ErrorSource.Job, e, culprit, job.TraceId, _configuration.ApplicationName, _timeProvider.GetUtcNow().UtcDateTime, _configuration.ApplicationVersion, _configuration.ApplicationEnvironment)
                 : null;
 
-            await AddCompletionAsync(new PendingCompletion(job, owner, counters, logs, occurrence), cancellationToken);
+            await AddCompletionAsync(new PendingCompletion(job, owner, counters, logs, occurrence, stats), cancellationToken);
         }
         finally
         {
@@ -594,9 +594,10 @@ public class WarpDispatcherWorker<TContext> : BackgroundService
     /// Clears worker-owned fields on the job and produces the completion counters + final-state logs.
     /// Returns one OR two logs: a retry-due-to-error emits both a Failed log (with the exception)
     /// and a Scheduled/Enqueued log (with the next attempt time). All other transitions emit one.
-    /// State must be set on the job before calling this method.
+    /// State must be set on the job before calling this method. The per-type / per-handler statistics come back as
+    /// one <see cref="JobStatSample"/>, spelled out as keys by the group's flush (<see cref="JobStatTally"/>).
     /// </summary>
-    private (List<Counter> Counters, List<JobLog> FinalLogs) BuildFinalization(Job job, Exception? error, double? durationMs, JobOutcome? outcome, DateTime? totalDeadlineUtc = null, long incomingAttempts = 0)
+    private (List<Counter> Counters, List<JobLog> FinalLogs, JobStatSample? Stats) BuildFinalization(Job job, Exception? error, double? durationMs, JobOutcome? outcome, DateTime? totalDeadlineUtc = null, long incomingAttempts = 0)
     {
         var state = job.CurrentState;
         job.CancellationMode = CancellationMode.None;
@@ -608,9 +609,9 @@ public class WarpDispatcherWorker<TContext> : BackgroundService
         var hourSuffix = now.ToString("yyyy-MM-dd-HH", CultureInfo.InvariantCulture);
         var tierSuffix = MetricTiers.Suffix(MetricTier.Fine, now, _configuration.FineResolutionMinutes);
 
-        // The state pair, the job's stats keys and a few outcome keys: sized so the job's counters do not
-        // grow the list by doubling.
-        var counters = new List<Counter>((2 * JobStatsKeys.MaxPerDimension) + 8);
+        // The state pair and a few outcome keys: sized so the job's counters do not grow the list by doubling.
+        var counters = new List<Counter>(8);
+        JobStatSample? stats = null;
         if (state == State.Completed)
         {
             job.ExpireAt = now.Add(_configuration.JobExpirationTimeout);
@@ -624,7 +625,7 @@ public class WarpDispatcherWorker<TContext> : BackgroundService
             // Otel sink (the meters carry the data) — the finalization-path perf win. Counter writes only.
             if (_configuration.JobMetricsSink is RecordingSink.Database or RecordingSink.Both)
             {
-                counters.AddRange(JobStatsKeys.Build(job, JobStatsKeys.SucceededToken, durationMs, _configuration.ApplicationName, tierSuffix));
+                stats = JobStatsKeys.Sample(job, JobStatsKeys.SucceededToken, durationMs, _configuration.ApplicationName, tierSuffix);
             }
         }
         else if (state == State.Failed)
@@ -636,7 +637,7 @@ public class WarpDispatcherWorker<TContext> : BackgroundService
 
             if (_configuration.JobMetricsSink is RecordingSink.Database or RecordingSink.Both)
             {
-                counters.AddRange(JobStatsKeys.Build(job, JobStatsKeys.FailedToken, durationMs, _configuration.ApplicationName, tierSuffix));
+                stats = JobStatsKeys.Sample(job, JobStatsKeys.FailedToken, durationMs, _configuration.ApplicationName, tierSuffix);
             }
         }
         else if (state == State.Deleted)
@@ -729,7 +730,7 @@ public class WarpDispatcherWorker<TContext> : BackgroundService
         // FinalizationLogs.Build — both worker paths emit identical log shapes.
         var logs = FinalizationLogs.Build(job, error, durationMs, _workerId, now, outcome);
 
-        return (counters, logs.ToList());
+        return (counters, logs.ToList(), stats);
     }
 
     private IEnumerable<JobLog> CollectLogs(IReadOnlyList<JobLog> finalLogs, JobLogCollector collector, JobProgressCollector progressCollector, DeferredJobLog processingLog)

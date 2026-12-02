@@ -49,6 +49,10 @@ public class WarpWorkerService<TContext> : IWarpWorkerService
     // state: one WarpWorkerService belongs to one worker and processes one job at a time.
     private readonly List<(string Key, int Value)> _stagedCounters = [];
 
+    // The job's per-type / per-handler statistics, staged with _stagedCounters and discarded with them
+    // (ClearStaged); spelled out as keys only once the unit of work commits.
+    private JobStatSample? _stagedStats;
+
     // The terminal log rows the current job's latest finalizing attempt added to the worker context, and
     // whether such an attempt was made. Both exist for one rare case: a finalizing write that fails after
     // the handler ran, where the failure arm finalizes the SAME tracked job again
@@ -98,7 +102,7 @@ public class WarpWorkerService<TContext> : IWarpWorkerService
         PerfTrace.Begin();
 
         // Anything still staged belongs to a previous job whose unit of work never committed; drop it.
-        _stagedCounters.Clear();
+        ClearStaged();
 
         // Worker scope — owns Warp state (Job, JobLog, Counter). Isolated from handler's DbContext.
         using var workerScope = _serviceScopeFactory.CreateScope();
@@ -540,7 +544,7 @@ public class WarpWorkerService<TContext> : IWarpWorkerService
         }
         catch (DbUpdateConcurrencyException ex) when (ConcurrencyConflicts.IsRowConflict(ex))
         {
-            _stagedCounters.Clear();
+            ClearStaged();
             _logger.LogInformation(
                 "Discarding the completion of job {jobId}: its row no longer exists, or was taken back and claimed again while this run held it",
                 job.Id);
@@ -816,7 +820,7 @@ public class WarpWorkerService<TContext> : IWarpWorkerService
     /// </summary>
     private async Task<IDbContextTransaction> BeginFinalizingTransactionAsync(DbContext workerContext, Job job)
     {
-        _stagedCounters.Clear();
+        ClearStaged();
 
         if (_finalizationAttempted)
         {
@@ -887,17 +891,24 @@ public class WarpWorkerService<TContext> : IWarpWorkerService
     /// </summary>
     private void CommitStagedCounters()
     {
-        if (_stagedCounters.Count == 0)
-        {
-            return;
-        }
-
         foreach (var (key, value) in _stagedCounters)
         {
             _counterBuffer.Add(key, value);
         }
 
+        if (_stagedStats is { } stats)
+        {
+            JobStatsKeys.Expand(stats, 1, stats.DurationMs ?? 0, _counterBuffer.Add);
+        }
+
+        ClearStaged();
+    }
+
+    // Everything staged for a unit of work, dropped together: the increments and the job's statistics.
+    private void ClearStaged()
+    {
         _stagedCounters.Clear();
+        _stagedStats = null;
     }
 
     private void AddCounters(string totalKey, string hourlyKey)
@@ -912,10 +923,7 @@ public class WarpWorkerService<TContext> : IWarpWorkerService
     // downsampled to hourly then daily by StatisticRollup (§8.30).
     private void AddJobStatsCounters(Job job, string outcomeToken, double? durationMs, string tierSuffix)
     {
-        foreach (var counter in JobStatsKeys.Build(job, outcomeToken, durationMs, _configuration.ApplicationName, tierSuffix))
-        {
-            EmitCounter(counter.Key, counter.Value);
-        }
+        _stagedStats = JobStatsKeys.Sample(job, outcomeToken, durationMs, _configuration.ApplicationName, tierSuffix);
     }
 
     // Before the handler scope is disposed: what a failed or cancelled attempt staged is discarded on

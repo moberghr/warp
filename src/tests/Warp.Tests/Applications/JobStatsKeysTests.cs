@@ -264,6 +264,58 @@ public class JobStatsKeysTests
         counters.ShouldNotContain(c => c.Key.StartsWith(JobStatsKeys.AppPrefix, StringComparison.Ordinal));
     }
 
+    [TimedFact]
+    public void Tally_MixedJobs_ExpandsToExactlyTheSumOfEveryJobsOwnKeys()
+    {
+        // A completion flush carries one sample per job and expands each distinct one once (JobStatTally). The
+        // keys and their values must be exactly what each job's own Build adds up to: same strings, same sums,
+        // nothing extra. Type names come from different string instances, as rows read from the database do.
+        var otherSuffix = MetricTiers.Suffix(MetricTier.Fine, Ts.AddMinutes(5), 5);
+        var jobs = new List<(Job Job, string Outcome, double? DurationMs, string? Application, string Suffix)>();
+        string[] types = [TypeId, "MyApp.Jobs.Other, MyApp, Version=1.0.0.0"];
+        double?[] durations = [0.4, 3, 7.5, 12, 12.49, 260, 4_000, null];
+        for (var i = 0; i < 48; i++)
+        {
+            var job = new Job
+            {
+                Type = new string(types[i % 2].AsSpan()),
+                HandlerType = i % 3 == 0 ? null : new string(HandlerId.AsSpan()),
+            };
+            jobs.Add((
+                job,
+                i % 5 == 0 ? JobStatsKeys.FailedToken : JobStatsKeys.SucceededToken,
+                durations[i % durations.Length],
+                i % 4 == 0 ? "shop" : null,
+                i % 7 == 0 ? otherSuffix : FineSuffix));
+        }
+
+        var expected = new Dictionary<string, long>(StringComparer.Ordinal);
+        foreach (var (job, outcome, durationMs, application, suffix) in jobs)
+        {
+            foreach (var counter in JobStatsKeys.Build(job, outcome, durationMs, application, suffix))
+            {
+                expected[counter.Key] = expected.GetValueOrDefault(counter.Key) + counter.Value;
+            }
+        }
+
+        var tally = new JobStatTally();
+        foreach (var (job, outcome, durationMs, application, suffix) in jobs)
+        {
+            tally.Add(JobStatsKeys.Sample(job, outcome, durationMs, application, suffix));
+        }
+
+        // Act
+        var actual = new Dictionary<string, long>(StringComparer.Ordinal);
+        tally.ExpandInto((key, value) => actual[key] = actual.GetValueOrDefault(key) + value);
+
+        // Assert
+        actual.Count.ShouldBe(expected.Count);
+        foreach (var (key, value) in expected)
+        {
+            actual.GetValueOrDefault(key).ShouldBe(value, key);
+        }
+    }
+
     private static long Sum(IEnumerable<Counter> counters, string key)
         => counters.Where(c => string.Equals(c.Key, key, StringComparison.Ordinal)).Sum(c => (long)c.Value);
 }
