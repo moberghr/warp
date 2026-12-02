@@ -77,70 +77,57 @@ public class WarpDispatcherWorker<TContext> : BackgroundService
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        // Channel-based pull: ReadAsync waits until the dispatcher hands this worker a job. No idle polling
-        // loop here; polling backoff lives in WarpDispatcher.ExecuteAsync.
-        // ReadAsync, not WaitToReadAsync + TryRead: a bounded channel completes EVERY pending WaitToReadAsync
-        // on each write, so each job woke every idle worker of the group and all but one went back to sleep
-        // (up to WorkerCount - 1 wasted thread-pool items per job whenever the writes were spread out). A
-        // pending ReadAsync is handed one item, so one job wakes one worker. TryRead first: a worker that
-        // finishes while jobs are buffered takes the next without awaiting.
-        // Neither call observes stoppingToken: if we exited on cancellation while the channel still had
-        // buffered items, those jobs would be DB-orphaned as Processing (the dispatcher wrote them but nobody
-        // consumed them). Instead we drain the channel fully and exit only when the dispatcher completes its
-        // writer on its own shutdown (ReadAsync then throws ChannelClosedException). The host's shutdown
-        // timeout (30s default) still bounds this: a stuck handler eventually gets killed, and stoppingToken
-        // is still propagated into ProcessJob so individual handler-path awaits can react if they want to.
+        // Channel-based pull: WaitToReadAsync blocks until the dispatcher produces a job.
+        // No idle polling loop here — polling backoff lives in WarpDispatcher.ExecuteAsync.
+        // WaitToReadAsync does NOT observe stoppingToken: if we exited on cancellation while the
+        // channel still had buffered items, those jobs would be DB-orphaned as Processing (the
+        // dispatcher wrote them but nobody consumed them). Instead we drain the channel fully
+        // and exit only when the dispatcher completes its writer on its own shutdown. The host's
+        // shutdown timeout (30s default) still bounds this — a stuck handler eventually gets
+        // killed — and stoppingToken is still propagated into ProcessJob so individual
+        // handler-path awaits can react if they want to.
         // When this worker last handed a slot back, for the opt-in idle timing; 0 until its first job.
         var idleSince = 0L;
-        while (true)
+        while (await _jobReader.WaitToReadAsync(CancellationToken.None).ConfigureAwait(false))
         {
-            if (!_jobReader.TryRead(out var job))
+            while (_jobReader.TryRead(out var job))
             {
+                var busySince = DispatcherDiagnostics.WorkerBusy.Enabled || DispatcherDiagnostics.ChannelWait.Enabled ? RecordPickup(job, idleSince) : 0L;
+                var remaining = 1;
                 try
                 {
-                    job = await _jobReader.ReadAsync(CancellationToken.None).ConfigureAwait(false);
+                    await ProcessJob(job, stoppingToken);
                 }
-                catch (ChannelClosedException)
+                catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
                 {
-                    return;
+                    // Handler (or a pipeline await point) observed shutdown. Keep draining the
+                    // channel — returning would orphan every remaining buffered job.
                 }
-            }
+                catch (Exception ex)
+                {
+                    _logger.LogError(ex, "Dispatcher worker failed on job {id}", job.Id);
+                }
+                finally
+                {
+                    // Hand the slot back. The dispatcher reserved it at claim time, so this is a
+                    // release-only site — and it must run for every path out of ProcessJob,
+                    // including the ownership guard dropping the job, or the group leaks capacity
+                    // and eventually stops claiming.
+                    remaining = _availability.Release();
+                }
 
-            var busySince = DispatcherDiagnostics.WorkerBusy.Enabled || DispatcherDiagnostics.ChannelWait.Enabled ? RecordPickup(job, idleSince) : 0L;
-            var remaining = 1;
-            try
-            {
-                await ProcessJob(job, stoppingToken);
-            }
-            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
-            {
-                // Handler (or a pipeline await point) observed shutdown. Keep draining the
-                // channel — returning would orphan every remaining buffered job.
-            }
-            catch (Exception ex)
-            {
-                _logger.LogError(ex, "Dispatcher worker failed on job {id}", job.Id);
-            }
-            finally
-            {
-                // Hand the slot back. The dispatcher reserved it at claim time, so this is a
-                // release-only site — and it must run for every path out of ProcessJob,
-                // including the ownership guard dropping the job, or the group leaks capacity
-                // and eventually stops claiming.
-                remaining = _availability.Release();
-            }
+                // The group's flusher writes the completion (rule 6.13); this worker only tells it how many
+                // jobs the group still had claimed as this slot came back (the flusher writes at once only
+                // when that is none AND the group's last claim came back short), and goes straight back to
+                // the channel. From the count Release returned, not a later read: the dispatcher, woken by
+                // the freed slot, may already have claimed the next job.
+                _flusher.SlotReleased(remaining);
 
-            // The group's flusher writes the completion (rule 6.13); this worker only tells it how many
-            // jobs the group still had claimed as this slot came back (the flusher writes at once only
-            // when that is none AND the group's last claim came back short), and goes straight back to
-            // the channel. From the count Release returned, not a later read: the dispatcher, woken by
-            // the freed slot, may already have claimed the next job.
-            _flusher.SlotReleased(remaining);
-
-            if (busySince != 0)
-            {
-                DispatcherDiagnostics.WorkerBusy.Add(DispatcherDiagnostics.Since(busySince), _diagnosticsTag);
-                idleSince = Stopwatch.GetTimestamp();
+                if (busySince != 0)
+                {
+                    DispatcherDiagnostics.WorkerBusy.Add(DispatcherDiagnostics.Since(busySince), _diagnosticsTag);
+                    idleSince = Stopwatch.GetTimestamp();
+                }
             }
         }
     }
