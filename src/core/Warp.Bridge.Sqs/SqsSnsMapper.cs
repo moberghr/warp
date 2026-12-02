@@ -59,7 +59,10 @@ public sealed class SqsSnsMapper : ISqsMessageMapper
                 }
             }
 
-            return _inner.Map(new SqsInboundMessage(message.MessageId, inner.GetString()!, attributes, messageId.GetString()));
+            var topicArn = root.TryGetProperty("TopicArn", out var topic) && topic.ValueKind == JsonValueKind.String ? topic.GetString() : null;
+            var snsMessageId = messageId.GetString();
+
+            return _inner.Map(new SqsInboundMessage(message.MessageId, inner.GetString()!, attributes, snsMessageId, snsMessageId, topicArn));
         }
     }
 }

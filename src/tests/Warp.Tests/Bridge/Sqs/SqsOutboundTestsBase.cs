@@ -48,5 +48,8 @@ public abstract class SqsOutboundTestsBase : IntegrationTestBase
         var job = await server.GetJob(jobId);
         ActivityContext.TryParse(message.MessageAttributes[SqsAttributeNames.TraceParent].StringValue, null, out var trace).ShouldBeTrue();
         new Guid(trace.TraceId.ToHexString()).ShouldBe(job.TraceId!.Value);
+        var metadata = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(job.Metadata!)!;
+        metadata[SqsMetadataKeys.TargetQueueUrl].GetString().ShouldBe(queueUrl);
+        metadata[SqsMetadataKeys.SentMessageId].GetString().ShouldBe(message.MessageId);
     }
 }

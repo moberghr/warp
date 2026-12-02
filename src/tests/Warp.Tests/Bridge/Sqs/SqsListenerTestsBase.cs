@@ -210,6 +210,43 @@ public abstract class SqsListenerTestsBase : IAsyncLifetime
         JsonSerializer.Deserialize<SqsPurchaseEvent>(job.Message!)!.OrderId.ShouldBe("o-sns");
         var inbox = await _fixture.CreateContext().Set<SqsInboxEntry>().AsNoTracking().SingleAsync(CT);
         inbox.Id.ShouldBe(SqsInboxId.Create(queueUrl, published.MessageId));
+        var metadata = await SingleJobMetadataAsync();
+        metadata[SqsMetadataKeys.SnsMessageId].GetString().ShouldBe(published.MessageId);
+        metadata[SqsMetadataKeys.SnsTopicArn].GetString().ShouldBe(topic.TopicArn);
+    }
+
+    [TimedFact]
+    public async Task PollOnceAsync_MappedMessage_RecordsTheSourceFactsAsMetadata()
+    {
+        var (queueUrl, _) = await SharedFlociContainer.CreateQueueAsync(_sqs, "in", ct: CT);
+        var senderJobId = Guid.NewGuid().ToString();
+        var before = DateTime.UtcNow.AddMinutes(-1);
+        var sent = await SendPurchaseAsync(queueUrl, "o-1", extraAttributes: new() { [SqsAttributeNames.WarpMessageId] = senderJobId });
+        var listener = CreateListener(queueUrl);
+
+        await listener.PollOnceAsync(CT);
+
+        var metadata = await SingleJobMetadataAsync();
+        metadata[SqsMetadataKeys.SourceQueueUrl].GetString().ShouldBe(queueUrl);
+        metadata[SqsMetadataKeys.MessageId].GetString().ShouldBe(sent.MessageId);
+        metadata[SqsMetadataKeys.SenderWarpMessageId].GetString().ShouldBe(senderJobId);
+        metadata[SqsMetadataKeys.ReceiveCount].GetInt32().ShouldBe(1);
+        metadata[SqsMetadataKeys.SentTimestamp].GetDateTime().ShouldBeGreaterThan(before);
+        metadata.ContainsKey(SqsMetadataKeys.SnsMessageId).ShouldBeFalse();
+    }
+
+    [TimedFact]
+    public async Task PollOnceAsync_NoTraceHeader_JobStartsItsOwnTrace()
+    {
+        var (queueUrl, _) = await SharedFlociContainer.CreateQueueAsync(_sqs, "in", ct: CT);
+        await SendPurchaseAsync(queueUrl, "o-1");
+        var listener = CreateListener(queueUrl);
+
+        await listener.PollOnceAsync(CT);
+
+        var job = await _fixture.CreateContext().Set<Job>().AsNoTracking().SingleAsync(CT);
+        job.TraceId.ShouldBe(job.Id);
+        job.ParentSpanId.ShouldBeNull();
     }
 
     private SqsListenerService<TestContext> CreateListener(string queueUrl, Action<SqsListenerOptions>? configure = null)
@@ -260,7 +297,15 @@ public abstract class SqsListenerTestsBase : IAsyncLifetime
             .Single();
     }
 
-    private async Task SendPurchaseAsync(string queueUrl, string orderId, Dictionary<string, string>? extraAttributes = null)
+    private async Task<Dictionary<string, JsonElement>> SingleJobMetadataAsync()
+    {
+        var job = await _fixture.CreateContext().Set<Job>().AsNoTracking().SingleAsync(CT);
+        job.Metadata.ShouldNotBeNull();
+
+        return JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(job.Metadata)!;
+    }
+
+    private async Task<SendMessageResponse> SendPurchaseAsync(string queueUrl, string orderId, Dictionary<string, string>? extraAttributes = null)
     {
         var attributes = new Dictionary<string, MessageAttributeValue>(StringComparer.Ordinal)
         {
@@ -272,7 +317,7 @@ public abstract class SqsListenerTestsBase : IAsyncLifetime
         }
 
         // camelCase, as a non-.NET sender would write it.
-        await _sqs.SendMessageAsync(
+        return await _sqs.SendMessageAsync(
             new SendMessageRequest
             {
                 QueueUrl = queueUrl,

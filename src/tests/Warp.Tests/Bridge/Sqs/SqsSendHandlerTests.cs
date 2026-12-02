@@ -25,16 +25,17 @@ public class SqsSendHandlerTests
     }
 
     [TimedFact]
-    public async Task HandleAsync_NoActivity_SendsJobIdTypeAndTheJobsTrace()
+    public async Task HandleAsync_NoActivity_SendsJobIdTypeAndTraceAndRecordsTheTarget()
     {
         SendMessageRequest? sent = null;
         var sqs = new Mock<IAmazonSQS>();
         sqs.Setup(x => x.SendMessageAsync(It.IsAny<SendMessageRequest>(), It.IsAny<CancellationToken>()))
             .Callback<SendMessageRequest, CancellationToken>((request, _) => sent = request)
-            .ReturnsAsync(new SendMessageResponse());
+            .ReturnsAsync(new SendMessageResponse { MessageId = "sqs-1" });
         var jobId = Guid.NewGuid();
         var traceId = Guid.NewGuid();
-        var handler = new SqsSendHandler<SqsOutboundCommand>(sqs.Object, new SqsSendTarget<SqsOutboundCommand> { QueueUrl = "https://q" }, new JobContext { JobId = jobId, TraceId = traceId });
+        var jobContext = new JobContext { JobId = jobId, TraceId = traceId };
+        var handler = new SqsSendHandler<SqsOutboundCommand>(sqs.Object, new SqsSendTarget<SqsOutboundCommand> { QueueUrl = "https://q" }, jobContext);
 
         await handler.HandleAsync(new SqsOutboundCommand { OrderId = "o-1" }, CT);
 
@@ -43,6 +44,8 @@ public class SqsSendHandlerTests
         sent.MessageAttributes["Type"].StringValue.ShouldBe(nameof(SqsOutboundCommand));
         sent.MessageAttributes[SqsAttributeNames.WarpMessageId].StringValue.ShouldBe(jobId.ToString());
         sent.MessageAttributes[SqsAttributeNames.TraceParent].StringValue.ShouldStartWith($"00-{traceId:N}-");
+        jobContext.Metadata[SqsMetadataKeys.TargetQueueUrl].ShouldBe("https://q");
+        jobContext.Metadata[SqsMetadataKeys.SentMessageId].ShouldBe("sqs-1");
     }
 
     [TimedFact]

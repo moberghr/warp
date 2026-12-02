@@ -15,6 +15,9 @@ namespace Warp.Bridge.Sqs;
 internal sealed class SqsListenerService<TContext> : WarpBackgroundService
     where TContext : DbContext
 {
+    private const string SentTimestampAttribute = "SentTimestamp";
+    private const string ReceiveCountAttribute = "ApproximateReceiveCount";
+
     private readonly SqsListenerOptions _options;
     private readonly ISqsMessageMapper _mapper;
     private readonly IAmazonSQS _sqs;
@@ -48,7 +51,7 @@ internal sealed class SqsListenerService<TContext> : WarpBackgroundService
                 MaxNumberOfMessages = _options.MaxMessages,
                 WaitTimeSeconds = _options.WaitTimeSeconds,
                 MessageAttributeNames = ["All"],
-                MessageSystemAttributeNames = [SqsAttributeNames.AwsTraceHeader],
+                MessageSystemAttributeNames = [SqsAttributeNames.AwsTraceHeader, SentTimestampAttribute, ReceiveCountAttribute],
             },
             ct);
 
@@ -210,7 +213,7 @@ internal sealed class SqsListenerService<TContext> : WarpBackgroundService
             await item.Result.Enqueue!(publisher, new JobParameters
             {
                 Queue = _options.Queue,
-                Metadata = BuildMetadata(mapped),
+                Metadata = BuildMetadata(item.Message, mapped),
             });
 
             context.Set<SqsInboxEntry>().Add(new SqsInboxEntry
@@ -234,7 +237,7 @@ internal sealed class SqsListenerService<TContext> : WarpBackgroundService
         }
     }
 
-    private Dictionary<string, object> BuildMetadata(SqsInboundMessage message)
+    private Dictionary<string, object> BuildMetadata(Message received, SqsInboundMessage message)
     {
         var metadata = new Dictionary<string, object>(StringComparer.Ordinal);
         foreach (var (name, value) in message.Attributes)
@@ -242,9 +245,35 @@ internal sealed class SqsListenerService<TContext> : WarpBackgroundService
             metadata[SqsAttributeNames.MetadataPrefix + name] = value;
         }
 
+        // The source facts, after the attribute copies so a sender cannot overwrite them.
+        metadata[SqsMetadataKeys.SourceQueueUrl] = _options.QueueUrl;
+        metadata[SqsMetadataKeys.MessageId] = received.MessageId;
+        AddIfPresent(metadata, SqsMetadataKeys.SnsMessageId, message.SnsMessageId);
+        AddIfPresent(metadata, SqsMetadataKeys.SnsTopicArn, message.SnsTopicArn);
+        AddIfPresent(metadata, SqsMetadataKeys.SenderWarpMessageId, message.Attributes.GetValueOrDefault(SqsAttributeNames.WarpMessageId));
+        if (received.Attributes?.GetValueOrDefault(SentTimestampAttribute) is { } sent
+            && long.TryParse(sent, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var sentMs))
+        {
+            metadata[SqsMetadataKeys.SentTimestamp] = DateTimeOffset.FromUnixTimeMilliseconds(sentMs).UtcDateTime.ToString("O", System.Globalization.CultureInfo.InvariantCulture);
+        }
+
+        if (received.Attributes?.GetValueOrDefault(ReceiveCountAttribute) is { } count
+            && int.TryParse(count, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var receiveCount))
+        {
+            metadata[SqsMetadataKeys.ReceiveCount] = receiveCount;
+        }
+
         _options.MetadataHook?.Invoke(message, metadata);
 
         return metadata;
+    }
+
+    private static void AddIfPresent(Dictionary<string, object> metadata, string key, string? value)
+    {
+        if (value is not null)
+        {
+            metadata[key] = value;
+        }
     }
 
     private async Task<bool> InboxContainsAsync(Guid inboxId, CancellationToken ct)

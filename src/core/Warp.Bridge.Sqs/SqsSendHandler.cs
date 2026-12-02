@@ -36,7 +36,15 @@ internal sealed class SqsSendHandler<T> : IJobHandler<T>
             },
         };
 
-        await _sqs.SendMessageAsync(request, cancellationToken);
+        // The worker saves the job context's metadata with the job's final state, failed included, so the send
+        // job records where it went (the target facts the dashboard reads).
+        _jobContext.Metadata[SqsMetadataKeys.TargetQueueUrl] = _target.QueueUrl!;
+
+        var response = await _sqs.SendMessageAsync(request, cancellationToken);
+        if (response.MessageId is { } messageId)
+        {
+            _jobContext.Metadata[SqsMetadataKeys.SentMessageId] = messageId;
+        }
     }
 
     private static MessageAttributeValue StringAttribute(string value) =>
