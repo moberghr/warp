@@ -960,13 +960,11 @@ public sealed class SqlServerWarpSqlQueries<TContext> : IWarpSqlQueries<TContext
         CancellationToken ct)
     {
         var from = watermark?.StartFor(queue);
+
+        // The same statement and parameters FromSqlRaw sent, without EF's query pipeline around them (JobRowQuery).
         var claimed = from is { } start
-            ? await context.Set<Job>()
-                .FromSqlRaw(_claimEnqueuedJobsFromSql, workerId, now, queue, limit, start)
-                .ToListAsync(ct)
-            : await context.Set<Job>()
-                .FromSqlRaw(_claimEnqueuedJobsSql, workerId, now, queue, limit)
-                .ToListAsync(ct);
+            ? await JobRowQuery.ExecuteAsync(context, _claimEnqueuedJobsFromSql, [workerId, now, queue, limit, start], ct)
+            : await JobRowQuery.ExecuteAsync(context, _claimEnqueuedJobsSql, [workerId, now, queue, limit], ct);
         watermark?.Record(queue, from, limit, claimed);
 
         // The inner SELECT picks the OLDEST rows, but UPDATE ... OUTPUT gives them back in no
