@@ -59,6 +59,14 @@ Set on `AddWarp` (or `AddWarpServer`, which inherits them) and only meaningful w
 
 To keep application versions apart in the stored series (old vs new during a rolling deploy), call `ByVersion()` inside `AddMetrics` on the hosts that should record it. It is off by default and needs `ApplicationName` and `ApplicationVersion`. See [Comparing versions](/docs/features/custom-metrics#comparing-versions).
 
+### Inbox
+
+Set on `AddWarp` (or `AddWarpServer`, which inherits it). The `received_message` table is always in the schema; a bridge (such as `Warp.Bridge.Sqs`) writes one row per message it turns into a job, in the same transaction, so a redelivered message is recognised and dropped.
+
+| Option | Type | Default | Description |
+|--------|------|---------|-------------|
+| `ReceivedMessageRetention` | `TimeSpan` | `1 day` | How long an inbox row is kept, by receive time. `ExpirationCleanup` deletes older rows in batches of `ExpirationBatchSize`. A redelivery older than this is no longer recognised as a duplicate, so keep it at least as long as the source can redeliver a message. New in the next release. |
+
 ### Webhooks
 
 Set on `AddWarp` (or `AddWarpServer`, which inherits them). The webhook engine is always on; see [Outbound Webhooks](/docs/features/webhooks).

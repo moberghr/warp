@@ -4,6 +4,12 @@ sidebar_position: 6
 
 # Releases
 
+## Unreleased
+
+**An inbox table in Core.** A new entity, `ReceivedMessage` (table `received_message`: `id`, `source`, `received_at`), is always in the schema, like the addon tables. Bridges that turn messages from outside Warp into jobs (the upcoming `Warp.Bridge.Sqs`) write one row per message in the transaction that stages the job, so a redelivered message is dropped instead of creating a second job. `ExpirationCleanup` removes rows older than the new `ReceivedMessageRetention` setting (default 1 day), in batches. Nothing writes to the table until a bridge is registered.
+
+**Migration needed:** one new table with its primary key and one index. Add a migration to the project that owns your Warp migrations (for example `dotnet ef migrations add WarpReceivedMessage`) and apply it before deploying servers of this version; it is additive, so older servers keep running against the new schema.
+
 ## 8.4.0
 
 *2026-12-01*

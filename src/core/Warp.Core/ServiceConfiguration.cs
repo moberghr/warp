@@ -605,6 +605,7 @@ public static class ServiceConfiguration
         AddMetricBoardEntity(modelBuilder, schema);
         AddMetricBoardTileEntity(modelBuilder, schema);
         AddMetricAnnotationEntity(modelBuilder, schema);
+        AddReceivedMessageEntity(modelBuilder, schema);
     }
 
     private static void AddJobEntity(ModelBuilder modelBuilder, string? schema)
@@ -1730,6 +1731,24 @@ public static class ServiceConfiguration
         deploy.HasIndex(p => p.FirstSeenAt);
 
         deploy.Metadata.SetSchema(schema);
+    }
+
+    public static void AddReceivedMessageEntity(ModelBuilder modelBuilder, string? schema)
+    {
+        var received = modelBuilder.Entity<ReceivedMessage>();
+
+        // The id is computed by the receiver (a UUIDv5 of source and message), never generated: a duplicate
+        // delivery must collide on the primary key.
+        received.Property(p => p.Id).ValueGeneratedNever();
+        received.HasKey(p => p.Id);
+
+        received.Property(p => p.Source).HasMaxLength(2048).IsRequired();
+        received.Property(p => p.ReceivedAt);
+
+        // The retention sweep.
+        received.HasIndex(p => p.ReceivedAt);
+
+        received.Metadata.SetSchema(schema);
     }
 
     public static void AddBackgroundServiceLogEntity(ModelBuilder modelBuilder, string? schema)

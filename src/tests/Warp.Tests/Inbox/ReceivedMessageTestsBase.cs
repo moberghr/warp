@@ -1,0 +1,105 @@
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
+using Microsoft.Extensions.Time.Testing;
+using Shouldly;
+using Warp.Core.Data.Entities;
+using Warp.Tests.Fixtures;
+using Warp.Tests.Helpers;
+using Warp.Worker;
+using Warp.Worker.Services;
+
+namespace Warp.Tests.Inbox;
+
+// Core's inbox table: present in every schema (no bridge registered here), a duplicate id is refused by the
+// database, and ExpirationCleanup removes rows past ReceivedMessageRetention.
+[GenerateDatabaseTests]
+public abstract class ReceivedMessageTestsBase : IAsyncLifetime
+{
+    private static readonly DateTime Now = new(2026, 12, 2, 12, 0, 0, DateTimeKind.Utc);
+
+    private readonly IDatabaseFixture _fixture;
+
+    protected ReceivedMessageTestsBase(IDatabaseFixture fixture) => _fixture = fixture;
+
+    private static CancellationToken Ct => Xunit.TestContext.Current.CancellationToken;
+
+    public async ValueTask InitializeAsync() => await _fixture.ResetAsync();
+
+    public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+
+    [TimedFact]
+    public async Task SaveChanges_SameIdTwice_IsRefusedByTheDatabase()
+    {
+        var id = Guid.NewGuid();
+        await SeedAsync(id, Now);
+        await using var ctx = _fixture.CreateContext();
+        ctx.Set<ReceivedMessage>().Add(new ReceivedMessage { Id = id, Source = "https://sqs/q", ReceivedAt = Now });
+
+        await Should.ThrowAsync<DbUpdateException>(() => ctx.SaveChangesAsync(Ct));
+
+        var stored = await _fixture.CreateContext().Set<ReceivedMessage>().AsNoTracking().SingleAsync(Ct);
+        stored.Source.ShouldBe("https://sqs/q");
+        stored.ReceivedAt.ShouldBe(Now);
+    }
+
+    [TimedFact]
+    public async Task CleanupExpiredReceivedMessages_PastRetention_DeletesOnlyTheOldRows()
+    {
+        var old = Guid.NewGuid();
+        var recent = Guid.NewGuid();
+        await SeedAsync(old, Now.AddDays(-1).AddMinutes(-1));
+        await SeedAsync(recent, Now.AddHours(-23));
+
+        var deleted = await CreateCleanup(TimeSpan.FromDays(1), batchSize: 1000).CleanupExpiredReceivedMessagesAsync(Ct);
+
+        deleted.ShouldBe(1);
+        var remaining = await _fixture.CreateContext().Set<ReceivedMessage>().Select(x => x.Id).ToListAsync(Ct);
+        remaining.ShouldBe([recent]);
+    }
+
+    [TimedFact]
+    public async Task CleanupExpiredReceivedMessages_MoreRowsThanABatch_DeletesThemInBatches()
+    {
+        await SeedAsync(Guid.NewGuid(), Now.AddDays(-3));
+        await SeedAsync(Guid.NewGuid(), Now.AddDays(-3));
+        await SeedAsync(Guid.NewGuid(), Now.AddDays(-2));
+
+        var deleted = await CreateCleanup(TimeSpan.FromDays(1), batchSize: 2).CleanupExpiredReceivedMessagesAsync(Ct);
+
+        deleted.ShouldBe(3);
+        (await _fixture.CreateContext().Set<ReceivedMessage>().CountAsync(Ct)).ShouldBe(0);
+    }
+
+    [TimedFact]
+    public async Task CleanupExpiredReceivedMessages_LongerRetention_KeepsEverything()
+    {
+        await SeedAsync(Guid.NewGuid(), Now.AddDays(-3));
+
+        var deleted = await CreateCleanup(TimeSpan.FromDays(7), batchSize: 1000).CleanupExpiredReceivedMessagesAsync(Ct);
+
+        deleted.ShouldBe(0);
+        (await _fixture.CreateContext().Set<ReceivedMessage>().CountAsync(Ct)).ShouldBe(1);
+    }
+
+    private async Task SeedAsync(Guid id, DateTime receivedAt)
+    {
+        await using var ctx = _fixture.CreateContext();
+        ctx.Set<ReceivedMessage>().Add(new ReceivedMessage { Id = id, Source = "https://sqs/q", ReceivedAt = receivedAt });
+        await ctx.SaveChangesAsync(Ct);
+    }
+
+    private ExpirationCleanup<TestContext> CreateCleanup(TimeSpan retention, int batchSize)
+    {
+        var configuration = new WarpServerConfiguration
+        {
+            ReceivedMessageRetention = retention,
+            ExpirationBatchSize = batchSize,
+        };
+
+        return new ExpirationCleanup<TestContext>(
+            new TestServerContext(_fixture.CreateContext()),
+            new FakeTimeProvider(new DateTimeOffset(Now)),
+            Options.Create(configuration),
+            TestNotifiers.EmptyDispatcher());
+    }
+}
