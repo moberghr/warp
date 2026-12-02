@@ -1,0 +1,292 @@
+using System.Text.Json;
+using Amazon.SimpleNotificationService.Model;
+using Amazon.SQS;
+using Amazon.SQS.Model;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using Shouldly;
+using Warp.Bridge.Sqs;
+using Warp.Core;
+using Warp.Core.BackgroundServices;
+using Warp.Core.Entities;
+using Warp.Core.Enums;
+using Warp.Provider.PostgreSql;
+using Warp.Provider.SqlServer;
+using Warp.Tests.Fixtures;
+using MessageAttributeValue = Amazon.SQS.Model.MessageAttributeValue;
+
+namespace Warp.Tests.Bridge.Sqs;
+
+// The inbound listener against the emulator and a real database: one receive per test through PollOnceAsync,
+// no running server.
+[GenerateDatabaseTests]
+[Trait("Category", "Sqs")]
+public abstract class SqsListenerTestsBase : IAsyncLifetime
+{
+    private const string WarpQueue = "sqs-in";
+
+    private readonly IDatabaseFixture _fixture;
+    private readonly List<ServiceProvider> _providers = [];
+    private SqsClientWithDroppedDeletes _sqs = null!;
+
+    protected SqsListenerTestsBase(IDatabaseFixture fixture)
+    {
+        _fixture = fixture;
+    }
+
+    private static CancellationToken CT => Xunit.TestContext.Current.CancellationToken;
+
+    public async ValueTask InitializeAsync()
+    {
+        await _fixture.ResetAsync();
+        _sqs = new SqsClientWithDroppedDeletes(await SharedFlociContainer.CreateSqsClientAsync(CT));
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        foreach (var provider in _providers)
+        {
+            await provider.DisposeAsync();
+        }
+
+        _sqs.Dispose();
+    }
+
+    [TimedFact]
+    public async Task PollOnceAsync_MappedMessage_CreatesOneJobAndDeletesTheMessage()
+    {
+        var (queueUrl, _) = await SharedFlociContainer.CreateQueueAsync(_sqs, "in", ct: CT);
+        await SendPurchaseAsync(queueUrl, "o-1", extraAttributes: new() { ["tenant-hint"] = "t1" });
+        var listener = CreateListener(queueUrl, x => x.Metadata((_, meta) => meta["tenant"] = "acme"));
+
+        var outcome = await listener.PollOnceAsync(CT);
+
+        outcome.ShouldBe(new SqsPollOutcome(Received: 1, Created: 1, Duplicates: 0, Unmapped: 0, Failed: 0, DeleteFailures: 0));
+        var job = await _fixture.CreateContext().Set<Job>().AsNoTracking().SingleAsync(CT);
+        job.Queue.ShouldBe(WarpQueue);
+        job.CurrentState.ShouldBe(State.Enqueued);
+        job.Type.ShouldBe(typeof(SqsPurchaseEvent).AssemblyQualifiedName);
+        JsonSerializer.Deserialize<SqsPurchaseEvent>(job.Message!)!.OrderId.ShouldBe("o-1");
+        job.Metadata.ShouldNotBeNull();
+        job.Metadata.ShouldContain("\"sqs.tenant-hint\":\"t1\"");
+        job.Metadata.ShouldContain("\"tenant\":\"acme\"");
+        (await _fixture.CreateContext().Set<SqsInboxEntry>().CountAsync(CT)).ShouldBe(1);
+        (await CountMessagesAsync(queueUrl)).ShouldBe(0);
+    }
+
+    [TimedFact]
+    public async Task PollOnceAsync_TraceParentAttribute_JobContinuesTheSendersTrace()
+    {
+        var (queueUrl, _) = await SharedFlociContainer.CreateQueueAsync(_sqs, "in", ct: CT);
+        await SendPurchaseAsync(queueUrl, "o-1", extraAttributes: new() { [SqsAttributeNames.TraceParent] = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01" });
+        var listener = CreateListener(queueUrl);
+
+        await listener.PollOnceAsync(CT);
+
+        var job = await _fixture.CreateContext().Set<Job>().AsNoTracking().SingleAsync(CT);
+        job.TraceId.ShouldBe(new Guid("4bf92f3577b34da6a3ce929d0e0e4736"));
+
+        // The parent is the listener's receive span, a child of the sender's.
+        job.ParentSpanId.ShouldNotBeNull();
+        job.ParentSpanId.ShouldNotBe("00f067aa0ba902b7");
+    }
+
+    [TimedFact]
+    public async Task PollOnceAsync_RedeliveredMessage_CreatesNoSecondJob()
+    {
+        // Visibility 0: a message not deleted is visible again at once, so the redelivery needs no wait.
+        var (queueUrl, _) = await SharedFlociContainer.CreateQueueAsync(_sqs, "in", new() { ["VisibilityTimeout"] = "0" }, CT);
+        await SendPurchaseAsync(queueUrl, "o-1");
+        var listener = CreateListener(queueUrl);
+        _sqs.DropDeletes = true;
+        (await listener.PollOnceAsync(CT)).Created.ShouldBe(1);
+        _sqs.DropDeletes = false;
+
+        var outcome = await listener.PollOnceAsync(CT);
+
+        outcome.ShouldBe(new SqsPollOutcome(Received: 1, Created: 0, Duplicates: 1, Unmapped: 0, Failed: 0, DeleteFailures: 0));
+        (await _fixture.CreateContext().Set<Job>().CountAsync(CT)).ShouldBe(1);
+        (await CountMessagesAsync(queueUrl)).ShouldBe(0);
+    }
+
+    [TimedFact]
+    public async Task PollOnceAsync_DuplicateInBatchAlreadyInInbox_FallsBackAndCreatesOnlyTheNewJob()
+    {
+        var (queueUrl, _) = await SharedFlociContainer.CreateQueueAsync(_sqs, "in", new() { ["VisibilityTimeout"] = "0" }, CT);
+        await SendPurchaseAsync(queueUrl, "o-1");
+        var listener = CreateListener(queueUrl);
+        _sqs.DropDeletes = true;
+        (await listener.PollOnceAsync(CT)).Created.ShouldBe(1);
+        _sqs.DropDeletes = false;
+        await SendPurchaseAsync(queueUrl, "o-2");
+
+        var outcome = await listener.PollOnceAsync(CT);
+
+        outcome.ShouldBe(new SqsPollOutcome(Received: 2, Created: 1, Duplicates: 1, Unmapped: 0, Failed: 0, DeleteFailures: 0));
+        var orders = (await _fixture.CreateContext().Set<Job>().AsNoTracking().Select(x => x.Message).ToListAsync(CT))
+            .Select(x => JsonSerializer.Deserialize<SqsPurchaseEvent>(x!)!.OrderId)
+            .Order(StringComparer.Ordinal);
+        orders.ShouldBe(["o-1", "o-2"]);
+        (await CountMessagesAsync(queueUrl)).ShouldBe(0);
+    }
+
+    [TimedFact]
+    public async Task PollOnceAsync_SameWarpMessageIdTwiceInOneReceive_CreatesOneJob()
+    {
+        var (queueUrl, _) = await SharedFlociContainer.CreateQueueAsync(_sqs, "in", ct: CT);
+        var senderJobId = Guid.NewGuid().ToString();
+        await SendPurchaseAsync(queueUrl, "o-1", extraAttributes: new() { [SqsAttributeNames.WarpMessageId] = senderJobId });
+        await SendPurchaseAsync(queueUrl, "o-1", extraAttributes: new() { [SqsAttributeNames.WarpMessageId] = senderJobId });
+        var listener = CreateListener(queueUrl);
+
+        var outcome = await listener.PollOnceAsync(CT);
+
+        outcome.ShouldBe(new SqsPollOutcome(Received: 2, Created: 1, Duplicates: 1, Unmapped: 0, Failed: 0, DeleteFailures: 0));
+        (await _fixture.CreateContext().Set<Job>().CountAsync(CT)).ShouldBe(1);
+        (await CountMessagesAsync(queueUrl)).ShouldBe(0);
+    }
+
+    [TimedFact]
+    public async Task PollOnceAsync_UnmappableMessage_StaysInTheQueue()
+    {
+        var (queueUrl, _) = await SharedFlociContainer.CreateQueueAsync(_sqs, "in", ct: CT);
+        await _sqs.SendMessageAsync(
+            new SendMessageRequest
+            {
+                QueueUrl = queueUrl,
+                MessageBody = "{}",
+                MessageAttributes = new() { ["Type"] = new MessageAttributeValue { DataType = "String", StringValue = "NobodyKnowsMe" } },
+            },
+            CT);
+        var listener = CreateListener(queueUrl);
+
+        var outcome = await listener.PollOnceAsync(CT);
+
+        outcome.ShouldBe(new SqsPollOutcome(Received: 1, Created: 0, Duplicates: 0, Unmapped: 1, Failed: 0, DeleteFailures: 0));
+        (await _fixture.CreateContext().Set<Job>().CountAsync(CT)).ShouldBe(0);
+        (await _fixture.CreateContext().Set<SqsInboxEntry>().CountAsync(CT)).ShouldBe(0);
+        (await CountMessagesAsync(queueUrl)).ShouldBe(1);
+    }
+
+    [TimedFact]
+    public async Task PollOnceAsync_UnmappableMessagePastMaxReceiveCount_ReachesTheDeadLetterQueue()
+    {
+        var (dlqUrl, dlqArn) = await SharedFlociContainer.CreateQueueAsync(_sqs, "dlq", ct: CT);
+        var redrive = JsonSerializer.Serialize(new { deadLetterTargetArn = dlqArn, maxReceiveCount = "1" });
+        var (queueUrl, _) = await SharedFlociContainer.CreateQueueAsync(_sqs, "in", new() { ["VisibilityTimeout"] = "0", ["RedrivePolicy"] = redrive }, CT);
+        await _sqs.SendMessageAsync(queueUrl, "not json", CT);
+        var listener = CreateListener(queueUrl);
+        (await listener.PollOnceAsync(CT)).Unmapped.ShouldBe(1);
+
+        await listener.PollOnceAsync(CT);
+
+        var dead = await _sqs.ReceiveMessageAsync(new ReceiveMessageRequest { QueueUrl = dlqUrl, WaitTimeSeconds = 1 }, CT);
+        dead.Messages.ShouldNotBeNull();
+        dead.Messages.ShouldHaveSingleItem().Body.ShouldBe("not json");
+        (await _fixture.CreateContext().Set<Job>().CountAsync(CT)).ShouldBe(0);
+    }
+
+    [TimedFact]
+    public async Task PollOnceAsync_SnsEnvelope_UnwrapsAndDeduplicatesOnTheSnsMessageId()
+    {
+        using var sns = await SharedFlociContainer.CreateSnsClientAsync(CT);
+        var topic = await sns.CreateTopicAsync($"purchases-{Guid.NewGuid():N}", CT);
+        var (queueUrl, queueArn) = await SharedFlociContainer.CreateQueueAsync(_sqs, "in", ct: CT);
+        await sns.SubscribeAsync(new SubscribeRequest { TopicArn = topic.TopicArn, Protocol = "sqs", Endpoint = queueArn }, CT);
+        var published = await sns.PublishAsync(
+            new PublishRequest
+            {
+                TopicArn = topic.TopicArn,
+                Message = JsonSerializer.Serialize(new SqsPurchaseEvent { OrderId = "o-sns", Amount = 5 }),
+                MessageAttributes = new() { ["Type"] = new Amazon.SimpleNotificationService.Model.MessageAttributeValue { DataType = "String", StringValue = "PurchaseEvent" } },
+            },
+            CT);
+        var listener = CreateListener(queueUrl, x => x.Mapper = SqsMappers.Sns(SqsMappers.TypeAttribute().Map<SqsPurchaseEvent>("PurchaseEvent")));
+
+        var outcome = await listener.PollOnceAsync(CT);
+
+        outcome.Created.ShouldBe(1);
+        var job = await _fixture.CreateContext().Set<Job>().AsNoTracking().SingleAsync(CT);
+        JsonSerializer.Deserialize<SqsPurchaseEvent>(job.Message!)!.OrderId.ShouldBe("o-sns");
+        var inbox = await _fixture.CreateContext().Set<SqsInboxEntry>().AsNoTracking().SingleAsync(CT);
+        inbox.Id.ShouldBe(SqsInboxId.Create(queueUrl, published.MessageId));
+    }
+
+    private SqsListenerService<TestContext> CreateListener(string queueUrl, Action<SqsListenerOptions>? configure = null)
+    {
+        using var probe = _fixture.CreateContext();
+        var connectionString = probe.Database.GetConnectionString()!;
+        var isPostgres = probe.Database.ProviderName?.Contains("Npgsql", StringComparison.Ordinal) == true;
+
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddDbContext<TestContext>(options =>
+        {
+            if (isPostgres)
+            {
+                options.UseNpgsql(connectionString).UseSnakeCaseNamingConvention();
+            }
+            else
+            {
+                options.UseSqlServer(connectionString);
+            }
+        });
+        services.AddSingleton<IAmazonSQS>(_sqs);
+        services.AddWarp<TestContext>(opt =>
+        {
+            if (isPostgres)
+            {
+                opt.UsePostgreSql();
+            }
+            else
+            {
+                opt.UseSqlServer();
+            }
+
+            opt.AddSqsListener(queueUrl, x =>
+            {
+                x.Queue = WarpQueue;
+                x.WaitTimeSeconds = 1;
+                x.Mapper = SqsMappers.TypeAttribute().Map<SqsPurchaseEvent>("PurchaseEvent");
+                configure?.Invoke(x);
+            });
+        });
+
+        var provider = services.BuildServiceProvider(validateScopes: true);
+        _providers.Add(provider);
+
+        return provider.GetServices<WarpBackgroundService>()
+            .OfType<SqsListenerService<TestContext>>()
+            .Single();
+    }
+
+    private async Task SendPurchaseAsync(string queueUrl, string orderId, Dictionary<string, string>? extraAttributes = null)
+    {
+        var attributes = new Dictionary<string, MessageAttributeValue>(StringComparer.Ordinal)
+        {
+            ["Type"] = new() { DataType = "String", StringValue = "PurchaseEvent" },
+        };
+        foreach (var (name, value) in extraAttributes ?? [])
+        {
+            attributes[name] = new() { DataType = "String", StringValue = value };
+        }
+
+        // camelCase, as a non-.NET sender would write it.
+        await _sqs.SendMessageAsync(
+            new SendMessageRequest
+            {
+                QueueUrl = queueUrl,
+                MessageBody = $"{{\"orderId\":\"{orderId}\",\"amount\":12.5}}",
+                MessageAttributes = attributes,
+            },
+            CT);
+    }
+
+    // Visible + in flight: a message the listener left behind is in flight until its visibility timeout ends.
+    private async Task<int> CountMessagesAsync(string queueUrl)
+    {
+        var attributes = await _sqs.GetQueueAttributesAsync(queueUrl, ["ApproximateNumberOfMessages", "ApproximateNumberOfMessagesNotVisible"], CT);
+
+        return attributes.ApproximateNumberOfMessages + attributes.ApproximateNumberOfMessagesNotVisible;
+    }
+}

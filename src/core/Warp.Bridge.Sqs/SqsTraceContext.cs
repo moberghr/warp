@@ -4,7 +4,10 @@ namespace Warp.Bridge.Sqs;
 
 internal static class SqsTraceContext
 {
-    private const string ReceiveActivityName = "Warp.Bridge.Sqs.Receive";
+    private const string ReceiveActivityName = "sqs receive";
+
+    // Listen to "Warp.Bridge.Sqs" to export the receive span; the job's span is its child.
+    private static readonly ActivitySource Source = new("Warp.Bridge.Sqs");
 
     // The handler's own span when tracing is on; otherwise the job's trace with a fresh span, so a receiving
     // Warp still joins the sender's trace.
@@ -19,7 +22,8 @@ internal static class SqsTraceContext
     }
 
     // Started around each publish so Publisher reads the sender's trace from Activity.Current; null when the
-    // message carries no usable trace context.
+    // message carries no usable trace context. Without a listener on the source the span is still started, by
+    // hand, so the job keeps the sender's trace id; its parent span is then one no exporter saw.
     public static Activity? StartReceiveActivity(string? traceParent, string? awsTraceHeader)
     {
         var parent = Parse(traceParent) ?? ParseAwsTraceHeader(awsTraceHeader);
@@ -28,7 +32,13 @@ internal static class SqsTraceContext
             return null;
         }
 
-        var activity = new Activity(ReceiveActivityName);
+        var activity = Source.StartActivity(ReceiveActivityName, ActivityKind.Consumer, context);
+        if (activity is not null)
+        {
+            return activity;
+        }
+
+        activity = new Activity(ReceiveActivityName);
         activity.SetParentId(context.TraceId, context.SpanId, context.TraceFlags);
 
         return activity.Start();
