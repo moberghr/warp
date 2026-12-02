@@ -31,6 +31,10 @@
   - `AddRetry()` MUST come **before** `AddTimeout()` — retry's `catch (Exception)` needs to see the `TimeoutException` thrown by Timeout's `Fail` mode.
   - `AddConcurrency()` MUST come **before** `AddRateLimit()` — preserves rate-limit tokens when the mutex rejects.
 
+## Bridging (#441)
+
+- **§2.21** **Broker bridges split at one seam.** `Warp.Core.Bridging` holds everything broker-neutral: `IBridgeBroker` (Describe, ReceiveAsync, AcknowledgeAsync with per-entry failures, SendAsync), registered by a broker package as a **keyed service under its kind** (`sqs`); the listener loop `BridgeListenerService<TContext>` (a `WarpBackgroundService` per listener: receive → map → job + `ReceivedMessage` in one save through `IPublisherFactory` → acknowledge after commit; a duplicate in a batch falls back to one at a time; unmappable stays at the broker); `IBridgeMessageMapper` + `BridgeMappers.TypeAttribute`; the send handler `BridgeSendHandler<T>` registered by `AddBridgeSend<T>(kind, address)` with a startup check against local handlers; the broker-neutral facts `BridgeMetadataKeys` (`WarpSource*`/`WarpTarget*`); the receive activity from `traceparent`. A broker package (`Warp.Bridge.Sqs`) holds only the broker SDK calls, its addresses and attributes, its envelope mappers (`SqsMappers.Sns`), and converts its own trace header to `traceparent`. **Core takes no broker SDK dependency**, and a broker package uses Core's public API only (§2.11). Core tests run the loop against `InMemoryBridgeBroker`; emulator (Floci) tests stay with the broker package.
+
 ## Server Context (3.0)
 
 - **§2.14** Warp's own DB work runs on Warp's own contexts, runtime-only mirrors of the Warp model (`WarpMirrorModel.Apply`: `ApplyWarpModel` + `EntityConfigurators`, names pinned via `IWarpServerModelNames`, `ExcludeFromMigrations`). They **never resolve `TContext`** and mirror NAMES only (§5.12 guarantees the physical columns agree). Connection from the provider via `IWarpServerContextConfigurator` (both contexts share it, and on PostgreSQL the `:warp-server` pool, §6.22). Shared registration and options: `WarpContextOptions`.

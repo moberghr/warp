@@ -1,12 +1,11 @@
-using Warp.Core;
 using Warp.Core.Helper;
 
-namespace Warp.Bridge.Sqs;
+namespace Warp.Core.Bridging;
 
 /// <summary>What a mapper made of a message: a job to enqueue, or the reason it could not.</summary>
-public sealed class SqsMapResult
+public sealed class BridgeMapResult
 {
-    private SqsMapResult(SqsInboundMessage? message, string? typeName, Func<IPublisher, JobParameters, Task<Guid>>? enqueue, string? failure)
+    private BridgeMapResult(BridgeInboundMessage? message, string? typeName, Func<IPublisher, JobParameters, Task<Guid>>? enqueue, string? failure)
     {
         Message = message;
         TypeName = typeName;
@@ -15,9 +14,9 @@ public sealed class SqsMapResult
     }
 
     /// <summary>The message the job came from, after any envelope was unwrapped.</summary>
-    public SqsInboundMessage? Message { get; }
+    public BridgeInboundMessage? Message { get; }
 
-    /// <summary>The mapped type name (from the attribute, field or envelope).</summary>
+    /// <summary>The mapped type name.</summary>
     public string? TypeName { get; }
 
     /// <summary>Stages the job on the publisher.</summary>
@@ -30,14 +29,14 @@ public sealed class SqsMapResult
     public bool IsMapped => Enqueue is not null;
 
     /// <summary>A mapped message.</summary>
-    public static SqsMapResult Mapped(SqsInboundMessage message, string typeName, Func<IPublisher, JobParameters, Task<Guid>> enqueue)
+    public static BridgeMapResult Mapped(BridgeInboundMessage message, string typeName, Func<IPublisher, JobParameters, Task<Guid>> enqueue)
     {
         ArgumentNullException.ThrowIfNull(message);
         ArgumentNullException.ThrowIfNull(enqueue);
 
-        return new SqsMapResult(message, typeName, enqueue, failure: null);
+        return new BridgeMapResult(message, typeName, enqueue, failure: null);
     }
 
-    /// <summary>A message the mapper could not map; it is left in the queue for SQS's redrive.</summary>
-    public static SqsMapResult Unmapped(string reason) => new(message: null, typeName: null, enqueue: null, reason);
+    /// <summary>A message the mapper could not map; it is left at the broker (its redrive takes over).</summary>
+    public static BridgeMapResult Unmapped(string reason) => new(message: null, typeName: null, enqueue: null, reason);
 }

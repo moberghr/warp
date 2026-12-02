@@ -1,25 +1,25 @@
 using System.Text.Json;
 using Warp.Core.Handlers;
 
-namespace Warp.Bridge.Sqs;
+namespace Warp.Core.Bridging;
 
 /// <summary>Reads the type from a message attribute and the payload from the body (JSON).</summary>
-public sealed class SqsTypeAttributeMapper : ISqsMessageMapper
+public sealed class BridgeTypeAttributeMapper : IBridgeMessageMapper
 {
     private static readonly JsonSerializerOptions DefaultJsonOptions = new(JsonSerializerDefaults.Web);
 
     private readonly string _attributeName;
     private readonly JsonSerializerOptions _jsonOptions;
-    private readonly Dictionary<string, Func<SqsInboundMessage, string, SqsMapResult>> _types = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, Func<BridgeInboundMessage, string, BridgeMapResult>> _types = new(StringComparer.Ordinal);
 
-    internal SqsTypeAttributeMapper(string attributeName, JsonSerializerOptions? jsonOptions)
+    internal BridgeTypeAttributeMapper(string attributeName, JsonSerializerOptions? jsonOptions)
     {
         _attributeName = attributeName;
         _jsonOptions = jsonOptions ?? DefaultJsonOptions;
     }
 
     /// <summary>Maps messages whose type attribute is <paramref name="typeName"/> to <typeparamref name="T"/>.</summary>
-    public SqsTypeAttributeMapper Map<T>(string typeName)
+    public BridgeTypeAttributeMapper Map<T>(string typeName)
         where T : class, IJob
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(typeName);
@@ -33,21 +33,21 @@ public sealed class SqsTypeAttributeMapper : ISqsMessageMapper
     }
 
     /// <inheritdoc />
-    public SqsMapResult Map(SqsInboundMessage message)
+    public BridgeMapResult Map(BridgeInboundMessage message)
     {
         ArgumentNullException.ThrowIfNull(message);
 
         if (!message.Attributes.TryGetValue(_attributeName, out var typeName))
         {
-            return SqsMapResult.Unmapped($"no '{_attributeName}' attribute");
+            return BridgeMapResult.Unmapped($"no '{_attributeName}' attribute");
         }
 
         return _types.TryGetValue(typeName, out var map)
             ? map(message, typeName)
-            : SqsMapResult.Unmapped($"unknown type '{typeName}'");
+            : BridgeMapResult.Unmapped($"unknown type '{typeName}'");
     }
 
-    private SqsMapResult Deserialize<T>(SqsInboundMessage message, string typeName)
+    private BridgeMapResult Deserialize<T>(BridgeInboundMessage message, string typeName)
         where T : class, IJob
     {
         T? payload;
@@ -58,11 +58,11 @@ public sealed class SqsTypeAttributeMapper : ISqsMessageMapper
         catch (JsonException ex)
         {
             // The exception's message can quote the body; only its position is safe to keep (§1.2).
-            return SqsMapResult.Unmapped($"body is not a valid {typeof(T).Name} (line {ex.LineNumber}, position {ex.BytePositionInLine})");
+            return BridgeMapResult.Unmapped($"body is not a valid {typeof(T).Name} (line {ex.LineNumber}, position {ex.BytePositionInLine})");
         }
 
         return payload is null
-            ? SqsMapResult.Unmapped("body is null")
-            : SqsMapResult.Mapped(message, typeName, (publisher, parameters) => publisher.Enqueue(payload, parameters));
+            ? BridgeMapResult.Unmapped("body is null")
+            : BridgeMapResult.Mapped(message, typeName, (publisher, parameters) => publisher.Enqueue(payload, parameters));
     }
 }

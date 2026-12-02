@@ -1,0 +1,91 @@
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using Warp.Core.BackgroundServices;
+using Warp.Core.Handlers;
+
+namespace Warp.Core.Bridging;
+
+/// <summary>
+/// Registers bridge listeners and sends. A broker package (Warp.Bridge.Sqs) calls these with its own kind after
+/// registering its <see cref="IBridgeBroker"/> as a keyed service under that kind; applications use the
+/// package's own methods.
+/// </summary>
+public static class BridgeServiceConfiguration
+{
+    /// <summary>
+    /// Receives from <paramref name="options"/>' address through the <paramref name="brokerKind"/> broker and turns
+    /// each message into a Warp job, de-duplicated through the inbox (<c>ReceivedMessage</c>). Runs as a
+    /// <see cref="WarpBackgroundService"/> on every server, so register it on <c>AddWarpServer</c>.
+    /// </summary>
+    public static IWarpBuilder<TContext> AddBridgeListener<TContext>(this IWarpBuilder<TContext> builder, string brokerKind, BridgeListenerOptions options)
+        where TContext : DbContext
+    {
+        ArgumentNullException.ThrowIfNull(builder);
+        ArgumentException.ThrowIfNullOrWhiteSpace(brokerKind);
+        ArgumentNullException.ThrowIfNull(options);
+
+        options.Validate(options.Name ?? options.Address);
+
+        builder.Services.AddSingleton<WarpBackgroundService>(sp => new BridgeListenerService<TContext>(
+            options,
+            sp.GetRequiredKeyedService<IBridgeBroker>(brokerKind),
+            sp.GetRequiredService<IServiceScopeFactory>(),
+            sp.GetRequiredService<TimeProvider>(),
+            sp.GetRequiredService<ILogger<BridgeListenerService<TContext>>>()));
+
+        return builder;
+    }
+
+    /// <summary>
+    /// Sends every enqueued <typeparamref name="T"/> to <paramref name="address"/> through the
+    /// <paramref name="brokerKind"/> broker: the bridge becomes the type's <see cref="IJobHandler{T}"/>, so the job
+    /// row is the outbox row and a failed send is an ordinary job failure. A type sent this way cannot also have a
+    /// local handler; the host fails at startup if it does.
+    /// </summary>
+    public static IWarpBuilder AddBridgeSend<T>(this IWarpBuilder builder, string brokerKind, string address, Action<BridgeSendOptions>? configure = null)
+        where T : class, IJob
+    {
+        ArgumentNullException.ThrowIfNull(builder);
+        ArgumentException.ThrowIfNullOrWhiteSpace(brokerKind);
+        ArgumentException.ThrowIfNullOrWhiteSpace(address);
+
+        var services = builder.Services;
+        if (services.Any(x => x.ImplementationInstance is BridgeSendRegistration existing && existing.JobType == typeof(T)))
+        {
+            throw new InvalidOperationException($"{typeof(T).Name} is already sent through a bridge; register it once.");
+        }
+
+        var options = new BridgeSendOptions(typeof(T));
+        configure?.Invoke(options);
+        if (string.IsNullOrWhiteSpace(options.TypeAttributeName) || string.IsNullOrWhiteSpace(options.TypeAttributeValue))
+        {
+            throw new InvalidOperationException($"The bridge send of {typeof(T).Name} needs a type attribute name and value.");
+        }
+
+        var registration = new BridgeSendRegistration(typeof(T), brokerKind, address, options);
+
+        // One delegate instance, kept on the registration: the startup check recognises the bridge's own
+        // descriptor by reference.
+        registration.HandlerFactory = CreateHandler;
+
+        services.AddSingleton(registration);
+        services.Add(new ServiceDescriptor(typeof(IJobHandler<T>), registration.HandlerFactory, ServiceLifetime.Transient));
+
+        if (!services.Any(x => x.ServiceType == typeof(BridgeStartupCheckMarker)))
+        {
+            services.AddSingleton<BridgeStartupCheckMarker>();
+            services.AddHostedService(_ => new BridgeStartupCheck(services));
+        }
+
+        return builder;
+
+        object CreateHandler(IServiceProvider sp) =>
+            new BridgeSendHandler<T>(
+                sp.GetRequiredKeyedService<IBridgeBroker>(brokerKind),
+                registration,
+                sp.GetRequiredService<IJobContext>());
+    }
+
+    private sealed class BridgeStartupCheckMarker;
+}
