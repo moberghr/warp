@@ -1,10 +1,10 @@
 name: Test
 
 # Two shapes (testing.md §4.3.1):
-# - LATEST, on every push and pull request: net11.0 on NoDb (Refit 11 adapter tests included), PostgreSQL 18 and
-#   SQL Server 2025. The newest stack, so a PR waits on three database jobs, not ten.
+# - LATEST, on every push and pull request: net11.0 on NoDb (Refit 11 adapter tests included), PostgreSQL 18,
+#   SQL Server 2025 and SQLite. The newest stack, so a PR waits on four jobs, not twelve.
 # - FULL, before a release and weekly: net10.0 AND net11.0, each on PostgreSQL 17 and 18, SQL Server 2022 and
-#   2025, and NoDb. release.yml calls this workflow and packs only when it is green; the weekly run makes an
+#   2025, SQLite, and NoDb. release.yml calls this workflow and packs only when it is green; the weekly run makes an
 #   older-version break show up within a week rather than on release day. Run it by hand from Actions > Test
 #   (full defaults to true there).
 on:
@@ -79,13 +79,15 @@ jobs:
               "PostgreSQL 18": {"filter": pg, "postgres_image": "postgres:18.7"},
               "SQL Server 2022": {"filter": sql, "sqlserver_image": "mcr.microsoft.com/mssql/server:2022-CU28-ubuntu-22.04"},
               "SQL Server 2025": {"filter": sql, "sqlserver_image": "mcr.microsoft.com/mssql/server:2025-CU11-ubuntu-22.04"},
+              # No image: SQLite is the library the provider package ships with, on a temporary file per test class.
+              "SQLite": {"filter": '--filter-trait "Category=Sqlite"'},
               "NoDb": {"filter": '--filter-trait "Category=NoDb"'},
           }
           full = os.environ["FULL"] == "true"
           if full:
               rows = [(f, d) for f in ("net10.0", "net11.0") for d in databases]
           else:
-              rows = [("net11.0", d) for d in ("PostgreSQL 18", "SQL Server 2025", "NoDb")]
+              rows = [("net11.0", d) for d in ("PostgreSQL 18", "SQL Server 2025", "SQLite", "NoDb")]
           # A full run on a PR branch tests the same SHA as the PR's latest run; a distinct label keeps the two
           # runs' check names apart, so neither result overwrites the other on the PR.
           prefix = "Full · " if full else ""
