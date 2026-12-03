@@ -21,7 +21,7 @@ Fast checks before every commit. Skipped only on `git commit --no-verify` (don't
 - [ ] No PII in `[Mutex]` / `[Semaphore]` / `[RateLimit]` keys — they appear in logs and the dashboard (§1.2)
 
 ## Tests
-- [ ] New public method has a test on both Postgres and SQL Server (`[GenerateDatabaseTests]` source generator)
+- [ ] New public method has a test on Postgres, SQL Server and SQLite (`[GenerateDatabaseTests]` source generator; a SQLite opt-out states its reason)
 - [ ] Each unit test calls one public method on one class (§4.8)
 - [ ] No `Task.Delay` in tests except for handlers designed to be cancelled (§4.5)
 - [ ] No raised `[TimedFact]` budget to mask a flake (§4.4)
