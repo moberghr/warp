@@ -2026,8 +2026,9 @@ export function getTraceOverviewDemo() {
     traceId: '4bf92f3577b34da6a3ce929d0e0e4736',
     clientCount: 1,
     endpointCount: 1,
-    jobCount: 3,
+    jobCount: 5,
     adapterCount: 1,
+    brokerCount: 1,
     errorCount: 0,
     isTruncated: false,
     spans: [
@@ -2036,6 +2037,10 @@ export function getTraceOverviewDemo() {
       { source: 'job', id: 'a1b2c3d4-0000-0000-0000-000000000010', name: 'Acme.Orders.ProcessOrderRequest', startTime: iso(60), durationMs: 130, status: 'Completed', isError: false, parentId: null },
       { source: 'adapter', id: 'a1b2c3d4-0000-0000-0000-000000000020', name: 'payments.Charge', startTime: iso(80), durationMs: 90, status: 'Success', isError: false, parentId: null },
       { source: 'job', id: 'a1b2c3d4-0000-0000-0000-000000000011', name: 'Acme.Orders.SendConfirmationRequest', startTime: iso(200), durationMs: 40, status: 'Completed', isError: false, parentId: 'a1b2c3d4-0000-0000-0000-000000000010' },
+      // A bridge send (#441): the job sent OrderPlaced to an external queue, waited there, and was received here.
+      { source: 'job', id: 'a1b2c3d4-0000-0000-0000-000000000012', name: 'Acme.Orders.OrderPlaced', startTime: iso(210), durationMs: 25, status: 'Completed', isError: false, parentId: 'a1b2c3d4-0000-0000-0000-000000000010' },
+      { source: 'broker', id: 'a1b2c3d4-0000-0000-0000-000000000030', name: 'https://sqs.eu-west-1.amazonaws.com/000000000000/order-events', brokerKind: 'sqs', startTime: iso(235), durationMs: 180, status: 'Received', isError: false, parentId: 'a1b2c3d4-0000-0000-0000-000000000012' },
+      { source: 'job', id: 'a1b2c3d4-0000-0000-0000-000000000013', name: 'Acme.Billing.OrderPlaced', startTime: iso(425), durationMs: 35, status: 'Completed', isError: false, parentId: 'a1b2c3d4-0000-0000-0000-000000000030' },
     ],
   };
 }

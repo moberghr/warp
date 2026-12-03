@@ -50,6 +50,15 @@ describe('trace waterfall', () => {
     const jobLink = await screen.findByText('ProcessOrderRequest');
     expect(jobLink.closest('a')?.getAttribute('href')).toContain('/detail/');
   });
+
+  it('draws the external queue a bridged message waited in, by kind and short name, without a link', async () => {
+    renderWaterfall();
+
+    const queue = await screen.findByText('SQS order-events');
+    expect(queue.closest('a')).toBeNull();
+    expect(screen.getByText('queue')).toBeTruthy();
+    expect(screen.getByText(/1 queue/)).toBeTruthy();
+  });
 });
 
 describe('trace waterfall failure states', () => {

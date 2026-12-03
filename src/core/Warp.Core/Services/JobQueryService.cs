@@ -297,6 +297,13 @@ public class JobQueryService<TContext> : IJobQueryService
                 })
             .ToListAsync();
 
+        // Bridge sources/targets (#441): the graph draws the broker queue between the send and the received job.
+        var bridgeFacts = await BridgeTraceFacts.ReadAsync(_context, traceId, TraceGraphModel.MaxJobs + 1, CancellationToken.None);
+        foreach (var job in jobs)
+        {
+            BridgeTraceFacts.Apply(job, bridgeFacts);
+        }
+
         return new TraceGraphModel
         {
             Jobs = [.. jobs.Take(TraceGraphModel.MaxJobs)],

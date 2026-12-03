@@ -6,6 +6,7 @@ import { Card, CardContent } from '@/components/ui/card';
 import * as api from '@/api';
 import type { TraceSpan, TraceSpanSource } from '@/types/trace';
 import { Hint } from '@/components/ui/tooltip';
+import { bridgeEndpointLabel } from '@/lib/bridge';
 
 // The unified trace waterfall (§8.28): everything for a trace id — browser request, server endpoint call, the
 // jobs it spawned, and the outbound calls those jobs made — on one time axis. Built from the rows Warp already
@@ -41,6 +42,7 @@ export default function TraceWaterfall({ traceId }: { traceId: string }) {
         <h2 className="text-sm font-semibold text-muted-foreground uppercase">Trace waterfall</h2>
         <span className="text-xs text-muted-foreground">
           {data.clientCount} client · {data.endpointCount} endpoint · {data.jobCount} job · {data.adapterCount} outbound
+          {(data.brokerCount ?? 0) > 0 && <> · {data.brokerCount} queue</>}
           {data.errorCount > 0 && <span className="text-destructive"> · {data.errorCount} error</span>}
           {data.isTruncated && <span className="text-amber-600 dark:text-amber-400"> · showing first {data.spans.length} (truncated)</span>}
         </span>
@@ -94,6 +96,8 @@ const SOURCE_STYLES: Record<TraceSpanSource, { label: string; badge: string; bar
   endpoint: { label: 'server', badge: 'bg-slate-200 text-slate-700 dark:bg-slate-700 dark:text-slate-200', bar: 'bg-slate-400' },
   job: { label: 'job', badge: 'bg-blue-100 text-blue-700 dark:bg-blue-900 dark:text-blue-300', bar: 'bg-blue-400' },
   adapter: { label: 'outbound', badge: 'bg-purple-100 text-purple-700 dark:bg-purple-900 dark:text-purple-300', bar: 'bg-purple-400' },
+  // A bridge's external queue (#441): the bar is the time the message waited there.
+  broker: { label: 'queue', badge: 'bg-amber-100 text-amber-800 dark:bg-amber-900 dark:text-amber-300', bar: 'bg-amber-400' },
 };
 
 function WaterfallRow({ row }: { row: Row }) {
@@ -126,6 +130,9 @@ function WaterfallRow({ row }: { row: Row }) {
 }
 
 function shortName(span: TraceSpan): string {
+  if (span.source === 'broker') {
+    return bridgeEndpointLabel(span.brokerKind ?? 'broker', span.name);
+  }
   // Job types are assembly-qualified; show the short type name.
   if (span.source === 'job') {
     return span.name.split(',')[0].split('.').pop() ?? span.name;

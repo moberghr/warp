@@ -204,6 +204,10 @@ export interface TraceJobModel {
   parentJobId: string | null;
   spawnedByJobId: string | null;
   createTime: string;
+  /** The broker queue a bridge listener received this job from (#441). */
+  bridgeSource?: JobBridgeSourceModel | null;
+  /** The broker queue or topic this bridge send job sent to (#441). */
+  bridgeTarget?: JobBridgeTargetModel | null;
 }
 
 /** The trace's earliest jobs for the job graph, capped at 500; `isTruncated` says the trace has more. */
