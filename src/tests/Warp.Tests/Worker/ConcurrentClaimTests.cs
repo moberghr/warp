@@ -234,6 +234,8 @@ public abstract class ConcurrentClaimTestsBase : IAsyncLifetime
     [TimedFact]
     public async Task ClaimEnqueuedJobs_WhileAnOlderRowsInsertIsUncommitted_ClaimsTheNewerCommittedRow()
     {
+        SqliteSkip.When(_fixture, "no row locks: the open insert's transaction holds the database's write lock, so a claim waits for it to end instead of passing over the uncommitted row");
+
         var ct = Xunit.TestContext.Current.CancellationToken;
         var oldest = DateTime.UtcNow.AddMinutes(-1);
         Job Row(DateTime scheduleTime) =>
