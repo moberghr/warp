@@ -10,6 +10,7 @@ describe('issues URL parameters', () => {
     ['source', { source: ErrorSource.Endpoint }, 'source=endpoint'],
     ['source', { source: ErrorSource.Adapter }, 'source=adapter'],
     ['source', { source: ErrorSource.Client }, 'source=client'],
+    ['source', { source: ErrorSource.Bridge }, 'source=bridge'],
     ['status', { status: ErrorGroupStatus.Resolved }, 'status=resolved'],
     ['status', { status: ErrorGroupStatus.Ignored }, 'status=ignored'],
     ['application', { application: 'shop-api' }, 'application=shop-api'],

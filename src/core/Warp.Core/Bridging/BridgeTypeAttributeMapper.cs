@@ -44,7 +44,7 @@ public sealed class BridgeTypeAttributeMapper : IBridgeMessageMapper
 
         return _types.TryGetValue(typeName, out var map)
             ? map(message, typeName)
-            : BridgeMapResult.Unmapped($"unknown type '{typeName}'");
+            : BridgeMapResult.Unmapped($"unknown type '{typeName}'", typeName);
     }
 
     private BridgeMapResult Deserialize<T>(BridgeInboundMessage message, string typeName)

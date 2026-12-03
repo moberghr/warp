@@ -123,6 +123,7 @@ public sealed class BridgeListenerFaultTests : IAsyncLifetime
             new BridgeListenerOptions(Address) { Mapper = mapper },
             _broker,
             _provider.GetRequiredService<IServiceScopeFactory>(),
+            _provider.GetRequiredService<Warp.Core.ErrorGrouping.IErrorOccurrenceRecorder>(),
             TimeProvider.System,
             Microsoft.Extensions.Logging.Abstractions.NullLogger<BridgeListenerService<HarnessContext>>.Instance);
 

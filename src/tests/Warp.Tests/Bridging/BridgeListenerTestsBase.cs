@@ -194,6 +194,55 @@ public abstract class BridgeListenerTestsBase : IAsyncLifetime
         _broker.Count(Address).ShouldBe(1);
     }
 
+    [TimedFact]
+    public async Task PollOnceAsync_UnknownType_RecordsABridgeIssuePerQueueAndType()
+    {
+        _broker.Add(Address, "{\"card\":\"4111111111111111\"}", new() { ["Type"] = "NobodyKnowsMe" }, "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01");
+        var listener = CreateListener();
+
+        await listener.PollOnceAsync(CT);
+
+        var occurrence = await _fixture.CreateContext().Set<ErrorOccurrence>().AsNoTracking().SingleAsync(CT);
+        occurrence.Source.ShouldBe(ErrorSource.Bridge);
+        occurrence.ExceptionType.ShouldBe(BridgeListenerService<TestContext>.UnmappableErrorType);
+        occurrence.Culprit.ShouldBe($"{Address} · NobodyKnowsMe");
+        occurrence.Message.ShouldBe("unknown type 'NobodyKnowsMe'");
+        occurrence.TraceId.ShouldBe(new Guid("4bf92f3577b34da6a3ce929d0e0e4736"));
+        AllText(occurrence).ShouldNotContain("4111");
+    }
+
+    [TimedFact]
+    public async Task PollOnceAsync_MapperThrows_RecordsItsTypeAndFramesButNotItsMessage()
+    {
+        _broker.Add(Address, "{\"card\":\"4111111111111111\"}", new() { ["Type"] = "PurchaseEvent" });
+        var listener = CreateListener(x => x.Mapper = new ThrowingMapper());
+
+        var outcome = await listener.PollOnceAsync(CT);
+
+        outcome.Unmapped.ShouldBe(1);
+        var occurrence = await _fixture.CreateContext().Set<ErrorOccurrence>().AsNoTracking().SingleAsync(CT);
+        occurrence.Source.ShouldBe(ErrorSource.Bridge);
+        occurrence.ExceptionType.ShouldBe(typeof(FormatException).FullName);
+        occurrence.Culprit.ShouldBe(Address);
+        occurrence.Message.ShouldBe("mapper threw FormatException");
+        occurrence.Stack.ShouldNotBeNull().ShouldContain(nameof(ThrowingMapper));
+        AllText(occurrence).ShouldNotContain("4111");
+    }
+
+    [TimedFact]
+    public async Task PollOnceAsync_ErrorGroupingOff_RecordsNoIssue()
+    {
+        _broker.Add(Address, "{}", new() { ["Type"] = "NobodyKnowsMe" });
+        var listener = CreateListener(warp: x => x.ErrorGroupingInterval = null);
+
+        (await listener.PollOnceAsync(CT)).Unmapped.ShouldBe(1);
+
+        (await _fixture.CreateContext().Set<ErrorOccurrence>().CountAsync(CT)).ShouldBe(0);
+    }
+
+    private static string AllText(ErrorOccurrence occurrence) =>
+        string.Join('\n', occurrence.ExceptionType, occurrence.Message, occurrence.Stack, occurrence.Culprit);
+
     private static Dictionary<string, JsonElement> Metadata(Job job)
     {
         job.Metadata.ShouldNotBeNull();
@@ -213,7 +262,7 @@ public abstract class BridgeListenerTestsBase : IAsyncLifetime
         return _broker.Add(Address, $"{{\"orderId\":\"{orderId}\",\"amount\":12.5}}", attributes, traceParent, sentAt);
     }
 
-    private BridgeListenerService<TestContext> CreateListener(Action<BridgeListenerOptions>? configure = null)
+    private BridgeListenerService<TestContext> CreateListener(Action<BridgeListenerOptions>? configure = null, Action<WarpConfiguration>? warp = null)
     {
         using var probe = _fixture.CreateContext();
         var connectionString = probe.Database.GetConnectionString()!;
@@ -244,6 +293,7 @@ public abstract class BridgeListenerTestsBase : IAsyncLifetime
                 opt.UseSqlServer();
             }
 
+            warp?.Invoke(opt);
             var options = new BridgeListenerOptions(Address)
             {
                 Queue = WarpQueue,
@@ -258,6 +308,12 @@ public abstract class BridgeListenerTestsBase : IAsyncLifetime
         return _provider.GetServices<WarpBackgroundService>()
             .OfType<BridgeListenerService<TestContext>>()
             .Single();
+    }
+
+    // A mapper that breaks its contract and throws, with the body in the exception's message.
+    private sealed class ThrowingMapper : IBridgeMessageMapper
+    {
+        public BridgeMapResult Map(BridgeInboundMessage message) => throw new FormatException($"cannot read {message.Body}");
     }
 
     // An envelope mapper stand-in: unwraps nothing, but reports a via and its own de-duplication key, as SNS does.

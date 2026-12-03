@@ -4,6 +4,8 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Warp.Core.BackgroundServices;
 using Warp.Core.Data.Entities;
+using Warp.Core.Enums;
+using Warp.Core.ErrorGrouping;
 using Warp.Core.Helper;
 
 namespace Warp.Core.Bridging;
@@ -14,12 +16,16 @@ namespace Warp.Core.Bridging;
 internal sealed class BridgeListenerService<TContext> : WarpBackgroundService
     where TContext : DbContext
 {
+    /// <summary>The issue type of a message its mapper rejected without throwing.</summary>
+    internal const string UnmappableErrorType = "UnmappableMessage";
+
     private readonly BridgeListenerOptions _options;
     private readonly BridgeEndpoint _endpoint;
     private readonly string _name;
     private readonly IBridgeMessageMapper _mapper;
     private readonly IBridgeBroker _broker;
     private readonly IServiceScopeFactory _scopes;
+    private readonly IErrorOccurrenceRecorder _errors;
     private readonly TimeProvider _time;
     private readonly ILogger<BridgeListenerService<TContext>> _logger;
 
@@ -27,9 +33,11 @@ internal sealed class BridgeListenerService<TContext> : WarpBackgroundService
         BridgeListenerOptions options,
         IBridgeBroker broker,
         IServiceScopeFactory scopes,
+        IErrorOccurrenceRecorder errors,
         TimeProvider time,
         ILogger<BridgeListenerService<TContext>> logger)
     {
+        _errors = errors;
         _options = options;
         _endpoint = broker.Describe(options.Address);
         _name = ResolveName(options, _endpoint);
@@ -93,7 +101,7 @@ internal sealed class BridgeListenerService<TContext> : WarpBackgroundService
 
         foreach (var message in messages)
         {
-            var result = Map(message);
+            var (result, mapperError) = Map(message);
             if (!result.IsMapped)
             {
                 unmapped++;
@@ -102,6 +110,7 @@ internal sealed class BridgeListenerService<TContext> : WarpBackgroundService
                     Name,
                     message.MessageId,
                     result.Failure);
+                await RecordUnmappableAsync(message, result, mapperError, ct);
                 continue;
             }
 
@@ -163,18 +172,34 @@ internal sealed class BridgeListenerService<TContext> : WarpBackgroundService
         return new BridgePollOutcome(messages.Count, created, duplicates, unmapped, failed, acknowledgeFailures);
     }
 
-    private BridgeMapResult Map(BridgeReceivedMessage message)
+    private (BridgeMapResult Result, Exception? Error) Map(BridgeReceivedMessage message)
     {
         try
         {
-            return _mapper.Map(new BridgeInboundMessage(message.MessageId, message.Body, message.Attributes));
+            return (_mapper.Map(new BridgeInboundMessage(message.MessageId, message.Body, message.Attributes)), null);
         }
         catch (Exception ex)
         {
             // A mapper must not throw, but one that does must not stop the listener.
-            return BridgeMapResult.Unmapped($"mapper threw {ex.GetType().Name}");
+            return (BridgeMapResult.Unmapped($"mapper threw {ex.GetType().Name}"), ex);
         }
     }
+
+    // No job exists for an unmappable message, so it becomes an issue of its own (§8.29): grouped per queue, and per
+    // unknown type when the mapper read one. Identity only (§1.2): the reason the mapper gave (never the body), and for
+    // a mapper that threw its exception type and stack frames, never the exception's message, which may quote the body.
+    private Task RecordUnmappableAsync(BridgeReceivedMessage message, BridgeMapResult result, Exception? mapperError, CancellationToken ct) =>
+        _errors.RecordAsync(
+            new ErrorOccurrenceReport
+            {
+                Source = ErrorSource.Bridge,
+                ErrorType = mapperError?.GetType().FullName ?? UnmappableErrorType,
+                Culprit = result.TypeName is { } typeName ? $"{_endpoint.Address} · {typeName}" : _endpoint.Address,
+                Message = result.Failure,
+                Stack = mapperError?.StackTrace,
+                TraceId = BridgeTrace.TraceId(message.TraceParent ?? message.Attributes.GetValueOrDefault(BridgeAttributeNames.TraceParent)),
+            },
+            ct);
 
     private async Task<bool> TryCommitAsync(IReadOnlyList<Received> items, CancellationToken ct)
     {

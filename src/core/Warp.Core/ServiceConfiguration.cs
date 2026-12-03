@@ -15,6 +15,7 @@ using Warp.Core.Data.Queries;
 using Warp.Core.Diagnostics;
 using Warp.Core.Entities;
 using Warp.Core.Enums;
+using Warp.Core.ErrorGrouping;
 using Warp.Core.Events;
 using Warp.Core.Handlers;
 using Warp.Core.Interceptors;
@@ -234,6 +235,7 @@ public static class ServiceConfiguration
         // Unified trace view (§8.28) — one screen for a trace id, unioned from the rows Warp already persists
         // (client request + endpoint call + jobs + adapter calls). Registered by AddWarp so dashboard-only
         // processes resolve it; no new storage or span collector.
+        services.TryAddSingleton<IErrorOccurrenceRecorder, ErrorOccurrenceRecorder>();
         services.TryAddScoped<ITraceQueryService>(x => new TraceQueryService<TContext>(x.GetRequiredService<IWarpContext>().Context));
 
         // System topology (§8.35) — the aggregate of the trace view over a window, from the same existing rows. The

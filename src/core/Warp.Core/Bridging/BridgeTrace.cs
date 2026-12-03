@@ -21,6 +21,14 @@ internal static class BridgeTrace
         return $"00-{jobTraceId:N}-{ActivitySpanId.CreateRandom().ToHexString()}-01";
     }
 
+    // The trace id a message carries, as Warp stores trace ids; null without a usable traceparent.
+    public static Guid? TraceId(string? traceParent) =>
+        traceParent is not null
+            && ActivityContext.TryParse(traceParent, traceState: null, out var context)
+            && Guid.TryParseExact(context.TraceId.ToHexString(), "N", out var id)
+            ? id
+            : null;
+
     // Started around each publish so Publisher reads the sender's trace from Activity.Current; null when the
     // message carries no usable trace context (the job then roots its own trace). Without a listener on the
     // source the span is still started by hand, so the job keeps the sender's trace id.

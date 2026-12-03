@@ -2,6 +2,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Warp.Core.BackgroundServices;
+using Warp.Core.ErrorGrouping;
 using Warp.Core.Handlers;
 
 namespace Warp.Core.Bridging;
@@ -31,6 +32,7 @@ public static class BridgeServiceConfiguration
             options,
             sp.GetRequiredKeyedService<IBridgeBroker>(brokerKind),
             sp.GetRequiredService<IServiceScopeFactory>(),
+            sp.GetRequiredService<IErrorOccurrenceRecorder>(),
             sp.GetRequiredService<TimeProvider>(),
             sp.GetRequiredService<ILogger<BridgeListenerService<TContext>>>()));
 

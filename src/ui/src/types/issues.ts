@@ -7,6 +7,8 @@ export const ErrorSource = {
   Endpoint: 2,
   Adapter: 3,
   Client: 4,
+  /** A bridge message no mapper could map (#441); no job exists for it. */
+  Bridge: 5,
 } as const;
 export type ErrorSource = (typeof ErrorSource)[keyof typeof ErrorSource];
 

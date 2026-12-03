@@ -16,7 +16,7 @@ public sealed class BridgeMapResult
     /// <summary>The message the job came from, after any envelope was unwrapped.</summary>
     public BridgeInboundMessage? Message { get; }
 
-    /// <summary>The mapped type name.</summary>
+    /// <summary>The mapped type name; on an unmapped message, the unknown type name when the mapper read one.</summary>
     public string? TypeName { get; }
 
     /// <summary>Stages the job on the publisher.</summary>
@@ -38,5 +38,7 @@ public sealed class BridgeMapResult
     }
 
     /// <summary>A message the mapper could not map; it is left at the broker (its redrive takes over).</summary>
-    public static BridgeMapResult Unmapped(string reason) => new(message: null, typeName: null, enqueue: null, reason);
+    /// <param name="reason">Why, without the body (§1.2); becomes the issue's title.</param>
+    /// <param name="typeName">The type name the message carried when the mapper does not know it; the issue is then per type.</param>
+    public static BridgeMapResult Unmapped(string reason, string? typeName = null) => new(message: null, typeName, enqueue: null, reason);
 }

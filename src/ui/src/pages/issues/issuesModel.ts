@@ -28,6 +28,7 @@ const SOURCE_TOKENS: Record<ErrorSource, string> = {
   [ErrorSource.Endpoint]: 'endpoint',
   [ErrorSource.Adapter]: 'adapter',
   [ErrorSource.Client]: 'client',
+  [ErrorSource.Bridge]: 'bridge',
 };
 
 const STATUS_TOKENS: Record<ErrorGroupStatus, string> = {
