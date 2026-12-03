@@ -123,6 +123,10 @@ npm run test:e2e:live -- e2e-live/sqs-bridge.spec.ts
 WARP_REUSE_STACK=1 npm run test:e2e:live   # against a stack you already started from THIS checkout
 ```
 
+Walkthrough screenshots of the bridge UI (not part of the run above, several minutes of seeded traffic, PNGs into a
+folder outside the repo): `WARP_SHOTS_DIR=/some/dir npx playwright test --config playwright.aspire-shots.config.ts`
+(`e2e-live/bridge-walkthrough.shots.ts`).
+
 Needs Docker (Postgres and Floci images are pulled on the first run) and the ports 5104, 5230, 5442 and 4576
 free. `sqs-bridge.spec.ts` covers: send → receive with both job pages and the sender link, the trace with the queue
 between the two jobs, a foreign message whose trace starts at the queue, the SNS "via" topic, a duplicate
