@@ -4,6 +4,14 @@ sidebar_position: 6
 
 # Releases
 
+## 8.5.1
+
+*2026-12-03*
+
+### Dependencies
+
+Clears all 23 open Dependabot alerts, all in the two npm lockfiles. The dashboard bundle in `Moberg.Warp.Dashboard` picks up **react-router 7.18.2 → 7.18.7** (`react-router-dom` raised to `^7.18.7`), clearing six advisories. The dashboard is a client-only declarative `BrowserRouter` with no SSR, data routers or RSC, so one of them reaches it: **polynomial-time ReDoS in route matching on trailing slashes** (`GHSA-x8j4-g9rr-8j87`, high), where a crafted URL could stall the viewer's own browser tab. The other five need a server-rendered router or `redirect()`, which the dashboard does not use (`GHSA-7m2v-44vx-v55w`, `GHSA-2rq8-3rm6-2w8f`, `GHSA-qhgm-jj2j-75wj`, `GHSA-8wpx-2pj4-ggvx`, `GHSA-mjj8-rxh9-q8f5`). The rest are build and docs tooling that ships in no package: **minimatch**, **cross-spawn**, **ws** in `src/ui`; **ws**, **http-proxy-middleware**, **webpack-dev-middleware**, **cross-spawn**, **terser** and **websocket-driver** in `website` (websocket-driver through an override, because `sockjs` under Docusaurus's dev server still pins `^0.7.4`).
+
 ## 8.5.0
 
 *2026-12-02*
