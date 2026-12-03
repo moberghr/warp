@@ -104,11 +104,7 @@ public sealed class SqliteServerContextConfiguratorTests
         var services = new ServiceCollection();
         services.AddLogging();
         services.AddDbContext<TestContext>(x => x.UseSqlite(connectionString));
-        services.AddWarp<TestContext>(x =>
-        {
-            x.Schema = null;
-            x.UseSqlite();
-        });
+        services.AddWarp<TestContext>(x => x.UseSqlite());
 
         return services.BuildServiceProvider();
     }

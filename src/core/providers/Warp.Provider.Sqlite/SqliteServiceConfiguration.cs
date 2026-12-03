@@ -85,6 +85,10 @@ public static class SqliteServiceConfiguration
         // library).
         builder.Services.TryAddEnumerable(ServiceDescriptor.Singleton<IHostedService, SqliteDatabaseCheckService<TContext>>());
 
+        // The application's own context behind the same write gate as Warp's (the interceptor stands down on a context
+        // that is not SQLite or has no file). A shared instance: nothing is resolved while TContext's options are built.
+        builder.Services.TryAddEnumerable(ServiceDescriptor.Singleton<IWarpApplicationContextInterceptors, SqliteApplicationContextInterceptors>());
+
         // Points Warp's own contexts at the same database file as TContext.
         builder.Services.TryAddSingleton<IWarpServerContextConfigurator>(new SqliteServerContextConfigurator<TContext>());
 

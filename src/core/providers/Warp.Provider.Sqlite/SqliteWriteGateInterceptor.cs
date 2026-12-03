@@ -8,7 +8,10 @@ namespace Warp.Provider.Sqlite;
 
 // Puts Warp's own contexts (WarpServerContext, WarpContext) behind SqliteWriteGate: a transaction takes the gate before it
 // begins, and an auto-commit write (a single-statement save, the claim's UPDATE ... RETURNING, the keep-alive) takes it
-// before it runs. Reads never do. Added by SqliteServerContextConfigurator; the application's context is not gated.
+// before it runs. Reads never do. Added to Warp's own contexts by SqliteServerContextConfigurator and to the
+// application's context through IWarpApplicationContextInterceptors (SqliteApplicationContextInterceptors), so every
+// writer to the file in this process queues on one gate. On a context that is not SQLite, or has no file, it does
+// nothing.
 //
 // The gate is released when the transaction commits, rolls back or fails, when the command completes or fails (a
 // reader's once it is closed), and, as a backstop, when the connection closes or is disposed: a gate left held would stop
@@ -33,7 +36,7 @@ internal sealed class SqliteWriteGateInterceptor : DbCommandInterceptor, IDbTran
     // event for a failed begin. A connection that already holds the gate lets EF begin.
     public InterceptionResult<DbTransaction> TransactionStarting(DbConnection connection, TransactionStartingEventData eventData, InterceptionResult<DbTransaction> result)
     {
-        var gate = SqliteWriteGate.For(connection.ConnectionString);
+        var gate = GateOf(connection);
         if (gate is null || !gate.Acquire(connection, TransactionTimeout(connection)))
         {
             return result;
@@ -56,7 +59,7 @@ internal sealed class SqliteWriteGateInterceptor : DbCommandInterceptor, IDbTran
         InterceptionResult<DbTransaction> result,
         CancellationToken cancellationToken = default)
     {
-        var gate = SqliteWriteGate.For(connection.ConnectionString);
+        var gate = GateOf(connection);
         if (gate is null || !await gate.AcquireAsync(connection, TransactionTimeout(connection), cancellationToken))
         {
             return result;
@@ -276,21 +279,16 @@ internal sealed class SqliteWriteGateInterceptor : DbCommandInterceptor, IDbTran
     public ValueTask<InterceptionResult> ConnectionDisposingAsync(DbConnection connection, ConnectionEventData eventData, InterceptionResult result) =>
         ConnectionClosingAsync(connection, eventData, result);
 
-    // Whether a statement writes: anything that is not a read. EF's queries start with SELECT (after a tag comment,
-    // when tagged); the claim, keep-alive and every save start with UPDATE, INSERT or DELETE.
+    // Whether a statement writes: anything that is not a read. A query starts with SELECT, or WITH for a common table
+    // expression, after any comments (EF's tags, an application's own); the claim, keep-alive and every save start with
+    // UPDATE, INSERT or DELETE. A WITH statement writes only when one of its statement keywords does (INSERT, UPDATE,
+    // DELETE, REPLACE INTO): on the application's context a read must not queue behind writers.
     internal static bool IsWrite(string commandText)
     {
-        var text = commandText.AsSpan();
-        while (true)
+        var text = SkipComments(commandText.AsSpan());
+        if (StartsWithWord(text, "WITH"))
         {
-            text = text.TrimStart();
-            if (!text.StartsWith("--", StringComparison.Ordinal))
-            {
-                break;
-            }
-
-            var end = text.IndexOf('\n');
-            text = end < 0 ? [] : text[(end + 1)..];
+            return HasWriteKeyword(text);
         }
 
         return !(text.StartsWith("SELECT", StringComparison.OrdinalIgnoreCase)
@@ -299,6 +297,89 @@ internal sealed class SqliteWriteGateInterceptor : DbCommandInterceptor, IDbTran
             || text.StartsWith("VALUES", StringComparison.OrdinalIgnoreCase)
             || text.IsEmpty);
     }
+
+    // Leading whitespace and comments: "--" to the end of the line, "/*" to "*/".
+    private static ReadOnlySpan<char> SkipComments(ReadOnlySpan<char> text)
+    {
+        while (true)
+        {
+            text = text.TrimStart();
+            if (text.StartsWith("--", StringComparison.Ordinal))
+            {
+                var end = text.IndexOf('\n');
+                text = end < 0 ? [] : text[(end + 1)..];
+            }
+            else if (text.StartsWith("/*", StringComparison.Ordinal))
+            {
+                var end = text[2..].IndexOf("*/", StringComparison.Ordinal);
+                text = end < 0 ? [] : text[(end + 4)..];
+            }
+            else
+            {
+                return text;
+            }
+        }
+    }
+
+    private static bool StartsWithWord(ReadOnlySpan<char> text, string word) =>
+        text.StartsWith(word, StringComparison.OrdinalIgnoreCase) && (text.Length == word.Length || !IsWordCharacter(text[word.Length]));
+
+    // A write keyword anywhere outside string literals, quoted identifiers and comments. REPLACE counts only as
+    // REPLACE INTO: replace(...) is a function.
+    private static bool HasWriteKeyword(ReadOnlySpan<char> text)
+    {
+        var at = 0;
+        while (at < text.Length)
+        {
+            var rest = text[at..];
+            if (rest[0] is '\'' or '"' or '`' or '[')
+            {
+                var end = rest[1..].IndexOf(rest[0] == '[' ? ']' : rest[0]);
+                if (end < 0)
+                {
+                    return false;
+                }
+
+                at += end + 2;
+            }
+            else if (rest.StartsWith("--", StringComparison.Ordinal) || rest.StartsWith("/*", StringComparison.Ordinal))
+            {
+                at = text.Length - SkipComments(rest).Length;
+            }
+            else if (IsWordCharacter(rest[0]))
+            {
+                var length = 1;
+                while (length < rest.Length && IsWordCharacter(rest[length]))
+                {
+                    length++;
+                }
+
+                var word = rest[..length];
+                if (word.Equals("INSERT", StringComparison.OrdinalIgnoreCase)
+                    || word.Equals("UPDATE", StringComparison.OrdinalIgnoreCase)
+                    || word.Equals("DELETE", StringComparison.OrdinalIgnoreCase)
+                    || (word.Equals("REPLACE", StringComparison.OrdinalIgnoreCase) && StartsWithWord(SkipComments(rest[length..]), "INTO")))
+                {
+                    return true;
+                }
+
+                at += length;
+            }
+            else
+            {
+                at++;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool IsWordCharacter(char character) => char.IsLetterOrDigit(character) || character == '_';
+
+    // The gate of the file a connection opens; none for a connection that is not SQLite (an application's context on
+    // another provider) or has no file.
+    private static SqliteWriteGate? GateOf(DbConnection? connection) =>
+        connection is SqliteConnection ? SqliteWriteGate.For(connection.ConnectionString) : null;
 
     private static TimeSpan TransactionTimeout(DbConnection connection) =>
         SqliteWriteGate.Timeout(connection is SqliteConnection sqlite ? sqlite.DefaultTimeout : 30);
@@ -311,7 +392,7 @@ internal sealed class SqliteWriteGateInterceptor : DbCommandInterceptor, IDbTran
             return null;
         }
 
-        var gate = SqliteWriteGate.For(command.Connection.ConnectionString);
+        var gate = GateOf(command.Connection);
 
         return gate is null || gate.IsHeldBy(command.Connection) ? null : gate;
     }
@@ -351,7 +432,7 @@ internal sealed class SqliteWriteGateInterceptor : DbCommandInterceptor, IDbTran
     {
         if (context?.Database.GetDbConnection() is { } connection)
         {
-            SqliteWriteGate.For(connection.ConnectionString)?.Release(connection);
+            GateOf(connection)?.Release(connection);
         }
     }
 
@@ -370,7 +451,7 @@ internal sealed class SqliteWriteGateInterceptor : DbCommandInterceptor, IDbTran
             }
         }
 
-        SqliteWriteGate.For(connection.ConnectionString)?.Release(connection);
+        GateOf(connection)?.Release(connection);
     }
 
     private readonly record struct Taken(SqliteWriteGate Gate, DbConnection Connection);

@@ -31,7 +31,7 @@ public sealed class SqliteServerContextGateTests : IAsyncLifetime
     public async ValueTask InitializeAsync()
     {
         Directory.CreateDirectory(_directory);
-        await using var context = new TestContext(new DbContextOptionsBuilder<TestContext>().UseSqlite(ConnectionString).Options, schema: null);
+        await using var context = new TestContext(new DbContextOptionsBuilder<TestContext>().UseSqlite(ConnectionString).Options);
         await context.Database.EnsureCreatedAsync(Ct);
     }
 
@@ -105,11 +105,7 @@ public sealed class SqliteServerContextGateTests : IAsyncLifetime
         var services = new ServiceCollection();
         services.AddLogging();
         services.AddDbContext<TestContext>(x => x.UseSqlite(ConnectionString));
-        services.AddWarpServer<TestContext>(x =>
-        {
-            x.Schema = null;
-            x.UseSqlite();
-        });
+        services.AddWarpServer<TestContext>(x => x.UseSqlite());
 
         return services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true });
     }

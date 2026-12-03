@@ -292,7 +292,7 @@ public sealed class SqliteWriteGateInterceptorTests : IAsyncLifetime
             builder.AddInterceptors(observer);
         }
 
-        return new TestContext(builder.Options, schema: null);
+        return new TestContext(builder.Options);
     }
 
     private async Task SeedJobsAsync(int count)

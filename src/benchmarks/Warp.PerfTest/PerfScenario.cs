@@ -39,6 +39,7 @@ public sealed class PerfScenario : IAsyncDisposable
     private readonly DotNet.Testcontainers.Containers.IDatabaseContainer? _container;
     private readonly bool _sqlServer;
     private readonly string? _sqliteDirectory;
+    private bool _spawn;
 
     private PerfScenario(bool sqlServer, bool sqlite)
     {
@@ -71,9 +72,10 @@ public sealed class PerfScenario : IAsyncDisposable
         bool singleBurst = false,
         int? prefetchCount = null,
         bool sqlite = false,
-        int workerCount = 5)
+        int workerCount = 5,
+        bool spawn = false)
     {
-        await using var scenario = new PerfScenario(sqlServer, sqlite);
+        await using var scenario = new PerfScenario(sqlServer, sqlite) { _spawn = spawn };
         return await scenario.ExecuteAsync(name, jobCount, useDispatcher, enableDatabasePush, completionFlushMs, captureSql, singleBurst, prefetchCount, workerCount);
     }
 
@@ -283,7 +285,14 @@ public sealed class PerfScenario : IAsyncDisposable
         var publisher = scope.ServiceProvider.GetRequiredService<IPublisher>();
         for (var i = 0; i < count; i++)
         {
-            await publisher.Enqueue(new EmptyRequest());
+            if (_spawn)
+            {
+                await publisher.Enqueue(new SpawnOneChildRequest());
+            }
+            else
+            {
+                await publisher.Enqueue(new EmptyRequest());
+            }
         }
 
         await publisher.SaveChangesAsync();

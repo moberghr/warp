@@ -663,8 +663,7 @@ public abstract class ClusterTaskSchedulerTestsBase : IAsyncLifetime
             new DbContextOptionsBuilder<TestContext>()
                 .UseSqlite(((SqliteClassFixture)_fixture).ConnectionString)
                 .AddInterceptors(Warp.Provider.Sqlite.SqliteWriteGateInterceptor.Instance)
-                .Options,
-            schema: null);
+                .Options);
 
     // A live server row (rule 6.23 liveness is read on the database clock; the window is five minutes).
     private async Task<Guid> AddServerAsync()

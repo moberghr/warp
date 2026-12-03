@@ -54,11 +54,7 @@ public sealed class SqliteLockSourceTests
         var services = new ServiceCollection();
         services.AddLogging();
         services.AddDbContext<TestContext>(x => x.UseSqlite("Data Source=app.db"));
-        services.AddWarp<TestContext>(x =>
-        {
-            x.Schema = null;
-            x.UseSqlite();
-        });
+        services.AddWarp<TestContext>(x => x.UseSqlite());
         using var provider = services.BuildServiceProvider();
 
         var lockSource = SourceOf(provider.GetRequiredService<IWarpLockProvider>());

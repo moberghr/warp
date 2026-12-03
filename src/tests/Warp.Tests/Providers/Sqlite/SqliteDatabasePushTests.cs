@@ -21,7 +21,6 @@ public sealed class SqliteDatabasePushTests
 
         var exception = Should.Throw<InvalidOperationException>(() => services.AddWarp<TestContext>(x =>
         {
-            x.Schema = null;
             x.UseSqlite();
             x.UseDatabasePush();
         }));

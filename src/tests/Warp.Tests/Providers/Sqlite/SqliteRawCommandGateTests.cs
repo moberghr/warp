@@ -141,6 +141,5 @@ public sealed class SqliteRawCommandGateTests : IAsyncLifetime
             new DbContextOptionsBuilder<TestContext>()
                 .UseSqlite(ConnectionString)
                 .AddInterceptors(SqliteWriteGateInterceptor.Instance)
-                .Options,
-            schema: null);
+                .Options);
 }

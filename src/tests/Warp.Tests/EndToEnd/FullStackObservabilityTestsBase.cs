@@ -524,7 +524,6 @@ public abstract class FullStackObservabilityTestsBase : IAsyncLifetime
             }
             else if (isSqlite)
             {
-                opt.Schema = null;
                 opt.UseSqlite();
             }
             else

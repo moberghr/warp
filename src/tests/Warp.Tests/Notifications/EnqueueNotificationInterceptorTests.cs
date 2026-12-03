@@ -308,7 +308,6 @@ public abstract class EnqueueNotificationInterceptorTestsBase : IAsyncLifetime
             }
             else if (isSqlite)
             {
-                opt.Schema = null;
                 opt.UseSqlite();
             }
             else

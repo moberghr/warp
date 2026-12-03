@@ -16,8 +16,8 @@ namespace Warp.Provider.Sqlite;
 // One gate per database file per process (two Warp hosts in one process on one file share it), held by one connection
 // at a time. A connection that holds it does not take it again. A wait that outlasts the command timeout fails as a busy
 // database does (SqliteException, SQLITE_BUSY), so the exception classifier and the callers' retries treat both alike.
-// The application's own context is not gated: its writes still meet Warp's at SQLite's lock, as a writer in another
-// process does.
+// The application's own context takes it too (IWarpApplicationContextInterceptors), so a handler's write queues the same
+// way. Only another process, or a raw connection, still meets Warp's writers at SQLite's lock.
 //
 // CA1001: a gate lives for the whole process, one per database file in a static map; nothing ever disposes it.
 #pragma warning disable CA1001

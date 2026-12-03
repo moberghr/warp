@@ -100,11 +100,7 @@ public abstract class SemaphoreSlotNameTestsBase : IAsyncLifetime
         {
             // Lock files beside the fixture's database: each container's provider is a separate lock source.
             services.AddDbContext<TestContext>(options => options.UseSqlite(connectionString));
-            services.AddWarp<TestContext>(config =>
-            {
-                config.Schema = null;
-                config.UseSqlite();
-            });
+            services.AddWarp<TestContext>(config => config.UseSqlite());
         }
         else
         {

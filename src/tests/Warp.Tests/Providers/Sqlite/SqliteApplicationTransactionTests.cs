@@ -15,11 +15,11 @@ using Warp.Tests.TestData.Handlers;
 
 namespace Warp.Tests.Providers.Sqlite;
 
-// SQLite has one writer, and the application's own context is not behind Warp's write gate: its open write transaction
-// holds every Warp write (spec, Limits). Held shorter than the command timeout it only delays them; Warp never takes a
-// running job back for it. A Warp service that writes, called from inside that transaction, waits for the transaction
-// that is waiting for it, and fails as a busy database when the command timeout runs out. The application's context is
-// the fixture's ungated one, as in production.
+// SQLite has one writer, and the application's own context takes Warp's write gate like Warp's contexts do: its open
+// write transaction holds every Warp write in the process (spec, Limits). Held shorter than the command timeout it only
+// delays them; Warp never takes a running job back for it. A Warp service that writes, called from inside that
+// transaction, waits on the gate for the transaction that is waiting for it, and fails as a busy database (the gate's
+// SQLITE_BUSY) when the command timeout runs out.
 [Trait("Category", "Sqlite")]
 public sealed class SqliteApplicationTransactionTests : IntegrationTestBase, IClassFixture<SqliteClassFixture>
 {
@@ -54,7 +54,7 @@ public sealed class SqliteApplicationTransactionTests : IntegrationTestBase, ICl
         await publisher.SaveChangesAsync(Ct);
         (await barrier.Running.WaitAsync(TimeSpan.FromSeconds(5), Ct)).ShouldBeTrue("the job did not start");
         finalizing.Watch(jobId);
-        await using var application = _fixture.CreateUngatedContext();
+        await using var application = _fixture.CreateContext();
         await using var transaction = await application.Database.BeginTransactionAsync(Ct);
         barrier.CanFinish.Release();
         await finalizing.Begun.Task.WaitAsync(TimeSpan.FromSeconds(5), Ct);
@@ -74,7 +74,8 @@ public sealed class SqliteApplicationTransactionTests : IntegrationTestBase, ICl
     public async Task DeleteJob_FromInsideTheApplicationsOwnOpenTransaction_FailsAsABusyDatabaseAtTheCommandTimeout()
     {
         await using var provider = AddWarpOnly(commandTimeoutSeconds: 1);
-        await using var application = _fixture.CreateUngatedContext();
+        await using var applicationScope = provider.CreateAsyncScope();
+        var application = applicationScope.ServiceProvider.GetRequiredService<TestContext>();
         await using var transaction = await application.Database.BeginTransactionAsync(Ct);
         await using var scope = provider.CreateAsyncScope();
         var commands = scope.ServiceProvider.GetRequiredService<IJobCommandService>();
@@ -82,6 +83,7 @@ public sealed class SqliteApplicationTransactionTests : IntegrationTestBase, ICl
         var exception = await Should.ThrowAsync<SqliteException>(() => commands.DeleteJob(Guid.NewGuid()));
 
         exception.SqliteErrorCode.ShouldBe(5);
+        exception.Message.ShouldContain("write gate");
         new SqliteExceptionClassifier().IsTransientDeadlock(exception).ShouldBeTrue();
     }
 
@@ -96,7 +98,7 @@ public sealed class SqliteApplicationTransactionTests : IntegrationTestBase, ICl
 
     private async Task<State> StateOf(Guid jobId)
     {
-        await using var read = _fixture.CreateUngatedContext();
+        await using var read = _fixture.CreateContext();
 
         return await read.Set<Job>()
             .AsNoTracking()
@@ -111,11 +113,7 @@ public sealed class SqliteApplicationTransactionTests : IntegrationTestBase, ICl
         var services = new ServiceCollection();
         services.AddLogging();
         services.AddDbContext<TestContext>(x => x.UseSqlite(connectionString));
-        services.AddWarp<TestContext>(x =>
-        {
-            x.Schema = null;
-            x.UseSqlite();
-        });
+        services.AddWarp<TestContext>(x => x.UseSqlite());
 
         return services.BuildServiceProvider();
     }
