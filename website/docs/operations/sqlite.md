@@ -58,8 +58,8 @@ Every process must then use the same directory, and only the application's own a
 
 SQLite lets many connections read while one writes. Every claim, completion, keep-alive and background task Warp runs is a write, and they take turns.
 
-- **Warp's own writes queue without holding threads.** Inside one process, Warp's contexts wait for their turn asynchronously, so a busy queue does not tie up the thread pool. This covers Warp's writes only.
-- **Your own writes, and other processes, wait on a thread.** A write on your `DbContext` that finds the database busy blocks its thread until the lock is free or the command timeout runs out (30 seconds by default), then fails with `SQLITE_BUSY`. Warp treats that error as retryable. The driver retries a busy database every 150 ms, so writers that pile up this way get the lock one at a time at about that pace, however short each write is. Handlers that write through your `DbContext` at the same moment are the usual case: keep `WorkerCount` modest if they do.
+- **Writes inside one process queue without holding threads.** Warp's contexts and your `DbContext` (the one you passed to `AddWarp`) wait for their turn asynchronously, so a busy queue does not tie up the thread pool. Reads are never queued. A wait that outlasts the command timeout (30 seconds by default) fails with `SQLITE_BUSY`, which Warp treats as retryable.
+- **Other processes, and connections you open yourself, wait on a thread.** A writer outside that queue that finds the database busy blocks its thread, and the driver retries every 150 ms, so such writers get the lock one at a time at about that pace, however short each write is. Synchronous calls (`SaveChanges`, `BeginTransaction`) block their thread too, as they do on any database.
 - **Keep your own write transactions short.** A transaction on your `DbContext` holds the database's write lock from the moment it begins. While it is open, Warp cannot claim jobs, record completions or renew keep-alives. Jobs are delayed, not lost; but a transaction held longer than `InvisibilityTimeout` (5 minutes by default) makes crash recovery requeue jobs that are still running.
 - **Do not call a Warp service that writes from inside your own open transaction.** `IJobCommandService`, for example, writes on Warp's own connection and waits for your transaction, which is waiting for it. The call fails with `SQLITE_BUSY` when the command timeout runs out. Publishing through `IPublisher` is not affected: it uses your context and commits with your data.
 - **A background task holds the write lock while it runs.** Warp's maintenance tasks each run in one transaction and work in bounded slices, so a run is short. A run that lasts longer than the task's own interval can be started again right after it ends, by this or another process.
@@ -77,6 +77,8 @@ Measured once, on a 16-core desktop, with handlers that do nothing and 2,000 job
 | 20 | about 3,000 jobs/s | about 300 jobs/s |
 
 Read these as an order of magnitude, not a benchmark. The practical advice is to stay on dispatcher mode: with it off, each job commits its own completion and throughput stays flat however many workers you add.
+
+Handlers that write cost more, because each write takes its own turn. With every handler enqueuing one more job through the application's context, the same machine ran about 350 jobs/s at 5 workers and about 450 at 20.
 
 ## Wake-up latency
 
