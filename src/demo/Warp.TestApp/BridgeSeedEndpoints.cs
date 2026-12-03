@@ -95,6 +95,17 @@ internal static class BridgeSeedEndpoints
             return Results.Ok(new { reference, warpMessageId, messageIds = new[] { first, second } });
         });
 
+        // Holds back the fulfilment listener's receives for N seconds (demo-only, DemoIntakeGate): OrderPlaced messages
+        // pile up in the orders queue, then wait longer once it resumes. The job runs on warp-worker, where the listener is.
+        app.MapPost("/seed/bridge/pause-fulfilment", async (IPublisher publisher, int? seconds, CancellationToken ct) =>
+        {
+            var duration = Math.Clamp(seconds ?? 120, 1, 600);
+            await publisher.Enqueue(new PauseFulfilmentIntake { Seconds = duration });
+            await publisher.SaveChangesAsync(ct);
+
+            return Results.Ok(new { seconds = duration });
+        });
+
         // The jobs whose payload carries a reference: the sent job and/or the job a received message became.
         app.MapGet("/seed/bridge/jobs", async (TestContext context, string reference, CancellationToken ct) =>
         {

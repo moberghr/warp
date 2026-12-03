@@ -50,7 +50,13 @@ public static class DemoBridge
     /// <summary>Registers the emulator-bound AWS clients; the bridge resolves <see cref="IAmazonSQS"/> from DI.</summary>
     public static void AddDemoAwsClients(this IServiceCollection services, string serviceUrl)
     {
-        services.AddSingleton<IAmazonSQS>(_ => CreateSqsClient(serviceUrl));
+        // The gate is demo-only (DemoIntakeGate): it lets a walkthrough hold back the fulfilment listener's receives.
+        services.AddSingleton<DemoIntakeGate>();
+        services.AddSingleton<IAmazonSQS>(sp => new DemoGatedSqsClient(
+            EmulatorCredentials,
+            new AmazonSQSConfig { ServiceURL = serviceUrl, AuthenticationRegion = "us-east-1" },
+            sp.GetRequiredService<DemoIntakeGate>(),
+            sp.GetRequiredService<TimeProvider>()));
         services.AddSingleton<IAmazonSimpleNotificationService>(_ => CreateSnsClient(serviceUrl));
     }
 

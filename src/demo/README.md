@@ -96,7 +96,12 @@ curl -X POST http://localhost:5104/seed/bridge/sns              # published to t
 curl -X POST http://localhost:5104/seed/bridge/unmappable       # a type no mapper knows → an issue, no job
 curl -X POST http://localhost:5104/seed/bridge/duplicate        # two messages with one warp-message-id → one job
 curl 'http://localhost:5104/seed/bridge/jobs?reference=<reference>'   # the jobs that payload became
+curl -X POST 'http://localhost:5104/seed/bridge/pause-fulfilment?seconds=120'  # hold back sqs:fulfilment (demo-only)
 ```
+
+`pause-fulfilment` is demo-only (`DemoIntakeGate`): warp-worker's SQS client answers "no messages" for the
+`orders` queue for that long, so orders pile up at the broker (the Bridges page's **Waiting**) and then show a
+spike in the wait in the queue. The listener itself keeps running; Warp is unaware of it.
 
 Then look at `/warp/bridges` (queues, listener state, counts, wait, depth), a received job's page (**Received
 from**, the **Via** SNS topic, the link to the sending job), its trace (the queue between the two jobs),
