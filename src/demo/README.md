@@ -72,11 +72,14 @@ curl -X POST http://localhost:<warp-app-port>/seed/webhooks
 The AppHost runs Floci and the migrator creates the broker topology the bridge needs (the bridge itself never
 creates queues or topics) — see `Warp.Test.Shared/Bridge/DemoBridge.cs`:
 
+The demo tells an order story: the orders app (`warp-app`) sends `OrderPlaced`, the fulfilment side
+(`warp-worker`) receives it.
+
 | Queue | Fed by | Received by |
 |---|---|---|
-| `warp-orders` | `warp-app`, which sends every `OrderShippedEvent` job there (`UseSqsBridge(x => x.Send<OrderShippedEvent>()…)`) | `warp-worker`'s `sqs:orders` listener, as a `ShipmentNotice` job |
-| `warp-payments` | the `warp-payment-events` SNS topic (subscription with raw delivery **off**, so the listener unwraps the SNS envelope with `SqsMappers.Sns`) | `sqs:payments`, as a `PaymentCapturedNotice` job |
-| `warp-partner` | a "partner" system that is not Warp (the seed endpoints use the AWS SDK directly); after two receives an unmappable message moves to `warp-partner-dlq` | `sqs:partner`, as a `PartnerStockChanged` job |
+| `orders` | `warp-app`, which sends every `OrderPlacedEvent` job there with type attribute `OrderPlaced` (`UseSqsBridge(x => x.Send<OrderPlacedEvent>()…)`) | `warp-worker`'s `sqs:fulfilment` listener, as a `FulfilOrder` job |
+| `fulfilment-order-events` | the `order-events` SNS topic (subscription with raw delivery **off**, so the listener unwraps the SNS envelope with `SqsMappers.Sns`) | `sqs:order-events`, as a `RecordOrderPayment` job (type `OrderPaid`) |
+| `supplier-stock` | a supplier system that is not Warp (the seed endpoints use the AWS SDK directly); after two receives an unmappable message moves to `supplier-stock-dlq` | `sqs:supplier-stock`, as an `UpdateStockLevel` job (type `StockLevelChanged`) |
 
 The send is registered on **both** apps (`AddDemoBridgeSend`): `warp-app` stages the job and lists the queue as a
 send target, `warp-worker` executes the job, so the bridge has to be its handler there. The three listeners run on
@@ -88,7 +91,7 @@ Seed endpoints on `warp-app` (no login; each returns the `reference` its payload
 
 ```bash
 curl -X POST 'http://localhost:5104/seed/bridge/send?count=5'   # Warp → SQS → Warp
-curl -X POST http://localhost:5104/seed/bridge/foreign          # a raw message on warp-partner
+curl -X POST http://localhost:5104/seed/bridge/foreign          # a raw message on supplier-stock
 curl -X POST http://localhost:5104/seed/bridge/sns              # published to the SNS topic
 curl -X POST http://localhost:5104/seed/bridge/unmappable       # a type no mapper knows → an issue, no job
 curl -X POST http://localhost:5104/seed/bridge/duplicate        # two messages with one warp-message-id → one job

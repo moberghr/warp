@@ -182,7 +182,7 @@ builder.Services.AddWarpServer<TestContext>(options =>
     });
 
     // === SQS bridge — receives from three queues, and EXECUTES the sends warp-app enqueues ===
-    // warp-app only stages OrderShippedEvent jobs; this server runs them, so the bridge must be the type's handler
+    // warp-app only stages OrderPlacedEvent jobs; this server runs them, so the bridge must be the type's handler
     // here too. The listeners run here because a listener is a background service of a server.
     if (bridge is not null)
     {

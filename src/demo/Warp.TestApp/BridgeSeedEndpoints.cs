@@ -25,15 +25,15 @@ internal static class BridgeSeedEndpoints
 
     public static void MapBridgeSeeds(this WebApplication app, DemoBridgeEndpoints bridge)
     {
-        // Warp → SQS → Warp: N OrderShippedEvent jobs, each sent to warp-orders by the bridge, then received back
-        // by warp-worker's sqs:orders listener as a ShipmentNotice.
+        // Warp → SQS → Warp: N OrderPlacedEvent jobs, each sent to the orders queue by the bridge, then received back
+        // by warp-worker's sqs:fulfilment listener as a FulfilOrder job.
         app.MapPost("/seed/bridge/send", async (IPublisher publisher, int? count, CancellationToken ct) =>
         {
             var reference = NewReference();
             var jobIds = new List<Guid>();
             for (var i = 0; i < Math.Clamp(count ?? 1, 1, 100); i++)
             {
-                jobIds.Add(await publisher.Enqueue(new OrderShippedEvent { OrderId = $"ORD-{reference[..8]}-{i}", Reference = reference }));
+                jobIds.Add(await publisher.Enqueue(new OrderPlacedEvent { OrderId = $"ORD-{reference[..8]}-{i}", Reference = reference }));
             }
 
             await publisher.SaveChangesAsync(ct);
@@ -41,31 +41,31 @@ internal static class BridgeSeedEndpoints
             return Results.Ok(new { reference, jobIds });
         });
 
-        // A message no Warp produced, straight onto warp-partner with the AWS SDK.
+        // A message no Warp produced, straight onto supplier-stock with the AWS SDK.
         app.MapPost("/seed/bridge/foreign", async (IAmazonSQS sqs, int? count, CancellationToken ct) =>
         {
             var reference = NewReference();
             var messageIds = new List<string>();
             for (var i = 0; i < Math.Clamp(count ?? 1, 1, 10); i++)
             {
-                var body = new PartnerStockChanged { Sku = "SKU-MUG", Quantity = 10 + i, Reference = reference };
-                messageIds.Add(await SendAsync(sqs, bridge.PartnerQueueUrl, DemoBridge.StockChangedType, body, ct));
+                var body = new UpdateStockLevel { Sku = "SKU-MUG", Quantity = 10 + i, Reference = reference };
+                messageIds.Add(await SendAsync(sqs, bridge.SupplierQueueUrl, DemoBridge.StockLevelChangedType, body, ct));
             }
 
             return Results.Ok(new { reference, messageIds });
         });
 
-        // A PaymentCaptured event through the SNS topic; warp-payments receives it in SNS's envelope.
+        // An OrderPaid event through the order-events SNS topic; fulfilment-order-events receives it in SNS's envelope.
         app.MapPost("/seed/bridge/sns", async (IAmazonSimpleNotificationService sns, CancellationToken ct) =>
         {
             var reference = NewReference();
             var request = new PublishRequest
             {
-                TopicArn = bridge.PaymentsTopicArn,
-                Message = JsonSerializer.Serialize(new PaymentCapturedNotice { PaymentId = $"PAY-{reference[..8]}", Reference = reference }, Json),
+                TopicArn = bridge.OrderEventsTopicArn,
+                Message = JsonSerializer.Serialize(new RecordOrderPayment { OrderId = $"ORD-{reference[..8]}", Reference = reference }, Json),
                 MessageAttributes = new()
                 {
-                    [DemoBridge.TypeAttribute] = new SnsAttribute { DataType = "String", StringValue = DemoBridge.PaymentCapturedType },
+                    [DemoBridge.TypeAttribute] = new SnsAttribute { DataType = "String", StringValue = DemoBridge.OrderPaidType },
                 },
             };
             var published = await sns.PublishAsync(request, ct);
@@ -77,8 +77,8 @@ internal static class BridgeSeedEndpoints
         app.MapPost("/seed/bridge/unmappable", async (IAmazonSQS sqs, CancellationToken ct) =>
         {
             var reference = NewReference();
-            var body = new PartnerStockChanged { Sku = "SKU-CAP", Quantity = 0, Reference = reference };
-            var messageId = await SendAsync(sqs, bridge.PartnerQueueUrl, UnmappableType, body, ct);
+            var body = new UpdateStockLevel { Sku = "SKU-CAP", Quantity = 0, Reference = reference };
+            var messageId = await SendAsync(sqs, bridge.SupplierQueueUrl, UnmappableType, body, ct);
 
             return Results.Ok(new { reference, messageId, typeName = UnmappableType });
         });
@@ -88,9 +88,9 @@ internal static class BridgeSeedEndpoints
         {
             var reference = NewReference();
             var warpMessageId = Guid.NewGuid().ToString();
-            var body = new PartnerStockChanged { Sku = "SKU-TEE", Quantity = 7, Reference = reference };
-            var first = await SendAsync(sqs, bridge.PartnerQueueUrl, DemoBridge.StockChangedType, body, ct, warpMessageId);
-            var second = await SendAsync(sqs, bridge.PartnerQueueUrl, DemoBridge.StockChangedType, body, ct, warpMessageId);
+            var body = new UpdateStockLevel { Sku = "SKU-TEE", Quantity = 7, Reference = reference };
+            var first = await SendAsync(sqs, bridge.SupplierQueueUrl, DemoBridge.StockLevelChangedType, body, ct, warpMessageId);
+            var second = await SendAsync(sqs, bridge.SupplierQueueUrl, DemoBridge.StockLevelChangedType, body, ct, warpMessageId);
 
             return Results.Ok(new { reference, warpMessageId, messageIds = new[] { first, second } });
         });

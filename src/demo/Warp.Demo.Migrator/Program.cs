@@ -54,7 +54,7 @@ try
     if (DemoBridge.ServiceUrl(builder.Configuration) is { } bridgeServiceUrl)
     {
         var endpoints = await DemoBridge.ProvisionAsync(bridgeServiceUrl, CancellationToken.None);
-        logger.LogInformation("[migrator] bridge queues provisioned: {Orders}, {Payments}, {Partner}", endpoints.OrdersQueueUrl, endpoints.PaymentsQueueUrl, endpoints.PartnerQueueUrl);
+        logger.LogInformation("[migrator] bridge queues provisioned: {Orders}, {Payments}, {Partner}", endpoints.OrdersQueueUrl, endpoints.OrderEventsQueueUrl, endpoints.SupplierQueueUrl);
     }
 }
 catch (Exception ex)

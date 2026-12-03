@@ -94,7 +94,7 @@ builder.Services.AddWarp<TestContext>(options =>
 {
     options.UsePostgreSql();
 
-    // SQS bridge: OrderShippedEvent jobs staged here go to the warp-orders queue (warp-worker executes the send).
+    // SQS bridge: OrderPlacedEvent jobs staged here go to the warp-orders queue (warp-worker executes the send).
     // Registering it here too lists the queue as a send target on this dashboard's Bridges page and topology.
     if (bridge is not null)
     {

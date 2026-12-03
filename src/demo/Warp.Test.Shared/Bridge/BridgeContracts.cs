@@ -4,35 +4,38 @@ using Warp.Core.Handlers;
 
 namespace Warp.Test.Shared.Bridge;
 
-// Job types of the SQS bridge demo. Every payload carries a Reference the seed endpoints generate, so a test
-// (or a person) can find the job a given message turned into.
+// Job types of the SQS bridge demo, an order flow. Every payload carries a Reference the seed endpoints generate, so
+// a test (or a person) can find the job a given message turned into.
 
-/// <summary>Sent to the warp-orders SQS queue by the bridge, which is its handler: no local handler may exist.</summary>
-public class OrderShippedEvent : IJob
+/// <summary>
+/// An order was placed: sent to the orders SQS queue (type attribute OrderPlaced) by the bridge, which is its
+/// handler, so no local handler may exist. (Not the saga's OrderPlaced message, hence the suffix.)
+/// </summary>
+public class OrderPlacedEvent : IJob
 {
     public string OrderId { get; set; } = string.Empty;
 
     public string Reference { get; set; } = string.Empty;
 }
 
-/// <summary>What warp-worker makes of an OrderShipped message it receives from warp-orders.</summary>
-public class ShipmentNotice : IJob
+/// <summary>What the fulfilment side makes of an OrderPlaced message it receives from the orders queue.</summary>
+public class FulfilOrder : IJob
 {
     public string OrderId { get; set; } = string.Empty;
 
     public string Reference { get; set; } = string.Empty;
 }
 
-/// <summary>A PaymentCaptured event published to the warp-payment-events SNS topic.</summary>
-public class PaymentCapturedNotice : IJob
+/// <summary>An OrderPaid event published to the order-events SNS topic.</summary>
+public class RecordOrderPayment : IJob
 {
-    public string PaymentId { get; set; } = string.Empty;
+    public string OrderId { get; set; } = string.Empty;
 
     public string Reference { get; set; } = string.Empty;
 }
 
-/// <summary>A StockChanged message a partner system (not Warp) put on warp-partner.</summary>
-public class PartnerStockChanged : IJob
+/// <summary>A StockLevelChanged message a supplier system (not Warp) put on the supplier-stock queue.</summary>
+public class UpdateStockLevel : IJob
 {
     public string Sku { get; set; } = string.Empty;
 
@@ -41,52 +44,52 @@ public class PartnerStockChanged : IJob
     public string Reference { get; set; } = string.Empty;
 }
 
-public class ShipmentNoticeHandler : IJobHandler<ShipmentNotice>
+public class FulfilOrderHandler : IJobHandler<FulfilOrder>
 {
-    private readonly ILogger<ShipmentNoticeHandler> _logger;
+    private readonly ILogger<FulfilOrderHandler> _logger;
 
-    public ShipmentNoticeHandler(ILogger<ShipmentNoticeHandler> logger)
+    public FulfilOrderHandler(ILogger<FulfilOrderHandler> logger)
     {
         _logger = logger;
     }
 
-    public Task HandleAsync(ShipmentNotice message, CancellationToken cancellationToken)
+    public Task HandleAsync(FulfilOrder message, CancellationToken cancellationToken)
     {
-        _logger.LogInformation("Order {OrderId} shipped", message.OrderId);
+        _logger.LogInformation("Fulfilling order {OrderId}", message.OrderId);
 
         return Task.CompletedTask;
     }
 }
 
-public class PaymentCapturedNoticeHandler : IJobHandler<PaymentCapturedNotice>
+public class RecordOrderPaymentHandler : IJobHandler<RecordOrderPayment>
 {
-    private readonly ILogger<PaymentCapturedNoticeHandler> _logger;
+    private readonly ILogger<RecordOrderPaymentHandler> _logger;
 
-    public PaymentCapturedNoticeHandler(ILogger<PaymentCapturedNoticeHandler> logger)
+    public RecordOrderPaymentHandler(ILogger<RecordOrderPaymentHandler> logger)
     {
         _logger = logger;
     }
 
-    public Task HandleAsync(PaymentCapturedNotice message, CancellationToken cancellationToken)
+    public Task HandleAsync(RecordOrderPayment message, CancellationToken cancellationToken)
     {
-        _logger.LogInformation("Payment {PaymentId} captured", message.PaymentId);
+        _logger.LogInformation("Order {OrderId} paid", message.OrderId);
 
         return Task.CompletedTask;
     }
 }
 
-public class PartnerStockChangedHandler : IJobHandler<PartnerStockChanged>
+public class UpdateStockLevelHandler : IJobHandler<UpdateStockLevel>
 {
-    private readonly ILogger<PartnerStockChangedHandler> _logger;
+    private readonly ILogger<UpdateStockLevelHandler> _logger;
 
-    public PartnerStockChangedHandler(ILogger<PartnerStockChangedHandler> logger)
+    public UpdateStockLevelHandler(ILogger<UpdateStockLevelHandler> logger)
     {
         _logger = logger;
     }
 
-    public Task HandleAsync(PartnerStockChanged message, CancellationToken cancellationToken)
+    public Task HandleAsync(UpdateStockLevel message, CancellationToken cancellationToken)
     {
-        _logger.LogInformation("Partner stock for {Sku} is now {Quantity}", message.Sku, message.Quantity);
+        _logger.LogInformation("Supplier stock for {Sku} is now {Quantity}", message.Sku, message.Quantity);
 
         return Task.CompletedTask;
     }

@@ -9,29 +9,30 @@ using Microsoft.Extensions.DependencyInjection;
 namespace Warp.Test.Shared.Bridge;
 
 /// <summary>The broker addresses the demo apps register the SQS bridge against.</summary>
-public sealed record DemoBridgeEndpoints(string OrdersQueueUrl, string PaymentsQueueUrl, string PartnerQueueUrl, string PaymentsTopicArn);
+public sealed record DemoBridgeEndpoints(string OrdersQueueUrl, string OrderEventsQueueUrl, string SupplierQueueUrl, string OrderEventsTopicArn);
 
 // The SQS bridge demo's broker topology, against the Floci emulator the AppHost runs. The bridge never creates
 // queues or topics, so the migrator provisions them (ProvisionAsync) and the apps only look them up (ResolveAsync).
-//   warp-orders    warp-app sends OrderShippedEvent here; warp-worker listens (Warp → SQS → Warp)
-//   warp-payments  fed by the warp-payment-events SNS topic (raw delivery OFF, so the SNS envelope is unwrapped)
-//   warp-partner   messages no Warp produced (a partner system); unmappable ones go to warp-partner-dlq after 2 receives
+//   orders                   the orders app (warp-app) sends OrderPlaced here; fulfilment (warp-worker) listens
+//   fulfilment-order-events  fed by the order-events SNS topic (raw delivery OFF, so the SNS envelope is unwrapped)
+//   supplier-stock           messages no Warp produced (a supplier system); unmappable ones go to supplier-stock-dlq
+//                            after 2 receives
 public static class DemoBridge
 {
     public const string ServiceUrlKey = "Bridge:ServiceUrl";
-    public const string OrdersQueue = "warp-orders";
-    public const string PaymentsQueue = "warp-payments";
-    public const string PartnerQueue = "warp-partner";
-    public const string PartnerDeadLetterQueue = "warp-partner-dlq";
-    public const string PaymentsTopic = "warp-payment-events";
+    public const string OrdersQueue = "orders";
+    public const string OrderEventsQueue = "fulfilment-order-events";
+    public const string SupplierQueue = "supplier-stock";
+    public const string SupplierDeadLetterQueue = "supplier-stock-dlq";
+    public const string OrderEventsTopic = "order-events";
 
     /// <summary>The Warp queue every demo listener feeds; the worker drains it.</summary>
     public const string WarpQueue = "bridge-in";
 
     public const string TypeAttribute = "Type";
-    public const string OrderShippedType = "OrderShipped";
-    public const string PaymentCapturedType = "PaymentCaptured";
-    public const string StockChangedType = "StockChanged";
+    public const string OrderPlacedType = "OrderPlaced";
+    public const string OrderPaidType = "OrderPaid";
+    public const string StockLevelChangedType = "StockLevelChanged";
 
     // Floci accepts any credentials; these are the emulator's conventional placeholders, not secrets (§1.1).
     private static readonly BasicAWSCredentials EmulatorCredentials = new("test", "test");
@@ -60,13 +61,13 @@ public static class DemoBridge
         using var sns = CreateSnsClient(serviceUrl);
 
         var orders = await sqs.CreateQueueAsync(OrdersQueue, ct);
-        var payments = await sqs.CreateQueueAsync(PaymentsQueue, ct);
-        var deadLetter = await sqs.CreateQueueAsync(PartnerDeadLetterQueue, ct);
+        var orderEvents = await sqs.CreateQueueAsync(OrderEventsQueue, ct);
+        var deadLetter = await sqs.CreateQueueAsync(SupplierDeadLetterQueue, ct);
         var deadLetterArn = await QueueArnAsync(sqs, deadLetter.QueueUrl, ct);
-        var partner = await sqs.CreateQueueAsync(
+        var supplier = await sqs.CreateQueueAsync(
             new CreateQueueRequest
             {
-                QueueName = PartnerQueue,
+                QueueName = SupplierQueue,
                 Attributes = new()
                 {
                     ["RedrivePolicy"] = $$"""{"deadLetterTargetArn":"{{deadLetterArn}}","maxReceiveCount":"2"}""",
@@ -74,13 +75,13 @@ public static class DemoBridge
             },
             ct);
 
-        var topic = await sns.CreateTopicAsync(PaymentsTopic, ct);
-        var paymentsArn = await QueueArnAsync(sqs, payments.QueueUrl, ct);
+        var topic = await sns.CreateTopicAsync(OrderEventsTopic, ct);
+        var orderEventsArn = await QueueArnAsync(sqs, orderEvents.QueueUrl, ct);
 
         // Raw message delivery stays OFF: the queue receives SNS's JSON envelope, which SqsMappers.Sns unwraps.
-        await sns.SubscribeAsync(new SubscribeRequest { TopicArn = topic.TopicArn, Protocol = "sqs", Endpoint = paymentsArn }, ct);
+        await sns.SubscribeAsync(new SubscribeRequest { TopicArn = topic.TopicArn, Protocol = "sqs", Endpoint = orderEventsArn }, ct);
 
-        return new DemoBridgeEndpoints(orders.QueueUrl, payments.QueueUrl, partner.QueueUrl, topic.TopicArn);
+        return new DemoBridgeEndpoints(orders.QueueUrl, orderEvents.QueueUrl, supplier.QueueUrl, topic.TopicArn);
     }
 
     /// <summary>Looks up what <see cref="ProvisionAsync"/> created; the apps start after the migrator has run it.</summary>
@@ -90,13 +91,13 @@ public static class DemoBridge
         using var sns = CreateSnsClient(serviceUrl);
 
         var orders = await sqs.GetQueueUrlAsync(OrdersQueue, ct);
-        var payments = await sqs.GetQueueUrlAsync(PaymentsQueue, ct);
-        var partner = await sqs.GetQueueUrlAsync(PartnerQueue, ct);
+        var orderEvents = await sqs.GetQueueUrlAsync(OrderEventsQueue, ct);
+        var supplier = await sqs.GetQueueUrlAsync(SupplierQueue, ct);
 
         // CreateTopic on an existing name returns its ARN without changing it.
-        var topic = await sns.CreateTopicAsync(PaymentsTopic, ct);
+        var topic = await sns.CreateTopicAsync(OrderEventsTopic, ct);
 
-        return new DemoBridgeEndpoints(orders.QueueUrl, payments.QueueUrl, partner.QueueUrl, topic.TopicArn);
+        return new DemoBridgeEndpoints(orders.QueueUrl, orderEvents.QueueUrl, supplier.QueueUrl, topic.TopicArn);
     }
 
     private static async Task<string> QueueArnAsync(AmazonSQSClient sqs, string queueUrl, CancellationToken ct)
