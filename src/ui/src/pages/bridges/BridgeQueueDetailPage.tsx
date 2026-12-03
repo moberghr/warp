@@ -15,7 +15,7 @@ const REFRESH_MS = 15_000;
 
 const RATE_SERIES: QueueSeries[] = [
   { label: 'Received / min', color: 'rgba(14, 165, 233, 0.9)', value: (p) => p.received },
-  { label: 'Sent / min', color: 'rgba(139, 92, 246, 0.9)', value: (p) => p.sent },
+  { label: 'Sent / min', color: 'rgba(139, 92, 246, 0.9)', dashed: true, value: (p) => p.sent },
 ];
 
 const FAILURE_SERIES: QueueSeries[] = [
@@ -71,14 +71,14 @@ export default function BridgeQueueDetailPage() {
       <Card>
         <CardHeader className="pb-2"><CardTitle className="text-sm">Throughput</CardTitle></CardHeader>
         <CardContent>
-          <BridgeQueueChart points={data.points} series={RATE_SERIES} rate yLabel="Messages / min" empty="Nothing received or sent in this window." />
+          <BridgeQueueChart points={data.points} windowEnd={data.to} series={RATE_SERIES} rate yLabel="Messages / min" empty="Nothing received or sent in this window." />
         </CardContent>
       </Card>
 
       <Card>
         <CardHeader className="pb-2"><CardTitle className="text-sm">Failures and duplicates</CardTitle></CardHeader>
         <CardContent>
-          <BridgeQueueChart points={data.points} series={FAILURE_SERIES} rate={false} yLabel="Messages" empty="No failures or duplicates in this window." />
+          <BridgeQueueChart points={data.points} windowEnd={data.to} series={FAILURE_SERIES} rate={false} yLabel="Messages" empty="No failures or duplicates in this window." />
         </CardContent>
       </Card>
 

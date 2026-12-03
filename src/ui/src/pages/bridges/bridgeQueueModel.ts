@@ -5,6 +5,17 @@ export function perMinute(count: number, minutes: number): number {
   return minutes > 0 ? count / minutes : 0;
 }
 
+/**
+ * The minutes of a bucket that have happened by `windowEnd`: all of them for a past bucket, the elapsed part (at
+ * least one minute) for the bucket still filling. Dividing the newest bucket's count by its full length drew every
+ * live chart with a false drop at the right edge.
+ */
+export function coveredMinutes(start: string, minutes: number, windowEnd: string): number {
+  const elapsed = (new Date(windowEnd).getTime() - new Date(start).getTime()) / 60_000;
+
+  return Math.min(minutes, Math.max(1, elapsed));
+}
+
 /** The windows the Queues pages offer, in hours (the server caps at 168). */
 export const QUEUE_WINDOWS = [
   { hours: 1, label: '1 h' },

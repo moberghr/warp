@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { directionLabel, failureCount, formatBucketMs, perMinute, worstState } from './bridgeQueueModel';
+import { coveredMinutes, directionLabel, failureCount, formatBucketMs, perMinute, worstState } from './bridgeQueueModel';
 import type { BridgeListener, BridgeQueueStats } from '@/types/bridges';
 
 const listener = (state: BridgeListener['state']): BridgeListener => ({
@@ -40,5 +40,20 @@ describe('bridge queue model', () => {
     expect(perMinute(300, 5)).toBe(60);
     expect(perMinute(60, 60)).toBe(1);
     expect(perMinute(5, 0)).toBe(0);
+  });
+});
+
+describe('coveredMinutes', () => {
+  it('is the whole bucket once it has passed', () => {
+    expect(coveredMinutes('2026-12-03T12:35:00Z', 5, '2026-12-03T12:45:30Z')).toBe(5);
+  });
+
+  it('is the elapsed part of the bucket still filling, so its rate is not diluted', () => {
+    expect(coveredMinutes('2026-12-03T12:45:00Z', 5, '2026-12-03T12:47:00Z')).toBe(2);
+    expect(perMinute(40, coveredMinutes('2026-12-03T12:45:00Z', 5, '2026-12-03T12:47:00Z'))).toBe(20);
+  });
+
+  it('is at least a minute right after the bucket opens', () => {
+    expect(coveredMinutes('2026-12-03T12:45:00Z', 5, '2026-12-03T12:45:10Z')).toBe(1);
   });
 });
