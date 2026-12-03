@@ -79,6 +79,7 @@ internal sealed class BridgeListenerService<TContext> : WarpBackgroundService
             catch (Exception ex)
             {
                 _logger.LogWarning(ex, "Bridge listener {Listener} failed a receive; retrying in {Delay}", Name, _options.ErrorDelay);
+                await RecordReceiveErrorAsync();
                 try
                 {
                     await Task.Delay(_options.ErrorDelay, _time, ct);
@@ -168,6 +169,7 @@ internal sealed class BridgeListenerService<TContext> : WarpBackgroundService
         }
 
         var acknowledgeFailures = await AcknowledgeAsync(toAcknowledge);
+        await RecordReceiveAsync(duplicates, unmapped);
 
         return new BridgePollOutcome(messages.Count, created, duplicates, unmapped, failed, acknowledgeFailures);
     }
@@ -228,6 +230,9 @@ internal sealed class BridgeListenerService<TContext> : WarpBackgroundService
             });
         }
 
+        // In the save that creates the jobs: the received count is exact.
+        BridgeListenerStats.Count(context, BridgeListenerStats.Received(Name), items.Count);
+
         try
         {
             await publisher.SaveChangesAsync(ct);
@@ -279,6 +284,39 @@ internal sealed class BridgeListenerService<TContext> : WarpBackgroundService
         _options.MetadataHook?.Invoke(message, metadata);
 
         return metadata;
+    }
+
+    // The Listeners page's facts for a receive that returned messages, after the batch was acknowledged. Best
+    // effort and never cancelled with the loop: a lost count must not cost a message.
+    private async Task RecordReceiveAsync(int duplicates, int unmapped)
+    {
+        try
+        {
+            await using var scope = _scopes.CreateAsyncScope();
+            var context = scope.ServiceProvider.GetRequiredService<IWarpContext>().Context;
+            BridgeListenerStats.Count(context, BridgeListenerStats.Duplicates(Name), duplicates);
+            BridgeListenerStats.Count(context, BridgeListenerStats.Unmapped(Name), unmapped);
+            await context.SaveChangesAsync(CancellationToken.None);
+            await BridgeListenerStats.MarkAsync(context, BridgeListenerStats.LastReceive(Name), _time.GetUtcNow().UtcDateTime, CancellationToken.None);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Bridge listener {Listener} could not record its receive counts", Name);
+        }
+    }
+
+    private async Task RecordReceiveErrorAsync()
+    {
+        try
+        {
+            await using var scope = _scopes.CreateAsyncScope();
+            var context = scope.ServiceProvider.GetRequiredService<IWarpContext>().Context;
+            await BridgeListenerStats.MarkAsync(context, BridgeListenerStats.LastError(Name), _time.GetUtcNow().UtcDateTime, CancellationToken.None);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogDebug(ex, "Bridge listener {Listener} could not record its failed receive", Name);
+        }
     }
 
     private async Task<bool> InboxContainsAsync(Guid inboxId, CancellationToken ct)

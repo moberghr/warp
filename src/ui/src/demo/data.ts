@@ -2045,5 +2045,21 @@ export function getTraceOverviewDemo() {
   };
 }
 
+// Bridge listeners (#441): one healthy listener, one failing with messages it cannot map.
+export function getBridgeListenersDemo() {
+  return [
+    {
+      name: 'sqs:order-events', kind: 'sqs', address: 'https://sqs.eu-west-1.amazonaws.com/000000000000/order-events',
+      queue: 'order-events', state: 'running', instances: 2, lastReceiveAt: ago(12), lastErrorAt: null,
+      received: 18342, duplicates: 12, unmapped: 0,
+    },
+    {
+      name: 'sqs:partner-payments', kind: 'sqs', address: 'https://sqs.eu-west-1.amazonaws.com/000000000000/partner-payments.fifo',
+      queue: 'partner-payments', state: 'failing', instances: 2, lastReceiveAt: ago(840), lastErrorAt: ago(60),
+      received: 2210, duplicates: 3, unmapped: 7,
+    },
+  ];
+}
+
 // Custom application metrics fixtures (Metrics page); served by routeMetrics in adapter.ts.
 export { demoMetrics, demoMetricSeries } from './data/metrics';

@@ -60,6 +60,8 @@ public class AddonsEndpointTests
             info.RateLimits.ShouldBeFalse();
             info.Push.ShouldBeFalse();
             info.Sagas.ShouldBeFalse();
+            info.Bridges.ShouldBeFalse();
+            (await client.GetAsync("/warp/api/bridges/listeners", CancellationToken.None)).StatusCode.ShouldBe(HttpStatusCode.NotFound);
         }
         finally
         {
@@ -77,6 +79,7 @@ public class AddonsEndpointTests
             services.AddScoped(_ => Mock.Of<IRateLimitManager>());
             services.AddSingleton<IDashboardPushMarker>(new DashboardPushMarker());
             services.AddScoped(_ => Mock.Of<ISagaQueryService>());
+            services.AddScoped(_ => Mock.Of<Warp.Core.Bridging.IBridgeListenerQueryService>());
         });
         try
         {
@@ -89,6 +92,7 @@ public class AddonsEndpointTests
             info.RateLimits.ShouldBeTrue();
             info.Push.ShouldBeTrue();
             info.Sagas.ShouldBeTrue();
+            info.Bridges.ShouldBeTrue();
         }
         finally
         {

@@ -8,6 +8,7 @@ using Warp.Core.Bridging;
 using Warp.Core.Data.Entities;
 using Warp.Core.Entities;
 using Warp.Core.Enums;
+using Warp.Core.Models;
 using Warp.Provider.PostgreSql;
 using Warp.Provider.SqlServer;
 using Warp.Tests.Fixtures;
@@ -238,6 +239,53 @@ public abstract class BridgeListenerTestsBase : IAsyncLifetime
         (await listener.PollOnceAsync(CT)).Unmapped.ShouldBe(1);
 
         (await _fixture.CreateContext().Set<ErrorOccurrence>().CountAsync(CT)).ShouldBe(0);
+    }
+
+    [TimedFact]
+    public async Task ListAsync_AfterAReceive_ShowsTheListenerWithItsCountsAndLastReceive()
+    {
+        var before = DateTime.UtcNow.AddSeconds(-1);
+        var senderJobId = Guid.NewGuid().ToString();
+        AddPurchase("o-1", new() { [BridgeAttributeNames.WarpMessageId] = senderJobId });
+        AddPurchase("o-1", new() { [BridgeAttributeNames.WarpMessageId] = senderJobId });
+        AddPurchase("o-2");
+        _broker.Add(Address, "{}", new() { ["Type"] = "NobodyKnowsMe" });
+        var listener = CreateListener();
+        await listener.PollOnceAsync(CT);
+
+        await using var scope = _provider!.CreateAsyncScope();
+        var rows = await scope.ServiceProvider.GetRequiredService<IBridgeListenerQueryService>().ListAsync(CT);
+
+        var row = rows.ShouldHaveSingleItem();
+        row.Name.ShouldBe(listener.Name);
+        row.Kind.ShouldBe(InMemoryBridgeBroker.Kind);
+        row.Address.ShouldBe(Address);
+        row.Queue.ShouldBe(WarpQueue);
+        row.Received.ShouldBe(2);
+        row.Duplicates.ShouldBe(1);
+        row.Unmapped.ShouldBe(1);
+        row.LastReceiveAt.ShouldNotBeNull().ShouldBeGreaterThan(before);
+        row.LastErrorAt.ShouldBeNull();
+        row.State.ShouldBe(BridgeListenerStates.Stopped);   // no server runs it in this test
+    }
+
+    [TimedFact]
+    public async Task MarkAsync_OnlyMovesTheGaugeForward()
+    {
+        var key = BridgeListenerStats.LastReceive("l");
+        var later = new DateTime(2026, 12, 1, 10, 0, 0, DateTimeKind.Utc);
+        await using (var ctx = _fixture.CreateContext())
+        {
+            await BridgeListenerStats.MarkAsync(ctx, key, later, CT);
+        }
+
+        await using (var ctx = _fixture.CreateContext())
+        {
+            await BridgeListenerStats.MarkAsync(ctx, key, later.AddMinutes(-5), CT);
+        }
+
+        var stored = await _fixture.CreateContext().Set<Statistic>().AsNoTracking().SingleAsync(x => x.Key == key, CT);
+        BridgeListenerStats.ToTime(stored.Value).ShouldBe(later);
     }
 
     private static string AllText(ErrorOccurrence occurrence) =>

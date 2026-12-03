@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Logging;
 using Warp.Core.BackgroundServices;
 using Warp.Core.ErrorGrouping;
@@ -35,6 +36,18 @@ public static class BridgeServiceConfiguration
             sp.GetRequiredService<IErrorOccurrenceRecorder>(),
             sp.GetRequiredService<TimeProvider>(),
             sp.GetRequiredService<ILogger<BridgeListenerService<TContext>>>()));
+
+        // The Listeners page: this listener's identity, and the query service whose presence is the nav flag.
+        builder.Services.AddSingleton(sp =>
+        {
+            var endpoint = sp.GetRequiredKeyedService<IBridgeBroker>(brokerKind).Describe(options.Address);
+
+            return new BridgeListenerRegistration(BridgeListenerService<TContext>.ResolveName(options, endpoint), endpoint.Kind, endpoint.Address, options.Queue);
+        });
+        builder.Services.TryAddScoped<IBridgeListenerQueryService>(sp => new BridgeListenerQueryService(
+            sp.GetRequiredService<IWarpContext>().Context,
+            sp.GetServices<BridgeListenerRegistration>(),
+            sp.GetRequiredService<TimeProvider>()));
 
         return builder;
     }

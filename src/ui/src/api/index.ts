@@ -4,6 +4,7 @@ import api from './client';
 import { encodeUrlSafeId } from '@/lib/urlSafeId';
 import type { DashboardStatistics, JobModel, JobGroupModel, JobGroupDetailModel, RecurringJobModel, RecurringJobDetailModel, RecurringJobHistoryModel, ServerModel, ServerTaskSummary, ServerLogModel, PagedList, BulkResult, StatsHistoryPoint, CounterModel, CounterHistoryPoint, ConcurrencyLimitInfo, RateLimitInfo, TypeCountModel, WorkerDetailModel, WorkerJobLogModel, JobLogModel, PagedSlice, JobProgressModel, TraceGraph, UnifiedJobDetailModel, SagaListItem, SagaDetail, SagaActivityResponse, SagaStats, AuthStatus, WarpAddonsInfo } from '@/types';
 import type { AdapterListItem, AdapterDetail, AdapterCallDetail, AdapterHistoryPoint } from '@/types/adapters';
+import type { BridgeListener } from '@/types/bridges';
 import type {
   ApplicationSummaryModel,
   ApplicationDetailModel,
@@ -277,6 +278,10 @@ export const upsertRateLimit = (name: string, count: number, windowSeconds: numb
 
 export const deleteRateLimit = (name: string) =>
   api.delete(`/ratelimits/${encodeURIComponent(name)}`).then(() => undefined);
+
+// Bridge listeners (#441): 404 where no listener is registered (the nav hides the page there).
+export const listBridgeListeners = () =>
+  api.get<BridgeListener[]>('/bridges/listeners').then(r => r.data);
 
 // Sagas
 export const listSagas = (page = 0, pageSize = 20, type?: string, key?: string) => {

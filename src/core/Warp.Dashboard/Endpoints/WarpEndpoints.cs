@@ -8,6 +8,7 @@ using Microsoft.Extensions.Options;
 using Warp.Core;
 using Warp.Core.Adapters;
 using Warp.Core.BackgroundServices;
+using Warp.Core.Bridging;
 using Warp.Core.ClientObservability;
 using Warp.Core.Concurrency;
 using Warp.Core.Endpoints;
@@ -245,6 +246,7 @@ public static class WarpEndpoints
             [FromServices] IRateLimitManager? rateLimits,
             [FromServices] IDashboardPushMarker? push,
             [FromServices] ISagaQueryService? sagas,
+            [FromServices] IBridgeListenerQueryService? bridges,
             [FromServices] IAdapterRecordingMarker? adapters,
             [FromServices] IEndpointObservabilityMarker? endpoints,
             [FromServices] IClientObservabilityMarker? client,
@@ -263,6 +265,9 @@ public static class WarpEndpoints
                 Push = push is not null,
                 RateLimits = rateLimits is not null,
                 Sagas = sagas is not null,
+
+                // Registered only by AddBridgeListener, like the saga query service: the routes answer 404 without it.
+                Bridges = bridges is not null,
 
                 // IWarpAdapters is registered only by AddAdapters(); IAdapterQueryService (always
                 // registered by AddWarp for dashboard-only processes) can't gate the flag.
@@ -532,6 +537,10 @@ public static class WarpEndpoints
         apiGroup.MapGet("scheduled", async ([FromServices] IJobQueryService jobQueryService, [AsParameters] BaseListRequest request) => await jobQueryService.GetScheduledJobs(request));
 
         // Sagas — endpoints return 404 when the addon isn't registered (drives sidebar hide).
+        // Bridge listeners (#441): one row per listener registered in this process; 404 without any.
+        apiGroup.MapGet("bridges/listeners", async ([FromServices] IBridgeListenerQueryService? svc, CancellationToken ct) =>
+            svc is null ? Results.NotFound() : Results.Ok(await svc.ListAsync(ct)));
+
         apiGroup.MapGet("sagas", async (
             [FromServices] ISagaQueryService? svc,
             [FromQuery] int page,

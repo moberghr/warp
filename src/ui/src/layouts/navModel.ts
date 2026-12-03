@@ -18,6 +18,7 @@ import {
   Server,
   Timer,
   Webhook,
+  Inbox,
 } from 'lucide-react';
 import type { DashboardStatistics, WarpAddonsInfo } from '@/types';
 import { FAMILIES } from '@/pages/counters/counterModel';
@@ -48,7 +49,8 @@ export type NavPageId =
   | 'metrics'
   | 'counters'
   | 'applications'
-  | 'topology';
+  | 'topology'
+  | 'listeners';
 
 export interface NavItem {
   to: string;
@@ -105,6 +107,7 @@ export const NAV_GROUPS: NavGroup[] = [
       { to: '/endpoints', label: 'Endpoints', icon: ArrowDownToLine, hint: 'inbound HTTP', addon: 'endpoints', page: 'endpoints' },
       { to: '/client', label: 'Client', icon: MonitorSmartphone, hint: 'browser sessions', addon: 'client', page: 'client' },
       { to: '/webhooks', label: 'Webhooks', icon: Webhook, hint: 'deliveries', addon: 'webhooks', page: 'webhooks' },
+      { to: '/listeners', label: 'Listeners', icon: Inbox, hint: 'from brokers', addon: 'bridges', page: 'listeners' },
     ],
   },
   {

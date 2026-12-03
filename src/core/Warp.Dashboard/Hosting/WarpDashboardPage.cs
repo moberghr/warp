@@ -31,6 +31,7 @@ public enum WarpDashboardPage
     Applications = 17,
     Metrics = 18,
     Topology = 19,
+    Listeners = 20,
 }
 
 /// <summary>
@@ -64,6 +65,7 @@ internal static class WarpDashboardPageIds
         WarpDashboardPage.Applications => "applications",
         WarpDashboardPage.Metrics => "metrics",
         WarpDashboardPage.Topology => "topology",
+        WarpDashboardPage.Listeners => "listeners",
         _ => throw new ArgumentOutOfRangeException(nameof(page), page, "Unknown dashboard page."),
     };
 }

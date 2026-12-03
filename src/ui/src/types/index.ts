@@ -421,6 +421,8 @@ export interface WarpAddonsInfo {
   rateLimits: boolean;
   push: boolean;
   sagas: boolean;
+  /** Bridge listeners page (#441). True where AddBridgeListener ran in this process; optional for older servers. */
+  bridges?: boolean;
   adapters: boolean;
   endpoints: boolean;
   client: boolean;
