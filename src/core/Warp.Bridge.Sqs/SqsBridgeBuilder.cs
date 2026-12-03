@@ -17,6 +17,7 @@ public sealed class SqsBridgeBuilder
     /// Sends every enqueued <typeparamref name="T"/> to SQS through Warp's bridge send: the job row is the outbox
     /// row and a failed send is an ordinary job failure. A type sent this way cannot also have a local handler.
     /// </summary>
+    [RegistersJobHandler]
     public SqsSendTargetBuilder<T> Send<T>()
         where T : class, IJob
     {

@@ -10,6 +10,8 @@ sidebar_position: 6
 
 **Migration needed:** one new table with its primary key and one index. Add a migration to the project that owns your Warp migrations (for example `dotnet ef migrations add WarpReceivedMessage`) and apply it before deploying servers of this version; it is additive, so older servers keep running against the new schema.
 
+**WARP003 knows bridge sends.** A job type sent through a bridge (`AddBridgeSend<T>`, `sqs.Send<T>()`) has no handler class, yet it is handled. The generator now counts the concrete type argument of a direct call to any generic method marked with the new `[RegistersJobHandler]` attribute as handled. A call through a helper generic over the type still warns.
+
 **Fix: logs of two background services of one class.** Log capture was keyed by the class, so when one `WarpBackgroundService` class was registered twice (under two names) only the first one's logs reached the dashboard. Capture is now keyed by the service name.
 
 ## 8.5.0

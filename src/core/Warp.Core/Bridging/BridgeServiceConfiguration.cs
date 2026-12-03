@@ -43,6 +43,7 @@ public static class BridgeServiceConfiguration
     /// row is the outbox row and a failed send is an ordinary job failure. A type sent this way cannot also have a
     /// local handler; the host fails at startup if it does.
     /// </summary>
+    [RegistersJobHandler]
     public static IWarpBuilder AddBridgeSend<T>(this IWarpBuilder builder, string brokerKind, string address, Action<BridgeSendOptions>? configure = null)
         where T : class, IJob
     {
