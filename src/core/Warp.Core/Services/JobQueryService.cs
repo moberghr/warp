@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using Warp.Core.Bridging;
 using Warp.Core.Data.Entities;
 using Warp.Core.Entities;
 using Warp.Core.Enums;
@@ -379,6 +380,29 @@ public class JobQueryService<TContext> : IJobQueryService
                     CallId = origin.Id,
                     EndpointId = UrlSafeId.Encode($"{origin.Method} {origin.RouteTemplate}"),
                 };
+            }
+        }
+
+        // Bridge facts (#441): metadata only. The sender's job is linked when it is in this database (by primary key).
+        if (job.MetadataJson is not null)
+        {
+            var metadata = MetadataSerializer.Deserialize(job.MetadataJson);
+            job.BridgeTarget = BridgeJobFacts.ReadTarget(metadata);
+            job.BridgeSource = BridgeJobFacts.ReadSource(metadata, job.CreateTime);
+            if (job.BridgeSource?.SenderJobId is { } senderJobId)
+            {
+                job.BridgeSource.SenderJob = await _context.Set<Job>()
+                    .AsNoTracking()
+                    .Where(x => x.Id == senderJobId)
+                    .Select(x => new ContinuationInfo
+                    {
+                        Id = x.Id,
+                        Kind = x.Kind,
+                        CurrentState = x.CurrentState,
+                        Type = x.Type,
+                        HandlerType = x.HandlerType,
+                    })
+                    .FirstOrDefaultAsync();
             }
         }
 

@@ -158,8 +158,33 @@ export interface UnifiedJobDetailModel {
   spawnedJobs: ContinuationInfo[];
   spawnedJobCount: number;
   origin: JobOriginModel | null;
+  /** The broker queue a bridge listener received this job from (#441). */
+  bridgeSource?: JobBridgeSourceModel | null;
+  /** The broker queue or topic a bridge send job sent to (#441). */
+  bridgeTarget?: JobBridgeTargetModel | null;
   metadata: Record<string, string> | null;
   logs: JobLogModel[];
+}
+
+/** Mirrors Warp.Core/Models/JobBridgeModels.cs. `kind` is the broker's own string (e.g. "sqs"). */
+export interface JobBridgeSourceModel {
+  kind: string;
+  address: string;
+  messageId: string | null;
+  sentAt: string | null;
+  waitMs: number | null;
+  attempt: number | null;
+  senderJobId: string | null;
+  senderJob: ContinuationInfo | null;
+  viaKind: string | null;
+  viaAddress: string | null;
+  viaMessageId: string | null;
+}
+
+export interface JobBridgeTargetModel {
+  kind: string;
+  address: string;
+  messageId: string | null;
 }
 
 export interface JobOriginModel {
