@@ -42,7 +42,9 @@ public static class BridgeServiceConfiguration
         {
             var endpoint = sp.GetRequiredKeyedService<IBridgeBroker>(brokerKind).Describe(options.Address);
 
-            return new BridgeListenerRegistration(BridgeListenerService<TContext>.ResolveName(options, endpoint), endpoint.Kind, endpoint.Address, options.Queue);
+            var jobTypes = (options.Mapper as BridgeTypeAttributeMapper)?.JobTypes ?? [];
+
+            return new BridgeListenerRegistration(BridgeListenerService<TContext>.ResolveName(options, endpoint), endpoint.Kind, endpoint.Address, options.Queue, jobTypes);
         });
         builder.Services.TryAddScoped<IBridgeListenerQueryService>(sp => new BridgeListenerQueryService(
             sp.GetRequiredService<IWarpContext>().Context,
@@ -86,6 +88,12 @@ public static class BridgeServiceConfiguration
         registration.HandlerFactory = CreateHandler;
 
         services.AddSingleton(registration);
+        services.AddSingleton(sp =>
+        {
+            var endpoint = sp.GetRequiredKeyedService<IBridgeBroker>(brokerKind).Describe(address);
+
+            return new BridgeSendEndpoint(typeof(T), endpoint.Kind, endpoint.Address, endpoint.Name);
+        });
         services.Add(new ServiceDescriptor(typeof(IJobHandler<T>), registration.HandlerFactory, ServiceLifetime.Transient));
 
         if (!services.Any(x => x.ServiceType == typeof(BridgeStartupCheckMarker)))

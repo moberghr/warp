@@ -51,6 +51,8 @@ describe('layout input', () => {
     expect(columnOf('message')).toBe('middle');
     expect(columnOf('adapter')).toBe('outside');
     expect(columnOf('webhook')).toBe('outside');
+    expect(columnOf('broker-source')).toBe('entry');
+    expect(columnOf('broker-target')).toBe('outside');
   });
 
   it('groups nodes into alphabetical lanes with the unattributed lane last, and splits cross-lane edges out', () => {

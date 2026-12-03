@@ -39,9 +39,11 @@ export function columnOf(kind: TopologyNodeKind): Column {
     case 'endpoint':
     case 'recurring':
     case 'external':
+    case 'broker-source':
       return 'entry';
     case 'adapter':
     case 'webhook':
+    case 'broker-target':
       return 'outside';
     default:
       return 'middle';
@@ -156,6 +158,8 @@ export function nodeLink(node: TopologyNode, graph: Pick<TopologyGraph, 'edges' 
       return `/webhooks/group/type/${encodeURIComponent(node.fullName)}`;
     case 'recurring':
       return `/recurring/${encodeUrlSafeId(node.fullName)}`;
+    case 'broker-source':
+      return '/listeners';
     case 'message':
       return '/messages/enqueued';
     case 'batch':

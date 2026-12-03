@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
+using Warp.Core.Bridging;
 using Warp.Core.Data.Entities;
 using Warp.Core.Entities;
 using Warp.Core.Enums;
@@ -33,6 +34,11 @@ public sealed partial class TopologyQueryService<TContext> : ITopologyQueryServi
     private readonly int _maxJobRows;
     private readonly int _maxAdapterRows;
 
+    // This process's bridge registrations (#441): broker nodes and edges drawn per request, never cached or read.
+    internal IReadOnlyCollection<BridgeSendEndpoint> BridgeSends { get; init; } = [];
+
+    internal IReadOnlyCollection<BridgeListenerRegistration> BridgeListeners { get; init; } = [];
+
     public TopologyQueryService(TContext context, TimeProvider timeProvider, IOptions<WarpConfiguration> configuration)
         : this(context, timeProvider, configuration.Value, new TopologyCache(timeProvider), DefaultMaxJobRows, DefaultMaxAdapterRows)
     {
@@ -62,7 +68,7 @@ public sealed partial class TopologyQueryService<TContext> : ITopologyQueryServi
             ? await _cache.GetOrCreate(new TopologyCacheKey(p.From, p.To), x => Read(p, x), ct)
             : null;
 
-        return TopologyPostProcess.View(graph, previous, query.Application);
+        return BridgeTopology.Add(TopologyPostProcess.View(graph, previous, query.Application), BridgeSends, BridgeListeners);
     }
 
     private static List<List<T>> Chunks<T>(IEnumerable<T> source) => [.. source.Chunk(ChunkSize).Select(x => x.ToList())];

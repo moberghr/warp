@@ -11,12 +11,16 @@ public sealed class BridgeTypeAttributeMapper : IBridgeMessageMapper
     private readonly string _attributeName;
     private readonly JsonSerializerOptions _jsonOptions;
     private readonly Dictionary<string, Func<BridgeInboundMessage, string, BridgeMapResult>> _types = new(StringComparer.Ordinal);
+    private readonly List<Type> _jobTypes = [];
 
     internal BridgeTypeAttributeMapper(string attributeName, JsonSerializerOptions? jsonOptions)
     {
         _attributeName = attributeName;
         _jsonOptions = jsonOptions ?? DefaultJsonOptions;
     }
+
+    // The job types this mapper produces: the topology draws an edge from the listener's queue to each.
+    internal IReadOnlyList<Type> JobTypes => _jobTypes;
 
     /// <summary>Maps messages whose type attribute is <paramref name="typeName"/> to <typeparamref name="T"/>.</summary>
     public BridgeTypeAttributeMapper Map<T>(string typeName)
@@ -27,6 +31,11 @@ public sealed class BridgeTypeAttributeMapper : IBridgeMessageMapper
         if (!_types.TryAdd(typeName, (message, name) => Deserialize<T>(message, name)))
         {
             throw new InvalidOperationException($"Type name '{typeName}' is already mapped.");
+        }
+
+        if (!_jobTypes.Contains(typeof(T)))
+        {
+            _jobTypes.Add(typeof(T));
         }
 
         return this;

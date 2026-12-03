@@ -9,6 +9,7 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Warp.Core.Adapters;
 using Warp.Core.BackgroundServices;
+using Warp.Core.Bridging;
 using Warp.Core.Data.Converters;
 using Warp.Core.Data.Entities;
 using Warp.Core.Data.Queries;
@@ -247,7 +248,11 @@ public static class ServiceConfiguration
             x.GetRequiredService<IOptions<WarpConfiguration>>().Value,
             x.GetRequiredService<TopologyCache>(),
             TopologyQueryService<TContext>.DefaultMaxJobRows,
-            TopologyQueryService<TContext>.DefaultMaxAdapterRows));
+            TopologyQueryService<TContext>.DefaultMaxAdapterRows)
+        {
+            BridgeSends = [.. x.GetServices<BridgeSendEndpoint>()],
+            BridgeListeners = [.. x.GetServices<BridgeListenerRegistration>()],
+        });
 
         // Error grouping / Issues read + command services (§8.29). Registered by AddWarp (like the other
         // observability read services) so dashboard-only / publisher-only processes serve /api/issues without
