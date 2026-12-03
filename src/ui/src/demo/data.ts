@@ -2058,6 +2058,7 @@ export function getBridgeQueuesDemo() {
       id: 'a1b2c3d4e5f60718', kind: 'sqs', address: 'https://sqs.eu-west-1.amazonaws.com/000000000000/order-events', sentTo: false,
       listeners: [{ name: 'sqs:order-events', kind: 'sqs', address: 'https://sqs.eu-west-1.amazonaws.com/000000000000/order-events', queue: 'order-events', state: 'running', instances: 2, lastSeenAt: ago(600), lastReceiveAt: ago(12), lastErrorAt: null }],
       stats: demoStats({ received: 18342, duplicates: 12, waitP50Ms: 250, waitP95Ms: 2500 }),
+      depth: { messages: 1284, inFlight: 20, oldestMessageAgeMs: null, measuredAt: ago(30) },
     },
     {
       id: 'b2c3d4e5f6071829', kind: 'sqs', address: 'https://sqs.eu-west-1.amazonaws.com/000000000000/partner-payments.fifo', sentTo: false,

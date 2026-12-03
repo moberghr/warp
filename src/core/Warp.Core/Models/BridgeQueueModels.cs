@@ -21,6 +21,23 @@ public sealed class BridgeQueueModel
 
     /// <summary>The numbers over the requested window.</summary>
     public BridgeQueueStatsModel Stats { get; set; } = new();
+
+    /// <summary>The latest depth a listener read from the broker; null when no listener polls it or the broker cannot tell.</summary>
+    public BridgeQueueDepthModel? Depth { get; set; }
+}
+
+/// <summary>A queue's depth as last read from the broker (approximate), and when.</summary>
+public sealed class BridgeQueueDepthModel
+{
+    public long Messages { get; set; }
+
+    /// <summary>Received but not yet acknowledged; null when the broker does not report it.</summary>
+    public long? InFlight { get; set; }
+
+    /// <summary>Age of the oldest waiting message; null when the broker does not report it (SQS does not, without CloudWatch).</summary>
+    public double? OldestMessageAgeMs { get; set; }
+
+    public DateTime MeasuredAt { get; set; }
 }
 
 /// <summary>A queue's numbers over a window, from its time-bucketed counters.</summary>

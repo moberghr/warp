@@ -22,6 +22,13 @@ internal sealed class InMemoryBridgeBroker : IBridgeBroker
 
     public Exception? SendException { get; set; }
 
+    // GetDepthAsync: null = not supported (the default), else this reading; DepthException makes it throw.
+    public BridgeQueueDepth? Depth { get; set; }
+
+    public Exception? DepthException { get; set; }
+
+    public int DepthReads { get; private set; }
+
     public Func<BridgeReceivedMessage, BridgeAcknowledgeFailure?>? FailAcknowledge { get; set; }
 
     public List<(string Address, BridgeOutgoingMessage Message)> Sent { get; } = [];
@@ -98,6 +105,13 @@ internal sealed class InMemoryBridgeBroker : IBridgeBroker
         }
 
         return Task.FromResult<IReadOnlyList<BridgeAcknowledgeFailure>>(failures);
+    }
+
+    public Task<BridgeQueueDepth?> GetDepthAsync(string address, CancellationToken ct)
+    {
+        DepthReads++;
+
+        return DepthException is { } exception ? Task.FromException<BridgeQueueDepth?>(exception) : Task.FromResult(Depth);
     }
 
     public Task<BridgeSendResult> SendAsync(string address, BridgeOutgoingMessage message, CancellationToken ct)

@@ -30,6 +30,7 @@ internal sealed class BridgeListenerService<TContext> : WarpBackgroundService
     private readonly ILogger<BridgeListenerService<TContext>> _logger;
     private readonly string _queueId;
     private readonly int _fineMinutes;
+    private bool _depthSupported = true;
 
     public BridgeListenerService(
         BridgeListenerOptions options,
@@ -94,12 +95,58 @@ internal sealed class BridgeListenerService<TContext> : WarpBackgroundService
         }
     }
 
+    // The queue's depth for the Bridges page, from the broker's optional GetDepthAsync; a broker that returns null is not
+    // asked again. Best effort: a failure is logged and retried at the next interval, never stops the receive loop.
+    internal async Task PollDepthAsync(CancellationToken ct)
+    {
+        try
+        {
+            var depth = await _broker.GetDepthAsync(_options.Address, ct);
+            if (depth is null)
+            {
+                _depthSupported = false;
+
+                return;
+            }
+
+            await using var scope = _scopes.CreateAsyncScope();
+            var context = scope.ServiceProvider.GetRequiredService<IWarpContext>().Context;
+            await BridgeListenerStats.SetAsync(context, BridgeListenerStats.Depth(_queueId), depth.Messages, ct);
+            if (depth.InFlight is { } inFlight)
+            {
+                await BridgeListenerStats.SetAsync(context, BridgeListenerStats.InFlight(_queueId), inFlight, ct);
+            }
+
+            if (depth.OldestMessageAge is { } age)
+            {
+                await BridgeListenerStats.SetAsync(context, BridgeListenerStats.OldestAge(_queueId), (long)age.TotalMilliseconds, ct);
+            }
+
+            await BridgeListenerStats.SetAsync(context, BridgeListenerStats.DepthAt(_queueId), new DateTimeOffset(_time.GetUtcNow().UtcDateTime).ToUnixTimeMilliseconds(), ct);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            // Stopping: the loop ends on its own check.
+        }
+        catch (Exception ex)
+        {
+            _logger.LogDebug(ex, "Bridge listener {Listener} could not read its queue's depth; it tries again in {Interval}", Name, BridgeListenerStats.DepthInterval);
+        }
+    }
+
     protected override async Task ExecuteAsync(CancellationToken ct)
     {
         var registeredAt = _time.GetTimestamp();
+        long? depthPolledAt = null;
         await RegisterAsync();
         while (!ct.IsCancellationRequested)
         {
+            if (_depthSupported && (depthPolledAt is null || _time.GetElapsedTime(depthPolledAt.Value) >= BridgeListenerStats.DepthInterval))
+            {
+                depthPolledAt = _time.GetTimestamp();
+                await PollDepthAsync(ct);
+            }
+
             if (_time.GetElapsedTime(registeredAt) >= BridgeListenerStats.RegistrationInterval)
             {
                 registeredAt = _time.GetTimestamp();

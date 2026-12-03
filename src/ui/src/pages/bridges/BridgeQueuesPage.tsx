@@ -12,7 +12,7 @@ import { DASHBOARD_LOCALE } from '@/utils/format';
 import type { BridgeQueue } from '@/types/bridges';
 import * as api from '@/api';
 import { QUEUE_WINDOWS, directionLabel, formatBucketMs, worstState } from './bridgeQueueModel';
-import { WindowPicker, StateBadge, Count } from './bridgeQueueParts';
+import { WindowPicker, StateBadge, Count, DepthCell } from './bridgeQueueParts';
 
 // Bridge queues (#441): every external queue the application receives from or sends to, with its numbers over the
 // chosen window. Each row opens the queue's charts. Counts come from Warp's time-bucketed counters, so they cover
@@ -59,6 +59,11 @@ export default function BridgeQueuesPage() {
             )
             : <span className="text-muted-foreground">—</span>;
         },
+      },
+      {
+        id: 'depth',
+        header: 'Waiting',
+        cell: ({ row }) => <DepthCell depth={row.original.depth} />,
       },
       { id: 'received', header: 'Received', cell: ({ row }) => <Count value={row.original.stats.received} /> },
       { id: 'sent', header: 'Sent', cell: ({ row }) => <Count value={row.original.stats.sent} /> },

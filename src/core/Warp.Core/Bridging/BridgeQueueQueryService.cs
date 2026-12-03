@@ -174,6 +174,22 @@ internal sealed class BridgeQueueQueryService : IBridgeQueueQueryService
             .GroupBy(x => x.UpperMs)
             .ToDictionary(x => x.Key, x => x.Sum(y => y.Value));
 
+    private static BridgeQueueDepthModel? DepthOf(Dictionary<string, long> gauges, string queueId)
+    {
+        if (!gauges.TryGetValue(BridgeListenerStats.DepthAt(queueId), out var at) || !gauges.TryGetValue(BridgeListenerStats.Depth(queueId), out var messages))
+        {
+            return null;
+        }
+
+        return new BridgeQueueDepthModel
+        {
+            Messages = messages,
+            InFlight = gauges.TryGetValue(BridgeListenerStats.InFlight(queueId), out var inFlight) ? inFlight : null,
+            OldestMessageAgeMs = gauges.TryGetValue(BridgeListenerStats.OldestAge(queueId), out var age) ? age : null,
+            MeasuredAt = BridgeListenerStats.ToTime(at)!.Value,
+        };
+    }
+
     private static long Unix(DateTime utc) => new DateTimeOffset(DateTime.SpecifyKind(utc, DateTimeKind.Utc)).ToUnixTimeMilliseconds();
 
     private static int MinutesOf(MetricTier tier, int fineMinutes) => tier switch
@@ -266,6 +282,7 @@ internal sealed class BridgeQueueQueryService : IBridgeQueueQueryService
                 .Select(x => new BridgeQueueModel
                 {
                     Id = BridgeQueueKeys.QueueId(x.Kind, x.Address),
+                    Depth = DepthOf(gauges, BridgeQueueKeys.QueueId(x.Kind, x.Address)),
                     Kind = x.Kind,
                     Address = x.Address,
                     Listeners = [.. listenerModels.Where(y => string.Equals(y.Kind, x.Kind, StringComparison.Ordinal) && string.Equals(y.Address, x.Address, StringComparison.Ordinal)).OrderBy(y => y.Name, StringComparer.Ordinal)],

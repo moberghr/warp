@@ -25,4 +25,11 @@ public interface IBridgeBroker
 
     /// <summary>Sends one message. Throwing fails the send job, which Warp retries.</summary>
     Task<BridgeSendResult> SendAsync(string address, BridgeOutgoingMessage message, CancellationToken ct);
+
+    /// <summary>
+    /// Optional: the queue's depth, for the dashboard's Bridges page. Polled slowly from each listener's own loop (about
+    /// once a minute), never per dashboard request. Returns null when the broker does not support it (the default),
+    /// after which the listener stops asking; throwing is logged and retried at the next poll.
+    /// </summary>
+    Task<BridgeQueueDepth?> GetDepthAsync(string address, CancellationToken ct) => Task.FromResult<BridgeQueueDepth?>(null);
 }

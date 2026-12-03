@@ -46,6 +46,8 @@ describe('bridge queues page', () => {
     expect(screen.getByText('18,342')).toBeTruthy();
     expect(screen.getByText('9,120')).toBeTruthy();
     expect(screen.getByText('1 s / 1 min')).toBeTruthy();
+    // Depth where a listener read it; a dash where the broker gave none.
+    expect(screen.getAllByTestId('queue-depth').map((x) => x.textContent)).toEqual(['1,284', '—', '—']);
   });
 
   it('asks the server for the chosen window', async () => {
@@ -62,6 +64,7 @@ describe('bridge queues page', () => {
 
     expect(await screen.findByText('partner-payments.fifo')).toBeTruthy();
     expect(screen.getByTestId('queue-wait').textContent).toBe('1 s / 1 min');
+    expect(screen.queryByTestId('queue-depth-line')).toBeNull();
     expect(screen.getByText('sqs:partner-payments')).toBeTruthy();
     expect(screen.getByTestId('warp-queue-wait').textContent).toContain('partner-payments');
     expect(requested.some((x) => x.url === '/bridges/queues/b2c3d4e5f6071829' && x.hours === 6)).toBe(true);

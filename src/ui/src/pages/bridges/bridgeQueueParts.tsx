@@ -1,6 +1,7 @@
-import { DASHBOARD_LOCALE } from '@/utils/format';
-import type { BridgeListenerState } from '@/types/bridges';
-import { QUEUE_WINDOWS } from './bridgeQueueModel';
+import { Hint } from '@/components/ui/tooltip';
+import { DASHBOARD_LOCALE, formatRelativeTime } from '@/utils/format';
+import type { BridgeListenerState, BridgeQueueDepth } from '@/types/bridges';
+import { QUEUE_WINDOWS, formatBucketMs } from './bridgeQueueModel';
 
 const STATE_STYLES: Record<BridgeListenerState, string> = {
   running: 'bg-green-100 text-green-800 dark:bg-green-900/30 dark:text-green-400',
@@ -39,5 +40,21 @@ export function WindowPicker({ hours, onChange }: { hours: number; onChange: (ho
         </button>
       ))}
     </div>
+  );
+}
+
+// The broker's last depth reading: messages waiting, in flight and the oldest one's age where the broker tells. A dash
+// when no listener polls the queue or the broker cannot report it.
+export function DepthCell({ depth }: { depth?: BridgeQueueDepth | null }) {
+  if (!depth) return <span data-testid="queue-depth" className="text-muted-foreground">—</span>;
+  const parts = [
+    depth.inFlight != null ? `${depth.inFlight.toLocaleString(DASHBOARD_LOCALE)} in flight` : null,
+    depth.oldestMessageAgeMs != null ? `oldest ${formatBucketMs(depth.oldestMessageAgeMs)}` : null,
+    `read ${formatRelativeTime(depth.measuredAt)}`,
+  ].filter(Boolean);
+  return (
+    <Hint text={parts.join(' · ')}>
+      <span data-testid="queue-depth" className="tabular-nums">{depth.messages.toLocaleString(DASHBOARD_LOCALE)}</span>
+    </Hint>
   );
 }

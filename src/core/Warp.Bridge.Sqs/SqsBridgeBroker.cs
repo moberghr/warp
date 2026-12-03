@@ -14,6 +14,8 @@ internal sealed class SqsBridgeBroker : IBridgeBroker
     private const string AwsTraceHeader = "AWSTraceHeader";
     private const string SentTimestamp = "SentTimestamp";
     private const string ReceiveCount = "ApproximateReceiveCount";
+    private const string VisibleMessages = "ApproximateNumberOfMessages";
+    private const string InvisibleMessages = "ApproximateNumberOfMessagesNotVisible";
 
     private readonly IAmazonSQS _sqs;
     private readonly SqsReceiveSettings _settings;
@@ -80,6 +82,28 @@ internal sealed class SqsBridgeBroker : IBridgeBroker
         }
 
         return failures;
+    }
+
+    // Needs sqs:GetQueueAttributes. SQS reports no age for the oldest message through this call (only CloudWatch's
+    // ApproximateAgeOfOldestMessage), so that stays null.
+    public async Task<BridgeQueueDepth?> GetDepthAsync(string address, CancellationToken ct)
+    {
+        var response = await _sqs.GetQueueAttributesAsync(
+            new GetQueueAttributesRequest
+            {
+                QueueUrl = address,
+                AttributeNames = [VisibleMessages, InvisibleMessages],
+            },
+            ct);
+        var attributes = response.Attributes ?? [];
+
+        return new BridgeQueueDepth(
+            Count(attributes, VisibleMessages) ?? 0,
+            Count(attributes, InvisibleMessages),
+            OldestMessageAge: null);
+
+        static long? Count(Dictionary<string, string> attributes, string name) =>
+            attributes.TryGetValue(name, out var value) && long.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var count) ? count : null;
     }
 
     public async Task<BridgeSendResult> SendAsync(string address, BridgeOutgoingMessage message, CancellationToken ct)

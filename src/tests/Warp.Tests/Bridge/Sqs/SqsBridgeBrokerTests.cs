@@ -48,6 +48,37 @@ public class SqsBridgeBrokerTests
     }
 
     [TimedFact]
+    public async Task GetDepthAsync_QueueAttributes_ReadsVisibleAndInFlightWithoutAnAge()
+    {
+        GetQueueAttributesRequest? request = null;
+        _sqs.Setup(x => x.GetQueueAttributesAsync(It.IsAny<GetQueueAttributesRequest>(), It.IsAny<CancellationToken>()))
+            .Callback<GetQueueAttributesRequest, CancellationToken>((r, _) => request = r)
+            .ReturnsAsync(new GetQueueAttributesResponse
+            {
+                Attributes = new Dictionary<string, string>
+                {
+                    ["ApproximateNumberOfMessages"] = "17",
+                    ["ApproximateNumberOfMessagesNotVisible"] = "4",
+                },
+            });
+
+        var depth = await Broker().GetDepthAsync(QueueUrl, CT);
+
+        depth.ShouldBe(new BridgeQueueDepth(17, 4, null));
+        request.ShouldNotBeNull().QueueUrl.ShouldBe(QueueUrl);
+        request.AttributeNames.ShouldBe(["ApproximateNumberOfMessages", "ApproximateNumberOfMessagesNotVisible"]);
+    }
+
+    [TimedFact]
+    public async Task GetDepthAsync_NoAttributes_ReadsAnEmptyQueue()
+    {
+        _sqs.Setup(x => x.GetQueueAttributesAsync(It.IsAny<GetQueueAttributesRequest>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new GetQueueAttributesResponse());
+
+        (await Broker().GetDepthAsync(QueueUrl, CT)).ShouldBe(new BridgeQueueDepth(0, null, null));
+    }
+
+    [TimedFact]
     public async Task ReceiveAsync_EmptyResponse_ReturnsNothing()
     {
         _sqs.Setup(x => x.ReceiveMessageAsync(It.IsAny<ReceiveMessageRequest>(), It.IsAny<CancellationToken>()))

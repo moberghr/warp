@@ -30,6 +30,15 @@ export interface BridgeQueueStats {
   sendP95Ms: number | null;
 }
 
+/** The latest depth a listener read from the broker (approximate). */
+export interface BridgeQueueDepth {
+  messages: number;
+  inFlight: number | null;
+  /** Null when the broker does not report it (SQS does not, without CloudWatch). */
+  oldestMessageAgeMs: number | null;
+  measuredAt: string;
+}
+
 export interface BridgeQueue {
   id: string;
   kind: string;
@@ -37,6 +46,8 @@ export interface BridgeQueue {
   listeners: BridgeListener[];
   sentTo: boolean;
   stats: BridgeQueueStats;
+  /** Null when no listener polls it or the broker cannot tell; absent from older servers. */
+  depth?: BridgeQueueDepth | null;
 }
 
 /** One time bucket; `minutes` is its length (5-minute, hourly or daily tier). */

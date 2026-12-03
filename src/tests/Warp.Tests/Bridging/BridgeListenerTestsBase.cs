@@ -337,6 +337,59 @@ public abstract class BridgeListenerTestsBase : IAsyncLifetime
     }
 
     [TimedFact]
+    public async Task PollDepthAsync_BrokerReportsDepth_TheQueueShowsIt()
+    {
+        _broker.Depth = new BridgeQueueDepth(42, InFlight: 3, OldestMessageAge: TimeSpan.FromSeconds(90));
+        var listener = CreateListener();
+
+        await listener.PollDepthAsync(CT);
+
+        await using var scope = _provider!.CreateAsyncScope();
+        var depth = (await scope.ServiceProvider.GetRequiredService<IBridgeQueueQueryService>().ListAsync(1, CT)).ShouldHaveSingleItem().Depth.ShouldNotBeNull();
+        (depth.Messages, depth.InFlight, depth.OldestMessageAgeMs).ShouldBe((42L, (long?)3, (double?)90_000));
+    }
+
+    [TimedFact]
+    public async Task PollDepthAsync_NewerReading_OverwritesTheOlder()
+    {
+        _broker.Depth = new BridgeQueueDepth(42, null, null);
+        var listener = CreateListener();
+        await listener.PollDepthAsync(CT);
+        _broker.Depth = new BridgeQueueDepth(7, null, null);
+
+        await listener.PollDepthAsync(CT);
+
+        await using var scope = _provider!.CreateAsyncScope();
+        var depth = (await scope.ServiceProvider.GetRequiredService<IBridgeQueueQueryService>().ListAsync(1, CT)).ShouldHaveSingleItem().Depth.ShouldNotBeNull();
+        (depth.Messages, depth.InFlight).ShouldBe((7L, (long?)null));
+    }
+
+    [TimedFact]
+    public async Task PollDepthAsync_BrokerWithoutDepth_PageHasNoneAndTheBrokerIsNotAskedAgain()
+    {
+        var listener = CreateListener();
+
+        await listener.PollDepthAsync(CT);
+
+        await using var scope = _provider!.CreateAsyncScope();
+        (await scope.ServiceProvider.GetRequiredService<IBridgeQueueQueryService>().ListAsync(1, CT)).ShouldHaveSingleItem().Depth.ShouldBeNull();
+        (await _fixture.CreateContext().Set<Statistic>().CountAsync(x => x.Key.StartsWith(BridgeListenerStats.GaugePrefix + "depth"), CT)).ShouldBe(0);
+        _broker.DepthReads.ShouldBe(1);
+    }
+
+    [TimedFact]
+    public async Task PollDepthAsync_BrokerThrows_DoesNotThrow()
+    {
+        _broker.DepthException = new InvalidOperationException("access denied");
+        var listener = CreateListener();
+
+        await listener.PollDepthAsync(CT);
+
+        await using var scope = _provider!.CreateAsyncScope();
+        (await scope.ServiceProvider.GetRequiredService<IBridgeQueueQueryService>().ListAsync(1, CT)).ShouldHaveSingleItem().Depth.ShouldBeNull();
+    }
+
+    [TimedFact]
     public async Task HasQueuesAsync_DashboardOnlyProcessAndNoBridgeEver_IsFalse()
     {
         await using var dashboard = CreateServices(addListener: false);

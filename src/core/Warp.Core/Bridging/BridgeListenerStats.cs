@@ -26,6 +26,17 @@ internal static class BridgeListenerStats
 
     public static string LastError(string listener) => $"{GaugePrefix}last-error:{listener}";
 
+    // Queue depth, per queue (not per listener): the latest poll by any server wins.
+    public static readonly TimeSpan DepthInterval = TimeSpan.FromMinutes(1);
+
+    public static string Depth(string queueId) => $"{GaugePrefix}depth:{queueId}";
+
+    public static string InFlight(string queueId) => $"{GaugePrefix}inflight:{queueId}";
+
+    public static string OldestAge(string queueId) => $"{GaugePrefix}oldest-age-ms:{queueId}";
+
+    public static string DepthAt(string queueId) => $"{GaugePrefix}depth-at:{queueId}";
+
     public static string Identity(BridgeListenerRegistration listener) =>
         IdentityPrefix + string.Join(':', Uri.EscapeDataString(listener.Name), Uri.EscapeDataString(listener.Kind), Uri.EscapeDataString(listener.Address), Uri.EscapeDataString(listener.Queue ?? string.Empty));
 
@@ -87,6 +98,29 @@ internal static class BridgeListenerStats
         catch (DbUpdateException)
         {
             // Another server inserted it first, with a time as fresh as ours.
+            context.ChangeTracker.Clear();
+        }
+    }
+
+    // Overwrites the gauge (the latest reading wins); one statement when the row exists.
+    public static async Task SetAsync(DbContext context, string key, long value, CancellationToken ct)
+    {
+        var updated = await context.Set<Statistic>()
+            .Where(x => x.Key == key)
+            .ExecuteUpdateAsync(x => x.SetProperty(y => y.Value, value), ct);
+        if (updated > 0)
+        {
+            return;
+        }
+
+        context.Set<Statistic>().Add(new Statistic { Key = key, Value = value });
+        try
+        {
+            await context.SaveChangesAsync(ct);
+        }
+        catch (DbUpdateException)
+        {
+            // Another server inserted it first with a reading as fresh as ours.
             context.ChangeTracker.Clear();
         }
     }

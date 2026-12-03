@@ -59,6 +59,14 @@ export default function BridgeQueueDetailPage() {
         <Tile label="Wait in queue p50 / p95" value={<span data-testid="queue-wait">{formatBucketMs(s.waitP50Ms)} / {formatBucketMs(s.waitP95Ms)}</span>} />
         <Tile label="Send time p50 / p95" value={<span>{formatBucketMs(s.sendP50Ms)} / {formatBucketMs(s.sendP95Ms)}</span>} />
       </div>
+      {queue.depth && (
+        <p data-testid="queue-depth-line" className="text-sm text-muted-foreground">
+          {queue.depth.messages.toLocaleString(DASHBOARD_LOCALE)} waiting in the queue
+          {queue.depth.inFlight != null && <>, {queue.depth.inFlight.toLocaleString(DASHBOARD_LOCALE)} in flight</>}
+          {queue.depth.oldestMessageAgeMs != null && <>, oldest {formatBucketMs(queue.depth.oldestMessageAgeMs)}</>}
+          {' '}(read <RelativeTime date={queue.depth.measuredAt} />, approximate)
+        </p>
+      )}
 
       <Card>
         <CardHeader className="pb-2"><CardTitle className="text-sm">Throughput</CardTitle></CardHeader>
