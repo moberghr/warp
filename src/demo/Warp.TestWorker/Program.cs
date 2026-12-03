@@ -5,6 +5,7 @@ using Warp.Core;
 using Warp.Core.BackgroundServices;
 using Warp.Core.Concurrency;
 using Warp.Core.Enums;
+using Warp.Core.Handlers;
 using Warp.Core.RateLimit;
 using Warp.Core.Retry;
 using Warp.Core.Sagas;
@@ -27,6 +28,11 @@ var builder = Host.CreateApplicationBuilder(args);
 builder.AddServiceDefaults();
 
 builder.Services.AddServices(builder.Configuration);
+
+// Warp.Test.Shared's BenchWorkCommand (a benchmark job) needs a BenchWorkDatabase, which the bench host registers.
+// The source generator registers that handler here too, and in Development the host validates every registration
+// at build, so without this the worker refused to start under the AppHost. Nothing here enqueues BenchWorkRequest.
+builder.Services.AddSingleton(new BenchWorkDatabase(builder.Configuration.GetConnectionString(nameof(TestContext))!));
 
 // The external shop-providers service base URL, injected by the Aspire AppHost (PartnerApi:BaseUrl).
 // The outbound adapters (payment gateways + shipping carriers) all point at it; the shop webhooks
