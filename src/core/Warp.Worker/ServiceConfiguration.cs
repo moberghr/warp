@@ -263,8 +263,8 @@ public static class ServiceConfiguration
             {
                 var configurator = sp.GetService<IWarpServerContextConfigurator>()
                     ?? throw new InvalidOperationException(
-                        "AddWarpServer requires a Warp provider — call opt.UsePostgreSql() or "
-                        + "opt.UseSqlServer() so the server context can open against the same database "
+                        "AddWarpServer requires a Warp provider — call opt.UsePostgreSql(), "
+                        + "opt.UseSqlServer() or opt.UseSqlite() so the server context can open against the same database "
                         + "as your DbContext.");
 
                 var serverConfig = sp.GetService<IOptions<WarpServerConfiguration>>()?.Value;

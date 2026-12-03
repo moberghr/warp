@@ -4,7 +4,6 @@ using System.Text.Json;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
-using SQLitePCL;
 using Warp.Core.Data.Entities;
 using Warp.Core.Data.Queries;
 using Warp.Core.Entities;
@@ -438,26 +437,28 @@ public sealed class SqliteWarpSqlQueries<TContext> : IWarpSqlQueries<TContext>
     }
 
     /// <summary>
-    /// Runs <paramref name="work"/> in a write transaction and commits it, when the database's write lock is free.
+    /// Runs <paramref name="work"/> in a write transaction under <paramref name="lockKey"/> and commits it.
     /// <para>
-    /// The lock is the database's single write lock, which covers every key: <c>BEGIN IMMEDIATE</c> takes it, so no
-    /// other writer runs until this commits. Like <c>pg_try_advisory_xact_lock</c> and <c>sp_getapplock</c> with a
-    /// zero timeout, it is TRIED, never waited for: when another connection holds it, this returns
-    /// <c>(false, default)</c> at once without running the work, and the caller retries (Core's <c>TransactionLock</c>
-    /// waits asynchronously, up to its own timeout). Microsoft.Data.Sqlite cannot do that itself: it waits for a busy
-    /// database in a loop that sleeps the calling thread, for the whole command timeout (zero means forever), so a
-    /// contended <c>BEGIN</c> would block a thread and then fail with SQLITE_BUSY instead of reporting the lock held.
-    /// The try is a <c>BEGIN IMMEDIATE</c> on the native handle, which SQLite answers with SQLITE_BUSY at once, rolled
-    /// back and followed by the EF transaction; a writer that starts in the microseconds between the two makes that
-    /// <c>BEGIN</c> wait for it as any statement would.
+    /// The lock is keyed, as <c>pg_try_advisory_xact_lock</c> and <c>sp_getapplock</c> are: it is "held by another
+    /// caller" only while another <c>RunUnderTransactionLockAsync</c> in this process holds the same key, and then this
+    /// returns <c>(false, default)</c> at once without running the work (Core's <c>TransactionLock</c> retries). A
+    /// caller in another process on the same key holds the database's write lock for its whole transaction, so this
+    /// one's <c>BEGIN</c> waits for it and the two still run one after the other.
+    /// </para>
+    /// <para>
+    /// Any other writer is not the lock. The transaction waits for the write lock behind it, asynchronously behind
+    /// Warp's own writers in this process (<see cref="SqliteWriteGate"/>), instead of answering false: a
+    /// <c>false</c> for unrelated write traffic made a server task started through the rolling-deploy lock skip its
+    /// run whenever a claim or a flush was writing at that instant, which lost the Orchestrator's wake for its whole
+    /// interval.
     /// </para>
     /// </summary>
     /// <typeparam name="T">The work's result.</typeparam>
     /// <param name="context">The context the transaction is opened on.</param>
-    /// <param name="lockKey">Unused: the write lock covers every key.</param>
+    /// <param name="lockKey">The key; held by one caller in this process at a time.</param>
     /// <param name="work">The work, on <paramref name="context"/>.</param>
     /// <param name="ct">Cancellation.</param>
-    /// <returns><c>(true, result)</c> when the work ran and committed; <c>(false, default)</c> when another connection held the write lock.</returns>
+    /// <returns><c>(true, result)</c> when the work ran and committed; <c>(false, default)</c> when another caller in this process held the key.</returns>
     public async Task<(bool LockHeld, T? Result)> RunUnderTransactionLockAsync<T>(
         DbContext context,
         string lockKey,
@@ -466,14 +467,14 @@ public sealed class SqliteWarpSqlQueries<TContext> : IWarpSqlQueries<TContext>
     {
         ArgumentNullException.ThrowIfNull(work);
 
-        await context.Database.OpenConnectionAsync(ct);
+        var gate = SqliteWriteGate.For(context.Database.GetDbConnection().ConnectionString);
+        if (gate is not null && !gate.TryHoldKey(lockKey))
+        {
+            return (false, default);
+        }
+
         try
         {
-            if (!WriteLockIsFree((SqliteConnection)context.Database.GetDbConnection()))
-            {
-                return (false, default);
-            }
-
             await using var tx = await context.Database.BeginTransactionAsync(ct);
             try
             {
@@ -490,7 +491,7 @@ public sealed class SqliteWarpSqlQueries<TContext> : IWarpSqlQueries<TContext>
         }
         finally
         {
-            await context.Database.CloseConnectionAsync();
+            gate?.ReleaseKey(lockKey);
         }
     }
 
@@ -757,22 +758,6 @@ public sealed class SqliteWarpSqlQueries<TContext> : IWarpSqlQueries<TContext>
     // trailing zeros, and the point dropped with it when the fraction is zero.
     internal static string DateTimeText(DateTime value) => value.ToString(DateTimeFormat, CultureInfo.InvariantCulture);
 
-    // Whether another connection holds the database's write lock right now, asked without waiting (see
-    // RunUnderTransactionLockAsync). The native exec has no busy handler, so a held lock answers SQLITE_BUSY at once.
-    private static bool WriteLockIsFree(SqliteConnection connection)
-    {
-        var begun = raw.sqlite3_exec(connection.Handle, "BEGIN IMMEDIATE");
-        if ((begun & 0xFF) is raw.SQLITE_BUSY or raw.SQLITE_LOCKED)
-        {
-            return false;
-        }
-
-        SqliteException.ThrowExceptionForRC(begun, connection.Handle);
-        SqliteException.ThrowExceptionForRC(raw.sqlite3_exec(connection.Handle, "ROLLBACK"), connection.Handle);
-
-        return true;
-    }
-
     private static void RequireTransaction(DbContext context, string member)
     {
         if (context.Database.CurrentTransaction is not null)
@@ -808,15 +793,27 @@ public sealed class SqliteWarpSqlQueries<TContext> : IWarpSqlQueries<TContext>
 
     // Runs on the context's connection, in its current transaction when it has one (a command on a connection with a
     // pending transaction must name it).
+    // Every statement sent through it writes, so without the context's transaction it takes Warp's write gate first
+    // (SqliteWriteGate): these raw commands do not pass EF's interceptors.
     private static async Task OnConnectionAsync(DbContext context, Func<SqliteConnection, SqliteTransaction?, Task> work, CancellationToken ct)
     {
         await context.Database.OpenConnectionAsync(ct);
+        var connection = (SqliteConnection)context.Database.GetDbConnection();
+        var ambient = (SqliteTransaction?)context.Database.CurrentTransaction?.GetDbTransaction();
+        var gate = ambient is null ? SqliteWriteGate.For(connection.ConnectionString) : null;
+        var gated = false;
         try
         {
-            await work((SqliteConnection)context.Database.GetDbConnection(), (SqliteTransaction?)context.Database.CurrentTransaction?.GetDbTransaction());
+            gated = gate is not null && await gate.AcquireAsync(connection, SqliteWriteGate.Timeout(connection.DefaultTimeout), ct);
+            await work(connection, ambient);
         }
         finally
         {
+            if (gated)
+            {
+                gate!.Release(connection);
+            }
+
             await context.Database.CloseConnectionAsync();
         }
     }
@@ -834,11 +831,26 @@ public sealed class SqliteWarpSqlQueries<TContext> : IWarpSqlQueries<TContext>
                 return await work(connection, ambient);
             }
 
-            await using var own = (SqliteTransaction)await connection.BeginTransactionAsync(ct);
-            var result = await work(connection, own);
-            await own.CommitAsync(ct);
+            // A transaction of its own, begun on the raw connection where EF's interceptors do not see it: it takes
+            // Warp's write gate itself, and gives it back however the transaction ends.
+            var gate = SqliteWriteGate.For(connection.ConnectionString);
+            var gated = false;
+            try
+            {
+                gated = gate is not null && await gate.AcquireAsync(connection, SqliteWriteGate.Timeout(connection.DefaultTimeout), ct);
+                await using var own = (SqliteTransaction)await connection.BeginTransactionAsync(ct);
+                var result = await work(connection, own);
+                await own.CommitAsync(ct);
 
-            return result;
+                return result;
+            }
+            finally
+            {
+                if (gated)
+                {
+                    gate!.Release(connection);
+                }
+            }
         }
         finally
         {

@@ -120,6 +120,8 @@ public abstract class JobLogQueryServiceTestsBase : IAsyncLifetime
     [TimedFact]
     public async Task GetProgress_ProgressSeries_ReturnsLatestValuePerBarOrderedByName()
     {
+        SqliteSkip.When(_fixture, "the progress query (newest row per bar) needs the SQL APPLY operation, which SQLite has none of; job progress bars do not work on SQLite until the Core query changes");
+
         var jobId = Guid.NewGuid();
         var otherJobId = Guid.NewGuid();
         var start = DateTime.UtcNow.AddMinutes(-1);
@@ -146,6 +148,8 @@ public abstract class JobLogQueryServiceTestsBase : IAsyncLifetime
     [TimedFact]
     public async Task GetProgress_NullAndEmptyBarName_ReturnsOneUnnamedBar()
     {
+        SqliteSkip.When(_fixture, "the progress query (newest row per bar) needs the SQL APPLY operation, which SQLite has none of; job progress bars do not work on SQLite until the Core query changes");
+
         var jobId = Guid.NewGuid();
         var start = DateTime.UtcNow.AddMinutes(-1);
         var ctx = _fixture.CreateContext();
@@ -165,6 +169,8 @@ public abstract class JobLogQueryServiceTestsBase : IAsyncLifetime
     [TimedFact]
     public async Task GetProgress_NoProgressReported_ReturnsEmpty()
     {
+        SqliteSkip.When(_fixture, "the progress query (newest row per bar) needs the SQL APPLY operation, which SQLite has none of; job progress bars do not work on SQLite until the Core query changes");
+
         var jobId = Guid.NewGuid();
         var ctx = _fixture.CreateContext();
         ctx.Set<Job>().Add(CompletedJob(jobId));

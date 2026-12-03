@@ -38,6 +38,9 @@ internal sealed class SqliteServerContextConfigurator<TContext> : IWarpServerCon
             _connectionString ??= SqliteServiceConfiguration.ResolveConnectionString<TContext>(applicationServices);
         }
 
-        optionsBuilder.UseSqlite(_connectionString);
+        // Warp's writers queue on the file's write gate instead of in Microsoft.Data.Sqlite's busy wait, which sleeps
+        // the thread (SqliteWriteGate). The application's own context is not gated: its writes meet Warp's at SQLite's
+        // lock, as a writer in another process does.
+        optionsBuilder.UseSqlite(_connectionString).AddInterceptors(SqliteWriteGateInterceptor.Instance);
     }
 }

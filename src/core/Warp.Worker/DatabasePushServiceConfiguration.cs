@@ -31,7 +31,7 @@ public static class DatabasePushServiceConfiguration
         if (!builder.Services.Any(x => x.ServiceType == typeof(IWarpNotificationTransportFactory)))
         {
             throw new InvalidOperationException(
-                "UseDatabasePush requires a provider package. Call opt.UsePostgreSql() or opt.UseSqlServer() inside the AddWarp/AddWarpServer lambda BEFORE opt.UseDatabasePush().");
+                "UseDatabasePush needs a provider with database push: call opt.UsePostgreSql() (LISTEN/NOTIFY) or opt.UseSqlServer() (Service Broker) inside the AddWarp/AddWarpServer lambda BEFORE opt.UseDatabasePush(). The SQLite provider (opt.UseSqlite()) has no database push, because SQLite has no cross-process notification: leave UseDatabasePush() out, and a worker in another process picks up a new job at its next poll.");
         }
 
         var options = new WarpDatabasePushConfiguration();
@@ -71,7 +71,7 @@ public static class DatabasePushServiceConfiguration
         {
             var factory = sp.GetService<IWarpNotificationTransportFactory>()
                 ?? throw new InvalidOperationException(
-                    "UseDatabasePush requires a provider package. Call opt.UsePostgreSql() or opt.UseSqlServer() inside the AddWarp/AddWarpServer lambda before opt.UseDatabasePush().");
+                    "UseDatabasePush needs a provider with database push: call opt.UsePostgreSql() (LISTEN/NOTIFY) or opt.UseSqlServer() (Service Broker) inside the AddWarp/AddWarpServer lambda BEFORE opt.UseDatabasePush(). The SQLite provider (opt.UseSqlite()) has no database push, because SQLite has no cross-process notification: leave UseDatabasePush() out, and a worker in another process picks up a new job at its next poll.");
 
             // The stored connection, not TContext's options: building those adds the enqueue
             // interceptor, and a transport factory that triggers that is one cycle away from a
