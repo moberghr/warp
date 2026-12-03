@@ -1,3 +1,4 @@
+using Microsoft.EntityFrameworkCore;
 using Shouldly;
 using Warp.Core;
 using Warp.Core.Data.Entities;
@@ -120,8 +121,6 @@ public abstract class JobLogQueryServiceTestsBase : IAsyncLifetime
     [TimedFact]
     public async Task GetProgress_ProgressSeries_ReturnsLatestValuePerBarOrderedByName()
     {
-        SqliteSkip.When(_fixture, "the progress query (newest row per bar) needs the SQL APPLY operation, which SQLite has none of; job progress bars do not work on SQLite until the Core query changes");
-
         var jobId = Guid.NewGuid();
         var otherJobId = Guid.NewGuid();
         var start = DateTime.UtcNow.AddMinutes(-1);
@@ -148,8 +147,6 @@ public abstract class JobLogQueryServiceTestsBase : IAsyncLifetime
     [TimedFact]
     public async Task GetProgress_NullAndEmptyBarName_ReturnsOneUnnamedBar()
     {
-        SqliteSkip.When(_fixture, "the progress query (newest row per bar) needs the SQL APPLY operation, which SQLite has none of; job progress bars do not work on SQLite until the Core query changes");
-
         var jobId = Guid.NewGuid();
         var start = DateTime.UtcNow.AddMinutes(-1);
         var ctx = _fixture.CreateContext();
@@ -167,10 +164,56 @@ public abstract class JobLogQueryServiceTestsBase : IAsyncLifetime
     }
 
     [TimedFact]
+    public async Task GetProgress_TwoRowsOfOneBarAtTheSameTimestamp_ReturnsTheOneWithTheHigherId()
+    {
+        var jobId = Guid.NewGuid();
+        var at = DateTime.UtcNow.AddMinutes(-1);
+        var lower = Progress(jobId, "render", at, 40);
+        lower.Id = Guid.Parse("00000000-0000-0000-0000-000000000001");
+        var higher = Progress(jobId, "render", at, 50);
+        higher.Id = Guid.Parse("00000000-0000-0000-0000-000000000002");
+        var ctx = _fixture.CreateContext();
+        ctx.Set<Job>().Add(CompletedJob(jobId));
+        ctx.Set<JobLog>().AddRange(higher, lower);
+        ctx.Set<JobLog>().Add(Progress(jobId, "render", at.AddSeconds(-1), 30));
+        await ctx.SaveChangesAsync(Xunit.TestContext.Current.CancellationToken);
+
+        var svc = new JobLogQueryService<TestContext>(_fixture.CreateContext());
+        var bars = await svc.GetProgress(jobId);
+
+        bars.ShouldHaveSingleItem().Value.ShouldBe((short)50);
+    }
+
+    // Whether the two names are one bar is the database's collation: asked of the database itself, not by provider name.
+    [TimedFact]
+    public async Task GetProgress_TwoRowsWhoseNamesDifferOnlyByCase_ReturnsWhatTheCollationGroups()
+    {
+        var jobId = Guid.NewGuid();
+        var at = DateTime.UtcNow.AddMinutes(-1);
+        var ctx = _fixture.CreateContext();
+        ctx.Set<Job>().Add(CompletedJob(jobId));
+        ctx.Set<JobLog>().Add(Progress(jobId, "Render", at.AddSeconds(-1), 10));
+        ctx.Set<JobLog>().Add(Progress(jobId, "render", at, 60));
+        await ctx.SaveChangesAsync(Xunit.TestContext.Current.CancellationToken);
+        var caseInsensitive = await CaseInsensitiveAsync(jobId);
+
+        var svc = new JobLogQueryService<TestContext>(_fixture.CreateContext());
+        var bars = await svc.GetProgress(jobId);
+
+        if (caseInsensitive)
+        {
+            var bar = bars.ShouldHaveSingleItem();
+            bar.Name.ShouldBe("render", StringCompareShould.IgnoreCase);
+            bar.Value.ShouldBe((short)60);
+            return;
+        }
+
+        bars.Select(x => (x.Name, x.Value)).ShouldBe([("Render", (short)10), ("render", (short)60)]);
+    }
+
+    [TimedFact]
     public async Task GetProgress_NoProgressReported_ReturnsEmpty()
     {
-        SqliteSkip.When(_fixture, "the progress query (newest row per bar) needs the SQL APPLY operation, which SQLite has none of; job progress bars do not work on SQLite until the Core query changes");
-
         var jobId = Guid.NewGuid();
         var ctx = _fixture.CreateContext();
         ctx.Set<Job>().Add(CompletedJob(jobId));
@@ -181,6 +224,17 @@ public abstract class JobLogQueryServiceTestsBase : IAsyncLifetime
         var bars = await svc.GetProgress(jobId);
 
         bars.ShouldBeEmpty();
+    }
+
+    // True when the job_log name column's collation finds "Render" with "render".
+    private async Task<bool> CaseInsensitiveAsync(Guid jobId)
+    {
+        var matches = await _fixture.CreateContext().Set<JobLog>()
+            .Where(x => x.JobId == jobId)
+            .Where(x => x.Name == "render")
+            .CountAsync(Xunit.TestContext.Current.CancellationToken);
+
+        return matches == 2;
     }
 
     private static Job CompletedJob(Guid id)
