@@ -407,7 +407,7 @@ Queues are processed in **alphabetical order**. Use prefixes to control priority
 options.Queues = ["a-critical", "b-default", "c-low"];
 ```
 
-A worker always picks up jobs from `a-critical` before `b-default`, and `b-default` before `c-low`. Within a queue, jobs are ordered by schedule time.
+A worker always picks up jobs from `a-critical` before `b-default`, and `b-default` before `c-low`. Within a queue, jobs are ordered by schedule time, best effort under concurrency: a claim passes over a row it cannot see or lock yet, so jobs committed in one transaction can start in a different order than their schedule times.
 
 A queue is drained **completely** before the next one is looked at — priority here is strict, not weighted, so a permanently busy `a-critical` starves `b-default` indefinitely. Webhook deliveries are jobs on their queue like any other (see [Isolating webhook delivery](/docs/features/webhooks#isolating-webhook-delivery)). If one queue must not be starved by another, give it its own worker group (`opt.AddWorkerGroup()`) with its own workers rather than relying on ordering.
 
