@@ -11,6 +11,7 @@ using Warp.Core.Entities;
 using Warp.Core.Enums;
 using Warp.Core.Handlers;
 using Warp.Provider.PostgreSql;
+using Warp.Provider.Sqlite;
 using Warp.Provider.SqlServer;
 using Warp.Worker;
 
@@ -35,12 +36,22 @@ public sealed record PerfResult(
 
 public sealed class PerfScenario : IAsyncDisposable
 {
-    private readonly DotNet.Testcontainers.Containers.IDatabaseContainer _container;
+    private readonly DotNet.Testcontainers.Containers.IDatabaseContainer? _container;
     private readonly bool _sqlServer;
+    private readonly string? _sqliteDirectory;
 
-    private PerfScenario(bool sqlServer)
+    private PerfScenario(bool sqlServer, bool sqlite)
     {
         _sqlServer = sqlServer;
+
+        // SQLite: a fresh file in a temp directory, no container.
+        if (sqlite)
+        {
+            _sqliteDirectory = Path.Combine(Path.GetTempPath(), "warp-perf", Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(_sqliteDirectory);
+            return;
+        }
+
         _container = sqlServer
             ? new MsSqlBuilder().WithImage("mcr.microsoft.com/mssql/server:2022-latest").Build()
             : new PostgreSqlBuilder().WithImage("postgres:latest").Build();
@@ -58,10 +69,12 @@ public sealed class PerfScenario : IAsyncDisposable
         bool captureSql = false,
         bool sqlServer = false,
         bool singleBurst = false,
-        int? prefetchCount = null)
+        int? prefetchCount = null,
+        bool sqlite = false,
+        int workerCount = 5)
     {
-        await using var scenario = new PerfScenario(sqlServer);
-        return await scenario.ExecuteAsync(name, jobCount, useDispatcher, enableDatabasePush, completionFlushMs, captureSql, singleBurst, prefetchCount);
+        await using var scenario = new PerfScenario(sqlServer, sqlite);
+        return await scenario.ExecuteAsync(name, jobCount, useDispatcher, enableDatabasePush, completionFlushMs, captureSql, singleBurst, prefetchCount, workerCount);
     }
 
     private async Task<PerfResult> ExecuteAsync(
@@ -72,10 +85,21 @@ public sealed class PerfScenario : IAsyncDisposable
         int? completionFlushMs,
         bool captureSql,
         bool singleBurst,
-        int? prefetchCount)
+        int? prefetchCount,
+        int workerCount)
     {
-        await _container.StartAsync();
-        var connectionString = _container.GetConnectionString();
+        var sqlite = _sqliteDirectory is not null;
+        string connectionString;
+        if (sqlite)
+        {
+            connectionString = $"Data Source={Path.Combine(_sqliteDirectory!, "perf.db")}";
+        }
+        else
+        {
+            await _container!.StartAsync();
+            connectionString = _container.GetConnectionString();
+        }
+
         _interceptor = new CommandCountingInterceptor();
 
         _host = Host.CreateDefaultBuilder()
@@ -84,7 +108,11 @@ public sealed class PerfScenario : IAsyncDisposable
             {
                 services.AddDbContext<TestContext>(options =>
                 {
-                    if (_sqlServer)
+                    if (sqlite)
+                    {
+                        options.UseSqlite(connectionString);
+                    }
+                    else if (_sqlServer)
                     {
                         options.UseSqlServer(connectionString);
                     }
@@ -98,7 +126,12 @@ public sealed class PerfScenario : IAsyncDisposable
 
                 services.AddWarpServer<TestContext>(config =>
                 {
-                    if (_sqlServer)
+                    if (sqlite)
+                    {
+                        config.Schema = null;
+                        config.UseSqlite();
+                    }
+                    else if (_sqlServer)
                     {
                         config.UseSqlServer();
                     }
@@ -107,7 +140,7 @@ public sealed class PerfScenario : IAsyncDisposable
                         config.UsePostgreSql();
                     }
 
-                    config.WorkerCount = 5;
+                    config.WorkerCount = workerCount;
                     config.Queues = ["default"];
 
                     // Production-realistic polling: 1s floor with backoff up to 30s on idle.
@@ -299,6 +332,15 @@ public sealed class PerfScenario : IAsyncDisposable
             _host.Dispose();
         }
 
-        await _container.DisposeAsync();
+        if (_container is not null)
+        {
+            await _container.DisposeAsync();
+        }
+
+        if (_sqliteDirectory is not null)
+        {
+            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+            Directory.Delete(_sqliteDirectory, recursive: true);
+        }
     }
 }
