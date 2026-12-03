@@ -23,6 +23,12 @@ describe('shortType', () => {
   it('returns a bare type name unchanged', () => {
     expect(shortType('SyncBooking')).toBe('SyncBooking');
   });
+
+  it('keeps a generic type\'s arguments instead of reading as its argument', () => {
+    expect(shortType('Warp.Core.Bridging.BridgeSendHandler`1[[Shop.Orders.OrderPlaced, Shop, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null]], Warp.Core, Version=1.0.0.0'))
+      .toBe('BridgeSendHandler<OrderPlaced>');
+    expect(shortType('Ns.Pair`2[[Ns.A, X],[Ns.Wrap`1[[Ns.B, Y]], Z]], Lib')).toBe('Pair<A, Wrap<B>>');
+  });
 });
 
 describe('shortId', () => {
