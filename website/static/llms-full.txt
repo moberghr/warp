@@ -1602,9 +1602,9 @@ The changes that need action when coming from 7.7:
 
 Full list, including the rolling-deploy notes: https://moberghr.github.io/warp/docs/operations/upgrading-to-8.md
 
-## Upgrading to 8.1 through 8.4
+## Upgrading to 8.1 through 8.5
 
-All four are additive, with no breaking source change. 8.1 and 8.2 have one migration each (generate with `dotnet ef migrations add`, apply before the new version starts); 8.3 and 8.4 have none.
+All five are additive, with no breaking source change. 8.1 and 8.2 have one migration each (generate with `dotnet ef migrations add`, apply before the new version starts); 8.3, 8.4 and 8.5 have none.
 
 - **8.1 webhooks:** attempts are bounded by `WebhookAttemptTimeout` (30 s), redirects are not followed, and `PublicAddressesOnly` is on by default (turn it off for local receivers and stubbed-client tests). New opt-ins: endpoint health, deduplication, cancel.
 - **8.1 security:** dashboard API writes need `X-Warp-Request`; `RequireLocalRequests()` also checks the `Host`; the login cookie is always `Secure`. `MapWarpHttp()` now returns a convention builder (rebuild libraries compiled against 8.0) and `[Authorize]` on a base handler class applies.
@@ -1617,6 +1617,7 @@ All four are additive, with no breaking source change. 8.1 and 8.2 have one migr
 - **8.4 custom `IWarpSqlQueries`:** `CompleteJobsAsync` is now called without a transaction when nothing else is saved with the completions and must be atomic on its own (jobs and their log rows commit together or not at all). A single statement is; an implementation issuing several statements must open its own transaction when `context.Database.CurrentTransaction` is null. When a caller's transaction is present, join it as before.
 - **8.4 dispatcher completions:** a busy worker group writes completions when `CompletionBatchSize` is reached or after `CompletionFlushInterval`, not once per claim; an idle group (short claim or paused) still writes at once. Under load a finished job can show `Processing` for up to `CompletionFlushInterval` longer.
 - **8.4 `IJobQueryService`:** new default member `GetJobsByType(BaseListRequest, JobListFilter)`; existing implementations still compile (they throw `NotSupportedException` for the new filters).
+- **8.5 less CPU per job (no action):** the dispatcher claim skips EF Core's query pipeline (same SQL and parameters, still through EF's relational command, so interceptors and diagnostics see it), a job's per-type statistics travel as one record expanded at the completion write (same counter keys and values), and ids are UUID v7 from a buffered random source. New public type `Warp.Core.Data.Queries.JobRowQuery` (runs a provider's SQL returning whole job rows without EF's query pipeline; usable by a custom `IWarpSqlQueries`). `Job.Id` is generated on first read instead of in the constructor.
 
 Release notes: https://moberghr.github.io/warp/docs/releases.md
 

@@ -107,11 +107,35 @@ internal static class JobStatsKeys
         // Sized for the most a job can add (two dimensions, MaxPerDimension each): it was grown by doubling,
         // which showed as most of this method's time on a worker profile.
         var counters = new List<Counter>(2 * MaxPerDimension);
-
-        AppendDimension(counters, TypeMarker, job.Type, outcomeToken, durationMs, application, tierSuffix);
-        AppendDimension(counters, HandlerMarker, job.HandlerType, outcomeToken, durationMs, application, tierSuffix);
+        var sample = Sample(job, outcomeToken, durationMs, application, tierSuffix);
+        Expand(sample, 1, sample.DurationMs ?? 0, (key, value) => counters.Add(new Counter { Key = key, Value = (int)value }));
 
         return counters;
+    }
+
+    /// <summary>
+    /// One job's statistics as a <see cref="JobStatSample"/>, carried instead of its keys (§8.19). The duration
+    /// is rounded here, per job, exactly as <see cref="Build"/> rounds it.
+    /// </summary>
+    public static JobStatSample Sample(Job job, string outcomeToken, double? durationMs, string? application, string tierSuffix) =>
+        new(
+            job.Type,
+            job.HandlerType,
+            outcomeToken,
+            durationMs.HasValue ? (int)Math.Round(durationMs.Value, MidpointRounding.AwayFromZero) : null,
+            application,
+            tierSuffix);
+
+    /// <summary>
+    /// The counter keys of <paramref name="count"/> jobs that share <paramref name="sample"/>'s group
+    /// (<see cref="JobStatSample.SameGroupAs"/>), with their summed values: each count key gets
+    /// <paramref name="count"/>, each duration key <paramref name="durationSum"/>. For one job this is exactly
+    /// <see cref="Build"/>, key for key and in the same order.
+    /// </summary>
+    public static void Expand(in JobStatSample sample, long count, long durationSum, Action<string, long> add)
+    {
+        AppendDimension(TypeMarker, sample.Type, sample, count, durationSum, add);
+        AppendDimension(HandlerMarker, sample.HandlerType, sample, count, durationSum, add);
     }
 
     // Parses a lifetime total key (jobstat:{dim}:{id}:{token}). Returns false for pct / history keys (which
@@ -298,43 +322,42 @@ internal static class JobStatsKeys
 
     private static readonly TierKeyCache<KeyLookup> KeyCache = new();
 
-    private static void AppendDimension(List<Counter> counters, string dimension, string? rawId, string outcomeToken, double? durationMs, string? application, string tierSuffix)
+    private static void AppendDimension(string dimension, string? rawId, in JobStatSample sample, long count, long durationSum, Action<string, long> add)
     {
         if (rawId is null)
         {
             return;
         }
 
-        counters.Add(new Counter { Key = Key(KeyKind.Total, dimension, rawId, outcomeToken, 0, null, tierSuffix), Value = 1 });
-        counters.Add(new Counter { Key = Key(KeyKind.History, dimension, rawId, outcomeToken, 0, null, tierSuffix), Value = 1 });
+        var outcomeToken = sample.OutcomeToken;
+        var tierSuffix = sample.TierSuffix;
+        add(Key(KeyKind.Total, dimension, rawId, outcomeToken, 0, null, tierSuffix), count);
+        add(Key(KeyKind.History, dimension, rawId, outcomeToken, 0, null, tierSuffix), count);
 
-        if (durationMs.HasValue)
+        if (sample.DurationMs is { } durMs)
         {
-            var durMs = (int)Math.Round(durationMs.Value, MidpointRounding.AwayFromZero);
             var bucket = BucketFor(durMs);
 
-            counters.Add(new Counter { Key = Key(KeyKind.Total, dimension, rawId, DurationToken, 0, null, tierSuffix), Value = durMs });
-            counters.Add(new Counter { Key = Key(KeyKind.History, dimension, rawId, DurationToken, 0, null, tierSuffix), Value = durMs });
+            add(Key(KeyKind.Total, dimension, rawId, DurationToken, 0, null, tierSuffix), durationSum);
+            add(Key(KeyKind.History, dimension, rawId, DurationToken, 0, null, tierSuffix), durationSum);
 
             // Lifetime pct (dashboard's all-time percentiles) + the tiered pcth bucket (windowed percentiles).
-            counters.Add(new Counter { Key = Key(KeyKind.Pct, dimension, rawId, string.Empty, bucket, null, tierSuffix), Value = 1 });
-            counters.Add(new Counter { Key = Key(KeyKind.PctHistory, dimension, rawId, string.Empty, bucket, null, tierSuffix), Value = 1 });
+            add(Key(KeyKind.Pct, dimension, rawId, string.Empty, bucket, null, tierSuffix), count);
+            add(Key(KeyKind.PctHistory, dimension, rawId, string.Empty, bucket, null, tierSuffix), count);
         }
 
-        if (application is null)
+        if (sample.Application is not { } application)
         {
             return;
         }
 
-        counters.Add(new Counter { Key = Key(KeyKind.AppTotal, dimension, rawId, outcomeToken, 0, application, tierSuffix), Value = 1 });
-        counters.Add(new Counter { Key = Key(KeyKind.AppHistory, dimension, rawId, outcomeToken, 0, application, tierSuffix), Value = 1 });
+        add(Key(KeyKind.AppTotal, dimension, rawId, outcomeToken, 0, application, tierSuffix), count);
+        add(Key(KeyKind.AppHistory, dimension, rawId, outcomeToken, 0, application, tierSuffix), count);
 
-        if (durationMs.HasValue)
+        if (sample.DurationMs.HasValue)
         {
-            var durMs = (int)Math.Round(durationMs.Value, MidpointRounding.AwayFromZero);
-
-            counters.Add(new Counter { Key = Key(KeyKind.AppTotal, dimension, rawId, DurationToken, 0, application, tierSuffix), Value = durMs });
-            counters.Add(new Counter { Key = Key(KeyKind.AppHistory, dimension, rawId, DurationToken, 0, application, tierSuffix), Value = durMs });
+            add(Key(KeyKind.AppTotal, dimension, rawId, DurationToken, 0, application, tierSuffix), durationSum);
+            add(Key(KeyKind.AppHistory, dimension, rawId, DurationToken, 0, application, tierSuffix), durationSum);
         }
     }
 

@@ -12,6 +12,25 @@ sidebar_position: 6
 
 **Fix: logs of two background services of one class.** Log capture was keyed by the class, so when one `WarpBackgroundService` class was registered twice (under two names) only the first one's logs reached the dashboard. Capture is now keyed by the service name.
 
+## 8.5.0
+
+*2026-12-02*
+
+**Less worker overhead per job.** A dispatcher worker spends less on each job outside your handler: the claim no longer goes through EF Core's query pipeline, a job's per-type statistics travel as one record instead of a dozen counter keys, and ids no longer cost a system call each. Measured on an 8-vCPU Linux VM (8 servers × 16 workers, 100,000 jobs, PostgreSQL): **18% less worker CPU per job** with an empty handler, **11–14% less allocated per job** and fewer garbage collections. With a handler that does real work, worker CPU per job is unchanged, because the handler dominates. Jobs per second do not change: the statements and commits per job are the same. **No migration**, no configuration change and no breaking API change; one new public type, `JobRowQuery`, which the providers use to run their claim.
+
+### Less CPU per job
+
+- **The claim skips EF Core's query pipeline.** Each claim ran through `FromSqlRaw(...).ToListAsync()`, which spent about 40% of the claim's CPU outside the statement: hashing the query for EF's cache, rebuilding the command from the parameter values, building the row reader. The claim now sends the same statement with the same parameters through EF's relational command, so interceptors and diagnostics still see it, and reads the rows with setters built once per model from the entity's column mappings. The SQL is unchanged on both providers. In single-worker mode the claimed job is still tracked.
+- **One statistics record per job.** Every finished job built 12 to 20 counter keys for the per-type and per-handler statistics, each holding the job's assembly-qualified type and handler names, and the completion write hashed them all again to sum them. A job now carries one record (type, handler, outcome, duration, application). The group's completion write sums the records and spells out each distinct one once. The keys and their values are exactly as before, so the dashboard and stored statistics do not change.
+- **Ids without a system call each.** Job and log ids are still UUID version 7 (time-ordered, the same layout as `Guid.CreateVersion7`), but their random part comes from a per-thread buffer filled from the cryptographic generator a few hundred ids at a time. A job read from the database no longer generates an id that its row then overwrites: `Job.Id` is generated the first time it is read without having been set.
+
+No migration, no configuration change.
+
+### Upgrading
+
+- **New public type:** `Warp.Core.Data.Queries.JobRowQuery` runs a provider's SQL that returns whole job rows and reads them as `Job` entities, without EF Core's query pipeline. The built-in providers use it for the claim; a custom `IWarpSqlQueries` can use it too, or keep `FromSqlRaw`.
+- **`Job.Id`** is generated when first read rather than in the constructor. A new `Job` read once keeps its id, as before; code that compared ids of two `Job` objects before reading either sees no difference.
+
 ## 8.4.0
 
 *2026-12-01*
