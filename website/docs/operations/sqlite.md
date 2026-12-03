@@ -19,7 +19,7 @@ builder.Services.AddWarpServer<AppDbContext>(opt =>
 });
 ```
 
-SQLite has no schemas. Warp's `Schema` setting (default `warp`) is ignored there: the tables are created and addressed without one, and you do not need to change the setting.
+SQLite has no schemas. Warp's `Schema` setting (default `warp`) is ignored there: the tables are created and addressed without one, and you do not need to change the setting. EF Core logs a warning about the schema for each Warp entity the first time your context's model is built. Set `opt.Schema = null`, or ignore `SqliteEventId.SchemaConfiguredWarning` on your context, to silence it.
 
 Warp checks the database when the process starts and refuses to start, naming the fix, when:
 
@@ -68,7 +68,7 @@ SQLite lets many connections read while one writes. Every claim, completion, kee
 
 Workers do not add write capacity, but in dispatcher mode (the default) completions are written in batches, so more workers mean more jobs per write.
 
-Measured once, on a 16-core desktop, with handlers that do nothing and 2,000 jobs in one process:
+Measured once, on a 16-core desktop, with handlers that do nothing and 2,000 jobs in one process (`Warp.PerfTest`):
 
 | Workers | Dispatcher mode (default) | `UseDispatcher = false` |
 |---|---|---|
@@ -79,6 +79,12 @@ Measured once, on a 16-core desktop, with handlers that do nothing and 2,000 job
 Read these as an order of magnitude, not a benchmark. The practical advice is to stay on dispatcher mode: with it off, each job commits its own completion and throughput stays flat however many workers you add.
 
 Handlers that write cost more, because each write takes its own turn. With every handler enqueuing one more job through the application's context, the same machine ran about 350 jobs/s at 5 workers and about 450 at 20.
+
+## On .NET 10: open connections through EF
+
+Microsoft.Data.Sqlite 10.x has a race in its connection pool: two opens at the same moment can hand one native connection to two `SqliteConnection` objects, which then fail with `database is locked` or `unable to delete/modify user-function due to active statements`. Version 11.0.0 fixes it. Warp opens connections one at a time per pool on its own contexts and on your `DbContext`, so everything that goes through EF is safe on both versions.
+
+A `SqliteConnection` you create and open yourself on the same connection string is not covered. On .NET 10, do that work through your `DbContext`, or reference Microsoft.Data.Sqlite 11.0.0 or later.
 
 ## Wake-up latency
 
