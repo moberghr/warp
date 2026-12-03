@@ -4,9 +4,6 @@ using Microsoft.EntityFrameworkCore;
 using Npgsql;
 using Shouldly;
 using Warp.Core;
-using Warp.Core.Data;
-using Warp.Provider.PostgreSql;
-using Warp.Provider.SqlServer;
 using Warp.Tests.Fixtures;
 using Warp.Tests.Helpers;
 
@@ -31,7 +28,8 @@ public abstract class StartupConnectionFailureTestsBase : IAsyncLifetime
     [TimedFact]
     public async Task IsDatabaseUnavailable_NothingListensOnThePort_IsTrue()
     {
-        SqliteSkip.When(_fixture, "a file database has no port; its cannot-open case is SqliteExceptionClassifierTests");
+        SqliteSkip.When(_fixture, "a file database has no port; its unreachable case is IsDatabaseUnavailable_SqliteFileInAMissingDirectory_IsTrue");
+
         var error = await OpenAsync(x => x.WithPort(1));
 
         Gate().IsDatabaseUnavailable(error).ShouldBeTrue(error.ToString());
@@ -41,9 +39,23 @@ public abstract class StartupConnectionFailureTestsBase : IAsyncLifetime
     public async Task IsDatabaseUnavailable_WrongPassword_IsFalse()
     {
         SqliteSkip.When(_fixture, "a file database has no login");
+
         var error = await OpenAsync(x => x.WithPassword("not-the-password"));
 
         Gate().IsDatabaseUnavailable(error).ShouldBeFalse(error.ToString());
+    }
+
+    // SQLite's "cannot be reached": a real open, read-write, of a file whose directory does not exist (SQLITE_CANTOPEN).
+    [TimedFact]
+    public async Task IsDatabaseUnavailable_SqliteFileInAMissingDirectory_IsTrue()
+    {
+        Assert.SkipUnless(_fixture is SqliteClassFixture, "a SQLite file path; the server databases' unreachable case is IsDatabaseUnavailable_NothingListensOnThePort_IsTrue");
+
+        var missing = Path.Combine(Path.GetTempPath(), "warp-tests", $"missing_{Guid.NewGuid():N}", "warp.db");
+        await using var connection = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={missing};Mode=ReadWrite;Pooling=False");
+        var error = await Should.ThrowAsync<Exception>(() => connection.OpenAsync(Xunit.TestContext.Current.CancellationToken));
+
+        Gate().IsDatabaseUnavailable(error).ShouldBeTrue(error.ToString());
     }
 
     [TimedFact]

@@ -70,5 +70,37 @@ public sealed class SqliteExceptionClassifierTests
         _classifier.IsConnectionFailure(exception).ShouldBeFalse();
     }
 
+    [TimedFact]
+    public void IsUniqueConstraintViolation_InnerExceptionNotFromSqlite_IsFalse()
+    {
+        var exception = new DbUpdateException("save failed", new InvalidOperationException("constraint failed"));
+
+        _classifier.IsUniqueConstraintViolation(exception).ShouldBeFalse();
+    }
+
+    [TimedFact]
+    public void IsTransientDeadlock_NoSqliteExceptionInTheChain_IsFalse()
+    {
+        var exception = new InvalidOperationException("outer", new TimeoutException("inner"));
+
+        _classifier.IsTransientDeadlock(exception).ShouldBeFalse();
+    }
+
+    [TimedFact]
+    public void IsConnectionFailure_CannotOpenTwoLevelsDown_IsTrue()
+    {
+        var exception = new AggregateException(new InvalidOperationException("startup", new SqliteException("unable to open database file", 14, 14)));
+
+        _classifier.IsConnectionFailure(exception).ShouldBeTrue();
+    }
+
+    [TimedFact]
+    public void IsConnectionFailure_NoSqliteExceptionInTheChain_IsFalse()
+    {
+        var exception = new InvalidOperationException("outer", new IOException("inner"));
+
+        _classifier.IsConnectionFailure(exception).ShouldBeFalse();
+    }
+
     private static DbUpdateException Update(SqliteException inner) => new("save failed", inner);
 }

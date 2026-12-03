@@ -39,7 +39,24 @@ public sealed class SqliteWriteGateTests
         var exception = await Should.ThrowAsync<SqliteException>(async () => await _gate.AcquireAsync(_waiter, TimeSpan.FromMilliseconds(50), Ct));
 
         exception.SqliteErrorCode.ShouldBe(5);
+        exception.Message.ShouldContain("the current holder has held it for");
         new SqliteExceptionClassifier().IsTransientDeadlock(exception).ShouldBeTrue();
+        _gate.IsHeldBy(_holder).ShouldBeTrue("a waiter that timed out leaves the gate to its holder");
+    }
+
+    [TimedFact]
+    public async Task AcquireAsync_CancelledWhileWaiting_ThrowsAndLeavesTheGateToItsHolder()
+    {
+        await _gate.AcquireAsync(_holder, TimeSpan.FromSeconds(5), Ct);
+        using var cancelled = new CancellationTokenSource();
+        var waiting = _gate.AcquireAsync(_waiter, TimeSpan.FromSeconds(5), cancelled.Token).AsTask();
+
+        await cancelled.CancelAsync();
+
+        await Should.ThrowAsync<OperationCanceledException>(() => waiting);
+        _gate.IsHeldBy(_holder).ShouldBeTrue();
+        _gate.Release(_holder);
+        (await _gate.AcquireAsync(_waiter, TimeSpan.Zero, Ct)).ShouldBeTrue("the cancelled wait took no permit");
     }
 
     [TimedFact]
@@ -61,6 +78,7 @@ public sealed class SqliteWriteGateTests
         _gate.Release(_waiter);
 
         _gate.IsHeldBy(_holder).ShouldBeTrue();
+        await Should.ThrowAsync<SqliteException>(async () => await _gate.AcquireAsync(new object(), TimeSpan.Zero, Ct));
     }
 
     [TimedFact]

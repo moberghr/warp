@@ -41,6 +41,33 @@ public abstract class ClusterTaskSchedulerTestsBase : IAsyncLifetime
 
     public ValueTask DisposeAsync() => ValueTask.CompletedTask;
 
+    // What the SQLite one-writer skips above leave: two servers on one file, the gate in play as UseSqlite() wires it.
+    // The second server's claim waits on the gate behind the first server's run (no thread held), and once the run
+    // commits it finds the task leased and does not run it.
+    [TimedFact]
+    public async Task PassAsync_SecondServerOnTheSqliteFileWhileTheTaskRuns_WaitsWithoutRunningItOrThrowing()
+    {
+        Assert.SkipUnless(_fixture is SqliteClassFixture, "SQLite's write gate; the other databases claim beside a running task (PassAsync_TwoServersAndOneDueTask_OnlyOneRunsIt)");
+
+        var task = new PinnedTask(TimeSpan.FromHours(1));
+        using var first = await BuildAsync([task], TimeSpan.Zero, gated: true);
+        using var second = await BuildAsync([task], TimeSpan.Zero, gated: true);
+        await first.PassAsync(Ct);
+        (await task.Barrier.Running.WaitAsync(TimeSpan.FromSeconds(5), Ct)).ShouldBeTrue("the first server did not run the task");
+        var running = first.RunningTask(PinnedTask.TaskName) ?? throw new InvalidOperationException("the first server is not running the task");
+
+        // Act
+        var passing = second.PassAsync(Ct);
+
+        // Assert
+        passing.IsCompleted.ShouldBeFalse("the second server's claim waits on the gate behind the run's transaction");
+        task.Barrier.CanFinish.Release();
+        await running;
+        await passing;
+        task.Runs.ShouldBe(1);
+        second.RunningTask(PinnedTask.TaskName).ShouldBeNull();
+    }
+
     [TimedFact]
     public async Task PassAsync_TwoServersAndOneDueTask_OnlyOneRunsIt()
     {
@@ -229,7 +256,7 @@ public abstract class ClusterTaskSchedulerTestsBase : IAsyncLifetime
     [TimedFact]
     public async Task PassAsync_SignalBeforeTheFirstClaimWhileAnOldServerHoldsTheOldLock_TaskDoesNotRun()
     {
-        SqliteSkip.When(_fixture, "no server from before 8.0 (the lease) can exist: the SQLite provider is new in this release, so the rolling-deploy lock never applies");
+        SqliteSkip.When(_fixture, "the rolling-deploy lock is a write transaction on SQLite, so while another caller holds it this server's claim cannot run beside it as these tests need (the lock IS taken on SQLite, before the first claim says no pre-8.0 server is alive; SqliteWriteGateInterceptorTests.RunUnderTransactionLockAsync_ADifferentWriterHoldsTheGate_WaitsForItAndRuns covers that window)");
 
         // A signal that arrived during registration is honoured by the first pass before any claim has
         // said whether a server from before the lease is alive. That run must take the old lock too
@@ -548,7 +575,7 @@ public abstract class ClusterTaskSchedulerTestsBase : IAsyncLifetime
     [TimedFact]
     public async Task PassAsync_ServerFromBeforeTheLeaseHoldsTheOldLock_TaskDoesNotRun()
     {
-        SqliteSkip.When(_fixture, "no server from before 8.0 (the lease) can exist: the SQLite provider is new in this release, so the rolling-deploy lock never applies");
+        SqliteSkip.When(_fixture, "the rolling-deploy lock is a write transaction on SQLite, so while another caller holds it this server's claim cannot run beside it as these tests need (the lock IS taken on SQLite, before the first claim says no pre-8.0 server is alive; SqliteWriteGateInterceptorTests.RunUnderTransactionLockAsync_ADifferentWriterHoldsTheGate_WaitsForItAndRuns covers that window)");
 
         // While a server from before the lease is alive, a run also takes the task's old lock; when that
         // server holds it, this server's run does nothing (rule 6.23, rolling deploy).
@@ -597,10 +624,13 @@ public abstract class ClusterTaskSchedulerTestsBase : IAsyncLifetime
         TimeSpan signalInterval,
         TimeProvider? time = null,
         RenewalHook? renewals = null,
-        CapturingLoggerProvider? logs = null)
+        CapturingLoggerProvider? logs = null,
+        bool gated = false)
     {
         var services = new ServiceCollection();
-        services.AddScoped(_ => _fixture.CreateContext());
+
+        // gated: the server context as UseSqlite() builds it, behind the provider's write gate (SQLite only).
+        services.AddScoped(_ => gated ? GatedSqliteContext() : _fixture.CreateContext());
         services.AddTestServerContext<TestContext>();
         var queries = TestTasks.QueriesFor(_fixture.CreateContext());
         services.AddSingleton(renewals == null ? queries : RenewalHookProxy.Wrap(queries, renewals));
@@ -627,6 +657,14 @@ public abstract class ClusterTaskSchedulerTestsBase : IAsyncLifetime
 
         return scheduler;
     }
+
+    private TestContext GatedSqliteContext() =>
+        new(
+            new DbContextOptionsBuilder<TestContext>()
+                .UseSqlite(((SqliteClassFixture)_fixture).ConnectionString)
+                .AddInterceptors(Warp.Provider.Sqlite.SqliteWriteGateInterceptor.Instance)
+                .Options,
+            schema: null);
 
     // A live server row (rule 6.23 liveness is read on the database clock; the window is five minutes).
     private async Task<Guid> AddServerAsync()

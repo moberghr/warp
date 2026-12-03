@@ -29,8 +29,8 @@ internal sealed class SqliteServerContextConfigurator<TContext> : IWarpServerCon
     }
 #pragma warning restore EF1001
 
-    // Runs on every scope that resolves a Warp context (its options are Scoped), so the connection string is resolved
-    // once, under a lock, as the other providers do.
+    // Can run more than once, and from several threads while a server starts (whenever Warp's context options are built),
+    // so the connection string is resolved once, under a lock, as the other providers do.
     public void Configure(DbContextOptionsBuilder optionsBuilder, IServiceProvider applicationServices)
     {
         lock (_resolveLock)

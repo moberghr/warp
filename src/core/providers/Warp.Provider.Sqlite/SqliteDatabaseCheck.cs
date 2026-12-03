@@ -10,6 +10,11 @@ internal static class SqliteDatabaseCheck
     // UPDATE ... FROM (3.33), INSERT ... ON CONFLICT (3.24) and json_each are older than it.
     public static readonly Version RequiredVersion = new(3, 35, 0);
 
+    // SQLite result codes (https://sqlite.org/rescode.html), primary codes in the low byte.
+    private const int Corrupt = 11;
+    private const int CannotOpen = 14;
+    private const int NotADatabase = 26;
+
     public static InvalidOperationException InMemoryServer()
     {
         return new InvalidOperationException(
@@ -70,20 +75,44 @@ internal static class SqliteDatabaseCheck
         try
         {
             await connection.OpenAsync(ct);
+            await using var command = connection.CreateCommand();
+            command.CommandText = "SELECT sqlite_version();";
+            EnsureVersion(Convert.ToString(await command.ExecuteScalarAsync(ct), CultureInfo.InvariantCulture) ?? string.Empty);
+
+            // The first statement that reads the file: a file that is not a database, or a damaged one, fails here.
+            command.CommandText = "PRAGMA journal_mode;";
+            EnsureJournalMode(Convert.ToString(await command.ExecuteScalarAsync(ct), CultureInfo.InvariantCulture) ?? string.Empty, file);
         }
-        catch (SqliteException e)
+        catch (SqliteException e) when ((e.SqliteErrorCode & 0xFF) == CannotOpen)
+        {
+            throw CannotOpenFile(file, e);
+        }
+        catch (SqliteException e) when ((e.SqliteErrorCode & 0xFF) is NotADatabase or Corrupt)
         {
             throw new InvalidOperationException(
+                $"'{file}' is not a SQLite database, or it is damaged (SQLite error {e.SqliteErrorCode}). Point the connection " +
+                "string at the application's database file, or restore it from a backup.",
+                e);
+        }
+    }
+
+    // CANTOPEN also comes from a statement on a file that opened: in WAL mode the first read creates the -shm file (and a
+    // write the -wal file) beside the database, so a directory this process may not create files in fails there. Only a
+    // file that does not exist is a database to create.
+    private static InvalidOperationException CannotOpenFile(string file, SqliteException e)
+    {
+        if (!System.IO.File.Exists(file))
+        {
+            return new InvalidOperationException(
                 $"Warp cannot open the SQLite database '{file}'. It must exist before Warp starts: apply the migrations " +
                 "(or EnsureCreated) first.",
                 e);
         }
 
-        await using var command = connection.CreateCommand();
-        command.CommandText = "SELECT sqlite_version();";
-        EnsureVersion(Convert.ToString(await command.ExecuteScalarAsync(ct), CultureInfo.InvariantCulture) ?? string.Empty);
-
-        command.CommandText = "PRAGMA journal_mode;";
-        EnsureJournalMode(Convert.ToString(await command.ExecuteScalarAsync(ct), CultureInfo.InvariantCulture) ?? string.Empty, file);
+        return new InvalidOperationException(
+            $"Warp could not open the SQLite database '{file}' (SQLite error {e.SqliteErrorCode}). The file exists: check that " +
+            "this process may read and write the file AND create files in its directory (in WAL mode SQLite keeps the " +
+            "'-wal' and '-shm' files beside the database).",
+            e);
     }
 }

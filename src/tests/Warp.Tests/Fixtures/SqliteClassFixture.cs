@@ -2,6 +2,7 @@ using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Respawn;
 using Warp.Core.Interceptors;
+using Warp.Provider.Sqlite;
 
 namespace Warp.Tests.Fixtures;
 
@@ -66,14 +67,26 @@ public class SqliteClassFixture : IAsyncLifetime, IDatabaseFixture
         await _respawner.ResetAsync(conn);
     }
 
-    public TestContext CreateContext()
+    // Behind Warp's write gate, as UseSqlite() puts Warp's own contexts: the services a test runs on this context
+    // (JobCommandService, the server tasks) run on that gated context in production. Ungated, concurrent writers
+    // each wait for SQLite's lock in Microsoft.Data.Sqlite's busy loop (a 150 ms sleep between tries, so one writer
+    // per ~150 ms however short each holds it), and 51 of them outlast the 5 s command timeout.
+    public TestContext CreateContext() => Create(gated: true);
+
+    // The application's own context, or another process: not behind this process's write gate, as in production.
+    public TestContext CreateUngatedContext() => Create(gated: false);
+
+    private TestContext Create(bool gated)
     {
-        return new TestContext(
-            new DbContextOptionsBuilder<TestContext>()
-                .UseSqlite(_connectionString)
-                .AddInterceptors(new SaveChangesConcurrencyTokenInterceptor())
-                .Options,
-            schema: null);
+        var builder = new DbContextOptionsBuilder<TestContext>()
+            .UseSqlite(_connectionString)
+            .AddInterceptors(new SaveChangesConcurrencyTokenInterceptor());
+        if (gated)
+        {
+            builder.AddInterceptors(SqliteWriteGateInterceptor.Instance);
+        }
+
+        return new TestContext(builder.Options, schema: null);
     }
 
     public async ValueTask DisposeAsync()

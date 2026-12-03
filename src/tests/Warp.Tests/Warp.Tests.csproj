@@ -112,7 +112,7 @@
 		     instantiate WarpHttpGenerator / WarpMediatorGenerator directly via Roslyn (see
 		     GeneratorTestHarness and MediatorGeneratorTestHarness). -->
 		<ProjectReference Include="..\..\core\Warp.Http.SourceGenerator\Warp.Http.SourceGenerator.csproj" OutputItemType="Analyzer" />
-		<ProjectReference Include="..\Warp.Tests.SourceGenerator\Warp.Tests.SourceGenerator.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
+		<ProjectReference Include="..\Warp.Tests.SourceGenerator\Warp.Tests.SourceGenerator.csproj" OutputItemType="Analyzer" />
 	</ItemGroup>
 
 </Project>

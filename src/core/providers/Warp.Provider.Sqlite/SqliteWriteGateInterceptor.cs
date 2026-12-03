@@ -6,24 +6,23 @@ using Microsoft.EntityFrameworkCore.Diagnostics;
 
 namespace Warp.Provider.Sqlite;
 
-/// <summary>
-/// Puts Warp's own contexts (<c>WarpServerContext</c>, <c>WarpContext</c>) behind <see cref="SqliteWriteGate"/>: a
-/// transaction takes the gate before it begins, and an auto-commit write (a single-statement save, the claim's
-/// <c>UPDATE ... RETURNING</c>, the keep-alive) takes it before it runs. Reads never do. Added by
-/// <see cref="SqliteServerContextConfigurator{TContext}"/>; the application's context is not gated.
-/// <para>
-/// The gate is released when the transaction commits, rolls back or fails, when the command completes or fails (a
-/// reader's when it is closed or disposed), and, as a backstop, when the connection closes or is disposed: a gate left
-/// held would stop every Warp write in the process. Releasing is a no-op for a connection that does not hold it.
-/// </para>
-/// </summary>
+// Puts Warp's own contexts (WarpServerContext, WarpContext) behind SqliteWriteGate: a transaction takes the gate before it
+// begins, and an auto-commit write (a single-statement save, the claim's UPDATE ... RETURNING, the keep-alive) takes it
+// before it runs. Reads never do. Added by SqliteServerContextConfigurator; the application's context is not gated.
+//
+// The gate is released when the transaction commits, rolls back or fails, when the command completes or fails (a
+// reader's once it is closed), and, as a backstop, when the connection closes or is disposed: a gate left held would stop
+// every Warp write in the process. A transaction disposed without commit or rollback raises no EF event, and a pooled
+// context reset closes the connection, so the backstop is what releases those (SqliteServerContextGateTests). Releasing
+// is a no-op for a connection that does not hold it.
 internal sealed class SqliteWriteGateInterceptor : DbCommandInterceptor, IDbTransactionInterceptor, IDbConnectionInterceptor
 {
     public static readonly SqliteWriteGateInterceptor Instance = new();
 
     // The commands that took the gate themselves (auto-commit writes), so only their end releases it: a command inside
-    // a transaction, or on a connection that already held the gate, leaves it to its holder.
-    private static readonly ConcurrentDictionary<DbCommand, SqliteWriteGate> Owners = new(ReferenceEqualityComparer.Instance);
+    // a transaction, or on a connection that already held the gate, leaves it to its holder. The connection it was
+    // taken for is kept with it: the release must not depend on the command still having one.
+    private static readonly ConcurrentDictionary<DbCommand, Taken> Owners = new(ReferenceEqualityComparer.Instance);
 
     private SqliteWriteGateInterceptor()
     {
@@ -31,7 +30,7 @@ internal sealed class SqliteWriteGateInterceptor : DbCommandInterceptor, IDbTran
 
     // The interceptor begins the transaction itself once it holds the gate (SuppressWithResult), so a BEGIN that fails
     // (the database locked by another process past the timeout) gives the gate back at once: EF raises no transaction
-    // event for a failed begin. A connection that already held the gate (RunUnderTransactionLockAsync) lets EF begin.
+    // event for a failed begin. A connection that already holds the gate lets EF begin.
     public InterceptionResult<DbTransaction> TransactionStarting(DbConnection connection, TransactionStartingEventData eventData, InterceptionResult<DbTransaction> result)
     {
         var gate = SqliteWriteGate.For(connection.ConnectionString);
@@ -172,24 +171,67 @@ internal sealed class SqliteWriteGateInterceptor : DbCommandInterceptor, IDbTran
         return ValueTask.FromResult(result);
     }
 
-    // A reader's statement ends when the reader does (RETURNING rows are still being read until then).
+    // A reader's statement ends when the reader does: until SQLite resets it, an auto-commit write whose reader was not
+    // read to the end still holds the write lock. EF raises these events BEFORE it closes the reader, so a release here
+    // would let a waiter on to SQLite's lock while it is still taken (and into the driver's busy wait). For a command
+    // that took the gate the interceptor closes the reader itself and releases after that, also when the close throws.
     public override InterceptionResult DataReaderClosing(DbCommand command, DataReaderClosingEventData eventData, InterceptionResult result)
     {
-        Exit(command);
+        if (!Owners.ContainsKey(command))
+        {
+            return result;
+        }
 
-        return result;
+        try
+        {
+            eventData.DataReader.Close();
+        }
+        finally
+        {
+            Exit(command);
+        }
+
+        return InterceptionResult.Suppress();
     }
 
-    public override ValueTask<InterceptionResult> DataReaderClosingAsync(DbCommand command, DataReaderClosingEventData eventData, InterceptionResult result)
+    public override async ValueTask<InterceptionResult> DataReaderClosingAsync(DbCommand command, DataReaderClosingEventData eventData, InterceptionResult result)
     {
-        Exit(command);
+        if (!Owners.ContainsKey(command))
+        {
+            return result;
+        }
 
-        return ValueTask.FromResult(result);
+        try
+        {
+            await eventData.DataReader.CloseAsync();
+        }
+        finally
+        {
+            Exit(command);
+        }
+
+        return InterceptionResult.Suppress();
     }
 
+    // EF closes a reader before it disposes it, and the close above already released, so this finds an owner only if a
+    // reader is disposed without that close. The reader is disposed here before the release (a second dispose does
+    // nothing), and EF's dispose is NOT suppressed: suppressing it would also skip disposing the command and closing
+    // the connection.
     public override InterceptionResult DataReaderDisposing(DbCommand command, DataReaderDisposingEventData eventData, InterceptionResult result)
     {
-        Exit(command);
+        if (!Owners.ContainsKey(command))
+        {
+            return result;
+        }
+
+        try
+        {
+            eventData.DataReader.Dispose();
+        }
+        finally
+        {
+            Exit(command);
+        }
 
         return result;
     }
@@ -278,7 +320,7 @@ internal sealed class SqliteWriteGateInterceptor : DbCommandInterceptor, IDbTran
     {
         if (GateFor(command) is { } gate && gate.Acquire(command.Connection!, SqliteWriteGate.Timeout(command.CommandTimeout)))
         {
-            Owners[command] = gate;
+            Owners[command] = new Taken(gate, command.Connection!);
         }
     }
 
@@ -286,15 +328,15 @@ internal sealed class SqliteWriteGateInterceptor : DbCommandInterceptor, IDbTran
     {
         if (GateFor(command) is { } gate && await gate.AcquireAsync(command.Connection!, SqliteWriteGate.Timeout(command.CommandTimeout), ct))
         {
-            Owners[command] = gate;
+            Owners[command] = new Taken(gate, command.Connection!);
         }
     }
 
     private static void Exit(DbCommand command)
     {
-        if (Owners.TryRemove(command, out var gate) && command.Connection is { } connection)
+        if (Owners.TryRemove(command, out var taken))
         {
-            gate.Release(connection);
+            taken.Gate.Release(taken.Connection);
         }
     }
 
@@ -313,13 +355,23 @@ internal sealed class SqliteWriteGateInterceptor : DbCommandInterceptor, IDbTran
         }
     }
 
+    // Runs on every connection close, so it allocates nothing when no auto-commit write is in flight.
     private static void ReleaseAll(DbConnection connection)
     {
-        foreach (var owned in Owners.Where(x => ReferenceEquals(x.Key.Connection, connection)).Select(x => x.Key).ToList())
+        if (!Owners.IsEmpty)
         {
-            Owners.TryRemove(owned, out _);
+            var owned = Owners
+                .Where(x => ReferenceEquals(x.Value.Connection, connection))
+                .Select(x => x.Key)
+                .ToList();
+            foreach (var command in owned)
+            {
+                Owners.TryRemove(command, out _);
+            }
         }
 
         SqliteWriteGate.For(connection.ConnectionString)?.Release(connection);
     }
+
+    private readonly record struct Taken(SqliteWriteGate Gate, DbConnection Connection);
 }

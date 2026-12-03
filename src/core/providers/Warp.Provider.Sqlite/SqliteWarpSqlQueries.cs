@@ -337,13 +337,12 @@ public sealed class SqliteWarpSqlQueries<TContext> : IWarpSqlQueries<TContext>
 
         return await InTransactionAsync(
             context,
-            async (connection, transaction) =>
+            async raw =>
             {
                 DateTime? serverPausedAt = null;
                 var serverFound = false;
                 await ReadAsync(
-                    connection,
-                    transaction,
+                    raw,
                     _heartbeatServerSql,
                     [
                         Parameter("@server", serverId),
@@ -360,8 +359,7 @@ public sealed class SqliteWarpSqlQueries<TContext> : IWarpSqlQueries<TContext>
                     ct);
 
                 await ReadAsync(
-                    connection,
-                    transaction,
+                    raw,
                     _heartbeatInstancesSql,
                     [Parameter("@server", serverId), Parameter("@written", written)],
                     _ => { },
@@ -369,8 +367,7 @@ public sealed class SqliteWarpSqlQueries<TContext> : IWarpSqlQueries<TContext>
 
                 var renewedLeases = new List<string>();
                 await ReadAsync(
-                    connection,
-                    transaction,
+                    raw,
                     _heartbeatLeasesSql,
                     [Parameter("@server", serverId), Parameter("@written", written), Parameter("@leaseUntil", written.AddSeconds(_leaseTtlSeconds))],
                     x => renewedLeases.Add(x.GetString(0)),
@@ -378,8 +375,7 @@ public sealed class SqliteWarpSqlQueries<TContext> : IWarpSqlQueries<TContext>
 
                 var groupPaused = new Dictionary<Guid, bool>();
                 await ReadAsync(
-                    connection,
-                    transaction,
+                    raw,
                     _heartbeatGroupsSql,
                     [Parameter("@server", serverId)],
                     x => groupPaused[x.GetGuid(0)] = !x.IsDBNull(1),
@@ -400,9 +396,8 @@ public sealed class SqliteWarpSqlQueries<TContext> : IWarpSqlQueries<TContext>
         var activated = new List<(Guid Id, string Queue, DateTime ScheduleTime)>();
         await OnConnectionAsync(
             context,
-            (connection, transaction) => ReadAsync(
-                connection,
-                transaction,
+            raw => ReadAsync(
+                raw,
                 _activateScheduledJobsSql,
                 [Parameter("@now", now)],
                 x => activated.Add((x.GetGuid(0), x.GetString(1), Utc(x.GetDateTime(2)))),
@@ -515,13 +510,12 @@ public sealed class SqliteWarpSqlQueries<TContext> : IWarpSqlQueries<TContext>
 
         return await InTransactionAsync(
             context,
-            async (connection, transaction) =>
+            async raw =>
             {
                 var written = new List<Guid>(jobs.Count);
                 var done = new List<string>(jobs.Count);
                 await ReadAsync(
-                    connection,
-                    transaction,
+                    raw,
                     _completeJobsSql,
                     [Parameter("@jobs", WriteJson([.. jobs.Select((x, i) => (Job: x, Owner: owners[i]))], WriteJob))],
                     x =>
@@ -534,8 +528,7 @@ public sealed class SqliteWarpSqlQueries<TContext> : IWarpSqlQueries<TContext>
                 if (written.Count > 0 && logs.Count > 0)
                 {
                     await ReadAsync(
-                        connection,
-                        transaction,
+                        raw,
                         _insertCompletedLogsSql,
                         [Parameter("@logs", WriteJson(logs, WriteLog)), Parameter("@done", JsonSerializer.Serialize(done))],
                         _ => { },
@@ -573,7 +566,12 @@ public sealed class SqliteWarpSqlQueries<TContext> : IWarpSqlQueries<TContext>
             .SqlQueryRaw<RenewedJob>(_renewRunningJobsSql, Parameter("@beats", json), Parameter("@now", now))
             .ToListAsync(ct);
 
-        return [.. renewed.Where(x => x.Mode != (int)CancellationMode.None).Select(x => x.Id)];
+        return
+        [
+            .. renewed
+                .Where(x => x.Mode != (int)CancellationMode.None)
+                .Select(x => x.Id),
+        ];
     }
 
     public async Task<ClusterTaskClaims> ClaimClusterTasksAsync(
@@ -594,12 +592,11 @@ public sealed class SqliteWarpSqlQueries<TContext> : IWarpSqlQueries<TContext>
 
         return await InTransactionAsync(
             context,
-            async (connection, transaction) =>
+            async raw =>
             {
                 var scheduled = new Dictionary<string, bool>(StringComparer.Ordinal);
                 await ReadAsync(
-                    connection,
-                    transaction,
+                    raw,
                     sql.Due,
                     [Parameter("@names", namesJson), Parameter("@now", now)],
                     x => scheduled[x.GetString(0)] = x.GetBoolean(1),
@@ -608,8 +605,7 @@ public sealed class SqliteWarpSqlQueries<TContext> : IWarpSqlQueries<TContext>
                 if (scheduled.Count > 0)
                 {
                     await ReadAsync(
-                        connection,
-                        transaction,
+                        raw,
                         sql.Claim,
                         [
                             Parameter("@due", JsonSerializer.Serialize(scheduled.Keys)),
@@ -624,8 +620,7 @@ public sealed class SqliteWarpSqlQueries<TContext> : IWarpSqlQueries<TContext>
                 var legacy = false;
                 var others = false;
                 await ReadAsync(
-                    connection,
-                    transaction,
+                    raw,
                     sql.Report,
                     [
                         Parameter("@names", namesJson),
@@ -659,12 +654,11 @@ public sealed class SqliteWarpSqlQueries<TContext> : IWarpSqlQueries<TContext>
 
         return await InTransactionAsync(
             context,
-            async (connection, transaction) =>
+            async raw =>
             {
                 var claimed = false;
                 await ReadAsync(
-                    connection,
-                    transaction,
+                    raw,
                     sql.Request,
                     [Parameter("@name", name), Parameter("@server", serverId), .. ClockParameters(now)],
                     _ => claimed = true,
@@ -672,7 +666,7 @@ public sealed class SqliteWarpSqlQueries<TContext> : IWarpSqlQueries<TContext>
 
                 if (!claimed)
                 {
-                    await ReadAsync(connection, transaction, sql.RequestMark, [Parameter("@name", name), Parameter("@now", now)], _ => { }, ct);
+                    await ReadAsync(raw, sql.RequestMark, [Parameter("@name", name), Parameter("@now", now)], _ => { }, ct);
                 }
 
                 return claimed;
@@ -686,9 +680,8 @@ public sealed class SqliteWarpSqlQueries<TContext> : IWarpSqlQueries<TContext>
         var renewed = false;
         await OnConnectionAsync(
             context,
-            (connection, transaction) => ReadAsync(
-                connection,
-                transaction,
+            raw => ReadAsync(
+                raw,
                 sql.Renew,
                 [Parameter("@name", name), Parameter("@server", serverId), Parameter("@nowMs", UnixMilliseconds(DatabaseNow()))],
                 _ => renewed = true,
@@ -707,9 +700,8 @@ public sealed class SqliteWarpSqlQueries<TContext> : IWarpSqlQueries<TContext>
         var dueNow = false;
         await OnConnectionAsync(
             context,
-            (connection, transaction) => ReadAsync(
-                connection,
-                transaction,
+            raw => ReadAsync(
+                raw,
                 sql.Complete,
                 [
                     Parameter("@name", completion.Name),
@@ -741,9 +733,8 @@ public sealed class SqliteWarpSqlQueries<TContext> : IWarpSqlQueries<TContext>
         var json = JsonSerializer.Serialize(tasks.Select(x => new { n = x.Name, i = x.IntervalSeconds }));
         await OnConnectionAsync(
             context,
-            (connection, transaction) => ReadAsync(
-                connection,
-                transaction,
+            raw => ReadAsync(
+                raw,
                 sql.Register,
                 [Parameter("@tasks", json), Parameter("@epoch", DateTime.UnixEpoch)],
                 _ => { },
@@ -755,8 +746,9 @@ public sealed class SqliteWarpSqlQueries<TContext> : IWarpSqlQueries<TContext>
     internal static string GuidText(Guid value) => value.ToString("D").ToUpperInvariant();
 
     // What Microsoft.Data.Sqlite writes for a DateTime (and EF for Warp's DateTime columns): fraction trimmed of
-    // trailing zeros, and the point dropped with it when the fraction is zero.
-    internal static string DateTimeText(DateTime value) => value.ToString(DateTimeFormat, CultureInfo.InvariantCulture);
+    // trailing zeros, and the point dropped with it when the fraction is zero. Normalised to UTC first, as Warp's pinned
+    // converter does on write (rule 5.12), so a local time cannot be compared or stored as if it were UTC.
+    internal static string DateTimeText(DateTime value) => Stored(value).ToString(DateTimeFormat, CultureInfo.InvariantCulture);
 
     private static void RequireTransaction(DbContext context, string member)
     {
@@ -776,6 +768,9 @@ public sealed class SqliteWarpSqlQueries<TContext> : IWarpSqlQueries<TContext>
 
     private static DateTime Utc(DateTime value) => DateTime.SpecifyKind(value, DateTimeKind.Utc);
 
+    // What Warp's pinned DateTime converter writes: a UTC value as it is, anything else converted to UTC (WarpStorageTypes).
+    private static DateTime Stored(DateTime value) => value.Kind == DateTimeKind.Utc ? value : value.ToUniversalTime();
+
     private static long UnixMilliseconds(DateTime value) => (long)(value - DateTime.UnixEpoch).TotalMilliseconds;
 
     private static SqliteParameter[] ClockParameters(DateTime now) =>
@@ -785,17 +780,20 @@ public sealed class SqliteWarpSqlQueries<TContext> : IWarpSqlQueries<TContext>
         Parameter("@nowPlusSecond", now.AddSeconds(1)),
     ];
 
-    // A Guid is bound as text explicitly: the stored form (Microsoft.Data.Sqlite's default binding is the same today).
-    private static SqliteParameter Parameter(string name, object? value) =>
-        value is Guid
-            ? new SqliteParameter(name, SqliteType.Text) { Value = value }
-            : new SqliteParameter(name, value ?? DBNull.Value);
+    // A Guid is bound as text explicitly: the stored form (Microsoft.Data.Sqlite's default binding is the same today). A
+    // DateTime is normalised to UTC as Warp's converter normalises what EF writes, so the two compare as text.
+    private static SqliteParameter Parameter(string name, object? value) => value switch
+    {
+        Guid => new SqliteParameter(name, SqliteType.Text) { Value = value },
+        DateTime instant => new SqliteParameter(name, Stored(instant)),
+        _ => new SqliteParameter(name, value ?? DBNull.Value),
+    };
 
     // Runs on the context's connection, in its current transaction when it has one (a command on a connection with a
-    // pending transaction must name it).
-    // Every statement sent through it writes, so without the context's transaction it takes Warp's write gate first
-    // (SqliteWriteGate): these raw commands do not pass EF's interceptors.
-    private static async Task OnConnectionAsync(DbContext context, Func<SqliteConnection, SqliteTransaction?, Task> work, CancellationToken ct)
+    // pending transaction must name it). Every statement sent through it writes, so without the context's transaction it takes Warp's write gate first
+    // (SqliteWriteGate): these raw commands do not pass EF's interceptors. One of the two places a Raw handle is made
+    // (SqliteRawWriteGuardTests).
+    private static async Task OnConnectionAsync(DbContext context, Func<Raw, Task> work, CancellationToken ct)
     {
         await context.Database.OpenConnectionAsync(ct);
         var connection = (SqliteConnection)context.Database.GetDbConnection();
@@ -805,7 +803,7 @@ public sealed class SqliteWarpSqlQueries<TContext> : IWarpSqlQueries<TContext>
         try
         {
             gated = gate is not null && await gate.AcquireAsync(connection, SqliteWriteGate.Timeout(connection.DefaultTimeout), ct);
-            await work(connection, ambient);
+            await work(new Raw(connection, ambient));
         }
         finally
         {
@@ -819,8 +817,9 @@ public sealed class SqliteWarpSqlQueries<TContext> : IWarpSqlQueries<TContext>
     }
 
     // Runs in the context's current transaction, or in one of its own when it has none: work of more than one
-    // statement is atomic either way. An uncommitted own transaction is rolled back when disposed.
-    private static async Task<T> InTransactionAsync<T>(DbContext context, Func<SqliteConnection, SqliteTransaction, Task<T>> work, CancellationToken ct)
+    // statement is atomic either way. An uncommitted own transaction is rolled back when disposed. The other place a Raw
+    // handle is made, and the only place a transaction is begun on the raw connection (SqliteRawWriteGuardTests).
+    private static async Task<T> InTransactionAsync<T>(DbContext context, Func<Raw, Task<T>> work, CancellationToken ct)
     {
         await context.Database.OpenConnectionAsync(ct);
         try
@@ -828,7 +827,7 @@ public sealed class SqliteWarpSqlQueries<TContext> : IWarpSqlQueries<TContext>
             var connection = (SqliteConnection)context.Database.GetDbConnection();
             if (context.Database.CurrentTransaction?.GetDbTransaction() is SqliteTransaction ambient)
             {
-                return await work(connection, ambient);
+                return await work(new Raw(connection, ambient));
             }
 
             // A transaction of its own, begun on the raw connection where EF's interceptors do not see it: it takes
@@ -839,7 +838,7 @@ public sealed class SqliteWarpSqlQueries<TContext> : IWarpSqlQueries<TContext>
             {
                 gated = gate is not null && await gate.AcquireAsync(connection, SqliteWriteGate.Timeout(connection.DefaultTimeout), ct);
                 await using var own = (SqliteTransaction)await connection.BeginTransactionAsync(ct);
-                var result = await work(connection, own);
+                var result = await work(new Raw(connection, own));
                 await own.CommitAsync(ct);
 
                 return result;
@@ -860,18 +859,18 @@ public sealed class SqliteWarpSqlQueries<TContext> : IWarpSqlQueries<TContext>
 
     // Reads a statement's rows by position. Not SqlQueryRaw: that maps result columns through the context's naming
     // convention, and the server context (no convention) and an application context (any convention) would need
-    // different aliases for the same statement.
+    // different aliases for the same statement. The only raw command of the provider: it runs on a Raw handle, which only
+    // the two gated helpers above make, so a raw write cannot skip Warp's write gate (SqliteRawWriteGuardTests).
     private static async Task ReadAsync(
-        SqliteConnection connection,
-        SqliteTransaction? transaction,
+        Raw raw,
         string sql,
         SqliteParameter[] parameters,
         Action<SqliteDataReader> row,
         CancellationToken ct)
     {
-        await using var command = connection.CreateCommand();
+        await using var command = raw.Connection.CreateCommand();
         command.CommandText = sql;
-        command.Transaction = transaction;
+        command.Transaction = raw.Transaction;
         command.Parameters.AddRange(parameters);
         await using var reader = await command.ExecuteReaderAsync(ct);
         while (await reader.ReadAsync(ct))
@@ -989,6 +988,10 @@ public sealed class SqliteWarpSqlQueries<TContext> : IWarpSqlQueries<TContext>
 
         return claimed;
     }
+
+    // The connection and transaction a raw command runs on. Made only by OnConnectionAsync and InTransactionAsync, which
+    // hold Warp's write gate for it.
+    private readonly record struct Raw(SqliteConnection Connection, SqliteTransaction? Transaction);
 
     // One row of the keep-alive statement's result.
     internal sealed class RenewedJob

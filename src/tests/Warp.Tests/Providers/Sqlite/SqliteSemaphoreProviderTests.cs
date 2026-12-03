@@ -76,6 +76,12 @@ public sealed class SqliteSemaphoreProviderTests : IDisposable
     }
 
     [TimedFact]
+    public async Task TryAcquireAsync_MaxCountBelowOne_Throws()
+    {
+        await Should.ThrowAsync<ArgumentOutOfRangeException>(() => _first.TryAcquireAsync(Name, 0, TimeSpan.Zero, Ct));
+    }
+
+    [TimedFact]
     public async Task DisposeAsync_ASlotReleasedTwice_DoesNotThrow()
     {
         var handle = await _first.TryAcquireAsync(Name, 2, TimeSpan.Zero, Ct);

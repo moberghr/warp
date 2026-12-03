@@ -1,6 +1,9 @@
+using System.Data.Common;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Shouldly;
+using SQLitePCL;
 using Warp.Core.Data.Entities;
 using Warp.Core.Entities;
 using Warp.Core.Enums;
@@ -70,35 +73,43 @@ public sealed class SqliteWriteGateInterceptorTests : IAsyncLifetime
         (await reading.WaitAsync(TimeSpan.FromSeconds(2), Ct)).ShouldBeEmpty();
     }
 
+    // The release tests keep the connection open (OpenConnectionAsync), so the close backstop cannot be what released
+    // the gate: each fails if its own release path is removed.
     [TimedFact]
     public async Task CommitAsync_TransactionHeldTheGate_ReleasesIt()
     {
         await using var context = Gated();
+        await context.Database.OpenConnectionAsync(Ct);
         await using var transaction = await context.Database.BeginTransactionAsync(Ct);
         Gate.IsHeldBy(context.Database.GetDbConnection()).ShouldBeTrue();
 
         await transaction.CommitAsync(Ct);
 
         Gate.Holder.ShouldBeNull();
+        context.Database.GetDbConnection().State.ShouldBe(System.Data.ConnectionState.Open);
     }
 
     [TimedFact]
     public async Task RollbackAsync_TransactionHeldTheGate_ReleasesIt()
     {
         await using var context = Gated();
+        await context.Database.OpenConnectionAsync(Ct);
         await using var transaction = await context.Database.BeginTransactionAsync(Ct);
+        Gate.IsHeldBy(context.Database.GetDbConnection()).ShouldBeTrue();
 
         await transaction.RollbackAsync(Ct);
 
         Gate.Holder.ShouldBeNull();
+        context.Database.GetDbConnection().State.ShouldBe(System.Data.ConnectionState.Open);
     }
 
+    // No EF event marks a transaction disposed without commit or rollback: the connection's close is what releases it.
     [TimedFact]
     public async Task DisposeAsync_ContextWithAnOpenTransaction_ReleasesTheGate()
     {
         var context = Gated();
         await context.Database.BeginTransactionAsync(Ct);
-        Gate.Holder.ShouldNotBeNull();
+        Gate.IsHeldBy(context.Database.GetDbConnection()).ShouldBeTrue();
 
         await context.DisposeAsync();
 
@@ -114,25 +125,54 @@ public sealed class SqliteWriteGateInterceptorTests : IAsyncLifetime
             await seed.SaveChangesAsync(Ct);
         }
 
-        await using var context = Gated();
+        var observer = new GateObserver(Gate);
+        await using var context = Gated(observer: observer);
+        await context.Database.OpenConnectionAsync(Ct);
         context.Set<RateLimitBucket>().Add(Bucket("duplicate"));
 
         await Should.ThrowAsync<DbUpdateException>(() => context.SaveChangesAsync(Ct));
 
+        observer.HeldWhileExecuting.ShouldBe(true);
         Gate.Holder.ShouldBeNull();
+        context.Database.GetDbConnection().State.ShouldBe(System.Data.ConnectionState.Open);
     }
 
     [TimedFact]
-    public async Task ToListAsync_AWriteThatReturnsRows_ReleasesTheGateWhenTheReaderEnds()
+    public async Task DisposeAsync_AWriteThatReturnsRows_HoldsTheGateWhileTheReaderIsOpenAndReleasesItAfter()
     {
+        await SeedJobsAsync(2);
         await using var context = Gated();
+        await context.Database.OpenConnectionAsync(Ct);
+        var rows = context.Set<Job>()
+            .FromSqlRaw($"UPDATE \"Job\" SET \"CurrentState\" = {(int)State.Processing} RETURNING *")
+            .AsAsyncEnumerable()
+            .GetAsyncEnumerator(Ct);
+        (await rows.MoveNextAsync()).ShouldBeTrue();
+        Gate.IsHeldBy(context.Database.GetDbConnection()).ShouldBeTrue("the statement is still open");
 
-        var updated = await context.Set<Job>()
-            .FromSqlRaw($"UPDATE \"Job\" SET \"CurrentState\" = {(int)State.Processing} WHERE 0 RETURNING *")
-            .ToListAsync(Ct);
+        await rows.DisposeAsync();
 
-        updated.ShouldBeEmpty();
         Gate.Holder.ShouldBeNull();
+        context.Database.GetDbConnection().State.ShouldBe(System.Data.ConnectionState.Open);
+    }
+
+    // EF raises the reader's closing event before it closes the reader, and a write read only part way still holds
+    // SQLite's lock until then: the gate must not let the next writer on before SQLite does.
+    [TimedFact]
+    public async Task DisposeAsync_AWriteReadPartWay_ReleasesTheGateOnlyOnceSqliteReleasedItsLock()
+    {
+        await SeedJobsAsync(3);
+        var observer = new GateObserver(Gate, ConnectionString);
+        await using var context = Gated(observer: observer);
+        var rows = context.Set<Job>()
+            .FromSqlRaw($"UPDATE \"Job\" SET \"CurrentState\" = {(int)State.Processing} RETURNING *")
+            .AsAsyncEnumerable()
+            .GetAsyncEnumerator(Ct);
+        (await rows.MoveNextAsync()).ShouldBeTrue();
+
+        await rows.DisposeAsync();
+
+        observer.ReleasedWhileSqliteLocked.ShouldBe(false);
     }
 
     [TimedFact]
@@ -219,6 +259,20 @@ public sealed class SqliteWriteGateInterceptorTests : IAsyncLifetime
         (await running).ShouldBe((true, 7));
     }
 
+    [TimedFact]
+    public void CommandFailed_ACommandThatLostItsConnection_StillReleasesTheGateItTook()
+    {
+        using var connection = new SqliteConnection(ConnectionString);
+        using var command = new SqliteCommand("UPDATE \"Job\" SET \"Queue\" = 'x'", connection);
+        SqliteWriteGateInterceptor.Instance.NonQueryExecuting(command, null!, default);
+        Gate.Holder.ShouldBeSameAs(connection);
+        command.Connection = null;
+
+        SqliteWriteGateInterceptor.Instance.CommandFailed(command, null!);
+
+        Gate.Holder.ShouldBeNull();
+    }
+
     private static RateLimitBucket Bucket(string name) => new() { Name = name, WindowStartUtc = DateTime.UtcNow, UpdatedAt = DateTime.UtcNow };
 
     private SqliteWarpSqlQueries<TestContext> Queries()
@@ -228,11 +282,90 @@ public sealed class SqliteWriteGateInterceptorTests : IAsyncLifetime
         return new SqliteWarpSqlQueries<TestContext>(Warp.Core.Data.Queries.WarpJobTableNames.FromModel(context.Model));
     }
 
-    private TestContext Gated(string? connectionString = null) =>
-        new(
-            new DbContextOptionsBuilder<TestContext>()
-                .UseSqlite(connectionString ?? ConnectionString)
-                .AddInterceptors(SqliteWriteGateInterceptor.Instance)
-                .Options,
-            schema: null);
+    private TestContext Gated(string? connectionString = null, GateObserver? observer = null)
+    {
+        var builder = new DbContextOptionsBuilder<TestContext>()
+            .UseSqlite(connectionString ?? ConnectionString)
+            .AddInterceptors(SqliteWriteGateInterceptor.Instance);
+        if (observer is not null)
+        {
+            builder.AddInterceptors(observer);
+        }
+
+        return new TestContext(builder.Options, schema: null);
+    }
+
+    private async Task SeedJobsAsync(int count)
+    {
+        await using var context = Gated();
+        context.Set<Job>().AddRange(Enumerable.Range(0, count).Select(_ =>
+            new Job
+            {
+                Id = Guid.NewGuid(),
+                Kind = JobKind.Job,
+                CurrentState = State.Enqueued,
+                Queue = "default",
+                Type = "t",
+                Message = "{}",
+                CreateTime = DateTime.UtcNow,
+                ScheduleTime = DateTime.UtcNow,
+            }));
+        await context.SaveChangesAsync(Ct);
+    }
+
+    // Runs after the gate interceptor (registered second): records whether the gate was held while a command ran, and,
+    // given a connection string, whether SQLite still held its write lock when the gate's reader events had run.
+    private sealed class GateObserver(SqliteWriteGate gate, string? connectionString = null) : DbCommandInterceptor
+    {
+        public bool? HeldWhileExecuting { get; private set; }
+
+        public bool? ReleasedWhileSqliteLocked { get; private set; }
+
+        public override ValueTask<InterceptionResult<int>> NonQueryExecutingAsync(DbCommand command, CommandEventData eventData, InterceptionResult<int> result, CancellationToken cancellationToken = default)
+        {
+            HeldWhileExecuting = gate.Holder is not null;
+
+            return ValueTask.FromResult(result);
+        }
+
+        public override ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(DbCommand command, CommandEventData eventData, InterceptionResult<DbDataReader> result, CancellationToken cancellationToken = default)
+        {
+            HeldWhileExecuting = gate.Holder is not null;
+
+            return ValueTask.FromResult(result);
+        }
+
+        public override ValueTask<InterceptionResult> DataReaderClosingAsync(DbCommand command, DataReaderClosingEventData eventData, InterceptionResult result)
+        {
+            Observe();
+
+            return ValueTask.FromResult(result);
+        }
+
+        public override InterceptionResult DataReaderDisposing(DbCommand command, DataReaderDisposingEventData eventData, InterceptionResult result)
+        {
+            Observe();
+
+            return result;
+        }
+
+        // A native BEGIN IMMEDIATE has no busy wait: SQLITE_BUSY at once means another connection holds the write lock.
+        private void Observe()
+        {
+            if (connectionString is null || ReleasedWhileSqliteLocked is not null || gate.Holder is not null)
+            {
+                return;
+            }
+
+            using var probe = new SqliteConnection(connectionString);
+            probe.Open();
+            var begun = raw.sqlite3_exec(probe.Handle, "BEGIN IMMEDIATE");
+            if (begun == raw.SQLITE_OK)
+            {
+                raw.sqlite3_exec(probe.Handle, "ROLLBACK");
+            }
+
+            ReleasedWhileSqliteLocked = begun == raw.SQLITE_BUSY;
+        }
+    }
 }
