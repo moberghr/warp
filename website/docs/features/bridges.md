@@ -1,0 +1,131 @@
+---
+sidebar_position: 14
+---
+
+# Message Broker Bridges (SQS)
+
+Applications on AWS talk to other systems through SQS and SNS: partners, other accounts, services that don't run Warp. The usual hand-built version is an outbox table and a drain loop on the way out, an inbox table and a receive loop on the way in, and none of it has an attempt count, a failed state, a dashboard or a limit on poison messages.
+
+A bridge replaces that code for an application that already runs Warp. It works **at the edges**: SQS does not become Warp's transport, and Warp services keep talking through the job table.
+
+- **Outbound:** enqueueing a mapped type sends it to an SQS queue. The send is an ordinary Warp job, saved in the same transaction as your business data, so the job row is the outbox row.
+- **Inbound:** a listener turns each SQS message into an ordinary Warp job, de-duplicated through Warp's inbox, then deletes it from SQS.
+
+Everything after that is Warp as it is: retries and `Decide`, scheduling, the dashboard, issues, notifiers.
+
+The broker-neutral part (the listener loop, the mappers, de-duplication, the send job, the dashboard) lives in Core under `Warp.Core.Bridging`. `Moberg.Warp.Bridge.Sqs` holds only the AWS calls, so Core takes no AWS dependency.
+
+## Setup
+
+```bash
+dotnet add package Moberg.Warp.Bridge.Sqs
+```
+
+The bridge uses the `IAmazonSQS` registered in DI, or, when there is none, a default `AmazonSQSClient` (the AWS credential chain, the region from the environment). Credentials never go into Warp configuration. Warp does not create queues, topics or subscriptions: they belong to your infrastructure code.
+
+### The inbox migration
+
+Inbound de-duplication uses Core's inbox table, `ReceivedMessage` (`id`, `source`, `received_at`). Like the add-on tables it is always in the schema, so add one migration to the project that owns your Warp migrations before deploying servers of this version:
+
+```bash
+dotnet ef migrations add WarpReceivedMessage
+```
+
+The migration is additive. Rows are removed by `ExpirationCleanup` once they are older than `ReceivedMessageRetention` (default 1 day). Keep that at least as long as SQS can redeliver a message: a redelivery older than the retention is no longer recognised as a duplicate.
+
+## Sending
+
+```csharp
+builder.Services.AddWarp<AppDbContext>(opt =>
+{
+    opt.UsePostgreSql();
+    opt.UseSqsBridge(sqs =>
+    {
+        sqs.Send<CardPurchased>()
+            .ToQueue("https://sqs.eu-west-1.amazonaws.com/123456789012/purchases")
+            .TypeAttribute("Type");          // optional; defaults to "Type" and the type's simple name
+    });
+});
+
+// Anywhere you publish: the send is staged with your own changes.
+await publisher.Enqueue(new CardPurchased(orderId, amount));
+await db.SaveChangesAsync();
+```
+
+`Send<T>()` makes the bridge the type's job handler. Consequences:
+
+- **A sent type cannot also have a local handler.** The host fails at startup if it does. The source generator knows the type is handled (no WARP003).
+- **Each message is one Warp job.** It runs as soon as a worker claims it. A failed send is a job failure: retry, `Decide`, `Failed` in the dashboard, an issue.
+- **The payload is on the job row**, visible in the dashboard like any job.
+- Use Warp's `Schedule` for delays, not SQS `DelaySeconds`.
+
+The message body is the serialized job. Warp adds three attributes: the type attribute, `warp-message-id` (the send job's id) and `traceparent`, so a receiving Warp joins the sender's trace and de-duplicates a retried send.
+
+## Listening
+
+```csharp
+builder.Services.AddWarpServer<AppDbContext>(opt =>
+{
+    opt.AddSqsListener("https://sqs.eu-west-1.amazonaws.com/123456789012/payments", sqs =>
+    {
+        sqs.Queue = "sqs-payments";                         // the Warp queue the jobs go to
+        sqs.Mapper = BridgeMappers.TypeAttribute("Type")
+            .Map<PaymentReceived>("PaymentReceived");
+        sqs.Metadata((message, meta) => meta["tenant"] = "t-1");   // optional
+    });
+});
+
+[Retry(5)]
+public class PaymentReceivedHandler(AppDbContext db) : IJobHandler<PaymentReceived> { /* … */ }
+```
+
+A listener is a `WarpBackgroundService` that runs on every server. Each loop:
+
+1. **Receives** up to `MaxMessages` (default 10) with a long poll of `WaitTimeSeconds` (default 20).
+2. **Maps** each message to a job. Message attributes are copied into job metadata (`attr.<name>`), and the `Metadata` hook can add more.
+3. **Inserts** the job and an inbox row in one transaction. The inbox id is derived from the queue URL and the message's key: the SNS `MessageId`, else the sender's `warp-message-id`, else the SQS `MessageId`. A duplicate id means "already received": no second job. If a batch hits a duplicate, the listener falls back to one message at a time.
+4. **Deletes** the messages from SQS after the commit, duplicates included. A failed delete means a redelivery, which the inbox drops.
+
+The job continues the sender's trace from `traceparent`, else from `AWSTraceHeader`.
+
+**What de-duplication covers:** SQS delivering the same message again, and a Warp sender retrying a send. A sender that sends the same thing twice produces two messages, so handlers must still be idempotent.
+
+### Mappers
+
+| Mapper | Type comes from |
+|---|---|
+| `BridgeMappers.TypeAttribute(name)` | a message attribute; the body is JSON (camelCase, case-insensitive by default) |
+| `SqsMappers.Sns(inner)` | unwraps the SNS envelope of a topic subscription, keeps its message attributes and `MessageId`, then runs `inner` |
+
+```csharp
+sqs.Mapper = SqsMappers.Sns(BridgeMappers.TypeAttribute().Map<OrderPlaced>("OrderPlaced"));
+```
+
+### Unmappable messages
+
+A message no mapper can map (unknown type, a body that won't parse) creates no job and is **left in the queue**, so SQS's own redrive policy moves it to your dead-letter queue. That needs no extra permission on a queue someone else owns. On a FIFO queue such a message blocks its group until redrive.
+
+The listener records each one as an [issue](./error-grouping.md) with the source **bridge**, grouped per queue (and per unknown type name when the mapper read one). The issue holds the mapper's reason and never the message body.
+
+## In the dashboard
+
+Everything below works the same for messages a Warp application sent and for messages from any other sender, and the dashboard treats the broker kind as a plain string.
+
+- **Job detail.** A send job carries a **Sent to SQS `<queue>`** badge, a received job **Received from SQS `<queue>`**. The Bridge card shows the address, the broker's message ids, the SNS topic it came **via**, the time the message **waited at the broker** (SQS's sent time to the job's creation) and the delivery attempt when above 1. When the sender was Warp, the received job links to the **sender's job** if that job is in the same database, and shows its id as text otherwise.
+- **Trace.** The waterfall draws the queue as a row of its own, the wait in SQS, between the send job and the received job, so the gap between them is explained. A job received from a non-Warp sender shows the queue as the trace's origin. A send whose message no job in the trace received ends in its queue. The job graph draws the same queue node.
+- **Listeners page.** One row per listener: kind, queue, Warp queue, state (*running*, *failing* when an instance faulted or the last receive failed, *stopped* when no server runs it), when it last received, and its received / duplicate / unmapped counts. The page appears in the nav where a listener is registered in the process that serves the dashboard.
+- **Topology.** Queues appear as nodes: a sent job type has an edge to its queue on the right, and a listener's queue on the left has an edge to each job type its mapper produces.
+- **Issues.** Unmappable messages, under the **Bridge** source filter.
+
+All of it is read from the job's metadata, Warp's counters and the registrations: the bridge adds no table besides the inbox.
+
+### Not yet
+
+- Filtering the job list by queue, and a link from a send job to the jobs received from it, need an indexed column and are not built yet. The received job links to its sender, not the other way round.
+- A listener behind `SqsMappers.Sns(...)` draws no receive edges on the topology yet.
+
+## Next steps
+
+- [Outbox Pattern](./outbox-pattern.md): why staging the send with your changes matters
+- [Tracing](./tracing.md): the trace screen a received job joins
+- [Error Grouping](./error-grouping.md): where unmappable messages are counted
