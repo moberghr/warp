@@ -1,11 +1,13 @@
 # Warp demo (Aspire)
 
-A one-command, runnable demo of Warp's **outbound adapters** and **durable webhooks**, orchestrated with
-.NET Aspire. It stands up four things together:
+A one-command, runnable demo of Warp's **outbound adapters**, **durable webhooks** and the **SQS bridge**,
+orchestrated with .NET Aspire. It stands up these together:
 
 | Resource | What it is |
 |---|---|
 | `postgres` | A Postgres container Aspire provisions on the fixed local port **5442**; its connection string is injected into the apps. |
+| `floci` | [Floci](https://hub.docker.com/r/floci/floci) (`floci/floci:2.5.0`, the tag the bridge tests pin), an AWS emulator speaking SQS + SNS, on the fixed local port **4576**. Its URL is injected as `Bridge__ServiceUrl`. |
+| `migrator` | One-shot: creates the schema, seeds the catalog, and creates the bridge's SQS queues and SNS topic. |
 | `partner-api` | An **external** service the demo calls — a vendor API (`/api/orders`, `/api/payments`, `/api/inventory`) **and** a webhook receiver (`/partner/webhooks*`) that verifies Standard Webhooks signatures. |
 | `warp-app` | The Warp dashboard app. Registers two outbound adapters (`partner-http`, `partner-refit`) and `AddWebhooks`, runs the worker, and serves `/warp` + the seed endpoints. |
 | `warp-worker` | A second Warp server on the same database — shows multi-host job processing. |
@@ -64,3 +66,59 @@ curl -X POST http://localhost:<warp-app-port>/seed/webhooks
   WITHOUT the AppHost — points at that same **server**, but at its own `warp` database, which you create
   yourself as before; the AppHost provisions `TestContext`. 5442 is deliberately clear of the usual
   5432-5434 range and of the ephemeral range Docker draws random published ports from.
+
+## SQS bridge
+
+The AppHost runs Floci and the migrator creates the broker topology the bridge needs (the bridge itself never
+creates queues or topics) — see `Warp.Test.Shared/Bridge/DemoBridge.cs`:
+
+| Queue | Fed by | Received by |
+|---|---|---|
+| `warp-orders` | `warp-app`, which sends every `OrderShippedEvent` job there (`UseSqsBridge(x => x.Send<OrderShippedEvent>()…)`) | `warp-worker`'s `sqs:orders` listener, as a `ShipmentNotice` job |
+| `warp-payments` | the `warp-payment-events` SNS topic (subscription with raw delivery **off**, so the listener unwraps the SNS envelope with `SqsMappers.Sns`) | `sqs:payments`, as a `PaymentCapturedNotice` job |
+| `warp-partner` | a "partner" system that is not Warp (the seed endpoints use the AWS SDK directly); after two receives an unmappable message moves to `warp-partner-dlq` | `sqs:partner`, as a `PartnerStockChanged` job |
+
+The send is registered on **both** apps (`AddDemoBridgeSend`): `warp-app` stages the job and lists the queue as a
+send target, `warp-worker` executes the job, so the bridge has to be its handler there. The three listeners run on
+`warp-worker` (a listener is a server's background service) and put their jobs on the `bridge-in` Warp queue,
+which the worker drains. Without `Bridge__ServiceUrl` (running the apps without the AppHost) none of this is
+registered.
+
+Seed endpoints on `warp-app` (no login; each returns the `reference` its payload carries):
+
+```bash
+curl -X POST 'http://localhost:5104/seed/bridge/send?count=5'   # Warp → SQS → Warp
+curl -X POST http://localhost:5104/seed/bridge/foreign          # a raw message on warp-partner
+curl -X POST http://localhost:5104/seed/bridge/sns              # published to the SNS topic
+curl -X POST http://localhost:5104/seed/bridge/unmappable       # a type no mapper knows → an issue, no job
+curl -X POST http://localhost:5104/seed/bridge/duplicate        # two messages with one warp-message-id → one job
+curl 'http://localhost:5104/seed/bridge/jobs?reference=<reference>'   # the jobs that payload became
+```
+
+Then look at `/warp/bridges` (queues, listener state, counts, wait, depth), a received job's page (**Received
+from**, the **Via** SNS topic, the link to the sending job), its trace (the queue between the two jobs),
+`/warp/issues` → **Bridge**, and `/warp/topology`. To poke at the queues yourself:
+`aws --endpoint-url http://localhost:4576 sqs list-queues` (any credentials, region `us-east-1`).
+
+## Live end-to-end tests
+
+`src/ui/e2e-live` holds Playwright specs that boot this whole stack (`playwright.aspire.config.ts` runs
+`dotnet run --project ../demo/Warp.Demo.AppHost`), drive real work and assert on what the dashboard shows.
+They are not part of `dotnet test` or of any CI workflow.
+
+```bash
+cd src/ui
+npm install
+npx playwright install chromium            # once
+npm run test:e2e:live                      # every live spec
+npm run test:e2e:live -- e2e-live/sqs-bridge.spec.ts
+WARP_REUSE_STACK=1 npm run test:e2e:live   # against a stack you already started from THIS checkout
+```
+
+Needs Docker (Postgres and Floci images are pulled on the first run) and the ports 5104, 5230, 5442 and 4576
+free. `sqs-bridge.spec.ts` covers: send → receive with both job pages and the sender link, the trace with the queue
+between the two jobs, a foreign message whose trace starts at the queue, the SNS "via" topic, a duplicate
+processed once, an unmappable message as a bridge issue with no job, the Bridges page numbers (wait, wait for a
+worker, depth) and the topology's queue nodes. It does **not** cover stopping and restarting the listener's host:
+the harness has no handle on a single Aspire resource (no Aspire CLI, and the Aspire dashboard needs a login
+token), and `warp-worker` is also the demo's only job executor.
