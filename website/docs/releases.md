@@ -16,7 +16,7 @@ sidebar_position: 6
 
 - the job detail shows **Sent to** / **Received from** badges, the SNS topic a message came via, the time it waited at the broker, and a link to the sender's job when it is in the same database;
 - the trace waterfall and job graph draw the external queue, and the wait in it, between the send job and the received job; a job from a non-Warp sender starts its trace at the queue;
-- a new **Bridges** page lists every external queue received from or sent to, with throughput, the wait in the queue (p50 / p95), duplicates and failures over a chosen window, and a chart page per queue; it shows in a dashboard-only host too;
+- a new **Bridges** page lists every external queue received from or sent to, with throughput, the wait in the queue (p50 / p95), duplicates and failures over a chosen window, and a chart page per queue; it shows in a dashboard-only host too, and where a listener polls the broker (SQS: `sqs:GetQueueAttributes`) the queue's depth, messages waiting and in flight, about once a minute;
 - the topology draws queues as nodes beside the job types sent to or received from them;
 - an unmappable message becomes an issue with the new source **Bridge**, without its body.
 

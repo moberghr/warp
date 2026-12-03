@@ -100,6 +100,9 @@ public sealed record TopologyNodeModel
     /// <summary>Adapter nodes: the adapter's name (an adapter name may itself contain dots, so it is not split from the operation).</summary>
     public string? Adapter { get; init; }
 
+    /// <summary>Broker nodes: the queue's id on the Bridges page (<c>/bridges/{id}</c>).</summary>
+    public string? QueueId { get; init; }
+
     /// <summary>Other applications that also execute this job/handler in the window.</summary>
     public IReadOnlyList<string> OtherApplications { get; init; } = [];
 

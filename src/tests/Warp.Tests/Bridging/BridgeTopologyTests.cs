@@ -22,6 +22,7 @@ public class BridgeTopologyTests
         broker.Id.ShouldBe(BridgeTopology.NodeId(TopologyNodeKinds.BrokerTarget, "sqs", Queue));
         broker.Name.ShouldBe("orders");
         broker.Adapter.ShouldBe("sqs");
+        broker.QueueId.ShouldBe(BridgeQueueKeys.QueueId("sqs", Queue));
         broker.Count.ShouldBe(40);
         var edge = result.Edges.ShouldHaveSingleItem();
         (edge.Source, edge.Target, edge.Kind, edge.Count, edge.Errors, edge.Exact).ShouldBe((job.Id, broker.Id, TopologyEdgeKinds.Sent, 40L, 2L, true));

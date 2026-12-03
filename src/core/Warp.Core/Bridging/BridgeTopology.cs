@@ -105,6 +105,7 @@ internal static class BridgeTopology
                 Name = name,
                 FullName = address,
                 Adapter = kind,
+                QueueId = BridgeQueueKeys.QueueId(kind, address),
                 Application = application,
             };
             brokers[id] = node;
