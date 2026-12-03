@@ -270,6 +270,33 @@ public abstract class BridgeListenerTestsBase : IAsyncLifetime
     }
 
     [TimedFact]
+    public async Task ListAsync_DashboardOnlyProcess_ListsTheListenerAServerRegistered()
+    {
+        var listener = CreateListener();
+        await listener.RegisterAsync();
+        await using var dashboard = CreateServices(addListener: false);
+        await using var scope = dashboard.CreateAsyncScope();
+        var query = scope.ServiceProvider.GetRequiredService<IBridgeListenerQueryService>();
+
+        var has = await query.HasListenersAsync(CT);
+        var rows = await query.ListAsync(CT);
+
+        has.ShouldBeTrue();
+        var row = rows.ShouldHaveSingleItem();
+        (row.Name, row.Kind, row.Address, row.Queue).ShouldBe((listener.Name, InMemoryBridgeBroker.Kind, Address, WarpQueue));
+        row.LastSeenAt.ShouldNotBeNull();
+    }
+
+    [TimedFact]
+    public async Task HasListenersAsync_DashboardOnlyProcessAndNoListenerEver_IsFalse()
+    {
+        await using var dashboard = CreateServices(addListener: false);
+        await using var scope = dashboard.CreateAsyncScope();
+
+        (await scope.ServiceProvider.GetRequiredService<IBridgeListenerQueryService>().HasListenersAsync(CT)).ShouldBeFalse();
+    }
+
+    [TimedFact]
     public async Task MarkAsync_OnlyMovesTheGaugeForward()
     {
         var key = BridgeListenerStats.LastReceive("l");
@@ -312,6 +339,16 @@ public abstract class BridgeListenerTestsBase : IAsyncLifetime
 
     private BridgeListenerService<TestContext> CreateListener(Action<BridgeListenerOptions>? configure = null, Action<WarpConfiguration>? warp = null)
     {
+        _provider = CreateServices(addListener: true, configure, warp);
+
+        return _provider.GetServices<WarpBackgroundService>()
+            .OfType<BridgeListenerService<TestContext>>()
+            .Single();
+    }
+
+    // addListener: false is a dashboard-only process: AddWarp with a provider, no listener registered.
+    private ServiceProvider CreateServices(bool addListener, Action<BridgeListenerOptions>? configure = null, Action<WarpConfiguration>? warp = null)
+    {
         using var probe = _fixture.CreateContext();
         var connectionString = probe.Database.GetConnectionString()!;
         var isPostgres = probe.Database.ProviderName?.Contains("Npgsql", StringComparison.Ordinal) == true;
@@ -348,14 +385,13 @@ public abstract class BridgeListenerTestsBase : IAsyncLifetime
                 Mapper = BridgeMappers.TypeAttribute().Map<BridgePurchaseEvent>("PurchaseEvent"),
             };
             configure?.Invoke(options);
-            opt.AddBridgeListener(InMemoryBridgeBroker.Kind, options);
+            if (addListener)
+            {
+                opt.AddBridgeListener(InMemoryBridgeBroker.Kind, options);
+            }
         });
 
-        _provider = services.BuildServiceProvider(validateScopes: true);
-
-        return _provider.GetServices<WarpBackgroundService>()
-            .OfType<BridgeListenerService<TestContext>>()
-            .Single();
+        return services.BuildServiceProvider(validateScopes: true);
     }
 
     // A mapper that breaks its contract and throws, with the body in the exception's message.

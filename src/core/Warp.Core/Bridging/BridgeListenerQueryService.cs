@@ -6,17 +6,21 @@ using Warp.Core.Models;
 namespace Warp.Core.Bridging;
 
 /// <summary>
-/// The dashboard's Listeners page (#441). Registered only by <c>AddBridgeListener</c>, so its presence is the
-/// page's nav flag and the routes answer 404 in a process without listeners.
+/// The dashboard's Listeners page (#441). Registered by <c>AddWarp</c>, so a dashboard-only process lists the
+/// listeners its servers run; the nav shows the page and the routes answer only when <see cref="HasListenersAsync"/>.
 /// </summary>
 public interface IBridgeListenerQueryService
 {
-    /// <summary>One row per listener registered in this process, with its state and counts from the database.</summary>
+    /// <summary>Whether any listener is registered in this process or was run by a server within <see cref="BridgeListenerStates.ForgetAfter"/>.</summary>
+    Task<bool> HasListenersAsync(CancellationToken ct);
+
+    /// <summary>One row per listener, with its state and counts from the database.</summary>
     Task<IReadOnlyList<BridgeListenerModel>> ListAsync(CancellationToken ct);
 }
 
-// Rows come from this process's registrations (kind, address, queue are not stored anywhere); state, last
-// receive and counts come from the database, so they cover every server running the listener.
+// Rows: this process's registrations, plus the identity rows every running listener writes (so a dashboard-only
+// process sees them too); a registered-elsewhere listener not run for ForgetAfter is left out. State, last receive
+// and counts come from the database, so they cover every server running the listener.
 internal sealed class BridgeListenerQueryService : IBridgeListenerQueryService
 {
     private readonly DbContext _context;
@@ -30,9 +34,18 @@ internal sealed class BridgeListenerQueryService : IBridgeListenerQueryService
         _time = time;
     }
 
+    public async Task<bool> HasListenersAsync(CancellationToken ct) =>
+        _listeners.Count > 0 || (await KnownAsync(ct)).Count > 0;
+
     public async Task<IReadOnlyList<BridgeListenerModel>> ListAsync(CancellationToken ct)
     {
-        var names = _listeners.Select(x => x.Name).ToList();
+        var known = await KnownAsync(ct);
+        var listeners = _listeners
+            .Concat(known.Keys.Where(x => !_listeners.Any(y => string.Equals(y.Name, x.Name, StringComparison.Ordinal))))
+            .OrderBy(x => x.Name, StringComparer.Ordinal)
+            .ToList();
+        var lastSeen = known.ToDictionary(x => x.Key.Name, x => x.Value, StringComparer.Ordinal);
+        var names = listeners.ConvertAll(x => x.Name);
 
         var instances = await _context.Set<BackgroundServiceInstance>()
             .AsNoTracking()
@@ -61,7 +74,7 @@ internal sealed class BridgeListenerQueryService : IBridgeListenerQueryService
 
         var now = _time.GetUtcNow().UtcDateTime;
 
-        return [.. _listeners.Select(x =>
+        return [.. listeners.Select(x =>
         {
             var statuses = instances
                 .Where(y => string.Equals(y.ServiceName, x.Name, StringComparison.Ordinal))
@@ -77,6 +90,7 @@ internal sealed class BridgeListenerQueryService : IBridgeListenerQueryService
                 Address = x.Address,
                 Queue = x.Queue,
                 State = StateOf(statuses, lastReceive, lastError, now),
+                LastSeenAt = lastSeen.TryGetValue(x.Name, out var seen) ? seen : null,
                 Instances = statuses.Count(y => y == BackgroundServiceStatus.Running),
                 LastReceiveAt = lastReceive,
                 LastErrorAt = lastError,
@@ -85,6 +99,29 @@ internal sealed class BridgeListenerQueryService : IBridgeListenerQueryService
                 Unmapped = values.GetValueOrDefault(BridgeListenerStats.Unmapped(x.Name)),
             };
         }),];
+    }
+
+    // Listeners registered by any server, with when one last ran each; those not run for ForgetAfter are left out.
+    private async Task<Dictionary<BridgeListenerRegistration, DateTime>> KnownAsync(CancellationToken ct)
+    {
+        var since = new DateTimeOffset(_time.GetUtcNow().UtcDateTime - BridgeListenerStates.ForgetAfter).ToUnixTimeMilliseconds();
+        var rows = await _context.Set<Statistic>()
+            .AsNoTracking()
+            .Where(x => x.Key.StartsWith(BridgeListenerStats.IdentityPrefix))
+            .Where(x => x.Value >= since)
+            .Select(x => new { x.Key, x.Value })
+            .ToListAsync(ct);
+
+        var known = new Dictionary<BridgeListenerRegistration, DateTime>();
+        foreach (var row in rows)
+        {
+            if (BridgeListenerStats.ParseIdentity(row.Key) is { } listener && BridgeListenerStats.ToTime(row.Value) is { } seen)
+            {
+                known[listener] = seen;
+            }
+        }
+
+        return known;
     }
 
     internal static string StateOf(IReadOnlyCollection<BackgroundServiceStatus> statuses, DateTime? lastReceive, DateTime? lastError, DateTime now)

@@ -241,7 +241,7 @@ public static class WarpEndpoints
         // signal. Always returns 200; per-addon flags reflect DI service presence. This
         // replaced the per-addon hide-on-404 probes (e.g. dashboard/push/probe) that were
         // removed when the dashboard switched to single-call discovery.
-        apiGroup.MapGet("addons", (
+        apiGroup.MapGet("addons", async (
             [FromServices] IConcurrencyLimitManager? concurrency,
             [FromServices] IRateLimitManager? rateLimits,
             [FromServices] IDashboardPushMarker? push,
@@ -253,7 +253,8 @@ public static class WarpEndpoints
             [FromServices] IWebhookRedeliveryEnqueuer? webhooks,
             [FromServices] Warp.Core.Slo.ISloMarker? slo,
             [FromServices] Warp.Core.Metrics.IMetricsMarker? metrics,
-            [FromServices] IOptions<WarpConfiguration> configuration) =>
+            [FromServices] IOptions<WarpConfiguration> configuration,
+            CancellationToken ct) =>
             Results.Ok(new WarpAddonsInfo
             {
                 // Every marker below answers "is the addon registered in THIS process", which is the wrong
@@ -266,8 +267,9 @@ public static class WarpEndpoints
                 RateLimits = rateLimits is not null,
                 Sagas = sagas is not null,
 
-                // Registered only by AddBridgeListener, like the saga query service: the routes answer 404 without it.
-                Bridges = bridges is not null,
+                // Any listener registered here, or run by a server lately (its identity row): a dashboard-only
+                // process shows the page too. The one flag that reads the database: a primary-key prefix probe.
+                Bridges = bridges is not null && await bridges.HasListenersAsync(ct),
 
                 // IWarpAdapters is registered only by AddAdapters(); IAdapterQueryService (always
                 // registered by AddWarp for dashboard-only processes) can't gate the flag.
@@ -539,7 +541,7 @@ public static class WarpEndpoints
         // Sagas — endpoints return 404 when the addon isn't registered (drives sidebar hide).
         // Bridge listeners (#441): one row per listener registered in this process; 404 without any.
         apiGroup.MapGet("bridges/listeners", async ([FromServices] IBridgeListenerQueryService? svc, CancellationToken ct) =>
-            svc is null ? Results.NotFound() : Results.Ok(await svc.ListAsync(ct)));
+            svc is null || !await svc.HasListenersAsync(ct) ? Results.NotFound() : Results.Ok(await svc.ListAsync(ct)));
 
         apiGroup.MapGet("sagas", async (
             [FromServices] ISagaQueryService? svc,

@@ -79,7 +79,7 @@ public class AddonsEndpointTests
             services.AddScoped(_ => Mock.Of<IRateLimitManager>());
             services.AddSingleton<IDashboardPushMarker>(new DashboardPushMarker());
             services.AddScoped(_ => Mock.Of<ISagaQueryService>());
-            services.AddScoped(_ => Mock.Of<Warp.Core.Bridging.IBridgeListenerQueryService>());
+            services.AddScoped(_ => Mock.Of<Warp.Core.Bridging.IBridgeListenerQueryService>(x => x.HasListenersAsync(It.IsAny<CancellationToken>()) == Task.FromResult(true)));
         });
         try
         {

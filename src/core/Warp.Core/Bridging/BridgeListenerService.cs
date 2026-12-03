@@ -64,10 +64,43 @@ internal sealed class BridgeListenerService<TContext> : WarpBackgroundService
         return await ProcessAsync(messages, ct);
     }
 
+    // The listener's identity row (BridgeListenerStats.Identity): any process can list the listener from it, a
+    // dashboard-only host included. Best effort: a listener that could not register still receives.
+    internal async Task RegisterAsync()
+    {
+        var registration = new BridgeListenerRegistration(Name, _endpoint.Kind, _endpoint.Address, _options.Queue, []);
+        var key = BridgeListenerStats.Identity(registration);
+        if (key.Length > BridgeListenerStats.MaxKeyLength)
+        {
+            _logger.LogInformation("Bridge listener {Listener} has an identity too long to register; only processes that register it list it", Name);
+
+            return;
+        }
+
+        try
+        {
+            await using var scope = _scopes.CreateAsyncScope();
+            var context = scope.ServiceProvider.GetRequiredService<IWarpContext>().Context;
+            await BridgeListenerStats.MarkAsync(context, key, _time.GetUtcNow().UtcDateTime, CancellationToken.None);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Bridge listener {Listener} could not register itself for the dashboard", Name);
+        }
+    }
+
     protected override async Task ExecuteAsync(CancellationToken ct)
     {
+        var registeredAt = _time.GetTimestamp();
+        await RegisterAsync();
         while (!ct.IsCancellationRequested)
         {
+            if (_time.GetElapsedTime(registeredAt) >= BridgeListenerStats.RegistrationInterval)
+            {
+                registeredAt = _time.GetTimestamp();
+                await RegisterAsync();
+            }
+
             try
             {
                 await PollOnceAsync(ct);

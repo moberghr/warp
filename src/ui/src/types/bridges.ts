@@ -11,6 +11,8 @@ export interface BridgeListener {
   state: BridgeListenerState;
   /** Servers running the listener now. */
   instances: number;
+  /** When a server last started or re-registered it (hourly while running); null when only the serving process knows it. */
+  lastSeenAt?: string | null;
   lastReceiveAt: string | null;
   lastErrorAt: string | null;
   received: number;

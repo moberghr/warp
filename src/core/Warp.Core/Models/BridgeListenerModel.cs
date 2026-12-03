@@ -21,6 +21,9 @@ public sealed class BridgeListenerModel
     /// <summary>Servers running the listener now.</summary>
     public int Instances { get; set; }
 
+    /// <summary>When a server last started or re-registered the listener (hourly while it runs); null when only this process knows it.</summary>
+    public DateTime? LastSeenAt { get; set; }
+
     /// <summary>When a receive last returned messages, on any server.</summary>
     public DateTime? LastReceiveAt { get; set; }
 
@@ -48,6 +51,9 @@ public static class BridgeListenerStates
 
     /// <summary>No server runs it now.</summary>
     public const string Stopped = "stopped";
+
+    /// <summary>A listener no server has run for this long drops off the page (unless this process registers it).</summary>
+    public static readonly TimeSpan ForgetAfter = TimeSpan.FromDays(7);
 
     /// <summary>How recent a failed receive must be to make the listener <see cref="Failing"/>.</summary>
     public static readonly TimeSpan FailingWindow = TimeSpan.FromMinutes(5);

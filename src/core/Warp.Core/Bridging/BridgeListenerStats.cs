@@ -15,6 +15,17 @@ internal static class BridgeListenerStats
     public const string CounterPrefix = "bridge:";
     public const string GaugePrefix = "bridgestate:";
 
+    // A listener's identity, so a process without the listener (a dashboard-only host) can list it: one Statistic
+    // row per listener whose KEY carries the dimensions, as other Statistic keys carry a queue or a type, and whose
+    // value is when a server last ran it (unix ms). Segments are URL-escaped, so ':' in a name or address is safe.
+    public const string IdentityPrefix = "bridgelistener:";
+
+    // SQL Server keys a string primary key as nvarchar(450); a longer identity is not registered.
+    public const int MaxKeyLength = 450;
+
+    // A running listener re-registers this often, so the page tells one that still runs somewhere from one removed.
+    public static readonly TimeSpan RegistrationInterval = TimeSpan.FromHours(1);
+
     public static string Received(string listener) => $"{CounterPrefix}received:{listener}";
 
     public static string Duplicates(string listener) => $"{CounterPrefix}duplicate:{listener}";
@@ -24,6 +35,27 @@ internal static class BridgeListenerStats
     public static string LastReceive(string listener) => $"{GaugePrefix}last-receive:{listener}";
 
     public static string LastError(string listener) => $"{GaugePrefix}last-error:{listener}";
+
+    public static string Identity(BridgeListenerRegistration listener) =>
+        IdentityPrefix + string.Join(':', Uri.EscapeDataString(listener.Name), Uri.EscapeDataString(listener.Kind), Uri.EscapeDataString(listener.Address), Uri.EscapeDataString(listener.Queue ?? string.Empty));
+
+    public static BridgeListenerRegistration? ParseIdentity(string key)
+    {
+        if (!key.StartsWith(IdentityPrefix, StringComparison.Ordinal))
+        {
+            return null;
+        }
+
+        var parts = key[IdentityPrefix.Length..].Split(':');
+        if (parts.Length != 4)
+        {
+            return null;
+        }
+
+        var queue = Uri.UnescapeDataString(parts[3]);
+
+        return new BridgeListenerRegistration(Uri.UnescapeDataString(parts[0]), Uri.UnescapeDataString(parts[1]), Uri.UnescapeDataString(parts[2]), queue.Length == 0 ? null : queue, []);
+    }
 
     public static void Count(DbContext context, string key, int value)
     {

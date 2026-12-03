@@ -47,6 +47,31 @@ public class BridgeListenerStateTests
     }
 
     [TimedFact]
+    public void Identity_NameAndAddressWithSeparators_RoundTrips()
+    {
+        var listener = new BridgeListenerRegistration("sqs:orders", "sqs", "https://queue.example/000000000000/orders", "in:bound", []);
+
+        var parsed = BridgeListenerStats.ParseIdentity(BridgeListenerStats.Identity(listener)).ShouldNotBeNull();
+
+        (parsed.Name, parsed.Kind, parsed.Address, parsed.Queue).ShouldBe(("sqs:orders", "sqs", "https://queue.example/000000000000/orders", "in:bound"));
+    }
+
+    [TimedFact]
+    public void Identity_DefaultQueue_RoundTripsAsNull()
+    {
+        var key = BridgeListenerStats.Identity(new BridgeListenerRegistration("l", "sqs", "q", null, []));
+
+        BridgeListenerStats.ParseIdentity(key).ShouldNotBeNull().Queue.ShouldBeNull();
+    }
+
+    [TimedFact]
+    public void ParseIdentity_ForeignKey_IsNull()
+    {
+        BridgeListenerStats.ParseIdentity("bridge:received:l").ShouldBeNull();
+        BridgeListenerStats.ParseIdentity(BridgeListenerStats.IdentityPrefix + "only:two").ShouldBeNull();
+    }
+
+    [TimedFact]
     public void StatKeys_GaugesAreOutsideTheCounterPrefix()
     {
         BridgeListenerStats.LastReceive("sqs:orders").StartsWith(BridgeListenerStats.CounterPrefix, StringComparison.Ordinal).ShouldBeFalse();
