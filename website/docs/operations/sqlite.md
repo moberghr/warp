@@ -15,17 +15,17 @@ builder.Services.AddDbContext<AppDbContext>(o => o.UseSqlite("Data Source=app.db
 
 builder.Services.AddWarpServer<AppDbContext>(opt =>
 {
-    opt.Schema = null;      // SQLite has no schemas
     opt.UseSqlite();
 });
 ```
+
+SQLite has no schemas. Warp's `Schema` setting (default `warp`) is ignored there: the tables are created and addressed without one, and you do not need to change the setting.
 
 Warp checks the database when the process starts and refuses to start, naming the fix, when:
 
 - the database is in memory and a Warp server is registered. Warp's own contexts open their own connections, and an in-memory database belongs to one connection;
 - the journal mode is not `wal`. EF Core creates databases in WAL mode, so a database made by `EnsureCreated` or a migration passes. For another file, run `PRAGMA journal_mode = 'wal';` once;
-- the SQLite library is older than 3.35;
-- `Schema` is not `null`.
+- the SQLite library is older than 3.35.
 
 ## What works
 
@@ -98,6 +98,6 @@ Warp's database tests run on SQLite as they do on PostgreSQL and SQL Server. The
 - **Query plans:** the tests that pin PostgreSQL's and SQL Server's plans for the claim, the completion and the Orchestrator's queries.
 - **Row locks:** tests that hold one row locked and expect a second claim to skip past it, or two differently-keyed locks to run side by side. SQLite has one write lock, so the second writer waits.
 - **Two tasks at once in the scheduler:** tests that need two background tasks, or a task and its own lease renewal, to write at the same moment.
-- **Schemas, logins and ports:** the `warp` schema test, and the startup tests for a wrong password and a closed port. A missing database file has its own test.
+- **Logins and ports:** the startup tests for a wrong password and a closed port. A missing database file has its own test.
 - **Column length:** one test that relies on the database rejecting an over-long value. SQLite stores it.
 - **Online index rebuild:** the migration helper's tests.
