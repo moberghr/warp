@@ -87,7 +87,17 @@ internal sealed class BridgeListenerService<TContext> : WarpBackgroundService
         {
             await using var scope = _scopes.CreateAsyncScope();
             var context = scope.ServiceProvider.GetRequiredService<IWarpContext>().Context;
-            await BridgeListenerStats.MarkAsync(context, key, _time.GetUtcNow().UtcDateTime, CancellationToken.None);
+            var now = _time.GetUtcNow().UtcDateTime;
+            await BridgeListenerStats.MarkAsync(context, key, now, CancellationToken.None);
+
+            // The job types it produces, for the topology's receive edges in a process without the listener.
+            var jobTypes = _options.Mapper!.JobTypes
+                .Select(x => BridgeListenerStats.JobType(registration, BridgeListenerJobType.NameOf(x)))
+                .Where(x => x.Length <= BridgeListenerStats.MaxKeyLength);
+            foreach (var jobType in jobTypes)
+            {
+                await BridgeListenerStats.MarkAsync(context, jobType, now, CancellationToken.None);
+            }
         }
         catch (Exception ex)
         {

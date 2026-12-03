@@ -9,6 +9,7 @@ using Warp.Core.Data.Entities;
 using Warp.Core.Entities;
 using Warp.Core.Enums;
 using Warp.Core.Models;
+using Warp.Core.Services;
 using Warp.Provider.PostgreSql;
 using Warp.Provider.SqlServer;
 using Warp.Tests.Fixtures;
@@ -334,6 +335,27 @@ public abstract class BridgeListenerTestsBase : IAsyncLifetime
         var row = queues.ShouldHaveSingleItem().Listeners.ShouldHaveSingleItem();
         (row.Name, row.Kind, row.Address, row.Queue).ShouldBe((listener.Name, InMemoryBridgeBroker.Kind, Address, WarpQueue));
         row.LastSeenAt.ShouldNotBeNull();
+    }
+
+    [TimedFact]
+    public async Task GetTopology_DashboardOnlyProcess_DrawsTheQueueAServerListensOn()
+    {
+        AddPurchase("o-1");
+        var listener = CreateListener();
+        await listener.RegisterAsync();
+        await listener.PollOnceAsync(CT);
+        await using var dashboard = CreateServices(addListener: false);
+        await using var scope = dashboard.CreateAsyncScope();
+
+        // An explicit window: a preset ends at "now" rounded down to 30 s, which can leave out a job created just now.
+        var window = new TopologyQuery { From = DateTime.UtcNow.AddMinutes(-5), To = DateTime.UtcNow.AddMinutes(1) };
+        var graph = await scope.ServiceProvider.GetRequiredService<ITopologyQueryService>().GetTopology(window, CT);
+
+        var queue = graph.Nodes.Where(x => string.Equals(x.Kind, TopologyNodeKinds.BrokerSource, StringComparison.Ordinal)).ShouldHaveSingleItem();
+        (queue.Name, queue.FullName).ShouldBe((listener.Name, Address));
+        var edge = graph.Edges.Where(x => string.Equals(x.Kind, TopologyEdgeKinds.Received, StringComparison.Ordinal)).ShouldHaveSingleItem();
+        edge.Source.ShouldBe(queue.Id);
+        edge.Target.ShouldEndWith(BridgeListenerJobType.NameOf(typeof(BridgePurchaseEvent)));
     }
 
     [TimedFact]

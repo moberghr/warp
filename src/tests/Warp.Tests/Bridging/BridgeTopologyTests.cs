@@ -46,6 +46,44 @@ public class BridgeTopologyTests
     }
 
     [TimedFact]
+    public void Add_ListenerRecordedByAnotherProcess_DrawsTheReceiveEdge()
+    {
+        var job = JobNode<BridgePurchaseEvent>(count: 3, errors: 0);
+        var graph = new TopologyModel { Nodes = [job] };
+        var recorded = new BridgeListenerJobType("sqs:orders", "sqs", Queue, BridgeListenerJobType.NameOf(typeof(BridgePurchaseEvent)));
+
+        var result = BridgeTopology.Add(graph, [], [], [recorded]);
+
+        var edge = result.Edges.ShouldHaveSingleItem();
+        (edge.Source, edge.Target, edge.Kind, edge.Count).ShouldBe((BridgeTopology.NodeId(TopologyNodeKinds.BrokerSource, "sqs", Queue), job.Id, TopologyEdgeKinds.Received, 3L));
+        result.Nodes.Single(x => string.Equals(x.Kind, TopologyNodeKinds.BrokerSource, StringComparison.Ordinal)).Name.ShouldBe("sqs:orders");
+    }
+
+    [TimedFact]
+    public void Add_ListenerBothRegisteredAndRecorded_DrawsOneEdge()
+    {
+        var job = JobNode<BridgePurchaseEvent>(count: 3, errors: 0);
+        var graph = new TopologyModel { Nodes = [job] };
+        var listener = new BridgeListenerRegistration("sqs:orders", "sqs", Queue, null, [typeof(BridgePurchaseEvent)]);
+
+        var result = BridgeTopology.Add(graph, [], [listener], [.. BridgeListenerJobType.Of(listener)]);
+
+        result.Edges.ShouldHaveSingleItem().Count.ShouldBe(3);
+        result.Nodes.Count.ShouldBe(2);
+    }
+
+    [TimedFact]
+    public void ParseJobType_RoundTripsAddressesAndTypesWithColons()
+    {
+        var listener = new BridgeListenerRegistration("sqs:orders", "sqs", Queue, null, []);
+        var jobType = BridgeListenerJobType.NameOf(typeof(BridgePurchaseEvent));
+
+        var parsed = BridgeListenerStats.ParseJobType(BridgeListenerStats.JobType(listener, jobType));
+
+        parsed.ShouldBe(new BridgeListenerJobType("sqs:orders", "sqs", Queue, jobType));
+    }
+
+    [TimedFact]
     public void Add_SendAndListenOnOneQueue_DrawsAnEntryAndADestination()
     {
         var sent = JobNode<BridgeOutboundCommand>(count: 1, errors: 0);

@@ -3,14 +3,24 @@ using Warp.Core.Services;
 
 namespace Warp.Core.Bridging;
 
-// Broker queues and topics on the topology (#441, §8.35), from this process's registrations: no row is read and
-// nothing is recorded. A send job type gets an edge to its target; a listener's queue gets an edge to each job type
-// its mapper produces. Drawn only beside job nodes the window has, so the graph keeps showing what happened.
+// Broker queues and topics on the topology (#441, §8.35), from this process's registrations plus, for listeners, the
+// job types servers recorded (BridgeListenerStats.JobType), so a dashboard-only process draws the queues its servers
+// receive from. A send job type gets an edge to its target; a listener's queue gets an edge to each job type its
+// mapper produces. Drawn only beside job nodes the window has, so the graph keeps showing what happened.
 internal static class BridgeTopology
 {
-    public static TopologyModel Add(TopologyModel graph, IReadOnlyCollection<BridgeSendEndpoint> sends, IReadOnlyCollection<BridgeListenerRegistration> listeners)
+    public static TopologyModel Add(
+        TopologyModel graph,
+        IReadOnlyCollection<BridgeSendEndpoint> sends,
+        IReadOnlyCollection<BridgeListenerRegistration> listeners,
+        IReadOnlyCollection<BridgeListenerJobType>? recorded = null)
     {
-        if (sends.Count == 0 && listeners.Count == 0)
+        var received = listeners
+            .SelectMany(BridgeListenerJobType.Of)
+            .Concat(recorded ?? [])
+            .Distinct()
+            .ToList();
+        if (sends.Count == 0 && received.Count == 0)
         {
             return graph;
         }
@@ -46,33 +56,36 @@ internal static class BridgeTopology
             });
         }
 
-        foreach (var listener in listeners)
+        foreach (var listener in received)
         {
-            foreach (var jobType in listener.JobTypes)
+            if (!jobs.TryGetValue($"{TopologyNodeKinds.Job}:{listener.JobType}", out var job))
             {
-                if (!jobs.TryGetValue(JobNodeId(jobType), out var job))
-                {
-                    continue;
-                }
-
-                var broker = Broker(brokers, TopologyNodeKinds.BrokerSource, listener.Kind, listener.Address, listener.Name, job.Application);
-
-                // Jobs of a received type may also be published locally: the row link is not there, so not exact.
-                edges.Add(new TopologyEdgeModel
-                {
-                    Source = broker.Id,
-                    Target = job.Id,
-                    Kind = TopologyEdgeKinds.Received,
-                    Count = job.Count,
-                    Errors = job.Errors,
-                    ErrorRate = job.ErrorRate,
-                    Finished = job.Finished,
-                    P50Ms = job.P50Ms,
-                    P95Ms = job.P95Ms,
-                    InFlight = job.InFlight,
-                    Exact = false,
-                });
+                continue;
             }
+
+            var broker = Broker(brokers, TopologyNodeKinds.BrokerSource, listener.Kind, listener.Address, listener.Listener, job.Application);
+
+            // Two listeners on one queue producing one type are one entry: the edge carries the job's numbers once.
+            if (edges.Any(x => string.Equals(x.Source, broker.Id, StringComparison.Ordinal) && string.Equals(x.Target, job.Id, StringComparison.Ordinal)))
+            {
+                continue;
+            }
+
+            // Jobs of a received type may also be published locally: the row link is not there, so not exact.
+            edges.Add(new TopologyEdgeModel
+            {
+                Source = broker.Id,
+                Target = job.Id,
+                Kind = TopologyEdgeKinds.Received,
+                Count = job.Count,
+                Errors = job.Errors,
+                ErrorRate = job.ErrorRate,
+                Finished = job.Finished,
+                P50Ms = job.P50Ms,
+                P95Ms = job.P95Ms,
+                InFlight = job.InFlight,
+                Exact = false,
+            });
         }
 
         if (edges.Count == 0)
@@ -89,8 +102,7 @@ internal static class BridgeTopology
 
     public static string NodeId(string nodeKind, string brokerKind, string address) => $"{nodeKind}:{brokerKind}:{address}";
 
-    private static string JobNodeId(Type jobType) =>
-        $"{TopologyNodeKinds.Job}:{TopologyGraphBuilder.NormalizeTypeName(jobType.AssemblyQualifiedName ?? jobType.FullName ?? jobType.Name)}";
+    private static string JobNodeId(Type jobType) => $"{TopologyNodeKinds.Job}:{BridgeListenerJobType.NameOf(jobType)}";
 
     // A queue both sent to and received from is two nodes: an entry on the left, a destination on the right.
     private static TopologyNodeModel Broker(Dictionary<string, TopologyNodeModel> brokers, string nodeKind, string kind, string address, string name, string? application)

@@ -40,6 +40,27 @@ internal static class BridgeListenerStats
     public static string Identity(BridgeListenerRegistration listener) =>
         IdentityPrefix + string.Join(':', Uri.EscapeDataString(listener.Name), Uri.EscapeDataString(listener.Kind), Uri.EscapeDataString(listener.Address), Uri.EscapeDataString(listener.Queue ?? string.Empty));
 
+    // One row per job type a listener's mapper produces, so a process without the listener (a dashboard-only host)
+    // draws the topology's receive edges: same shape as the identity, plus the job type as the topology names it.
+    public const string JobTypePrefix = "bridgelistenerjob:";
+
+    public static string JobType(BridgeListenerRegistration listener, string jobType) =>
+        JobTypePrefix + string.Join(':', Uri.EscapeDataString(listener.Name), Uri.EscapeDataString(listener.Kind), Uri.EscapeDataString(listener.Address), Uri.EscapeDataString(jobType));
+
+    public static BridgeListenerJobType? ParseJobType(string key)
+    {
+        if (!key.StartsWith(JobTypePrefix, StringComparison.Ordinal))
+        {
+            return null;
+        }
+
+        var parts = key[JobTypePrefix.Length..].Split(':');
+
+        return parts.Length == 4
+            ? new BridgeListenerJobType(Uri.UnescapeDataString(parts[0]), Uri.UnescapeDataString(parts[1]), Uri.UnescapeDataString(parts[2]), Uri.UnescapeDataString(parts[3]))
+            : null;
+    }
+
     // A queue or topic a bridge sends to, so a process without the send registration lists it: same shape as a
     // listener's identity, value = when a send to it was last recorded.
     public const string SendIdentityPrefix = "bridgesend:";

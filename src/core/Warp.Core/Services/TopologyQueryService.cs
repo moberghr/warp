@@ -34,7 +34,8 @@ public sealed partial class TopologyQueryService<TContext> : ITopologyQueryServi
     private readonly int _maxJobRows;
     private readonly int _maxAdapterRows;
 
-    // This process's bridge registrations (#441): broker nodes and edges drawn per request, never cached or read.
+    // This process's bridge registrations (#441): broker nodes and edges drawn per request, never cached; listeners
+    // other processes run come from their job-type rows (RecordedListenerJobTypes).
     internal IReadOnlyCollection<BridgeSendEndpoint> BridgeSends { get; init; } = [];
 
     internal IReadOnlyCollection<BridgeListenerRegistration> BridgeListeners { get; init; } = [];
@@ -68,10 +69,24 @@ public sealed partial class TopologyQueryService<TContext> : ITopologyQueryServi
             ? await _cache.GetOrCreate(new TopologyCacheKey(p.From, p.To), x => Read(p, x), ct)
             : null;
 
-        return BridgeTopology.Add(TopologyPostProcess.View(graph, previous, query.Application), BridgeSends, BridgeListeners);
+        return BridgeTopology.Add(TopologyPostProcess.View(graph, previous, query.Application), BridgeSends, BridgeListeners, await RecordedListenerJobTypes(ct));
     }
 
     private static List<List<T>> Chunks<T>(IEnumerable<T> source) => [.. source.Chunk(ChunkSize).Select(x => x.ToList())];
+
+    // The job types bridge listeners on any server produce (#441), from the rows each listener writes when it starts:
+    // without them a dashboard-only process, which runs no listener, draws no queue a job was received from. A few
+    // Statistic keys under one prefix, read on the primary key per request, like the Bridges page reads identities.
+    private async Task<List<BridgeListenerJobType>> RecordedListenerJobTypes(CancellationToken ct)
+    {
+        var keys = await _context.Set<Statistic>()
+            .AsNoTracking()
+            .Where(x => x.Key.StartsWith(BridgeListenerStats.JobTypePrefix))
+            .Select(x => x.Key)
+            .ToListAsync(ct);
+
+        return [.. keys.Select(BridgeListenerStats.ParseJobType).OfType<BridgeListenerJobType>()];
+    }
 
     private async Task<TopologyModel> Read(TopologyWindow window, CancellationToken ct)
     {
