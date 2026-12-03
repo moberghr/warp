@@ -37,9 +37,10 @@ Warp checks the database when the process starts and refuses to start, naming th
 | Background services | Yes |
 | Dashboard | Yes |
 | Several Warp processes on one host, sharing the file | Yes |
-| `UseDatabasePush()` | No |
+| `UseDatabasePush()` | No. It throws at registration |
 | Dashboard push between processes | No. It works inside one process |
 | More than one host on one file | No |
+| `RecreateWarpJobIndexesOnline` in migrations | No. EF's ordinary index migration applies |
 
 ## One host only
 
@@ -51,16 +52,31 @@ Locks for `[Mutex]`, `[Semaphore]`, rate limits and sagas are files in a directo
 opt.UseSqlite(x => x.LockDirectory = "/var/lib/myapp/locks");
 ```
 
-Every process must then use the same directory. File names are hashes of the lock names, never the keys themselves. The operating system releases a lock when its process ends.
+Every process must then use the same directory, and only the application's own account should be able to write to it. File names are hashes of the lock names, never the keys themselves. The operating system releases a lock when its process ends.
 
 ## One writer at a time
 
 SQLite lets many connections read while one writes. Every claim, completion, keep-alive and background task Warp runs is a write, and they take turns.
 
-- **Workers do not add write capacity.** More workers run more handlers at once, but their database writes still queue. Size `WorkerCount` for what your handlers do, not for queue throughput.
-- **Keep your own write transactions short.** A transaction on your `DbContext` holds the database's write lock from the moment it begins. While it is open, Warp cannot claim jobs, record completions or renew keep-alives. One held longer than `InvisibilityTimeout` (5 minutes by default) makes crash recovery requeue jobs that are still running.
-- **Do not call a Warp service that writes from inside your own open transaction.** `IJobCommandService`, for example, writes on Warp's own connection and waits for your transaction, which is waiting for it. The call fails when the command timeout runs out. Publishing through `IPublisher` is not affected: it uses your context and commits with your data.
-- **A writer that waits blocks its thread.** A connection that finds the database busy waits up to its command timeout (30 seconds by default) and then fails with `SQLITE_BUSY`, which Warp treats as retryable.
+- **Warp's own writes queue without holding threads.** Inside one process, Warp's contexts wait for their turn asynchronously, so a busy queue does not tie up the thread pool. This covers Warp's writes only.
+- **Your own writes, and other processes, wait on a thread.** A write on your `DbContext` that finds the database busy blocks its thread until the lock is free or the command timeout runs out (30 seconds by default), then fails with `SQLITE_BUSY`. Warp treats that error as retryable. The driver retries a busy database every 150 ms, so writers that pile up this way get the lock one at a time at about that pace, however short each write is. Handlers that write through your `DbContext` at the same moment are the usual case: keep `WorkerCount` modest if they do.
+- **Keep your own write transactions short.** A transaction on your `DbContext` holds the database's write lock from the moment it begins. While it is open, Warp cannot claim jobs, record completions or renew keep-alives. Jobs are delayed, not lost; but a transaction held longer than `InvisibilityTimeout` (5 minutes by default) makes crash recovery requeue jobs that are still running.
+- **Do not call a Warp service that writes from inside your own open transaction.** `IJobCommandService`, for example, writes on Warp's own connection and waits for your transaction, which is waiting for it. The call fails with `SQLITE_BUSY` when the command timeout runs out. Publishing through `IPublisher` is not affected: it uses your context and commits with your data.
+- **A background task holds the write lock while it runs.** Warp's maintenance tasks each run in one transaction and work in bounded slices, so a run is short. A run that lasts longer than the task's own interval can be started again right after it ends, by this or another process.
+
+## Throughput
+
+Workers do not add write capacity, but in dispatcher mode (the default) completions are written in batches, so more workers mean more jobs per write.
+
+Measured once, on a 16-core desktop, with handlers that do nothing and 2,000 jobs in one process:
+
+| Workers | Dispatcher mode (default) | `UseDispatcher = false` |
+|---|---|---|
+| 1 | about 750 jobs/s | about 300 jobs/s |
+| 5 | about 1,500 jobs/s | about 350 jobs/s |
+| 20 | about 3,000 jobs/s | about 300 jobs/s |
+
+Read these as an order of magnitude, not a benchmark. The practical advice is to stay on dispatcher mode: with it off, each job commits its own completion and throughput stays flat however many workers you add.
 
 ## Wake-up latency
 
@@ -73,3 +89,15 @@ A WAL database is up to three files: `app.db`, `app.db-wal` and `app.db-shm`. Co
 ## Testing your application
 
 An application whose tests swap its context to in-memory SQLite keeps working with `UseSqlite()` registered: Warp sees that the database is not a file and runs its services on your context, as described in [Testing apps that use Warp](testing-apps.md). Nothing executes jobs in that mode.
+
+## What Warp's own tests skip on SQLite
+
+Warp's database tests run on SQLite as they do on PostgreSQL and SQL Server. These are left out, each for a stated reason:
+
+- **Database push:** every push test. SQLite has none.
+- **Query plans:** the tests that pin PostgreSQL's and SQL Server's plans for the claim, the completion and the Orchestrator's queries.
+- **Row locks:** tests that hold one row locked and expect a second claim to skip past it, or two differently-keyed locks to run side by side. SQLite has one write lock, so the second writer waits.
+- **Two tasks at once in the scheduler:** tests that need two background tasks, or a task and its own lease renewal, to write at the same moment.
+- **Schemas, logins and ports:** the `warp` schema test, and the startup tests for a wrong password and a closed port. A missing database file has its own test.
+- **Column length:** one test that relies on the database rejecting an over-long value. SQLite stores it.
+- **Online index rebuild:** the migration helper's tests.

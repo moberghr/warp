@@ -210,3 +210,14 @@
 - **A TestServer-bound `HttpClient` never emits `http.client.request.duration`.** `System.Net.Http` records it only in the `SocketsHttpHandler`/`HttpClientHandler` pipeline, and a TestServer client uses TestServer's own handler.
   - **Rule:** pin the HttpClient preset's contents with a NoDb options test, and verify the meter itself against a real socket handler if ever needed.
 - **`.claude/rules/testing.md` §4.2/§4.3 name a `FixtureKind` that does not exist.** The source generator takes plain `[GenerateDatabaseTests]`, with optional `WithPush`/`SerializeInCollection`. Several briefs copied the stale text, and the agents' first builds failed on it. Fix the rule text.
+
+## 2026-12-03: SQLite provider (feat/sqlite-provider)
+
+- **Microsoft.Data.Sqlite's async calls are synchronous, and a busy database is answered by sleeping 150 ms and retrying.** Writers that contend outside a queue get the lock one at a time at that pace (about 6.5 writes a second, however short each write is) and each holds a thread while it waits. 51 concurrent writers needed 7.6 s against a 5 s command timeout; it looked like thread-pool starvation and was not (pending work items stayed flat at any minimum thread count).
+  - **Rule:** queue in-process SQLite writers asynchronously (`SqliteWriteGate`) and measure before naming starvation: sample pending work items and time in the driver, as §0.3 asks.
+- **A try-lock that answers "held" for any writer loses wakes.** The first SQLite `RunUnderTransactionLockAsync` returned false whenever SQLite's write lock was taken by anyone, so a signalled server task was skipped while an unrelated claim ran, and its lease sat until the next grid point.
+  - **Rule:** "held by another caller" means the same KEY. Contention on the shared write lock is a wait, not a refusal.
+- **"First row per group" in LINQ (`GroupBy(...).Select(g => g.OrderBy(...).First())`) needs APPLY, which SQLite does not have.** It fails at translation, so it fails for every call, data or not.
+  - **Rule:** join the grouped aggregate back to the rows and let the DATABASE match the keys. Matching them again in memory with an ordinal compare drops a group on a case-insensitive collation.
+- **EF Core raises no event when a transaction is disposed without commit or rollback, and a suppressed `DataReaderDisposing` skips disposing the command and closing the connection.** An interceptor that owns a resource needs the connection close/dispose events as its backstop, and must not suppress a dispose.
+- **A release test proves nothing unless it first asserts the resource was held and keeps the connection open,** otherwise the close backstop releases it whatever the code under test does. Check such tests by deleting the release and seeing exactly that test fail.
