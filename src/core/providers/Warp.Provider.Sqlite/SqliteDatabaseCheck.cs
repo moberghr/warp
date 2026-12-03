@@ -11,6 +11,8 @@ internal static class SqliteDatabaseCheck
     public static readonly Version RequiredVersion = new(3, 35, 0);
 
     // SQLite result codes (https://sqlite.org/rescode.html), primary codes in the low byte.
+    private const int Busy = 5;
+    private const int Locked = 6;
     private const int Corrupt = 11;
     private const int CannotOpen = 14;
     private const int NotADatabase = 26;
@@ -82,6 +84,12 @@ internal static class SqliteDatabaseCheck
                 "string at the application's database file, or restore it from a backup.",
                 e);
         }
+        catch (SqliteException e) when ((e.SqliteErrorCode & 0xFF) is not (Busy or Locked))
+        {
+            // Which error a file this process cannot use raises depends on the platform: Windows answers a directory
+            // that refuses new files with CANTOPEN, Linux does not. A busy database is left as it is (it is transient).
+            throw CannotOpenFile(file, e);
+        }
     }
 
     // CANTOPEN also comes from a statement on a file that opened: in WAL mode the first read creates the -shm file (and a
@@ -98,7 +106,7 @@ internal static class SqliteDatabaseCheck
         }
 
         return new InvalidOperationException(
-            $"Warp could not open the SQLite database '{file}' (SQLite error {e.SqliteErrorCode}). The file exists: check that " +
+            $"Warp could not open the SQLite database '{file}' (SQLite error {e.SqliteErrorCode}: {e.Message}). The file exists: check that " +
             "this process may read and write the file AND create files in its directory (in WAL mode SQLite keeps the " +
             "'-wal' and '-shm' files beside the database).",
             e);
