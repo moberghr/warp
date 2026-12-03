@@ -19,8 +19,8 @@ public sealed class BridgeTypeAttributeMapper : IBridgeMessageMapper
         _jsonOptions = jsonOptions ?? DefaultJsonOptions;
     }
 
-    // The job types this mapper produces: the topology draws an edge from the listener's queue to each.
-    internal IReadOnlyList<Type> JobTypes => _jobTypes;
+    /// <inheritdoc />
+    public IReadOnlyList<Type> JobTypes => _jobTypes;
 
     /// <summary>Maps messages whose type attribute is <paramref name="typeName"/> to <typeparamref name="T"/>.</summary>
     public BridgeTypeAttributeMapper Map<T>(string typeName)

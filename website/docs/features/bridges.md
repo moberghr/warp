@@ -103,6 +103,8 @@ The job continues the sender's trace from `traceparent`, else from `AWSTraceHead
 sqs.Mapper = SqsMappers.Sns(BridgeMappers.TypeAttribute().Map<OrderPlaced>("OrderPlaced"));
 ```
 
+A custom `IBridgeMessageMapper` can also return the job types it produces from `JobTypes` (optional; empty by default), so the topology draws an edge from its queue to each. The built-in mappers do, and the SNS envelope mapper forwards its inner mapper's.
+
 ### Unmappable messages
 
 A message no mapper can map (unknown type, a body that won't parse) creates no job and is **left in the queue**, so SQS's own redrive policy moves it to your dead-letter queue. That needs no extra permission on a queue someone else owns. On a FIFO queue such a message blocks its group until redrive.
@@ -124,7 +126,6 @@ All of it is read from the job's metadata, Warp's counters and the registrations
 ### Not yet
 
 - Filtering the job list by queue, and a link from a send job to the jobs received from it, need an indexed column and are not built yet. The received job links to its sender, not the other way round.
-- A listener behind `SqsMappers.Sns(...)` draws no receive edges on the topology yet.
 
 ## Next steps
 

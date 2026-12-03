@@ -18,6 +18,9 @@ public sealed class SqsSnsMapper : IBridgeMessageMapper
     }
 
     /// <inheritdoc />
+    public IReadOnlyList<Type> JobTypes => _inner.JobTypes;
+
+    /// <inheritdoc />
     public BridgeMapResult Map(BridgeInboundMessage message)
     {
         ArgumentNullException.ThrowIfNull(message);

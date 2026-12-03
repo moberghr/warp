@@ -45,7 +45,7 @@ public static class BridgeServiceConfiguration
         {
             var endpoint = sp.GetRequiredKeyedService<IBridgeBroker>(brokerKind).Describe(options.Address);
 
-            var jobTypes = (options.Mapper as BridgeTypeAttributeMapper)?.JobTypes ?? [];
+            var jobTypes = options.Mapper!.JobTypes;
 
             return new BridgeListenerRegistration(BridgeListenerService<TContext>.ResolveName(options, endpoint), endpoint.Kind, endpoint.Address, options.Queue, jobTypes);
         });
