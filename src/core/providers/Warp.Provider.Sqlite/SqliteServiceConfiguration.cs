@@ -14,7 +14,8 @@ namespace Warp.Provider.Sqlite;
 /// <summary>
 /// Registers the SQLite provider services for Warp: the job and row SQL, the exception classifier, the file-based
 /// lock and semaphore providers, Warp's own contexts on the same database file, and a startup check. Call
-/// <c>opt.UseSqlite()</c> inside the <c>AddWarp</c> or <c>AddWarpServer</c> lambda, with <c>opt.Schema = null</c>.
+/// <c>opt.UseSqlite()</c> inside the <c>AddWarp</c> or <c>AddWarpServer</c> lambda. <c>opt.Schema</c> may keep its default:
+/// SQLite has no schemas, and EF Core's SQLite provider leaves the schema out of the tables and statements.
 /// <para>
 /// For one host: any number of Warp processes may share one database file, on one machine. SQLite has no
 /// cross-process notification, so <c>UseDatabasePush()</c> is not available; a job enqueued by another process is
@@ -81,7 +82,7 @@ public static class SqliteServiceConfiguration
                 sp.GetRequiredService<ILogger<SqliteSemaphoreProvider>>()));
 
         // Refuses to start on a database the provider cannot run on (in memory with a server, not WAL, an old
-        // library, a schema).
+        // library).
         builder.Services.TryAddEnumerable(ServiceDescriptor.Singleton<IHostedService, SqliteDatabaseCheckService<TContext>>());
 
         // Points Warp's own contexts at the same database file as TContext.

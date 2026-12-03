@@ -23,18 +23,6 @@ internal static class SqliteDatabaseCheck
             "An application that only publishes (AddWarp) may use an in-memory database; Warp's services then use its context.");
     }
 
-    public static void EnsureSchema(string? schema)
-    {
-        if (schema is null)
-        {
-            return;
-        }
-
-        throw new InvalidOperationException(
-            $"Warp on SQLite needs Schema = null, and it is '{schema}'. SQLite has no schemas. " +
-            "Set opt.Schema = null in AddWarp / AddWarpServer.");
-    }
-
     public static void EnsureVersion(string reported)
     {
         if (Version.TryParse(reported, out var version) && version >= RequiredVersion)

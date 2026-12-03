@@ -10,9 +10,9 @@ namespace Warp.Tests.Fixtures;
 /// Per-test-class SQLite fixture. Each test class gets its own database FILE in a temporary directory (an
 /// in-memory database is private to one connection, and Warp's workers, server tasks and own contexts each open
 /// their own), so test classes run fully in parallel. Created with <c>EnsureCreated</c>, which puts it in WAL mode
-/// as the provider's startup check requires, with no schema. Tests within a class share the database and rely on
-/// Respawn (its SQLite adapter) between tests for isolation: the file is emptied, never deleted, because pooled
-/// connections may still hold it open.
+/// as the provider's startup check requires, from a model with Warp's default schema (SQLite leaves it out of the
+/// tables). Tests within a class share the database and rely on Respawn (its SQLite adapter) between tests for
+/// isolation: the file is emptied, never deleted, because pooled connections may still hold it open.
 /// </summary>
 public class SqliteClassFixture : IAsyncLifetime, IDatabaseFixture
 {
@@ -86,7 +86,8 @@ public class SqliteClassFixture : IAsyncLifetime, IDatabaseFixture
             builder.AddInterceptors(SqliteWriteGateInterceptor.Instance);
         }
 
-        return new TestContext(builder.Options, schema: null);
+        // Warp's default schema, as a host keeps it: the model carries "warp" and SQLite leaves it out of every statement.
+        return new TestContext(builder.Options);
     }
 
     public async ValueTask DisposeAsync()

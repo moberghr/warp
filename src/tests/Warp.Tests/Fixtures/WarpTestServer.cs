@@ -293,8 +293,7 @@ public class WarpTestServer : IAsyncDisposable
                     }
                     else if (isSqlite)
                     {
-                        // SQLite has no schemas; the provider's startup check refuses one.
-                        config.Schema = null;
+                        // Warp's default Schema stays: SQLite ignores it (SqliteSchemaTests).
                         config.UseSqlite();
                     }
                     else

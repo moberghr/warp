@@ -43,7 +43,7 @@ public sealed class SqliteDatabaseCheckServiceTests : IAsyncLifetime
     [TimedFact]
     public async Task StartAsync_ServerOnAnInMemoryDatabase_ThrowsAskingForAFile()
     {
-        await using var provider = Build("Data Source=:memory:", server: true, schema: null);
+        await using var provider = Build("Data Source=:memory:", server: true);
 
         var exception = await Should.ThrowAsync<InvalidOperationException>(() => Check(provider).StartAsync(Ct));
 
@@ -53,27 +53,16 @@ public sealed class SqliteDatabaseCheckServiceTests : IAsyncLifetime
     [TimedFact]
     public async Task StartAsync_PublisherOnAnInMemoryDatabase_StandsDown()
     {
-        await using var provider = Build("Data Source=:memory:", server: false, schema: "warp");
+        await using var provider = Build("Data Source=:memory:", server: false);
 
         await Should.NotThrowAsync(() => Check(provider).StartAsync(Ct));
-    }
-
-    [TimedFact]
-    public async Task StartAsync_ASchemaConfigured_ThrowsNamingTheSetting()
-    {
-        await CreateDatabaseAsync(walMode: true);
-        await using var provider = Build(FileConnectionString, server: true, schema: "warp");
-
-        var exception = await Should.ThrowAsync<InvalidOperationException>(() => Check(provider).StartAsync(Ct));
-
-        exception.Message.ShouldContain("opt.Schema = null");
     }
 
     [TimedFact]
     public async Task StartAsync_DatabaseNotInWalMode_ThrowsNamingThePragma()
     {
         await CreateDatabaseAsync(walMode: false);
-        await using var provider = Build(FileConnectionString, server: true, schema: null);
+        await using var provider = Build(FileConnectionString, server: true);
 
         var exception = await Should.ThrowAsync<InvalidOperationException>(() => Check(provider).StartAsync(Ct));
 
@@ -83,7 +72,7 @@ public sealed class SqliteDatabaseCheckServiceTests : IAsyncLifetime
     [TimedFact]
     public async Task StartAsync_DatabaseFileMissing_ThrowsWithoutCreatingIt()
     {
-        await using var provider = Build(FileConnectionString, server: true, schema: null);
+        await using var provider = Build(FileConnectionString, server: true);
 
         var exception = await Should.ThrowAsync<InvalidOperationException>(() => Check(provider).StartAsync(Ct));
 
@@ -100,7 +89,7 @@ public sealed class SqliteDatabaseCheckServiceTests : IAsyncLifetime
         await CreateDatabaseAsync(walMode: true);
         SqliteConnection.ClearPool(new SqliteConnection(FileConnectionString));
         System.IO.File.Exists(File + "-shm").ShouldBeFalse("the last connection's close removes the -shm file");
-        await using var provider = Build(FileConnectionString, server: true, schema: null);
+        await using var provider = Build(FileConnectionString, server: true);
         using var denied = NewFilesDenied.In(_directory);
 
         var exception = await Should.ThrowAsync<InvalidOperationException>(() => Check(provider).StartAsync(Ct));
@@ -111,10 +100,10 @@ public sealed class SqliteDatabaseCheckServiceTests : IAsyncLifetime
     }
 
     [TimedFact]
-    public async Task StartAsync_WalFileDatabaseWithoutASchema_Starts()
+    public async Task StartAsync_WalFileDatabaseWithWarpsDefaultSchema_Starts()
     {
         await CreateDatabaseAsync(walMode: true);
-        await using var provider = Build(FileConnectionString, server: true, schema: null);
+        await using var provider = Build(FileConnectionString, server: true);
 
         await Should.NotThrowAsync(() => Check(provider).StartAsync(Ct));
     }
@@ -125,11 +114,7 @@ public sealed class SqliteDatabaseCheckServiceTests : IAsyncLifetime
         var services = new ServiceCollection();
         services.AddLogging();
         services.AddDbContext<TestContext>(x => x.UseInMemoryDatabase($"check-{Guid.NewGuid():N}"));
-        services.AddWarp<TestContext>(x =>
-        {
-            x.Schema = "warp";
-            x.UseSqlite();
-        });
+        services.AddWarp<TestContext>(x => x.UseSqlite());
         await using var provider = services.BuildServiceProvider();
 
         await Should.NotThrowAsync(() => Check(provider).StartAsync(Ct));
@@ -139,7 +124,7 @@ public sealed class SqliteDatabaseCheckServiceTests : IAsyncLifetime
     public async Task StartAsync_TheFileIsNotADatabase_SaysSoWithoutAskingForMigrations()
     {
         await System.IO.File.WriteAllTextAsync(File, "this is a text file, not a SQLite database, and it is long enough to have a header to read", Ct);
-        await using var provider = Build(FileConnectionString, server: true, schema: null);
+        await using var provider = Build(FileConnectionString, server: true);
 
         var exception = await Should.ThrowAsync<InvalidOperationException>(() => Check(provider).StartAsync(Ct));
 
@@ -150,26 +135,19 @@ public sealed class SqliteDatabaseCheckServiceTests : IAsyncLifetime
     private static SqliteDatabaseCheckService<TestContext> Check(ServiceProvider provider) =>
         provider.GetServices<IHostedService>().OfType<SqliteDatabaseCheckService<TestContext>>().Single();
 
-    private static ServiceProvider Build(string connectionString, bool server, string? schema)
+    // Warp's configuration as it comes, Schema "warp" included: SQLite ignores it.
+    private static ServiceProvider Build(string connectionString, bool server)
     {
         var services = new ServiceCollection();
         services.AddLogging();
         services.AddDbContext<TestContext>(x => x.UseSqlite(connectionString));
         if (server)
         {
-            services.AddWarpServer<TestContext>(x =>
-            {
-                x.Schema = schema;
-                x.UseSqlite();
-            });
+            services.AddWarpServer<TestContext>(x => x.UseSqlite());
         }
         else
         {
-            services.AddWarp<TestContext>(x =>
-            {
-                x.Schema = schema;
-                x.UseSqlite();
-            });
+            services.AddWarp<TestContext>(x => x.UseSqlite());
         }
 
         return services.BuildServiceProvider();
@@ -227,7 +205,7 @@ public sealed class SqliteDatabaseCheckServiceTests : IAsyncLifetime
     // way would have it.
     private async Task CreateDatabaseAsync(bool walMode)
     {
-        await using var context = new TestContext(new DbContextOptionsBuilder<TestContext>().UseSqlite(FileConnectionString).Options, schema: null);
+        await using var context = new TestContext(new DbContextOptionsBuilder<TestContext>().UseSqlite(FileConnectionString).Options);
         await context.Database.EnsureCreatedAsync(Ct);
         if (!walMode)
         {

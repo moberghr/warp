@@ -24,7 +24,6 @@ internal sealed class SqliteDatabaseCheckService<TContext> : IHostedService
 {
     private readonly WarpDatabaseConnection<TContext> _connection;
     private readonly IEnumerable<IWarpServerPresence> _servers;
-    private readonly IOptions<WarpConfiguration> _configuration;
     private readonly IServiceScopeFactory _scopes;
     private readonly ILogger<SqliteDatabaseCheckService<TContext>> _logger;
     private readonly WarpStartupGate _gate;
@@ -32,14 +31,12 @@ internal sealed class SqliteDatabaseCheckService<TContext> : IHostedService
     public SqliteDatabaseCheckService(
         WarpDatabaseConnection<TContext> connection,
         IEnumerable<IWarpServerPresence> servers,
-        IOptions<WarpConfiguration> configuration,
         IServiceScopeFactory scopes,
         ILogger<SqliteDatabaseCheckService<TContext>> logger,
         WarpStartupGate gate)
     {
         _connection = connection;
         _servers = servers;
-        _configuration = configuration;
         _scopes = scopes;
         _logger = logger;
         _gate = gate;
@@ -76,8 +73,6 @@ internal sealed class SqliteDatabaseCheckService<TContext> : IHostedService
 
             return;
         }
-
-        SqliteDatabaseCheck.EnsureSchema(_configuration.Value.Schema);
 
         await _gate.RunCheckAsync(
             "SQLite database check",

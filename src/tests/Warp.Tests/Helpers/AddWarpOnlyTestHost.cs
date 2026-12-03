@@ -65,7 +65,6 @@ internal sealed class AddWarpOnlyTestHost : IAsyncDisposable
             }
             else if (isSqlite)
             {
-                x.Schema = null;
                 x.UseSqlite();
             }
             else

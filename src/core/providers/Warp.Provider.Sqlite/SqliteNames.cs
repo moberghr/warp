@@ -3,8 +3,9 @@ using Microsoft.EntityFrameworkCore.Metadata;
 
 namespace Warp.Provider.Sqlite;
 
-// Quoted identifiers from the resolved model. Never schema-qualified: SQLite has no schemas, and EF Core's SQLite
-// provider drops a configured one from the model (the startup check refuses one anyway).
+// Quoted identifiers from the resolved model. Never schema-qualified: SQLite has no schemas. The model keeps a configured
+// schema (Warp's default "warp"), and EF Core's SQLite provider leaves it out of every statement and migration it
+// generates, so the provider leaves it out too (SqliteSchemaTests).
 internal static class SqliteNames
 {
     public static string Quote(string identifier) => $"\"{identifier.Replace("\"", "\"\"", StringComparison.Ordinal)}\"";

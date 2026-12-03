@@ -29,12 +29,4 @@ public sealed class SqliteDatabaseCheckTests
 
         exception.Message.ShouldContain("PRAGMA journal_mode=WAL;");
     }
-
-    [TimedFact]
-    public void EnsureSchema_Warp_ThrowsNamingTheSetting()
-    {
-        var exception = Should.Throw<InvalidOperationException>(() => SqliteDatabaseCheck.EnsureSchema("warp"));
-
-        exception.Message.ShouldContain("opt.Schema = null");
-    }
 }
