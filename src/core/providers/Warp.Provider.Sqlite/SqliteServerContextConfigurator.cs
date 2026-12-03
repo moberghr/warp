@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Warp.Core;
 
 namespace Warp.Provider.Sqlite;
@@ -42,5 +43,10 @@ internal sealed class SqliteServerContextConfigurator<TContext> : IWarpServerCon
         // the thread (SqliteWriteGate), and open one at a time per pool (SqlitePoolOpenInterceptor). The application's own
         // context gets the same interceptors through SqliteApplicationContextInterceptors.
         optionsBuilder.UseSqlite(_connectionString).AddInterceptors(SqliteWriteGateInterceptor.Instance, SqlitePoolOpenInterceptor.Instance);
+
+        // Warp's tables keep their configured schema in the model, the default included, and SQLite ignores it as
+        // documented, so EF's model validation would log one warning per Warp entity. Ignored here, for both of Warp's
+        // contexts alike: they keep one options shape, rule 2.14. The application's context logs as it is configured.
+        optionsBuilder.ConfigureWarnings(x => x.Ignore(SqliteEventId.SchemaConfiguredWarning));
     }
 }
