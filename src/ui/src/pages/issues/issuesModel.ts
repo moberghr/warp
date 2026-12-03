@@ -79,3 +79,33 @@ export function writeIssuesParams(params: URLSearchParams, filters: IssuesFilter
 
   return next;
 }
+
+const HOUR_MS = 3_600_000;
+
+/** At least this many hourly slots, so one busy hour is one bar among many instead of a full-width block. */
+export const TREND_MIN_HOURS = 24;
+
+/** At most this many: a group seen over weeks keeps its newest week. */
+export const TREND_MAX_HOURS = 168;
+
+/**
+ * The issue's hourly trend as contiguous slots ending at the current hour, empty hours included. The API returns
+ * only the hours that had events, so drawn as-is a group seen in a single hour was one bar the width of the chart.
+ */
+export function trendSlots(points: { hour: string; count: number }[], now: Date): { hour: Date; count: number }[] {
+  const end = Math.floor(now.getTime() / HOUR_MS) * HOUR_MS;
+  const counts = new Map<number, number>();
+  for (const point of points) {
+    const hour = Math.floor(new Date(point.hour).getTime() / HOUR_MS) * HOUR_MS;
+    counts.set(hour, (counts.get(hour) ?? 0) + point.count);
+  }
+
+  const earliest = Math.min(end - (TREND_MIN_HOURS - 1) * HOUR_MS, ...counts.keys());
+  const start = Math.max(earliest, end - (TREND_MAX_HOURS - 1) * HOUR_MS);
+  const slots: { hour: Date; count: number }[] = [];
+  for (let hour = start; hour <= end; hour += HOUR_MS) {
+    slots.push({ hour: new Date(hour), count: counts.get(hour) ?? 0 });
+  }
+
+  return slots;
+}

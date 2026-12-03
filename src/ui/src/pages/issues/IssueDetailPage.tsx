@@ -8,6 +8,7 @@ import * as api from '@/api';
 import { ErrorGroupStatus, ErrorSource } from '@/types/issues';
 import type { ErrorGroupTrendPoint, ErrorSample } from '@/types/issues';
 import { SourceBadge, StatusChip, IssueFlags } from './shared';
+import { trendSlots } from './issuesModel';
 import { HttpStatus } from '@/pages/adapters/shared';
 import { DASHBOARD_LOCALE } from '@/utils/format';
 
@@ -195,22 +196,35 @@ function Field({ label, value, relative }: { label: string; value: string | null
 }
 
 // Dependency-free hourly volume bars. Mirrors the neutral inline-SVG approach used by the trace
-// waterfall / adapter sparkline — no chart library on this leaf detail view.
+// waterfall / adapter sparkline — no chart library on this leaf detail view. Every hour of the span is a slot
+// (trendSlots), so the bars keep their width and the time axis reads left to right.
 function TrendChart({ points }: { points: ErrorGroupTrendPoint[] }) {
+  const slots = useMemo(() => trendSlots(points, new Date()), [points]);
   const width = 640;
   const height = 80;
-  const max = Math.max(1, ...points.map((p) => p.count));
+  const max = Math.max(1, ...slots.map((x) => x.count));
   const gap = 2;
-  const barWidth = points.length > 0 ? Math.max(1, (width - gap * (points.length - 1)) / points.length) : width;
+  const barWidth = Math.max(1, (width - gap * (slots.length - 1)) / slots.length);
+  const label = (hour: Date) => hour.toLocaleString(DASHBOARD_LOCALE, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
 
   return (
-    <svg width="100%" height={height} viewBox={`0 0 ${width} ${height}`} preserveAspectRatio="none" className="text-primary" role="img" aria-label="Events per hour">
-      {points.map((p, i) => {
-        const h = Math.max(1, (p.count / max) * (height - 2));
-        const x = i * (barWidth + gap);
+    <div>
+      <svg width="100%" height={height} viewBox={`0 0 ${width} ${height}`} preserveAspectRatio="none" className="text-primary" role="img" aria-label="Events per hour">
+        {slots.map((x, i) => {
+          const h = x.count > 0 ? Math.max(2, (x.count / max) * (height - 2)) : 1;
 
-        return <rect key={p.hour} x={x} y={height - h} width={barWidth} height={h} rx={1} fill="currentColor" opacity={0.75} />;
-      })}
-    </svg>
+          return (
+            <rect key={x.hour.getTime()} x={i * (barWidth + gap)} y={height - h} width={barWidth} height={h} rx={1} fill="currentColor" opacity={x.count > 0 ? 0.75 : 0.12}>
+              <title>{`${label(x.hour)}: ${x.count.toLocaleString(DASHBOARD_LOCALE)}`}</title>
+            </rect>
+          );
+        })}
+      </svg>
+      <div className="mt-1 flex justify-between text-xs text-muted-foreground tabular-nums">
+        <span>{label(slots[0].hour)}</span>
+        <span>{`peak ${max.toLocaleString(DASHBOARD_LOCALE)} / hour`}</span>
+        <span>{label(slots[slots.length - 1].hour)}</span>
+      </div>
+    </div>
   );
 }
