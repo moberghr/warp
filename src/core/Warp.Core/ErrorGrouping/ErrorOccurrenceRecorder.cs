@@ -2,6 +2,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Warp.Core.Data.Entities;
+using Warp.Core.Enums;
 
 namespace Warp.Core.ErrorGrouping;
 
@@ -25,6 +26,14 @@ internal sealed class ErrorOccurrenceRecorder : IErrorOccurrenceRecorder
     public async Task RecordAsync(ErrorOccurrenceReport report, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(report);
+
+        // Job, Endpoint, Adapter and Client occurrences are written by their own pipelines, with their own
+        // counting rules (§8.29); a second writer would double-count them.
+        if (report.Source is not ErrorSource.Bridge)
+        {
+            throw new ArgumentException($"Error source {report.Source} is recorded by Warp itself; {nameof(IErrorOccurrenceRecorder)} accepts {ErrorSource.Bridge} only.", nameof(report));
+        }
+
         if (string.IsNullOrWhiteSpace(report.ErrorType))
         {
             throw new ArgumentException("An error occurrence needs an error type.", nameof(report));

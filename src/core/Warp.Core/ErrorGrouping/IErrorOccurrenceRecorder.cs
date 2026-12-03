@@ -13,8 +13,13 @@ public interface IErrorOccurrenceRecorder
     /// <summary>
     /// Saves one occurrence in its own transaction. Best effort: a failed write is logged at Warning and not
     /// thrown, so a caller's own work never fails because its error could not be recorded. Only cancellation of
-    /// <paramref name="ct"/> throws.
+    /// <paramref name="ct"/> and an invalid report throw.
     /// </summary>
+    /// <exception cref="ArgumentException">
+    /// The source is one Warp's own pipelines record (<see cref="ErrorSource.Job"/>, <see cref="ErrorSource.Endpoint"/>,
+    /// <see cref="ErrorSource.Adapter"/>, <see cref="ErrorSource.Client"/>): only <see cref="ErrorSource.Bridge"/> is
+    /// accepted. Or the error type is empty.
+    /// </exception>
     Task RecordAsync(ErrorOccurrenceReport report, CancellationToken ct);
 }
 
@@ -25,7 +30,7 @@ public interface IErrorOccurrenceRecorder
 /// </summary>
 public sealed class ErrorOccurrenceReport
 {
-    /// <summary>Where the error came from. <see cref="ErrorSource.Bridge"/> for a broker bridge.</summary>
+    /// <summary>Where the error came from: <see cref="ErrorSource.Bridge"/>, the only source not recorded by Warp's own pipelines.</summary>
     public required ErrorSource Source { get; init; }
 
     /// <summary>The error's kind: an exception type name, or a stable label such as <c>UnmappableMessage</c>.</summary>
