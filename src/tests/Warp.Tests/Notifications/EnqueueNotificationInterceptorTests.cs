@@ -7,6 +7,7 @@ using Warp.Core.Enums;
 using Warp.Core.Events;
 using Warp.Core.Notifications;
 using Warp.Provider.PostgreSql;
+using Warp.Provider.Sqlite;
 using Warp.Provider.SqlServer;
 using Warp.Tests.Fixtures;
 using Warp.Tests.TestData.Handlers;
@@ -275,9 +276,12 @@ public abstract class EnqueueNotificationInterceptorTestsBase : IAsyncLifetime
     [TimedFact]
     public async Task UseDatabasePush_ResolvingTransportAndContext_DoesNotDeadlock()
     {
+        SqliteSkip.When(_fixture, "database push does not exist on SQLite (spec D5)");
+
         await using var probe = _fixture.CreateContext();
         var connectionString = probe.Database.GetConnectionString()!;
         var isPostgres = probe.Database.ProviderName?.Contains("Npgsql", StringComparison.Ordinal) == true;
+        var isSqlite = probe.Database.IsSqlite();
 
         var services = new ServiceCollection();
         services.AddLogging();
@@ -286,6 +290,10 @@ public abstract class EnqueueNotificationInterceptorTestsBase : IAsyncLifetime
             if (isPostgres)
             {
                 options.UseNpgsql(connectionString).UseSnakeCaseNamingConvention();
+            }
+            else if (isSqlite)
+            {
+                options.UseSqlite(connectionString);
             }
             else
             {
@@ -297,6 +305,11 @@ public abstract class EnqueueNotificationInterceptorTestsBase : IAsyncLifetime
             if (isPostgres)
             {
                 opt.UsePostgreSql();
+            }
+            else if (isSqlite)
+            {
+                opt.Schema = null;
+                opt.UseSqlite();
             }
             else
             {
@@ -350,6 +363,7 @@ public abstract class EnqueueNotificationInterceptorTestsBase : IAsyncLifetime
         using var probe = _fixture.CreateContext();
         var connectionString = probe.Database.GetConnectionString()!;
         var isPostgres = probe.Database.ProviderName?.Contains("Npgsql", StringComparison.Ordinal) == true;
+        var isSqlite = probe.Database.IsSqlite();
 
         var services = new ServiceCollection();
         services.AddLogging();
@@ -358,6 +372,10 @@ public abstract class EnqueueNotificationInterceptorTestsBase : IAsyncLifetime
             if (isPostgres)
             {
                 options.UseNpgsql(connectionString).UseSnakeCaseNamingConvention();
+            }
+            else if (isSqlite)
+            {
+                options.UseSqlite(connectionString);
             }
             else
             {

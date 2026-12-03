@@ -32,7 +32,7 @@ Package ids are `Moberg.Warp.*`; namespaces are `Warp.*`:
 | Addon builder methods | `AddRetry`, `AddConcurrency`, `AddTimeout`, `AddRateLimit`, `AddSagas` | `Warp.Core.Retry`, `.Concurrency`, `.Timeout`, `.RateLimit`, `.Sagas` |
 | Dashboard | `MapWarpDashboard`, `AddWarpDashboard` | `Warp.Dashboard` |
 | HTTP endpoints | `WarpHttpGet` / `WarpHttpPost` / …, `AddWarpHttp`, `MapWarpHttp` | `Warp.Http` |
-| Database provider | `UsePostgreSql`, `UseSqlServer` | `Warp.Provider.PostgreSql`, `Warp.Provider.SqlServer` |
+| Database provider | `UsePostgreSql`, `UseSqlServer`, `UseSqlite` ([single host](operations/sqlite.md)) | `Warp.Provider.PostgreSql`, `Warp.Provider.SqlServer`, `Warp.Provider.Sqlite` |
 
 ## Setup
 

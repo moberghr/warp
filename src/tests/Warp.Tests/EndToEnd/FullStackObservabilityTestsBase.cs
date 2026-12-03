@@ -24,6 +24,7 @@ using Warp.Dashboard.Endpoints;
 using Warp.Http;
 using Warp.Http.Observability;
 using Warp.Provider.PostgreSql;
+using Warp.Provider.Sqlite;
 using Warp.Provider.SqlServer;
 using Warp.Tests.Fixtures;
 using Warp.Tests.Helpers;
@@ -489,6 +490,7 @@ public abstract class FullStackObservabilityTestsBase : IAsyncLifetime
         var probe = _fixture.CreateContext();
         var connectionString = probe.Database.GetConnectionString()!;
         var isPostgres = probe.Database.ProviderName?.Contains("Npgsql", StringComparison.Ordinal) == true;
+        var isSqlite = probe.Database.IsSqlite();
         await probe.DisposeAsync();
 
         var builder = WebApplication.CreateBuilder();
@@ -500,6 +502,10 @@ public abstract class FullStackObservabilityTestsBase : IAsyncLifetime
             if (isPostgres)
             {
                 options.UseNpgsql(connectionString).UseSnakeCaseNamingConvention();
+            }
+            else if (isSqlite)
+            {
+                options.UseSqlite(connectionString);
             }
             else
             {
@@ -515,6 +521,11 @@ public abstract class FullStackObservabilityTestsBase : IAsyncLifetime
             if (isPostgres)
             {
                 opt.UsePostgreSql();
+            }
+            else if (isSqlite)
+            {
+                opt.Schema = null;
+                opt.UseSqlite();
             }
             else
             {

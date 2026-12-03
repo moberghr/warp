@@ -44,6 +44,8 @@ public abstract class ClusterTaskSchedulerTestsBase : IAsyncLifetime
     [TimedFact]
     public async Task PassAsync_TwoServersAndOneDueTask_OnlyOneRunsIt()
     {
+        SqliteSkip.When(_fixture, "one writer: a running task holds the database's write lock in ServerTaskRunner's transaction, so the second server's claim waits for the first server's run to end and fails SQLITE_BUSY");
+
         var task = new PinnedTask(TimeSpan.FromHours(1));
         using var first = await BuildAsync(task);
         using var second = await BuildAsync(task);
@@ -227,6 +229,8 @@ public abstract class ClusterTaskSchedulerTestsBase : IAsyncLifetime
     [TimedFact]
     public async Task PassAsync_SignalBeforeTheFirstClaimWhileAnOldServerHoldsTheOldLock_TaskDoesNotRun()
     {
+        SqliteSkip.When(_fixture, "no server from before 8.0 (the lease) can exist: the SQLite provider is new in this release, so the rolling-deploy lock never applies");
+
         // A signal that arrived during registration is honoured by the first pass before any claim has
         // said whether a server from before the lease is alive. That run must take the old lock too
         // (rule 6.23): started without it, the task ran beside the old server's.
@@ -272,6 +276,8 @@ public abstract class ClusterTaskSchedulerTestsBase : IAsyncLifetime
     [TimedFact]
     public async Task PassAsync_MoreTimerTasksDueThanSlots_RunsTwoAtATime()
     {
+        SqliteSkip.When(_fixture, "one writer: each run holds the database's write lock in ServerTaskRunner's transaction, so a second timer task's BEGIN waits for the first and two never run at once");
+
         // Arrange: three timer-only tasks fall due together (the grid makes them), pinned in their run. Run all at
         // once, each held a connection of its own and the pool kept them; two slots is the cap.
         var barrier = new BarrierSignal();
@@ -309,6 +315,8 @@ public abstract class ClusterTaskSchedulerTestsBase : IAsyncLifetime
     [TimedFact]
     public async Task PassAsync_TimerSlotsFull_SignalDrivenTaskStillRuns()
     {
+        SqliteSkip.When(_fixture, "one writer: a running task holds the database's write lock in ServerTaskRunner's transaction, so the timer tasks pinned in their runs block every other task's BEGIN; two never hold slots at once");
+
         // Arrange: both timer slots held by pinned runs, and a signal-driven task (the Orchestrator's kind) due.
         var barrier = new BarrierSignal();
         var pinned = new[] { new SlotTask("slot-a", barrier), new SlotTask("slot-b", barrier) };
@@ -411,6 +419,8 @@ public abstract class ClusterTaskSchedulerTestsBase : IAsyncLifetime
     [TimedFact]
     public async Task RunningTask_AnotherServerTakesTheLease_TheRunIsCancelled()
     {
+        SqliteSkip.When(_fixture, "one writer: a running task holds the database's write lock in ServerTaskRunner's transaction, so no other server can write the takeover while the run is open");
+
         // A run that stalled past its lease must stop once another server has taken the task, or the
         // task would run on two servers at once. The lease is renewed every third of the interval.
         var task = new PinnedTask(TimeSpan.FromSeconds(3));
@@ -472,6 +482,8 @@ public abstract class ClusterTaskSchedulerTestsBase : IAsyncLifetime
     [TimedFact]
     public async Task RunningTask_ARenewalFails_LogsAWarningAndTheNextRenewalStillRuns()
     {
+        SqliteSkip.When(_fixture, "one writer: a running task holds the database's write lock in ServerTaskRunner's transaction, so the run's own lease renewal, on a second connection, waits for the run to end");
+
         // A failed renewal is retried at the next one (rule 6.23): one transient failure used to end the
         // renewals for the rest of the run. The lease is renewed every third of the interval, here every second.
         var clock = new TimerWatchingTimeProvider();
@@ -536,6 +548,8 @@ public abstract class ClusterTaskSchedulerTestsBase : IAsyncLifetime
     [TimedFact]
     public async Task PassAsync_ServerFromBeforeTheLeaseHoldsTheOldLock_TaskDoesNotRun()
     {
+        SqliteSkip.When(_fixture, "no server from before 8.0 (the lease) can exist: the SQLite provider is new in this release, so the rolling-deploy lock never applies");
+
         // While a server from before the lease is alive, a run also takes the task's old lock; when that
         // server holds it, this server's run does nothing (rule 6.23, rolling deploy).
         var task = new IdleTask(TimeSpan.FromHours(1));

@@ -56,12 +56,14 @@ internal static class SqliteDatabaseCheck
     }
 
     // Opened READ-WRITE, never create: a check that created an empty file would leave it in the default journal mode,
-    // and a later Migrate on the existing file would not switch it to WAL.
+    // and a later Migrate on the existing file would not switch it to WAL. Not pooled: a one-off connection, whose
+    // different string would otherwise leave a pool of its own holding the file open.
     public static async Task EnsureAsync(string connectionString, string file, CancellationToken ct)
     {
         var builder = new SqliteConnectionStringBuilder(connectionString)
         {
             Mode = SqliteOpenMode.ReadWrite,
+            Pooling = false,
         };
 
         await using var connection = new SqliteConnection(builder.ConnectionString);

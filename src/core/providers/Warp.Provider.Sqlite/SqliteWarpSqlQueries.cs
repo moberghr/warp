@@ -4,6 +4,7 @@ using System.Text.Json;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
+using SQLitePCL;
 using Warp.Core.Data.Entities;
 using Warp.Core.Data.Queries;
 using Warp.Core.Entities;
@@ -437,14 +438,18 @@ public sealed class SqliteWarpSqlQueries<TContext> : IWarpSqlQueries<TContext>
     }
 
     /// <summary>
-    /// Runs <paramref name="work"/> in a write transaction and commits it.
+    /// Runs <paramref name="work"/> in a write transaction and commits it, when the database's write lock is free.
     /// <para>
-    /// Always returns <c>(true, result)</c>. The transaction itself is the lock, and a stronger one than a keyed lock:
-    /// <c>BEGIN IMMEDIATE</c> takes the database's single write lock, so no other writer, under any key, runs until
-    /// this commits. A second caller is not turned away; its <c>BEGIN</c> waits (up to the command timeout) until the
-    /// holder has committed, and then runs with the holder's rows visible. That is what <c>(false, default)</c> asks a
-    /// caller to wait and retry for, so it is never needed: the work runs once, exclusively, and on committed state.
-    /// A wait past the command timeout throws SQLITE_BUSY, which the classifier reports as transient.
+    /// The lock is the database's single write lock, which covers every key: <c>BEGIN IMMEDIATE</c> takes it, so no
+    /// other writer runs until this commits. Like <c>pg_try_advisory_xact_lock</c> and <c>sp_getapplock</c> with a
+    /// zero timeout, it is TRIED, never waited for: when another connection holds it, this returns
+    /// <c>(false, default)</c> at once without running the work, and the caller retries (Core's <c>TransactionLock</c>
+    /// waits asynchronously, up to its own timeout). Microsoft.Data.Sqlite cannot do that itself: it waits for a busy
+    /// database in a loop that sleeps the calling thread, for the whole command timeout (zero means forever), so a
+    /// contended <c>BEGIN</c> would block a thread and then fail with SQLITE_BUSY instead of reporting the lock held.
+    /// The try is a <c>BEGIN IMMEDIATE</c> on the native handle, which SQLite answers with SQLITE_BUSY at once, rolled
+    /// back and followed by the EF transaction; a writer that starts in the microseconds between the two makes that
+    /// <c>BEGIN</c> wait for it as any statement would.
     /// </para>
     /// </summary>
     /// <typeparam name="T">The work's result.</typeparam>
@@ -452,7 +457,7 @@ public sealed class SqliteWarpSqlQueries<TContext> : IWarpSqlQueries<TContext>
     /// <param name="lockKey">Unused: the write lock covers every key.</param>
     /// <param name="work">The work, on <paramref name="context"/>.</param>
     /// <param name="ct">Cancellation.</param>
-    /// <returns><c>(true, result)</c>.</returns>
+    /// <returns><c>(true, result)</c> when the work ran and committed; <c>(false, default)</c> when another connection held the write lock.</returns>
     public async Task<(bool LockHeld, T? Result)> RunUnderTransactionLockAsync<T>(
         DbContext context,
         string lockKey,
@@ -461,18 +466,31 @@ public sealed class SqliteWarpSqlQueries<TContext> : IWarpSqlQueries<TContext>
     {
         ArgumentNullException.ThrowIfNull(work);
 
-        await using var tx = await context.Database.BeginTransactionAsync(ct);
+        await context.Database.OpenConnectionAsync(ct);
         try
         {
-            var result = await work(context, ct);
-            await tx.CommitAsync(ct);
+            if (!WriteLockIsFree((SqliteConnection)context.Database.GetDbConnection()))
+            {
+                return (false, default);
+            }
 
-            return (true, result);
+            await using var tx = await context.Database.BeginTransactionAsync(ct);
+            try
+            {
+                var result = await work(context, ct);
+                await tx.CommitAsync(ct);
+
+                return (true, result);
+            }
+            catch
+            {
+                await tx.RollbackAsync(ct);
+                throw;
+            }
         }
-        catch
+        finally
         {
-            await tx.RollbackAsync(ct);
-            throw;
+            await context.Database.CloseConnectionAsync();
         }
     }
 
@@ -738,6 +756,22 @@ public sealed class SqliteWarpSqlQueries<TContext> : IWarpSqlQueries<TContext>
     // What Microsoft.Data.Sqlite writes for a DateTime (and EF for Warp's DateTime columns): fraction trimmed of
     // trailing zeros, and the point dropped with it when the fraction is zero.
     internal static string DateTimeText(DateTime value) => value.ToString(DateTimeFormat, CultureInfo.InvariantCulture);
+
+    // Whether another connection holds the database's write lock right now, asked without waiting (see
+    // RunUnderTransactionLockAsync). The native exec has no busy handler, so a held lock answers SQLITE_BUSY at once.
+    private static bool WriteLockIsFree(SqliteConnection connection)
+    {
+        var begun = raw.sqlite3_exec(connection.Handle, "BEGIN IMMEDIATE");
+        if ((begun & 0xFF) is raw.SQLITE_BUSY or raw.SQLITE_LOCKED)
+        {
+            return false;
+        }
+
+        SqliteException.ThrowExceptionForRC(begun, connection.Handle);
+        SqliteException.ThrowExceptionForRC(raw.sqlite3_exec(connection.Handle, "ROLLBACK"), connection.Handle);
+
+        return true;
+    }
 
     private static void RequireTransaction(DbContext context, string member)
     {

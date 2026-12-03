@@ -30,7 +30,7 @@ namespace Warp.Tests.Worker;
 /// Ids ascend with schedule time, which is the case where the faulty plan takes every row.
 /// </para>
 /// </summary>
-[GenerateDatabaseTests]
+[GenerateDatabaseTests(SkipSqlite = "pins the PostgreSQL claim plan guard and SQL Server plan hints (rules 6.21, 6.27); the SQLite claim has neither")]
 public abstract class ClaimPlanStabilityTestsBase : IAsyncLifetime
 {
     private readonly IDatabaseFixture _fixture;

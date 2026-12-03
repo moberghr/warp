@@ -5,6 +5,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Warp.Core;
 using Warp.Provider.PostgreSql;
+using Warp.Provider.Sqlite;
 using Warp.Provider.SqlServer;
 using Warp.Tests.Fixtures;
 
@@ -34,6 +35,7 @@ internal sealed class AddWarpOnlyTestHost : IAsyncDisposable
         using var probe = fixture.CreateContext();
         var connectionString = probe.Database.GetConnectionString()!;
         var isPostgres = probe.Database.ProviderName?.Contains("Npgsql", StringComparison.Ordinal) == true;
+        var isSqlite = probe.Database.IsSqlite();
         var commands = new CommandRecorder();
 
         var services = new ServiceCollection();
@@ -43,6 +45,10 @@ internal sealed class AddWarpOnlyTestHost : IAsyncDisposable
             if (isPostgres)
             {
                 x.UseNpgsql(connectionString).UseSnakeCaseNamingConvention();
+            }
+            else if (isSqlite)
+            {
+                x.UseSqlite(connectionString);
             }
             else
             {
@@ -56,6 +62,11 @@ internal sealed class AddWarpOnlyTestHost : IAsyncDisposable
             if (isPostgres)
             {
                 x.UsePostgreSql();
+            }
+            else if (isSqlite)
+            {
+                x.Schema = null;
+                x.UseSqlite();
             }
             else
             {

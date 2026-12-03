@@ -20,9 +20,19 @@ public sealed class DatabaseTestsGenerator : IIncrementalGenerator
             /// Set to true for test classes that exercise the database-push path
             /// (UseDatabasePush, SqlServerNotificationTransport). Picks the SQL Server
             /// fixture variant with Service Broker enabled. PostgreSQL's LISTEN/NOTIFY
-            /// works without setup, so this only affects the SQL Server side.
+            /// works without setup. SQLite has no database push, so such a base gets no
+            /// <c>_Sqlite</c> class.
             /// </summary>
             public bool WithPush { get; set; }
+
+            /// <summary>
+            /// The reason this base does not run on SQLite. When set, no <c>_Sqlite</c> class
+            /// is emitted. Every base gets one by default (PostgreSQL, SQL Server and SQLite);
+            /// the reason must name what SQLite does not support (see the provider's support
+            /// matrix), so the skip list can be reviewed. To skip one test, use
+            /// <c>SqliteSkip.When</c> instead.
+            /// </summary>
+            public string? SkipSqlite { get; set; }
 
             /// <summary>
             /// Opt heavyweight integration classes (those that boot one or more full
@@ -77,6 +87,7 @@ public sealed class DatabaseTestsGenerator : IIncrementalGenerator
 
         var withPush = false;
         string? collection = null;
+        string? skipSqlite = null;
         foreach (var named in attr.NamedArguments)
         {
             if (string.Equals(named.Key, "WithPush", System.StringComparison.Ordinal)
@@ -90,18 +101,26 @@ public sealed class DatabaseTestsGenerator : IIncrementalGenerator
             {
                 collection = s;
             }
+
+            if (string.Equals(named.Key, "SkipSqlite", System.StringComparison.Ordinal)
+                && named.Value.Value is string reason)
+            {
+                skipSqlite = reason;
+            }
         }
 
         return new Target(
             @namespace: symbol.ContainingNamespace.ToDisplayString(),
             baseName: symbol.Name,
             withPush: withPush,
-            collection: collection);
+            collection: collection,
+            skipSqlite: skipSqlite);
     }
 
     private static void Emit(SourceProductionContext spc, Target target)
     {
         var (ns, baseName, withPush, collection) = target;
+        var emitSqlite = !withPush && target.SkipSqlite is null;
         var sqlFixture = withPush ? "SqlServerPushClassFixture" : "SqlServerClassFixture";
 
         // Strip the Base suffix if present — produces RetryTests_PostgreSql for RetryTestsBase.
@@ -137,10 +156,26 @@ public sealed class DatabaseTestsGenerator : IIncrementalGenerator
         sb.AppendLine($"    public {concreteName}_SqlServer(global::Warp.Tests.Fixtures.{sqlFixture} fixture) : base(fixture) {{ }}");
         sb.AppendLine("}");
 
+        // No SQLite class for a push base (SQLite has no database push) or one that states why it skips SQLite.
+        if (emitSqlite)
+        {
+            sb.AppendLine();
+            sb.AppendLine("[Xunit.Trait(\"Category\", \"Sqlite\")]");
+            if (collection is not null)
+            {
+                sb.AppendLine($"[Xunit.Collection(\"{collection}-Sqlite\")]");
+            }
+
+            sb.AppendLine($"public sealed class {concreteName}_Sqlite : {baseName}, Xunit.IClassFixture<global::Warp.Tests.Fixtures.SqliteClassFixture>");
+            sb.AppendLine("{");
+            sb.AppendLine($"    public {concreteName}_Sqlite(global::Warp.Tests.Fixtures.SqliteClassFixture fixture) : base(fixture) {{ }}");
+            sb.AppendLine("}");
+        }
+
         spc.AddSource($"{ns.Replace('.', '_')}_{concreteName}.g.cs", sb.ToString());
     }
 
-    private sealed class Target(string @namespace, string baseName, bool withPush, string? collection)
+    private sealed class Target(string @namespace, string baseName, bool withPush, string? collection, string? skipSqlite)
     {
         public string Namespace { get; } = @namespace;
 
@@ -150,14 +185,17 @@ public sealed class DatabaseTestsGenerator : IIncrementalGenerator
 
         public string? Collection { get; } = collection;
 
-        public override int GetHashCode() => (Namespace, BaseName, WithPush, Collection).GetHashCode();
+        public string? SkipSqlite { get; } = skipSqlite;
+
+        public override int GetHashCode() => (Namespace, BaseName, WithPush, Collection, SkipSqlite).GetHashCode();
 
         public override bool Equals(object? obj) =>
             obj is Target other
             && string.Equals(Namespace, other.Namespace, System.StringComparison.Ordinal)
             && string.Equals(BaseName, other.BaseName, System.StringComparison.Ordinal)
             && WithPush == other.WithPush
-            && string.Equals(Collection, other.Collection, System.StringComparison.Ordinal);
+            && string.Equals(Collection, other.Collection, System.StringComparison.Ordinal)
+            && string.Equals(SkipSqlite, other.SkipSqlite, System.StringComparison.Ordinal);
 
         public void Deconstruct(out string ns, out string bn, out bool wp, out string? col)
         {

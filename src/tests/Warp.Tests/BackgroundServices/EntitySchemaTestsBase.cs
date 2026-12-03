@@ -203,6 +203,8 @@ public abstract class EntitySchemaTestsBase : IAsyncLifetime
     [TimedFact]
     public void Schema_EntitiesUsesWarpSchema()
     {
+        SqliteSkip.When(_fixture, "SQLite has no schemas: EF Core's SQLite provider drops the configured schema from the model, and the provider requires Schema = null");
+
         var ctx = _fixture.CreateContext();
         var model = ctx.Model;
 

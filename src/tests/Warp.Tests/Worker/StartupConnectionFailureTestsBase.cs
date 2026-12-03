@@ -8,6 +8,7 @@ using Warp.Core.Data;
 using Warp.Provider.PostgreSql;
 using Warp.Provider.SqlServer;
 using Warp.Tests.Fixtures;
+using Warp.Tests.Helpers;
 
 namespace Warp.Tests.Worker;
 
@@ -30,6 +31,7 @@ public abstract class StartupConnectionFailureTestsBase : IAsyncLifetime
     [TimedFact]
     public async Task IsDatabaseUnavailable_NothingListensOnThePort_IsTrue()
     {
+        SqliteSkip.When(_fixture, "a file database has no port; its cannot-open case is SqliteExceptionClassifierTests");
         var error = await OpenAsync(x => x.WithPort(1));
 
         Gate().IsDatabaseUnavailable(error).ShouldBeTrue(error.ToString());
@@ -38,6 +40,7 @@ public abstract class StartupConnectionFailureTestsBase : IAsyncLifetime
     [TimedFact]
     public async Task IsDatabaseUnavailable_WrongPassword_IsFalse()
     {
+        SqliteSkip.When(_fixture, "a file database has no login");
         var error = await OpenAsync(x => x.WithPassword("not-the-password"));
 
         Gate().IsDatabaseUnavailable(error).ShouldBeFalse(error.ToString());
@@ -62,7 +65,8 @@ public abstract class StartupConnectionFailureTestsBase : IAsyncLifetime
 
     private WarpStartupGate Gate()
     {
-        IDatabaseExceptionClassifier classifier = IsPostgreSql() ? new PostgresExceptionClassifier() : new SqlServerExceptionClassifier();
+        using var context = _fixture.CreateContext();
+        var classifier = TestTasks.ClassifierFor(context);
 
         return new WarpStartupGate(
             Microsoft.Extensions.Options.Options.Create(new WarpConfiguration { RequireDatabaseAtStartup = false }),
