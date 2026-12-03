@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { coveredMinutes, directionLabel, failureCount, formatBucketMs, perMinute, worstState } from './bridgeQueueModel';
+import { coveredMinutes, queueDatasets, directionLabel, failureCount, formatBucketMs, perMinute, worstState } from './bridgeQueueModel';
 import type { BridgeListener, BridgeQueueStats } from '@/types/bridges';
 
 const listener = (state: BridgeListener['state']): BridgeListener => ({
@@ -55,5 +55,26 @@ describe('coveredMinutes', () => {
 
   it('is at least a minute right after the bucket opens', () => {
     expect(coveredMinutes('2026-12-03T12:45:00Z', 5, '2026-12-03T12:45:10Z')).toBe(1);
+  });
+});
+
+describe('queueDatasets', () => {
+  const point = { start: '2026-12-03T12:45:00Z', minutes: 5, received: 40, sent: 40, duplicates: 0, unmapped: 0, receiveFailures: 0, sendFailures: 0 };
+  const series = [
+    { label: 'Received / min', color: 'blue', value: (p: typeof point) => p.received },
+    { label: 'Sent / min', color: 'violet', dashed: true, value: (p: typeof point) => p.sent },
+  ];
+
+  it('draws the dashed series on top, so it shows where it equals the solid one', () => {
+    const [received, sent] = queueDatasets([point], series, true, '2026-12-03T12:47:00Z');
+
+    expect(sent.borderDash).toEqual([6, 4]);
+    expect(sent.order).toBeLessThan(received.order);
+  });
+
+  it('plots the filling bucket at its rate so far', () => {
+    const [received] = queueDatasets([point], series, true, '2026-12-03T12:47:00Z');
+
+    expect(received.data[0].y).toBe(20);
   });
 });

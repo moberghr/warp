@@ -2,17 +2,11 @@ import { useRef, useEffect } from 'react';
 import { Chart, BarController, BarElement, LineController, LineElement, PointElement, LinearScale, TimeScale, Tooltip, Legend } from 'chart.js';
 import 'chartjs-adapter-luxon';
 import type { BridgeQueuePoint } from '@/types/bridges';
-import { coveredMinutes, perMinute } from '@/pages/bridges/bridgeQueueModel';
+import { queueDatasets, type QueueSeries } from '@/pages/bridges/bridgeQueueModel';
 
 Chart.register(BarController, BarElement, LineController, LineElement, PointElement, LinearScale, TimeScale, Tooltip, Legend);
 
-export interface QueueSeries {
-  label: string;
-  color: string;
-  /** Dashed line, so a series that often equals another (sent vs received on one queue) stays visible. */
-  dashed?: boolean;
-  value: (point: BridgeQueuePoint) => number;
-}
+export type { QueueSeries } from '@/pages/bridges/bridgeQueueModel';
 
 // One chart of a queue's series over the window. `rate` plots each series per minute as lines (throughput); otherwise
 // stacked bars of counts per bucket (failures). Rebuilt when the points change, reading the theme at that moment.
@@ -41,16 +35,7 @@ export function BridgeQueueChart({ points, windowEnd, series, rate, yLabel, empt
     const chart = new Chart(canvasRef.current, {
       type: rate ? 'line' : 'bar',
       data: {
-        datasets: series.map((s) => ({
-          label: s.label,
-          borderColor: s.color,
-          backgroundColor: s.color,
-          pointRadius: 0,
-          borderWidth: 2,
-          borderDash: s.dashed ? [6, 4] : undefined,
-          stack: rate ? undefined : 's',
-          data: points.map((p) => ({ x: new Date(p.start).getTime(), y: rate ? perMinute(s.value(p), coveredMinutes(p.start, p.minutes, windowEnd)) : s.value(p) })),
-        })),
+        datasets: queueDatasets(points, series, rate, windowEnd),
       },
       options: {
         responsive: true,

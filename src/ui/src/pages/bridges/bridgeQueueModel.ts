@@ -1,4 +1,4 @@
-import type { BridgeQueue } from '@/types/bridges';
+import type { BridgeQueue, BridgeQueuePoint } from '@/types/bridges';
 
 /** A bucket's count as a per-minute rate; buckets of different tiers (5 min, hour, day) stay comparable. */
 export function perMinute(count: number, minutes: number): number {
@@ -51,4 +51,33 @@ export function worstState(queue: Pick<BridgeQueue, 'listeners'>): 'running' | '
 export function failureCount(queue: Pick<BridgeQueue, 'stats'>): number {
   const s = queue.stats;
   return s.unmapped + s.receiveFailures + s.sendFailures;
+}
+
+export interface QueueSeries {
+  label: string;
+  color: string;
+  /** Dashed line, so a series that often equals another (sent vs received on one queue) stays visible. */
+  dashed?: boolean;
+  value: (point: BridgeQueuePoint) => number;
+}
+
+/**
+ * The chart.js datasets of a queue chart: per-minute rates as lines (`rate`), otherwise stacked counts. Chart.js
+ * draws the first dataset on top, so a dashed series is ordered first: drawn under an equal solid line it vanished.
+ */
+export function queueDatasets(points: BridgeQueuePoint[], series: QueueSeries[], rate: boolean, windowEnd: string) {
+  return series.map((s) => ({
+    label: s.label,
+    borderColor: s.color,
+    backgroundColor: s.color,
+    pointRadius: 0,
+    borderWidth: 2,
+    borderDash: s.dashed ? [6, 4] : undefined,
+    order: s.dashed ? -1 : 0,
+    stack: rate ? undefined : 's',
+    data: points.map((p) => ({
+      x: new Date(p.start).getTime(),
+      y: rate ? perMinute(s.value(p), coveredMinutes(p.start, p.minutes, windowEnd)) : s.value(p),
+    })),
+  }));
 }
