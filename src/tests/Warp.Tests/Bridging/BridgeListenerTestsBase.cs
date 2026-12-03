@@ -242,31 +242,80 @@ public abstract class BridgeListenerTestsBase : IAsyncLifetime
     }
 
     [TimedFact]
-    public async Task ListAsync_AfterAReceive_ShowsTheListenerWithItsCountsAndLastReceive()
+    public async Task ListAsync_AfterAReceive_ShowsTheQueueWithItsListenerCountsAndWait()
     {
         var before = DateTime.UtcNow.AddSeconds(-1);
         var senderJobId = Guid.NewGuid().ToString();
-        AddPurchase("o-1", new() { [BridgeAttributeNames.WarpMessageId] = senderJobId });
-        AddPurchase("o-1", new() { [BridgeAttributeNames.WarpMessageId] = senderJobId });
-        AddPurchase("o-2");
+        var sentAt = DateTime.UtcNow.AddSeconds(-20);
+        AddPurchase("o-1", new() { [BridgeAttributeNames.WarpMessageId] = senderJobId }, sentAt: sentAt);
+        AddPurchase("o-1", new() { [BridgeAttributeNames.WarpMessageId] = senderJobId }, sentAt: sentAt);
+        AddPurchase("o-2", sentAt: sentAt);
         _broker.Add(Address, "{}", new() { ["Type"] = "NobodyKnowsMe" });
         var listener = CreateListener();
         await listener.PollOnceAsync(CT);
 
         await using var scope = _provider!.CreateAsyncScope();
-        var rows = await scope.ServiceProvider.GetRequiredService<IBridgeListenerQueryService>().ListAsync(CT);
+        var queues = await scope.ServiceProvider.GetRequiredService<IBridgeQueueQueryService>().ListAsync(24, CT);
 
-        var row = rows.ShouldHaveSingleItem();
-        row.Name.ShouldBe(listener.Name);
-        row.Kind.ShouldBe(InMemoryBridgeBroker.Kind);
-        row.Address.ShouldBe(Address);
-        row.Queue.ShouldBe(WarpQueue);
-        row.Received.ShouldBe(2);
-        row.Duplicates.ShouldBe(1);
-        row.Unmapped.ShouldBe(1);
+        var queue = queues.ShouldHaveSingleItem();
+        (queue.Kind, queue.Address, queue.SentTo).ShouldBe((InMemoryBridgeBroker.Kind, Address, false));
+        (queue.Stats.Received, queue.Stats.Duplicates, queue.Stats.Unmapped, queue.Stats.ReceiveFailures).ShouldBe((2L, 1L, 1L, 0L));
+        queue.Stats.WaitP50Ms.ShouldBe(30000);   // a 20 s wait falls in the 30 000 ms rung
+        var row = queue.Listeners.ShouldHaveSingleItem();
+        (row.Name, row.Queue).ShouldBe((listener.Name, WarpQueue));
         row.LastReceiveAt.ShouldNotBeNull().ShouldBeGreaterThan(before);
         row.LastErrorAt.ShouldBeNull();
         row.State.ShouldBe(BridgeListenerStates.Stopped);   // no server runs it in this test
+    }
+
+    [TimedFact]
+    public async Task GetAsync_AfterAReceive_ReturnsTheSeriesAndTheWarpQueue()
+    {
+        AddPurchase("o-1");
+        var listener = CreateListener();
+        await listener.PollOnceAsync(CT);
+
+        await using var scope = _provider!.CreateAsyncScope();
+        var detail = await scope.ServiceProvider.GetRequiredService<IBridgeQueueQueryService>().GetAsync(BridgeQueueKeys.QueueId(InMemoryBridgeBroker.Kind, Address), 1, CT);
+
+        detail.ShouldNotBeNull();
+        detail.Points.Sum(x => x.Received).ShouldBe(1);
+        detail.Points.ShouldAllBe(x => x.Minutes > 0);
+        detail.WarpQueues.ShouldHaveSingleItem().Queue.ShouldBe(WarpQueue);
+    }
+
+    [TimedFact]
+    public async Task GetAsync_UnknownId_IsNull()
+    {
+        CreateListener();
+        await using var scope = _provider!.CreateAsyncScope();
+
+        (await scope.ServiceProvider.GetRequiredService<IBridgeQueueQueryService>().GetAsync("nope", 24, CT)).ShouldBeNull();
+    }
+
+    [TimedFact]
+    public async Task ListAsync_SendCountersFromAnotherProcess_ShowTheTargetQueue()
+    {
+        const string target = "memory://partner";
+        var id = BridgeQueueKeys.QueueId(InMemoryBridgeBroker.Kind, target);
+        var tier = BridgeQueueKeys.TierSuffix(DateTime.UtcNow, 5);
+        await using (var ctx = _fixture.CreateContext())
+        {
+            ctx.Set<Counter>().AddRange(
+                BridgeQueueKeys.Count(id, BridgeQueueKeys.Sent, 3, tier),
+                BridgeQueueKeys.Count(id, BridgeQueueKeys.SendFailed, 1, tier),
+                BridgeQueueKeys.Sample(id, BridgeQueueKeys.SendHistogram, 40, tier));
+            await ctx.SaveChangesAsync(CT);
+            await BridgeListenerStats.MarkAsync(ctx, BridgeListenerStats.SendIdentity(InMemoryBridgeBroker.Kind, target), DateTime.UtcNow, CT);
+        }
+
+        await using var dashboard = CreateServices(addListener: false);
+        await using var scope = dashboard.CreateAsyncScope();
+        var queues = await scope.ServiceProvider.GetRequiredService<IBridgeQueueQueryService>().ListAsync(24, CT);
+
+        var queue = queues.ShouldHaveSingleItem();
+        (queue.Address, queue.SentTo, queue.Listeners.Count).ShouldBe((target, true, 0));
+        (queue.Stats.Sent, queue.Stats.SendFailures, queue.Stats.SendP50Ms).ShouldBe((3L, 1L, (double?)50));
     }
 
     [TimedFact]
@@ -276,24 +325,24 @@ public abstract class BridgeListenerTestsBase : IAsyncLifetime
         await listener.RegisterAsync();
         await using var dashboard = CreateServices(addListener: false);
         await using var scope = dashboard.CreateAsyncScope();
-        var query = scope.ServiceProvider.GetRequiredService<IBridgeListenerQueryService>();
+        var query = scope.ServiceProvider.GetRequiredService<IBridgeQueueQueryService>();
 
-        var has = await query.HasListenersAsync(CT);
-        var rows = await query.ListAsync(CT);
+        var has = await query.HasQueuesAsync(CT);
+        var queues = await query.ListAsync(24, CT);
 
         has.ShouldBeTrue();
-        var row = rows.ShouldHaveSingleItem();
+        var row = queues.ShouldHaveSingleItem().Listeners.ShouldHaveSingleItem();
         (row.Name, row.Kind, row.Address, row.Queue).ShouldBe((listener.Name, InMemoryBridgeBroker.Kind, Address, WarpQueue));
         row.LastSeenAt.ShouldNotBeNull();
     }
 
     [TimedFact]
-    public async Task HasListenersAsync_DashboardOnlyProcessAndNoListenerEver_IsFalse()
+    public async Task HasQueuesAsync_DashboardOnlyProcessAndNoBridgeEver_IsFalse()
     {
         await using var dashboard = CreateServices(addListener: false);
         await using var scope = dashboard.CreateAsyncScope();
 
-        (await scope.ServiceProvider.GetRequiredService<IBridgeListenerQueryService>().HasListenersAsync(CT)).ShouldBeFalse();
+        (await scope.ServiceProvider.GetRequiredService<IBridgeQueueQueryService>().HasQueuesAsync(CT)).ShouldBeFalse();
     }
 
     [TimedFact]

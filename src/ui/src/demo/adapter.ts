@@ -974,9 +974,12 @@ function routeGet(url: string, params: Record<string, unknown>): unknown {
     return { retry: true, concurrency: false, rateLimits: false, push: false, sagas: false, services: true, adapters: true, endpoints: true, client: true, webhooks: true, applications: true, slo: true, metrics: true, version: '7.7.0' };
   }
 
-  // Bridge listeners (#441): off in the nav like the other addon pages, served by direct URL.
-  if (url === '/bridges/listeners') {
-    return data.getBridgeListenersDemo();
+  // Bridge queues (#441): off in the nav like the other addon pages, served by direct URL.
+  if (url === '/bridges/queues') {
+    return data.getBridgeQueuesDemo();
+  }
+  if (url.startsWith('/bridges/queues/')) {
+    return data.getBridgeQueueDetailDemo(decodeURIComponent(url.slice('/bridges/queues/'.length)));
   }
 
   // Client (browser) observability (§8.27).

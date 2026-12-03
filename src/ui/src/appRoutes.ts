@@ -20,7 +20,8 @@ const ServerDetailPage = lazy(() => import('@/pages/servers/ServerDetailPage'));
 const CountersPage = lazy(() => import('@/pages/counters/CountersPage'));
 const ConcurrencyLimitsPage = lazy(() => import('@/pages/concurrency/ConcurrencyLimitsPage'));
 const RateLimitsPage = lazy(() => import('@/pages/ratelimits/RateLimitsPage'));
-const ListenersPage = lazy(() => import('@/pages/listeners/ListenersPage'));
+const BridgeQueuesPage = lazy(() => import('@/pages/bridges/BridgeQueuesPage'));
+const BridgeQueueDetailPage = lazy(() => import('@/pages/bridges/BridgeQueueDetailPage'));
 const SagasListPage = lazy(() => import('@/pages/sagas/SagasListPage'));
 const SagaDetailPage = lazy(() => import('@/pages/sagas/SagaDetailPage'));
 const BackgroundServicesList = lazy(() => import('@/pages/BackgroundServices/List'));
@@ -78,7 +79,8 @@ export const appRoutes: { path: string; element: ReactNode }[] = [
   { path: '/ratelimits', element: createElement(RateLimitsPage) },
   { path: '/sagas/:id', element: createElement(SagaDetailPage) },
   { path: '/sagas', element: createElement(SagasListPage) },
-  { path: '/listeners', element: createElement(ListenersPage) },
+  { path: '/bridges/:id', element: createElement(BridgeQueueDetailPage) },
+  { path: '/bridges', element: createElement(BridgeQueuesPage) },
   { path: '/services/:name', element: createElement(BackgroundServiceDetail) },
   { path: '/services', element: createElement(BackgroundServicesList) },
   { path: '/adapters/:name/calls/:callId', element: createElement(AdapterCallDetailPage) },

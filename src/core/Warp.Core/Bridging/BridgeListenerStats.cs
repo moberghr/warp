@@ -3,16 +3,12 @@ using Warp.Core.Data.Entities;
 
 namespace Warp.Core.Bridging;
 
-// What the Listeners page reads, kept on existing surfaces (no table of its own):
-// - counts are Counter rows (§6.2: off the worker path, so written directly), folded into Statistic rows by
-//   CounterAggregator and summed with the not-yet-folded counters on read. Received is written in the save that
-//   creates the jobs, so it is exact; duplicates and unmapped follow in one small save after the batch.
-// - last receive and last receive error are two Statistic gauges per listener holding unix milliseconds. Every
-//   server writes them; a write only ever moves a gauge forward, so servers never undo each other.
-// Keys end with the listener name, which may itself contain ':'.
+// Listener facts of the Queues page that are state, not counts (the counts are BridgeQueueKeys): two Statistic gauges
+// per listener, last receive and last receive error, holding unix milliseconds; and the listener's identity row. Every
+// server writes them; a write only ever moves a value forward, so servers never undo each other. Gauge keys end with
+// the listener name, which may itself contain ':'.
 internal static class BridgeListenerStats
 {
-    public const string CounterPrefix = "bridge:";
     public const string GaugePrefix = "bridgestate:";
 
     // A listener's identity, so a process without the listener (a dashboard-only host) can list it: one Statistic
@@ -26,18 +22,31 @@ internal static class BridgeListenerStats
     // A running listener re-registers this often, so the page tells one that still runs somewhere from one removed.
     public static readonly TimeSpan RegistrationInterval = TimeSpan.FromHours(1);
 
-    public static string Received(string listener) => $"{CounterPrefix}received:{listener}";
-
-    public static string Duplicates(string listener) => $"{CounterPrefix}duplicate:{listener}";
-
-    public static string Unmapped(string listener) => $"{CounterPrefix}unmapped:{listener}";
-
     public static string LastReceive(string listener) => $"{GaugePrefix}last-receive:{listener}";
 
     public static string LastError(string listener) => $"{GaugePrefix}last-error:{listener}";
 
     public static string Identity(BridgeListenerRegistration listener) =>
         IdentityPrefix + string.Join(':', Uri.EscapeDataString(listener.Name), Uri.EscapeDataString(listener.Kind), Uri.EscapeDataString(listener.Address), Uri.EscapeDataString(listener.Queue ?? string.Empty));
+
+    // A queue or topic a bridge sends to, so a process without the send registration lists it: same shape as a
+    // listener's identity, value = when a send to it was last recorded.
+    public const string SendIdentityPrefix = "bridgesend:";
+
+    public static string SendIdentity(string kind, string address) =>
+        SendIdentityPrefix + Uri.EscapeDataString(kind) + ":" + Uri.EscapeDataString(address);
+
+    public static (string Kind, string Address)? ParseSendIdentity(string key)
+    {
+        if (!key.StartsWith(SendIdentityPrefix, StringComparison.Ordinal))
+        {
+            return null;
+        }
+
+        var parts = key[SendIdentityPrefix.Length..].Split(':');
+
+        return parts.Length == 2 ? (Uri.UnescapeDataString(parts[0]), Uri.UnescapeDataString(parts[1])) : null;
+    }
 
     public static BridgeListenerRegistration? ParseIdentity(string key)
     {
@@ -55,14 +64,6 @@ internal static class BridgeListenerStats
         var queue = Uri.UnescapeDataString(parts[3]);
 
         return new BridgeListenerRegistration(Uri.UnescapeDataString(parts[0]), Uri.UnescapeDataString(parts[1]), Uri.UnescapeDataString(parts[2]), queue.Length == 0 ? null : queue, []);
-    }
-
-    public static void Count(DbContext context, string key, int value)
-    {
-        if (value > 0)
-        {
-            context.Set<Counter>().Add(new Counter { Key = key, Value = value });
-        }
     }
 
     // Moves the gauge to `at` unless it already holds a later time. One statement when the row exists.

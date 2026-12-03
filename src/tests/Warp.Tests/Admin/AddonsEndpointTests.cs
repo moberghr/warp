@@ -61,7 +61,7 @@ public class AddonsEndpointTests
             info.Push.ShouldBeFalse();
             info.Sagas.ShouldBeFalse();
             info.Bridges.ShouldBeFalse();
-            (await client.GetAsync("/warp/api/bridges/listeners", CancellationToken.None)).StatusCode.ShouldBe(HttpStatusCode.NotFound);
+            (await client.GetAsync("/warp/api/bridges/queues", CancellationToken.None)).StatusCode.ShouldBe(HttpStatusCode.NotFound);
         }
         finally
         {
@@ -79,7 +79,7 @@ public class AddonsEndpointTests
             services.AddScoped(_ => Mock.Of<IRateLimitManager>());
             services.AddSingleton<IDashboardPushMarker>(new DashboardPushMarker());
             services.AddScoped(_ => Mock.Of<ISagaQueryService>());
-            services.AddScoped(_ => Mock.Of<Warp.Core.Bridging.IBridgeListenerQueryService>(x => x.HasListenersAsync(It.IsAny<CancellationToken>()) == Task.FromResult(true)));
+            services.AddScoped(_ => Mock.Of<Warp.Core.Bridging.IBridgeQueueQueryService>(x => x.HasQueuesAsync(It.IsAny<CancellationToken>()) == Task.FromResult(true)));
         });
         try
         {

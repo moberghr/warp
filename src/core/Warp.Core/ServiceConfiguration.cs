@@ -238,11 +238,13 @@ public static class ServiceConfiguration
         // processes resolve it; no new storage or span collector.
         services.TryAddSingleton<IErrorOccurrenceRecorder, ErrorOccurrenceRecorder>();
 
-        // Bridge listeners (#441): by AddWarp, so a dashboard-only process lists the listeners its servers registered.
-        services.TryAddScoped<IBridgeListenerQueryService>(x => new BridgeListenerQueryService(
+        // Bridge queues (#441): by AddWarp, so a dashboard-only process lists the queues its servers use.
+        services.TryAddScoped<IBridgeQueueQueryService>(x => new BridgeQueueQueryService(
             x.GetRequiredService<IWarpContext>().Context,
             x.GetServices<BridgeListenerRegistration>(),
-            x.GetRequiredService<TimeProvider>()));
+            x.GetServices<BridgeSendEndpoint>(),
+            x.GetRequiredService<TimeProvider>(),
+            x.GetRequiredService<IOptions<WarpConfiguration>>().Value));
         services.TryAddScoped<ITraceQueryService>(x => new TraceQueryService<TContext>(x.GetRequiredService<IWarpContext>().Context));
 
         // System topology (§8.35) — the aggregate of the trace view over a window, from the same existing rows. The

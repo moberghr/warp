@@ -4,7 +4,7 @@ import api from './client';
 import { encodeUrlSafeId } from '@/lib/urlSafeId';
 import type { DashboardStatistics, JobModel, JobGroupModel, JobGroupDetailModel, RecurringJobModel, RecurringJobDetailModel, RecurringJobHistoryModel, ServerModel, ServerTaskSummary, ServerLogModel, PagedList, BulkResult, StatsHistoryPoint, CounterModel, CounterHistoryPoint, ConcurrencyLimitInfo, RateLimitInfo, TypeCountModel, WorkerDetailModel, WorkerJobLogModel, JobLogModel, PagedSlice, JobProgressModel, TraceGraph, UnifiedJobDetailModel, SagaListItem, SagaDetail, SagaActivityResponse, SagaStats, AuthStatus, WarpAddonsInfo } from '@/types';
 import type { AdapterListItem, AdapterDetail, AdapterCallDetail, AdapterHistoryPoint } from '@/types/adapters';
-import type { BridgeListener } from '@/types/bridges';
+import type { BridgeQueue, BridgeQueueDetail } from '@/types/bridges';
 import type {
   ApplicationSummaryModel,
   ApplicationDetailModel,
@@ -279,9 +279,12 @@ export const upsertRateLimit = (name: string, count: number, windowSeconds: numb
 export const deleteRateLimit = (name: string) =>
   api.delete(`/ratelimits/${encodeURIComponent(name)}`).then(() => undefined);
 
-// Bridge listeners (#441): 404 where no listener is registered (the nav hides the page there).
-export const listBridgeListeners = () =>
-  api.get<BridgeListener[]>('/bridges/listeners').then(r => r.data);
+// Bridge queues (#441): 404 where no bridge is known (the nav hides the page there).
+export const listBridgeQueues = (hours: number) =>
+  api.get<BridgeQueue[]>('/bridges/queues', { params: { hours } }).then(r => r.data);
+
+export const getBridgeQueue = (id: string, hours: number) =>
+  api.get<BridgeQueueDetail>(`/bridges/queues/${encodeURIComponent(id)}`, { params: { hours } }).then(r => r.data);
 
 // Sagas
 export const listSagas = (page = 0, pageSize = 20, type?: string, key?: string) => {

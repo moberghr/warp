@@ -95,7 +95,7 @@ public class BridgeSendHandlerTests
     {
         var broker = new InMemoryBridgeBroker { SendException = new InvalidOperationException("throttled") };
         var jobContext = new JobContext { JobId = Guid.NewGuid() };
-        var handler = new BridgeSendHandler<BridgeOutboundCommand>(broker, Registration(), jobContext);
+        var handler = new BridgeSendHandler<BridgeOutboundCommand>(broker, Registration(), jobContext, new BridgeSendRecorder(), TimeProvider.System);
 
         await Should.ThrowAsync<InvalidOperationException>(() => handler.HandleAsync(new BridgeOutboundCommand(), CT));
 
@@ -108,7 +108,7 @@ public class BridgeSendHandlerTests
     {
         var broker = new InMemoryBridgeBroker();
         var jobContext = new JobContext { JobId = Guid.NewGuid(), TraceId = Guid.NewGuid() };
-        var handler = new BridgeSendHandler<BridgeOutboundCommand>(broker, Registration(), jobContext);
+        var handler = new BridgeSendHandler<BridgeOutboundCommand>(broker, Registration(), jobContext, new BridgeSendRecorder(), TimeProvider.System);
 
         await handler.HandleAsync(new BridgeOutboundCommand { OrderId = "o-1" }, CT);
 

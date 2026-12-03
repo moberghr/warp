@@ -159,7 +159,8 @@ export function nodeLink(node: TopologyNode, graph: Pick<TopologyGraph, 'edges' 
     case 'recurring':
       return `/recurring/${encodeUrlSafeId(node.fullName)}`;
     case 'broker-source':
-      return '/listeners';
+    case 'broker-target':
+      return '/bridges';
     case 'message':
       return '/messages/enqueued';
     case 'batch':

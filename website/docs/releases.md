@@ -16,11 +16,11 @@ sidebar_position: 6
 
 - the job detail shows **Sent to** / **Received from** badges, the SNS topic a message came via, the time it waited at the broker, and a link to the sender's job when it is in the same database;
 - the trace waterfall and job graph draw the external queue, and the wait in it, between the send job and the received job; a job from a non-Warp sender starts its trace at the queue;
-- a new **Listeners** page (shown where a listener is registered) lists each listener's state, last receive and received / duplicate / unmapped counts, kept in Warp's counters;
+- a new **Bridges** page lists every external queue received from or sent to, with throughput, the wait in the queue (p50 / p95), duplicates and failures over a chosen window, and a chart page per queue; it shows in a dashboard-only host too;
 - the topology draws queues as nodes beside the job types sent to or received from them;
 - an unmappable message becomes an issue with the new source **Bridge**, without its body.
 
-**New API: `IErrorOccurrenceRecorder`.** Records an error that no job, request or call carries, so it is grouped into an issue like the others (`ErrorSource.Bridge` is its first user). Registered by `AddWarp`; does nothing while error grouping is off.
+**New API: `IErrorOccurrenceRecorder`.** Records an error that no job, request or call carries, so it is grouped into an issue like the others. It accepts `ErrorSource.Bridge` only (the other sources are recorded by Warp's own pipelines) and throws `ArgumentException` for the rest. Registered by `AddWarp`; does nothing while error grouping is off.
 
 **Fix: logs of two background services of one class.** Log capture was keyed by the class, so when one `WarpBackgroundService` class was registered twice (under two names) only the first one's logs reached the dashboard. Capture is now keyed by the service name.
 

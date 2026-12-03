@@ -15,6 +15,9 @@ public enum DropPipeline
 
     /// <summary>Client (browser) events (<c>warp.client.events.dropped</c>).</summary>
     Client = 3,
+
+    /// <summary>Bridge send samples for the Queues page (#441).</summary>
+    Bridge = 4,
 }
 
 /// <summary>
@@ -29,7 +32,7 @@ public enum DropPipeline
 public static class DroppedRecordCounters
 {
     // Indexed by (int)DropPipeline - 1.
-    private static readonly long[] Counts = new long[3];
+    private static readonly long[] Counts = new long[4];
 
     /// <summary>Record <paramref name="count"/> drops for <paramref name="pipeline"/>. Non-blocking; safe to call on the drop path.</summary>
     public static void Track(DropPipeline pipeline, long count)

@@ -13,37 +13,37 @@ public class BridgeListenerStateTests
     [TimedFact]
     public void StateOf_NoInstance_IsStopped()
     {
-        BridgeListenerQueryService.StateOf([], Now, null, Now).ShouldBe(BridgeListenerStates.Stopped);
+        BridgeQueueQueryService.StateOf([], Now, null, Now).ShouldBe(BridgeListenerStates.Stopped);
     }
 
     [TimedFact]
     public void StateOf_RunningWithoutErrors_IsRunning()
     {
-        BridgeListenerQueryService.StateOf([BackgroundServiceStatus.Running], Now.AddMinutes(-1), null, Now).ShouldBe(BridgeListenerStates.Running);
+        BridgeQueueQueryService.StateOf([BackgroundServiceStatus.Running], Now.AddMinutes(-1), null, Now).ShouldBe(BridgeListenerStates.Running);
     }
 
     [TimedFact]
     public void StateOf_AnInstanceRestarting_IsFailing()
     {
-        BridgeListenerQueryService.StateOf([BackgroundServiceStatus.Running, BackgroundServiceStatus.Restarting], null, null, Now).ShouldBe(BridgeListenerStates.Failing);
+        BridgeQueueQueryService.StateOf([BackgroundServiceStatus.Running, BackgroundServiceStatus.Restarting], null, null, Now).ShouldBe(BridgeListenerStates.Failing);
     }
 
     [TimedFact]
     public void StateOf_RecentErrorAfterTheLastReceive_IsFailing()
     {
-        BridgeListenerQueryService.StateOf([BackgroundServiceStatus.Running], Now.AddMinutes(-3), Now.AddMinutes(-1), Now).ShouldBe(BridgeListenerStates.Failing);
+        BridgeQueueQueryService.StateOf([BackgroundServiceStatus.Running], Now.AddMinutes(-3), Now.AddMinutes(-1), Now).ShouldBe(BridgeListenerStates.Failing);
     }
 
     [TimedFact]
     public void StateOf_ErrorFollowedByAReceive_IsRunning()
     {
-        BridgeListenerQueryService.StateOf([BackgroundServiceStatus.Running], Now.AddMinutes(-1), Now.AddMinutes(-2), Now).ShouldBe(BridgeListenerStates.Running);
+        BridgeQueueQueryService.StateOf([BackgroundServiceStatus.Running], Now.AddMinutes(-1), Now.AddMinutes(-2), Now).ShouldBe(BridgeListenerStates.Running);
     }
 
     [TimedFact]
     public void StateOf_OldErrorAndNoReceiveSince_IsRunning()
     {
-        BridgeListenerQueryService.StateOf([BackgroundServiceStatus.Running], null, Now - BridgeListenerStates.FailingWindow - TimeSpan.FromSeconds(1), Now).ShouldBe(BridgeListenerStates.Running);
+        BridgeQueueQueryService.StateOf([BackgroundServiceStatus.Running], null, Now - BridgeListenerStates.FailingWindow - TimeSpan.FromSeconds(1), Now).ShouldBe(BridgeListenerStates.Running);
     }
 
     [TimedFact]
@@ -69,12 +69,5 @@ public class BridgeListenerStateTests
     {
         BridgeListenerStats.ParseIdentity("bridge:received:l").ShouldBeNull();
         BridgeListenerStats.ParseIdentity(BridgeListenerStats.IdentityPrefix + "only:two").ShouldBeNull();
-    }
-
-    [TimedFact]
-    public void StatKeys_GaugesAreOutsideTheCounterPrefix()
-    {
-        BridgeListenerStats.LastReceive("sqs:orders").StartsWith(BridgeListenerStats.CounterPrefix, StringComparison.Ordinal).ShouldBeFalse();
-        BridgeListenerStats.Received("sqs:orders").ShouldBe("bridge:received:sqs:orders");
     }
 }

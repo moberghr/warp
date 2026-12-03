@@ -1,0 +1,44 @@
+import { describe, it, expect } from 'vitest';
+import { directionLabel, failureCount, formatBucketMs, perMinute, worstState } from './bridgeQueueModel';
+import type { BridgeListener, BridgeQueueStats } from '@/types/bridges';
+
+const listener = (state: BridgeListener['state']): BridgeListener => ({
+  name: 'l', kind: 'sqs', address: 'q', queue: null, state, instances: 1, lastReceiveAt: null, lastErrorAt: null,
+});
+
+const stats = (s: Partial<BridgeQueueStats>): BridgeQueueStats => ({
+  received: 0, duplicates: 0, unmapped: 0, receiveFailures: 0, sent: 0, sendFailures: 0,
+  waitP50Ms: null, waitP95Ms: null, sendP50Ms: null, sendP95Ms: null, ...s,
+});
+
+describe('bridge queue model', () => {
+  it('names the directions', () => {
+    expect(directionLabel({ listeners: [listener('running')], sentTo: false })).toBe('in');
+    expect(directionLabel({ listeners: [], sentTo: true })).toBe('out');
+    expect(directionLabel({ listeners: [listener('running')], sentTo: true })).toBe('in · out');
+  });
+
+  it('formats bucket-resolution durations', () => {
+    expect(formatBucketMs(null)).toBe('—');
+    expect(formatBucketMs(250)).toBe('250 ms');
+    expect(formatBucketMs(2500)).toBe('2.5 s');
+    expect(formatBucketMs(900_000)).toBe('15 min');
+    expect(formatBucketMs(21_600_000)).toBe('6 h');
+  });
+
+  it('shows the worst listener state, none for a send-only queue', () => {
+    expect(worstState({ listeners: [] })).toBeNull();
+    expect(worstState({ listeners: [listener('running'), listener('failing')] })).toBe('failing');
+    expect(worstState({ listeners: [listener('stopped'), listener('running')] })).toBe('running');
+  });
+
+  it('adds up failures of both directions, not duplicates', () => {
+    expect(failureCount({ stats: stats({ unmapped: 2, receiveFailures: 1, sendFailures: 3, duplicates: 9 }) })).toBe(6);
+  });
+
+  it('turns a bucket count into a per-minute rate', () => {
+    expect(perMinute(300, 5)).toBe(60);
+    expect(perMinute(60, 60)).toBe(1);
+    expect(perMinute(5, 0)).toBe(0);
+  });
+});

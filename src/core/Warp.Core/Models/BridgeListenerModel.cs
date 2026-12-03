@@ -1,6 +1,6 @@
 namespace Warp.Core.Models;
 
-/// <summary>One registered bridge listener on the dashboard's Listeners page (#441). Broker-neutral.</summary>
+/// <summary>A bridge listener of a queue on the dashboard's Queues page (#441). Broker-neutral.</summary>
 public sealed class BridgeListenerModel
 {
     /// <summary>The listener's background-service name.</summary>
@@ -29,15 +29,6 @@ public sealed class BridgeListenerModel
 
     /// <summary>When a receive last failed, on any server.</summary>
     public DateTime? LastErrorAt { get; set; }
-
-    /// <summary>Messages turned into jobs, ever.</summary>
-    public long Received { get; set; }
-
-    /// <summary>Messages dropped as already received (the inbox), ever.</summary>
-    public long Duplicates { get; set; }
-
-    /// <summary>Messages no mapper could map, left at the broker for its redrive, ever.</summary>
-    public long Unmapped { get; set; }
 }
 
 /// <summary>The values of <see cref="BridgeListenerModel.State"/>.</summary>

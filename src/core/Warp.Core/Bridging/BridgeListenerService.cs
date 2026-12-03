@@ -28,6 +28,8 @@ internal sealed class BridgeListenerService<TContext> : WarpBackgroundService
     private readonly IErrorOccurrenceRecorder _errors;
     private readonly TimeProvider _time;
     private readonly ILogger<BridgeListenerService<TContext>> _logger;
+    private readonly string _queueId;
+    private readonly int _fineMinutes;
 
     public BridgeListenerService(
         BridgeListenerOptions options,
@@ -35,9 +37,11 @@ internal sealed class BridgeListenerService<TContext> : WarpBackgroundService
         IServiceScopeFactory scopes,
         IErrorOccurrenceRecorder errors,
         TimeProvider time,
+        WarpConfiguration configuration,
         ILogger<BridgeListenerService<TContext>> logger)
     {
         _errors = errors;
+        _fineMinutes = configuration.FineResolutionMinutes;
         _options = options;
         _endpoint = broker.Describe(options.Address);
         _name = ResolveName(options, _endpoint);
@@ -46,6 +50,7 @@ internal sealed class BridgeListenerService<TContext> : WarpBackgroundService
         _scopes = scopes;
         _time = time;
         _logger = logger;
+        _queueId = BridgeQueueKeys.QueueId(_endpoint.Kind, _endpoint.Address);
     }
 
     public override string Name => _name;
@@ -263,8 +268,14 @@ internal sealed class BridgeListenerService<TContext> : WarpBackgroundService
             });
         }
 
-        // In the save that creates the jobs: the received count is exact.
-        BridgeListenerStats.Count(context, BridgeListenerStats.Received(Name), items.Count);
+        // In the save that creates the jobs, so the received count is exact; with the time each message waited in the
+        // external queue, when the broker said when it was sent.
+        var tier = BridgeQueueKeys.TierSuffix(now, _fineMinutes);
+        var counters = items
+            .Where(x => x.Message.SentAt is not null)
+            .Select(x => BridgeQueueKeys.Sample(_queueId, BridgeQueueKeys.WaitHistogram, (now - DateTime.SpecifyKind(x.Message.SentAt!.Value, DateTimeKind.Utc)).TotalMilliseconds, tier))
+            .Append(BridgeQueueKeys.Count(_queueId, BridgeQueueKeys.Received, items.Count, tier));
+        context.Set<Counter>().AddRange(BridgeQueueKeys.Merge(counters));
 
         try
         {
@@ -319,7 +330,7 @@ internal sealed class BridgeListenerService<TContext> : WarpBackgroundService
         return metadata;
     }
 
-    // The Listeners page's facts for a receive that returned messages, after the batch was acknowledged. Best
+    // The Queues page's facts for a receive that returned messages, after the batch was acknowledged. Best
     // effort and never cancelled with the loop: a lost count must not cost a message.
     private async Task RecordReceiveAsync(int duplicates, int unmapped)
     {
@@ -327,8 +338,12 @@ internal sealed class BridgeListenerService<TContext> : WarpBackgroundService
         {
             await using var scope = _scopes.CreateAsyncScope();
             var context = scope.ServiceProvider.GetRequiredService<IWarpContext>().Context;
-            BridgeListenerStats.Count(context, BridgeListenerStats.Duplicates(Name), duplicates);
-            BridgeListenerStats.Count(context, BridgeListenerStats.Unmapped(Name), unmapped);
+            var tier = BridgeQueueKeys.TierSuffix(_time.GetUtcNow().UtcDateTime, _fineMinutes);
+            context.Set<Counter>().AddRange(BridgeQueueKeys.Merge(
+            [
+                BridgeQueueKeys.Count(_queueId, BridgeQueueKeys.Duplicate, duplicates, tier),
+                BridgeQueueKeys.Count(_queueId, BridgeQueueKeys.Unmapped, unmapped, tier),
+            ]));
             await context.SaveChangesAsync(CancellationToken.None);
             await BridgeListenerStats.MarkAsync(context, BridgeListenerStats.LastReceive(Name), _time.GetUtcNow().UtcDateTime, CancellationToken.None);
         }
@@ -344,7 +359,10 @@ internal sealed class BridgeListenerService<TContext> : WarpBackgroundService
         {
             await using var scope = _scopes.CreateAsyncScope();
             var context = scope.ServiceProvider.GetRequiredService<IWarpContext>().Context;
-            await BridgeListenerStats.MarkAsync(context, BridgeListenerStats.LastError(Name), _time.GetUtcNow().UtcDateTime, CancellationToken.None);
+            var now = _time.GetUtcNow().UtcDateTime;
+            context.Set<Counter>().Add(BridgeQueueKeys.Count(_queueId, BridgeQueueKeys.ReceiveFailed, 1, BridgeQueueKeys.TierSuffix(now, _fineMinutes)));
+            await context.SaveChangesAsync(CancellationToken.None);
+            await BridgeListenerStats.MarkAsync(context, BridgeListenerStats.LastError(Name), now, CancellationToken.None);
         }
         catch (Exception ex)
         {

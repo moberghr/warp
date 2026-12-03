@@ -1,6 +1,9 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 using Warp.Core.BackgroundServices;
 using Warp.Core.ErrorGrouping;
 using Warp.Core.Handlers;
@@ -34,6 +37,7 @@ public static class BridgeServiceConfiguration
             sp.GetRequiredService<IServiceScopeFactory>(),
             sp.GetRequiredService<IErrorOccurrenceRecorder>(),
             sp.GetRequiredService<TimeProvider>(),
+            sp.GetRequiredService<IOptions<WarpConfiguration>>().Value,
             sp.GetRequiredService<ILogger<BridgeListenerService<TContext>>>()));
 
         // The Listeners page: this listener's identity as this process knows it.
@@ -83,6 +87,10 @@ public static class BridgeServiceConfiguration
         registration.HandlerFactory = CreateHandler;
 
         services.AddSingleton(registration);
+
+        // The Queues page's send counts: recorded in memory by the handler, written in batches by one flusher.
+        services.TryAddSingleton<BridgeSendRecorder>();
+        services.TryAddEnumerable(ServiceDescriptor.Singleton<IHostedService, BridgeSendStatsFlusher>());
         services.AddSingleton(sp =>
         {
             var endpoint = sp.GetRequiredKeyedService<IBridgeBroker>(brokerKind).Describe(address);
@@ -103,7 +111,9 @@ public static class BridgeServiceConfiguration
             new BridgeSendHandler<T>(
                 sp.GetRequiredKeyedService<IBridgeBroker>(brokerKind),
                 registration,
-                sp.GetRequiredService<IJobContext>());
+                sp.GetRequiredService<IJobContext>(),
+                sp.GetRequiredService<BridgeSendRecorder>(),
+                sp.GetRequiredService<TimeProvider>());
     }
 
     private sealed class BridgeStartupCheckMarker;

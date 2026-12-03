@@ -2045,20 +2045,53 @@ export function getTraceOverviewDemo() {
   };
 }
 
-// Bridge listeners (#441): one healthy listener, one failing with messages it cannot map.
-export function getBridgeListenersDemo() {
+// Bridge queues (#441): a queue received from (healthy), a FIFO queue received from (failing, unmappable messages),
+// and a queue only sent to.
+const demoStats = (s: Partial<Record<string, number | null>>) => ({
+  received: 0, duplicates: 0, unmapped: 0, receiveFailures: 0, sent: 0, sendFailures: 0,
+  waitP50Ms: null, waitP95Ms: null, sendP50Ms: null, sendP95Ms: null, ...s,
+});
+
+export function getBridgeQueuesDemo() {
   return [
     {
-      name: 'sqs:order-events', kind: 'sqs', address: 'https://sqs.eu-west-1.amazonaws.com/000000000000/order-events',
-      queue: 'order-events', state: 'running', instances: 2, lastReceiveAt: ago(12), lastErrorAt: null,
-      received: 18342, duplicates: 12, unmapped: 0,
+      id: 'a1b2c3d4e5f60718', kind: 'sqs', address: 'https://sqs.eu-west-1.amazonaws.com/000000000000/order-events', sentTo: false,
+      listeners: [{ name: 'sqs:order-events', kind: 'sqs', address: 'https://sqs.eu-west-1.amazonaws.com/000000000000/order-events', queue: 'order-events', state: 'running', instances: 2, lastSeenAt: ago(600), lastReceiveAt: ago(12), lastErrorAt: null }],
+      stats: demoStats({ received: 18342, duplicates: 12, waitP50Ms: 250, waitP95Ms: 2500 }),
     },
     {
-      name: 'sqs:partner-payments', kind: 'sqs', address: 'https://sqs.eu-west-1.amazonaws.com/000000000000/partner-payments.fifo',
-      queue: 'partner-payments', state: 'failing', instances: 2, lastReceiveAt: ago(840), lastErrorAt: ago(60),
-      received: 2210, duplicates: 3, unmapped: 7,
+      id: 'b2c3d4e5f6071829', kind: 'sqs', address: 'https://sqs.eu-west-1.amazonaws.com/000000000000/partner-payments.fifo', sentTo: false,
+      listeners: [{ name: 'sqs:partner-payments', kind: 'sqs', address: 'https://sqs.eu-west-1.amazonaws.com/000000000000/partner-payments.fifo', queue: 'partner-payments', state: 'failing', instances: 2, lastSeenAt: ago(900), lastReceiveAt: ago(840), lastErrorAt: ago(60) }],
+      stats: demoStats({ received: 2210, duplicates: 3, unmapped: 7, receiveFailures: 4, waitP50Ms: 1000, waitP95Ms: 60000 }),
+    },
+    {
+      id: 'c3d4e5f607182930', kind: 'sqs', address: 'https://sqs.eu-west-1.amazonaws.com/000000000000/purchases', sentTo: true, listeners: [],
+      stats: demoStats({ sent: 9120, sendFailures: 2, sendP50Ms: 25, sendP95Ms: 100 }),
     },
   ];
+}
+
+export function getBridgeQueueDetailDemo(id: string) {
+  const queue = getBridgeQueuesDemo().find((x) => x.id === id);
+  if (!queue) return null;
+  const now = Date.now();
+  const points = Array.from({ length: 72 }, (_, i) => {
+    const start = new Date(now - (72 - i) * 5 * 60_000);
+    const wave = 1 + Math.sin(i / 6) * 0.4;
+    return {
+      start: start.toISOString(), minutes: 5,
+      received: queue.listeners.length > 0 ? Math.round(320 * wave) : 0,
+      duplicates: queue.listeners.length > 0 && i % 9 === 0 ? 1 : 0,
+      unmapped: queue.stats.unmapped > 0 && i % 11 === 0 ? 1 : 0,
+      receiveFailures: queue.stats.receiveFailures > 0 && i === 70 ? 2 : 0,
+      sent: queue.sentTo ? Math.round(150 * wave) : 0,
+      sendFailures: queue.sentTo && i % 30 === 0 ? 1 : 0,
+    };
+  });
+  return {
+    queue, from: new Date(now - 6 * 3_600_000).toISOString(), to: new Date(now).toISOString(), points,
+    warpQueues: queue.listeners.map((x) => ({ queue: x.queue ?? 'default', claimed: queue.stats.received, waitP50Ms: 50, waitP95Ms: 500 })),
+  };
 }
 
 // Custom application metrics fixtures (Metrics page); served by routeMetrics in adapter.ts.

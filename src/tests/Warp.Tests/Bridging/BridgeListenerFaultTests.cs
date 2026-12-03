@@ -125,6 +125,7 @@ public sealed class BridgeListenerFaultTests : IAsyncLifetime
             _provider.GetRequiredService<IServiceScopeFactory>(),
             _provider.GetRequiredService<Warp.Core.ErrorGrouping.IErrorOccurrenceRecorder>(),
             TimeProvider.System,
+            new Warp.Core.WarpConfiguration(),
             Microsoft.Extensions.Logging.Abstractions.NullLogger<BridgeListenerService<HarnessContext>>.Instance);
 
     private string AddPurchase() =>

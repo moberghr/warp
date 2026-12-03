@@ -12,12 +12,16 @@ internal sealed class BridgeSendHandler<T> : IJobHandler<T>
     private readonly IBridgeBroker _broker;
     private readonly BridgeSendRegistration _registration;
     private readonly IJobContext _jobContext;
+    private readonly BridgeSendRecorder _stats;
+    private readonly TimeProvider _time;
 
-    public BridgeSendHandler(IBridgeBroker broker, BridgeSendRegistration registration, IJobContext jobContext)
+    public BridgeSendHandler(IBridgeBroker broker, BridgeSendRegistration registration, IJobContext jobContext, BridgeSendRecorder stats, TimeProvider time)
     {
         _broker = broker;
         _registration = registration;
         _jobContext = jobContext;
+        _stats = stats;
+        _time = time;
     }
 
     public async Task HandleAsync(T message, CancellationToken cancellationToken)
@@ -37,7 +41,21 @@ internal sealed class BridgeSendHandler<T> : IJobHandler<T>
             },
         };
 
-        var result = await _broker.SendAsync(_registration.Address, outgoing, cancellationToken);
+        // Counted per target for the Queues page: an in-memory add, written later off the job (BridgeSendStatsFlusher).
+        // A send cancelled by a shutdown is not counted: it is neither sent nor a failure of the target.
+        var started = _time.GetTimestamp();
+        BridgeSendResult result;
+        try
+        {
+            result = await _broker.SendAsync(_registration.Address, outgoing, cancellationToken);
+        }
+        catch (Exception) when (!cancellationToken.IsCancellationRequested)
+        {
+            _stats.Record(new BridgeSendSample(endpoint.Kind, endpoint.Address, Succeeded: false, _time.GetElapsedTime(started).TotalMilliseconds, _time.GetUtcNow().UtcDateTime));
+            throw;
+        }
+
+        _stats.Record(new BridgeSendSample(endpoint.Kind, endpoint.Address, Succeeded: true, _time.GetElapsedTime(started).TotalMilliseconds, _time.GetUtcNow().UtcDateTime));
         if (result.MessageId is { } messageId)
         {
             _jobContext.Metadata[BridgeMetadataKeys.TargetMessageId] = messageId;

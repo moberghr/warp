@@ -246,7 +246,7 @@ public static class WarpEndpoints
             [FromServices] IRateLimitManager? rateLimits,
             [FromServices] IDashboardPushMarker? push,
             [FromServices] ISagaQueryService? sagas,
-            [FromServices] IBridgeListenerQueryService? bridges,
+            [FromServices] IBridgeQueueQueryService? bridges,
             [FromServices] IAdapterRecordingMarker? adapters,
             [FromServices] IEndpointObservabilityMarker? endpoints,
             [FromServices] IClientObservabilityMarker? client,
@@ -269,7 +269,7 @@ public static class WarpEndpoints
 
                 // Any listener registered here, or run by a server lately (its identity row): a dashboard-only
                 // process shows the page too. The one flag that reads the database: a primary-key prefix probe.
-                Bridges = bridges is not null && await bridges.HasListenersAsync(ct),
+                Bridges = bridges is not null && await bridges.HasQueuesAsync(ct),
 
                 // IWarpAdapters is registered only by AddAdapters(); IAdapterQueryService (always
                 // registered by AddWarp for dashboard-only processes) can't gate the flag.
@@ -539,9 +539,11 @@ public static class WarpEndpoints
         apiGroup.MapGet("scheduled", async ([FromServices] IJobQueryService jobQueryService, [AsParameters] BaseListRequest request) => await jobQueryService.GetScheduledJobs(request));
 
         // Sagas — endpoints return 404 when the addon isn't registered (drives sidebar hide).
-        // Bridge listeners (#441): one row per listener registered in this process; 404 without any.
-        apiGroup.MapGet("bridges/listeners", async ([FromServices] IBridgeListenerQueryService? svc, CancellationToken ct) =>
-            svc is null || !await svc.HasListenersAsync(ct) ? Results.NotFound() : Results.Ok(await svc.ListAsync(ct)));
+        // Bridge queues (#441): every queue a bridge receives from or sends to, with its numbers; 404 without any.
+        apiGroup.MapGet("bridges/queues", async ([FromServices] IBridgeQueueQueryService? svc, [FromQuery] int? hours, CancellationToken ct) =>
+            svc is null || !await svc.HasQueuesAsync(ct) ? Results.NotFound() : Results.Ok(await svc.ListAsync(hours ?? 24, ct)));
+        apiGroup.MapGet("bridges/queues/{id}", async ([FromServices] IBridgeQueueQueryService? svc, string id, [FromQuery] int? hours, CancellationToken ct) =>
+            svc is null || await svc.GetAsync(id, hours ?? 24, ct) is not { } detail ? Results.NotFound() : Results.Ok(detail));
 
         apiGroup.MapGet("sagas", async (
             [FromServices] ISagaQueryService? svc,

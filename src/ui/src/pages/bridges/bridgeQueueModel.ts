@@ -1,0 +1,43 @@
+import type { BridgeQueue } from '@/types/bridges';
+
+/** A bucket's count as a per-minute rate; buckets of different tiers (5 min, hour, day) stay comparable. */
+export function perMinute(count: number, minutes: number): number {
+  return minutes > 0 ? count / minutes : 0;
+}
+
+/** The windows the Queues pages offer, in hours (the server caps at 168). */
+export const QUEUE_WINDOWS = [
+  { hours: 1, label: '1 h' },
+  { hours: 6, label: '6 h' },
+  { hours: 24, label: '24 h' },
+  { hours: 168, label: '7 d' },
+] as const;
+
+/** "in", "out" or "in · out": whether the application receives from the queue, sends to it, or both. */
+export function directionLabel(queue: Pick<BridgeQueue, 'listeners' | 'sentTo'>): string {
+  const parts = [queue.listeners.length > 0 ? 'in' : null, queue.sentTo ? 'out' : null].filter(Boolean);
+  return parts.join(' · ');
+}
+
+/** A bucket-resolution duration: "250 ms", "2.5 s", "15 min", "6 h"; a dash when there is no sample. */
+export function formatBucketMs(ms: number | null | undefined): string {
+  if (ms == null) return '—';
+  if (ms < 1000) return `${ms} ms`;
+  if (ms < 60_000) return `${ms / 1000} s`;
+  if (ms < 3_600_000) return `${Math.round(ms / 60_000)} min`;
+  return `${Math.round(ms / 3_600_000)} h`;
+}
+
+/** The worst of the queue's listener states, for one badge on the overview row. */
+export function worstState(queue: Pick<BridgeQueue, 'listeners'>): 'running' | 'failing' | 'stopped' | null {
+  if (queue.listeners.length === 0) return null;
+  if (queue.listeners.some((x) => x.state === 'failing')) return 'failing';
+  if (queue.listeners.some((x) => x.state === 'running')) return 'running';
+  return 'stopped';
+}
+
+/** All failures of the window, both directions. */
+export function failureCount(queue: Pick<BridgeQueue, 'stats'>): number {
+  const s = queue.stats;
+  return s.unmapped + s.receiveFailures + s.sendFailures;
+}
