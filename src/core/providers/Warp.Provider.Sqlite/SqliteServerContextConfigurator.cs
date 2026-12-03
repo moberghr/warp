@@ -39,8 +39,8 @@ internal sealed class SqliteServerContextConfigurator<TContext> : IWarpServerCon
         }
 
         // Warp's writers queue on the file's write gate instead of in Microsoft.Data.Sqlite's busy wait, which sleeps
-        // the thread (SqliteWriteGate). The application's own context gets the same interceptor through
-        // SqliteApplicationContextInterceptors.
-        optionsBuilder.UseSqlite(_connectionString).AddInterceptors(SqliteWriteGateInterceptor.Instance);
+        // the thread (SqliteWriteGate), and open one at a time per pool (SqlitePoolOpenInterceptor). The application's own
+        // context gets the same interceptors through SqliteApplicationContextInterceptors.
+        optionsBuilder.UseSqlite(_connectionString).AddInterceptors(SqliteWriteGateInterceptor.Instance, SqlitePoolOpenInterceptor.Instance);
     }
 }
