@@ -227,6 +227,61 @@ public abstract class ConcurrentClaimTestsBase : IAsyncLifetime
         claimed.Select(x => x.Id).ShouldBe(jobs.Take(5).Select(x => x.Id));
     }
 
+    // Claim order is by schedule time, but only among rows a claim can see or lock. An older row whose
+    // insert has not committed yet is passed over: PostgreSQL's snapshot does not see it, SQL Server's
+    // READPAST skips its exclusive lock. So when one transaction inserts several jobs, a claim that runs
+    // while it commits can take a later one before an earlier one (seen on SQL Server in BatchedCompletionIntegrationTests).
+    [TimedFact]
+    public async Task ClaimEnqueuedJobs_WhileAnOlderRowsInsertIsUncommitted_ClaimsTheNewerCommittedRow()
+    {
+        var ct = Xunit.TestContext.Current.CancellationToken;
+        var oldest = DateTime.UtcNow.AddMinutes(-1);
+        Job Row(DateTime scheduleTime) =>
+            new()
+            {
+                Id = Guid.NewGuid(),
+                Kind = JobKind.Job,
+                CurrentState = State.Enqueued,
+                Type = typeof(UnitRequest).AssemblyQualifiedName,
+                Message = "{}",
+                CreateTime = scheduleTime,
+                ScheduleTime = scheduleTime,
+                Queue = "default",
+            };
+
+        var newer = Row(oldest.AddSeconds(1));
+        await using (var arrange = _fixture.CreateContext())
+        {
+            arrange.Set<Job>().Add(newer);
+            await arrange.SaveChangesAsync(ct);
+        }
+
+        // The older row is inserted inside a transaction that stays open on its own connection.
+        var older = Row(oldest);
+        await using var inserterCtx = _fixture.CreateContext();
+        await inserterCtx.Database.OpenConnectionAsync(ct);
+        await using var inserterTx = await inserterCtx.Database.BeginTransactionAsync(ct);
+        inserterCtx.Set<Job>().Add(older);
+        await inserterCtx.SaveChangesAsync(ct);
+
+        // Act
+        await using var claimerCtx = _fixture.CreateContext();
+        var claimed = await Warp.Tests.Helpers.TestTasks.QueriesFor(claimerCtx).ClaimEnqueuedJobsAsync(
+            claimerCtx, ["default"], Guid.NewGuid(), DateTime.UtcNow, 1, watermark: null, ct);
+
+        // Assert
+        claimed.Select(x => x.Id).ShouldBe([newer.Id], "the uncommitted older row is passed over, not waited for");
+
+        await inserterTx.CommitAsync(ct);
+        await using var readCtx = _fixture.CreateContext();
+        var olderState = await readCtx.Set<Job>()
+            .AsNoTracking()
+            .Where(x => x.Id == older.Id)
+            .Select(x => x.CurrentState)
+            .FirstAsync(ct);
+        olderState.ShouldBe(State.Enqueued);
+    }
+
     // Rule 6.16. While claims come back full, the next one starts at the newest schedule time the last
     // one took, so it skips the dead entries at the head of the claim index. A job that becomes
     // claimable BEHIND that point (an older schedule time, as a scheduled job activated with its

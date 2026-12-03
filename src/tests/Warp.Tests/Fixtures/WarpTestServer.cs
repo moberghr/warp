@@ -41,6 +41,7 @@ public class WarpTestServer : IAsyncDisposable
 
     private readonly IHost _host;
     private readonly IDatabaseFixture _fixture;
+    private Task _workEnded = Task.CompletedTask;
 
     private WarpTestServer(IHost host, IDatabaseFixture fixture)
     {
@@ -418,7 +419,7 @@ public class WarpTestServer : IAsyncDisposable
         }
         catch
         {
-            await StopAndDisposeAsync(host, fixture, serverId);
+            _ = await StopAndDisposeAsync(host, fixture, serverId);
             throw;
         }
 
@@ -837,15 +838,42 @@ public class WarpTestServer : IAsyncDisposable
                 $"[WARP-PRE-STOP-DIAG server={ServerId}] capture failed: {ex.GetType().Name}: {ex.Message}");
         }
 
-        await StopAndDisposeAsync(_host, _fixture, ServerId);
+        _workEnded = await StopAndDisposeAsync(_host, _fixture, ServerId);
+    }
+
+    /// <summary>
+    /// Waits until every worker loop of this (disposed) server has ended. A host stop that gives up after
+    /// <c>ShutdownTimeout</c> returns while a handler that ignores its token is still running; when that
+    /// handler returns, its worker still finalizes the job. A test that releases such a handler after
+    /// disposing the server waits for this, so nothing of it writes to the database once the test has returned.
+    /// Returns false if they have not ended within <paramref name="timeout"/>.
+    /// </summary>
+    public async Task<bool> WaitForWorkToEndAsync(TimeSpan timeout)
+    {
+        try
+        {
+            await _workEnded.WaitAsync(timeout, Xunit.TestContext.Current.CancellationToken);
+
+            return true;
+        }
+        catch (TimeoutException)
+        {
+            return false;
+        }
     }
 
     // Never the test's token (#364): when a [TimedFact] times out, xUnit has already cancelled it, and a
     // stop passed a cancelled token does not wait for the services to finish. The timed-out test's
     // workers went on claiming for seconds, taking the jobs of the next test, which had already reset
     // the same database.
-    private static async Task StopAndDisposeAsync(IHost host, IDatabaseFixture fixture, Guid serverId)
+    //
+    // The server is reported stopped only once its worker loops have ENDED, not when StopAsync returns: a stop
+    // that hit ShutdownTimeout leaves a handler that ignores its token running, and when it returns its worker
+    // finalizes the job. Reported stopped at once, the next test's reset ran while that write was in flight
+    // and deadlocked with it (40P01 inside Respawner.ResetAsync). The next test's ResetAsync waits for it.
+    private static async Task<Task> StopAndDisposeAsync(IHost host, IDatabaseFixture fixture, Guid serverId)
     {
+        Task workEnded;
         try
         {
             ServerLifecycleTrace.Record(serverId, "IHost.StopAsync starting");
@@ -855,8 +883,64 @@ public class WarpTestServer : IAsyncDisposable
         }
         finally
         {
+            var loops = WorkerLoops(host);
             host.Dispose();
-            RunningTestServers.Stopped(fixture, serverId);
+
+            // Never faults: a loop that threw has still ended, which is all the next test needs.
+            workEnded = loops.ContinueWith(
+                x =>
+                {
+                    _ = x.Exception;
+                    ServerLifecycleTrace.Record(serverId, "Worker loops ended");
+                    RunningTestServers.Stopped(fixture, serverId);
+                },
+                CancellationToken.None,
+                TaskContinuationOptions.ExecuteSynchronously,
+                TaskScheduler.Default);
         }
+
+        return workEnded;
+    }
+
+    // Every background loop of the host, including the worker loops WarpSingleWorkerHost and WarpDispatcherHost
+    // start themselves and keep in a private list, and each completion flusher's loop. Read by reflection: the
+    // fixture must not need a production seam. A renamed field fails loudly here rather than silently waiting
+    // for nothing.
+    private static Task WorkerLoops(IHost host)
+    {
+        var hosted = host.Services.GetServices<IHostedService>().ToList();
+        var loops = hosted
+            .OfType<BackgroundService>()
+            .Select(x => x.ExecuteTask)
+            .ToList();
+
+        foreach (var service in hosted.Where(x => x.GetType().IsGenericType))
+        {
+            var definition = service.GetType().GetGenericTypeDefinition();
+            if (definition != typeof(WarpSingleWorkerHost<>) && definition != typeof(WarpDispatcherHost<>))
+            {
+                continue;
+            }
+
+            var workers = (IEnumerable<BackgroundService>)PrivateField(service, "_workers")!;
+            loops.AddRange(workers.Select(x => x.ExecuteTask));
+
+            if (definition == typeof(WarpDispatcherHost<>))
+            {
+                var flushers = (System.Collections.IEnumerable)PrivateField(service, "_flushers")!;
+                loops.AddRange(flushers.Cast<object>().Select(x => (Task?)PrivateField(x, "_loop", allowNull: true)));
+            }
+        }
+
+        return Task.WhenAll(loops.OfType<Task>());
+    }
+
+    private static object? PrivateField(object owner, string name, bool allowNull = false)
+    {
+        var field = owner.GetType().GetField(name, System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)
+            ?? throw new InvalidOperationException($"{owner.GetType().Name} has no field {name}; WarpTestServer.WorkerLoops must follow the rename.");
+        var value = field.GetValue(owner);
+
+        return allowNull ? value : value ?? throw new InvalidOperationException($"{owner.GetType().Name}.{name} is null.");
     }
 }
