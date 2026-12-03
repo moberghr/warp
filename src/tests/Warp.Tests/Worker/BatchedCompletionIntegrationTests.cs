@@ -208,6 +208,10 @@ public abstract class BatchedCompletionIntegrationTestsBase : IntegrationTestBas
         jobs.Count.ShouldBe(5);
         jobs.Take(4).ShouldAllBe(j => j.CurrentState == State.Completed);
         jobs[4].CurrentState.ShouldBe(State.Processing);
+
+        // The released orphan's worker goes on after the host is gone; wait for it to end before returning.
+        (await server.WaitForWorkToEndAsync(TimeSpan.FromSeconds(5)))
+            .ShouldBeTrue("the orphaned worker did not finish");
     }
 
     [TimedFact]
@@ -483,10 +487,13 @@ public abstract class BatchedCompletionIntegrationTestsBase : IntegrationTestBas
         }
     }
 
-    // Enqueued rows with explicit, ascending schedule times, inserted in one save. The claim orders by
-    // ScheduleTime, and jobs PUBLISHED in one save can share an instant, in which case "the first one
-    // runs first" is up to the database. Every test here that parks a handler behind earlier jobs
-    // depends on that order.
+    // Enqueued rows with explicit, ascending schedule times, each committed by its own save, in order.
+    // The claim orders by ScheduleTime, but only among rows it can see or lock: jobs PUBLISHED in one save
+    // can share an instant, and rows inserted in one transaction become claimable as that commit lands, so
+    // on SQL Server a claim running through it can READPAST a still-locked earlier row and take a later one
+    // (ConcurrentClaimTests.ClaimEnqueuedJobs_WhileAnOlderRowsInsertIsUncommitted_*). Committing one at a
+    // time means an earlier row is claimable before a later one exists. Every test here that parks a
+    // handler behind earlier jobs depends on that order.
     private async Task<Guid[]> InsertInOrderAsync(string queue, params object[] requests)
     {
         var start = DateTime.UtcNow.AddSeconds(-requests.Length);
@@ -505,9 +512,12 @@ public abstract class BatchedCompletionIntegrationTestsBase : IntegrationTestBas
                 })
             .ToList();
 
-        await using var ctx = Fixture.CreateContext();
-        ctx.Set<Job>().AddRange(jobs);
-        await ctx.SaveChangesAsync(Xunit.TestContext.Current.CancellationToken);
+        foreach (var job in jobs)
+        {
+            await using var ctx = Fixture.CreateContext();
+            ctx.Set<Job>().Add(job);
+            await ctx.SaveChangesAsync(Xunit.TestContext.Current.CancellationToken);
+        }
 
         return [.. jobs.Select(x => x.Id)];
     }
