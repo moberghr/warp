@@ -43,6 +43,19 @@ public class SqsMapperTests
         result.Failure.ShouldBe("body is not an SNS notification envelope");
     }
 
+    [TimedTheory]
+    [InlineData("{\"Type\":1,\"MessageId\":\"sns-1\",\"Message\":\"{}\"}")]
+    [InlineData("{\"Type\":{\"x\":1},\"MessageId\":\"sns-1\",\"Message\":\"{}\"}")]
+    [InlineData("{\"Type\":[\"Notification\"],\"MessageId\":\"sns-1\",\"Message\":\"{}\"}")]
+    public void Sns_TypeThatIsNotAString_IsUnmappedWithoutThrowing(string body)
+    {
+        var inner = BridgeMappers.TypeAttribute().Map<BridgePurchaseEvent>("PurchaseEvent");
+
+        var result = SqsMappers.Sns(inner).Map(Message(body));
+
+        result.Failure.ShouldBe("body is not an SNS notification envelope");
+    }
+
     private static BridgeInboundMessage Message(string body, params (string Name, string Value)[] attributes) =>
         new("m-1", body, attributes.ToDictionary(x => x.Name, x => x.Value, StringComparer.Ordinal));
 

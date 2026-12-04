@@ -40,6 +40,7 @@ public sealed class SqsSnsMapper : IBridgeMessageMapper
             var root = document.RootElement;
             if (root.ValueKind != JsonValueKind.Object
                 || !root.TryGetProperty("Type", out var type)
+                || type.ValueKind != JsonValueKind.String
                 || !string.Equals(type.GetString(), "Notification", StringComparison.Ordinal)
                 || !root.TryGetProperty("Message", out var inner)
                 || inner.ValueKind != JsonValueKind.String
