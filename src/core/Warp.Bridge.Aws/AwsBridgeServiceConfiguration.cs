@@ -1,3 +1,4 @@
+using Amazon.SimpleNotificationService;
 using Amazon.SQS;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
@@ -8,12 +9,13 @@ using Warp.Core.Bridging;
 
 namespace Warp.Bridge.Aws;
 
-/// <summary>Registers the SQS bridge on a Warp builder.</summary>
+/// <summary>Registers the AWS bridge (SQS queues, SNS topics) on a Warp builder.</summary>
 public static class AwsBridgeServiceConfiguration
 {
     /// <summary>
-    /// Sends mapped job types to SQS. The <see cref="IAmazonSQS"/> client comes from DI; when none is registered
-    /// the default AWS client (credential chain, region from the environment) is used.
+    /// Sends mapped job types to SQS queues and SNS topics. The <see cref="IAmazonSQS"/> and
+    /// <see cref="IAmazonSimpleNotificationService"/> clients come from DI; when one is not registered the default AWS
+    /// client (credential chain, region from the environment) is used.
     /// </summary>
     public static IWarpBuilder<TContext> UseAwsBridge<TContext>(this IWarpBuilder<TContext> builder, Action<AwsBridgeBuilder> configure)
         where TContext : DbContext
@@ -42,6 +44,14 @@ public static class AwsBridgeServiceConfiguration
         ArgumentException.ThrowIfNullOrWhiteSpace(queueUrl);
         ArgumentNullException.ThrowIfNull(configure);
 
+        if (SnsBridgeBroker.IsTopicArn(queueUrl))
+        {
+            throw new ArgumentException(
+                $"{queueUrl} is an SNS topic ARN, which cannot be received from: subscribe an SQS queue to the topic and listen on the queue's URL "
+                + "(with SqsMappers.Sns as the mapper unless the subscription uses raw message delivery).",
+                nameof(queueUrl));
+        }
+
         var settings = AddBroker(builder.Services);
 
         var options = new SqsListenerOptions(queueUrl);
@@ -55,6 +65,7 @@ public static class AwsBridgeServiceConfiguration
     private static SqsReceiveSettings AddBroker(IServiceCollection services)
     {
         services.TryAddSingleton<IAmazonSQS>(_ => new AmazonSQSClient());
+        services.TryAddSingleton<IAmazonSimpleNotificationService>(_ => new AmazonSimpleNotificationServiceClient());
 
         if (services.LastOrDefault(x => x.ServiceType == typeof(SqsReceiveSettings))?.ImplementationInstance is SqsReceiveSettings existing)
         {
@@ -64,6 +75,7 @@ public static class AwsBridgeServiceConfiguration
         var settings = new SqsReceiveSettings();
         services.AddSingleton(settings);
         services.AddKeyedSingleton<IBridgeBroker>(SqsBridgeBroker.Kind, (sp, _) => new SqsBridgeBroker(sp.GetRequiredService<IAmazonSQS>(), settings));
+        services.AddKeyedSingleton<IBridgeBroker>(SnsBridgeBroker.Kind, (sp, _) => new SnsBridgeBroker(sp.GetRequiredService<IAmazonSimpleNotificationService>()));
 
         return settings;
     }

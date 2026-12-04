@@ -8,7 +8,9 @@ import { test, expect, type APIRequestContext, type Page } from '@playwright/tes
  * Topology (created by the migrator, see src/demo/Warp.Test.Shared/Bridge/DemoBridge.cs):
  *   orders                   warp-app sends OrderPlacedEvent (type attribute OrderPlacedEvent); warp-worker's
  *                            sqs:fulfilment listener receives it as FulfilOrder
- *   fulfilment-order-events  fed by the order-events SNS topic (raw delivery off, so the SNS envelope is unwrapped)
+ *   order-events (SNS topic) warp-app publishes OrderPaidEvent to it (ToTopic); send-only, so no listener
+ *   fulfilment-order-events  subscribed to order-events (raw delivery off, so the SNS envelope is unwrapped); warp-worker's
+ *                            sqs:order-events listener receives OrderPaidEvent as RecordOrderPayment
  *   partner-shipments        warp-app sends PartnerShipmentNotice; nobody in Warp listens (send-only)
  *   supplier-stock           messages no Warp produced; unmappable ones go to supplier-stock-dlq after two receives
  *
@@ -49,6 +51,7 @@ interface BridgeStats {
 
 interface BridgeQueue {
   id: string;
+  kind: string;
   address: string;
   sentTo: boolean;
   listeners: { name: string; state: string; instances: number }[];
@@ -61,6 +64,9 @@ interface TraceSpan {
   id: string;
   name: string;
   parentId: string | null;
+  brokerKind?: string | null;
+  brokerViaKind?: string | null;
+  brokerViaAddress?: string | null;
 }
 
 interface TopologyGraph {
@@ -114,8 +120,13 @@ async function queues(request: APIRequestContext): Promise<BridgeQueue[]> {
   return (await response.json()) as BridgeQueue[];
 }
 
+/** The last segment of a queue URL (`/name`) or a topic ARN (`:name`). */
+function endpointName(address: string): string {
+  return address.split(/[/:]/).pop() ?? address;
+}
+
 function queueNamed(all: BridgeQueue[], name: string): BridgeQueue {
-  const queue = all.find((x) => x.address.endsWith(`/${name}`));
+  const queue = all.find((x) => endpointName(x.address) === name);
   expect(queue, `queue ${name} on the Bridges page; got ${all.map((x) => x.address).join(', ')}`).toBeDefined();
 
   return queue!;
@@ -144,15 +155,19 @@ test.describe.serial('SQS bridge — live Aspire stack with Floci', () => {
     await login(page.request);
   });
 
-  test('every listener is running and the Bridges page lists all three queues', async ({ request, page }) => {
+  test('every listener is running and the Bridges page lists the queues and the topic', async ({ request, page }) => {
     // The dashboard (warp-app) runs no listener: it lists them from the identity rows warp-worker wrote.
     await expect
-      .poll(async () => (await queues(request)).map((x) => `${x.address.split('/').pop()}:${x.listeners.map((y) => y.state).join(',')}`).sort())
-      .toEqual([`${ORDERS}:running`, `${SUPPLIER}:running`, `${ORDER_EVENTS}:running`, `${PARTNER_SHIPMENTS}:`].sort());
+      .poll(async () => (await queues(request)).map((x) => `${endpointName(x.address)}:${x.listeners.map((y) => y.state).join(',')}`).sort())
+      .toEqual([`${ORDERS}:running`, `${SUPPLIER}:running`, `${ORDER_EVENTS}:running`, `${PARTNER_SHIPMENTS}:`, `${TOPIC}:`].sort());
 
     const all = await queues(request);
     expect(queueNamed(all, ORDERS).sentTo, 'warp-app sends to the orders queue').toBe(true);
     expect(queueNamed(all, PARTNER_SHIPMENTS).sentTo, 'warp-app sends to the partner queue').toBe(true);
+    const topic = queueNamed(all, TOPIC);
+    expect(topic.kind, 'the topic is a send target of kind sns').toBe('sns');
+    expect(topic.sentTo, 'warp-app publishes to the topic').toBe(true);
+    expect(topic.depth ?? null, 'a topic has no depth').toBeNull();
     for (const name of [ORDERS, ORDER_EVENTS, SUPPLIER]) {
       expect(queueNamed(all, name).listeners[0].instances, `${name} runs on warp-worker`).toBe(1);
     }
@@ -164,6 +179,14 @@ test.describe.serial('SQS bridge — live Aspire stack with Floci', () => {
       const row = page.locator('tr', { hasText: name });
       await expect(row.getByTestId('listener-state')).toHaveText('running');
     }
+
+    // The topic's row: SNS, out only, no listener and no depth. (`order-events` is also part of
+    // `fulfilment-order-events`, so match the row by its kind line.)
+    const topicRow = page.locator('tr', { hasText: 'SNS · out' });
+    await expect(topicRow).toHaveCount(1);
+    await expect(topicRow).toContainText(TOPIC);
+    await expect(topicRow.getByTestId('listener-state')).toHaveCount(0);
+    await expect(topicRow.getByTestId('queue-depth')).toHaveText('—');
   });
 
   test('a job sent through the bridge is received back, and each job page says where it went', async ({ request, page }) => {
@@ -254,14 +277,54 @@ test.describe.serial('SQS bridge — live Aspire stack with Floci', () => {
     await expect(page.getByText(`SQS ${SUPPLIER}`, { exact: true }).first()).toBeVisible();
   });
 
-  test('a message published through SNS shows the topic it came via', async ({ request, page }) => {
-    const seeded = await seed<{ reference: string }>(request, '/seed/bridge/sns');
-    const [job] = await completedJobs(request, seeded.reference, ['RecordOrderPayment']);
+  test('a job published to an SNS topic is received from a subscribed queue, in one trace', async ({ request, page }) => {
+    const before = await stats(request, TOPIC);
 
-    await openDetail(page, job.id);
+    const seeded = await seed<{ reference: string; jobId: string }>(request, '/seed/bridge/sns');
+    const jobs = await completedJobs(request, seeded.reference, ['OrderPaidEvent', 'RecordOrderPayment']);
+    const sent = jobs.find((x) => shortType(x.type) === 'OrderPaidEvent')!;
+    const received = jobs.find((x) => shortType(x.type) === 'RecordOrderPayment')!;
+    expect(sent.id).toBe(seeded.jobId);
+    expect(received.traceId, 'one trace across the topic and the queue').toBe(sent.traceId);
+
+    // Counted on the topic's row (sent) once the send-stats flusher has run.
+    await expect.poll(async () => (await stats(request, TOPIC)).sent - before.sent).toBe(1);
+
+    await openDetail(page, sent.id);
+    await expect(page.getByTestId('bridge-sent-badge')).toHaveText(`Sent to SNS ${TOPIC}`);
+
+    await openDetail(page, received.id);
     await expect(page.getByTestId('bridge-received-badge')).toHaveText(`Received from SQS ${ORDER_EVENTS}`);
     const via = page.locator('div', { has: page.getByText('Via:', { exact: true }) }).last();
     await expect(via).toContainText(`SNS ${TOPIC}`);
+    const sender = page.getByTestId('bridge-sender').getByRole('link');
+    await expect(sender).toHaveAttribute('href', `/warp/detail/${sent.id}`);
+    await sender.click();
+    await expect(page).toHaveURL(new RegExp(`/warp/detail/${sent.id}$`));
+    await expect(page.getByTestId('bridge-sent-badge')).toHaveText(`Sent to SNS ${TOPIC}`);
+
+    // One broker span between the two jobs: the queue, named with the topic it came through.
+    const spans = await trace(request, sent.traceId!);
+    const brokers = spans.filter((x) => x.source === 'broker');
+    expect(brokers, `one broker span in ${JSON.stringify(spans)}`).toHaveLength(1);
+    expect(brokers[0].name).toMatch(new RegExp(`/${ORDER_EVENTS}$`));
+    expect(brokers[0].brokerViaKind).toBe('sns');
+    expect(brokers[0].brokerViaAddress).toMatch(new RegExp(`:${TOPIC}$`));
+    expect(brokers[0].parentId, 'the queue hangs off the publishing job').toBe(sent.id);
+    expect(spans.find((x) => x.id === received.id)?.parentId, 'the received job hangs off the queue').toBe(brokers[0].id);
+
+    await page.goto(`/warp/trace/${sent.traceId}`);
+    await expect(page.getByText(`SNS ${TOPIC} → SQS ${ORDER_EVENTS}`, { exact: true }).first()).toBeVisible();
+
+    // The topic's own page reads as a send target: no depth, the publish in its sent list.
+    await page.goto(`/warp/bridges/${queueNamed(await queues(request), TOPIC).id}?hours=1`);
+    await expect(page.getByTestId('queue-title')).toContainText('SNS · out');
+    await expect(page.getByTestId('queue-send-only')).toBeVisible();
+    await expect(page.getByTestId('queue-wait')).toHaveCount(0);
+    await expect(async () => {
+      await page.reload();
+      await expect(page.getByTestId('sent-messages').locator(`a[href="/warp/detail/${sent.id}"]`)).toBeVisible({ timeout: 3_000 });
+    }).toPass();
   });
 
   test('the same message id delivered twice is processed once and counted as one duplicate', async ({ request }) => {
@@ -325,7 +388,7 @@ test.describe.serial('SQS bridge — live Aspire stack with Floci', () => {
     await expect(page.getByText('Nothing received or sent in this window.')).toHaveCount(0);
   });
 
-  test('topology draws every listener queue, the SNS-fed one included, and the send target', async ({ request, page }) => {
+  test('topology draws every listener queue, the SNS-fed one included, and the send targets, the topic included', async ({ request, page }) => {
     // An explicit window ending in the future: a preset ends at "now" rounded down to 30 s.
     const from = new Date(Date.now() - 60 * 60_000).toISOString();
     const to = new Date(Date.now() + 60_000).toISOString();
@@ -333,7 +396,7 @@ test.describe.serial('SQS bridge — live Aspire stack with Floci', () => {
     expect(response.ok(), `GET ${PREFIX}/topology failed with ${response.status()}`).toBeTruthy();
     const graph = (await response.json()) as TopologyGraph;
 
-    const broker = (kind: string, name: string) => graph.nodes.find((x) => x.kind === kind && x.fullName.endsWith(`/${name}`));
+    const broker = (kind: string, name: string) => graph.nodes.find((x) => x.kind === kind && endpointName(x.fullName) === name);
     const edgeTo = (target: string | undefined, kind: string) => graph.edges.find((x) => x.target === target && x.kind === kind);
     const edgeFrom = (source: string | undefined, kind: string) => graph.edges.find((x) => x.source === source && x.kind === kind);
 
@@ -346,6 +409,9 @@ test.describe.serial('SQS bridge — live Aspire stack with Floci', () => {
     const target = broker('broker-target', ORDERS);
     expect(target, 'the orders queue as a send target').toBeDefined();
     expect(edgeTo(target!.id, 'sent')?.source).toMatch(/OrderPlacedEvent/);
+    const topic = broker('broker-target', TOPIC);
+    expect(topic, 'the order-events topic as a send target').toBeDefined();
+    expect(edgeTo(topic!.id, 'sent')?.source).toMatch(/OrderPaidEvent/);
 
     // The page uses the 1 h preset, cached for 30 s per window, so reload until it has caught up with the API.
     await expect(async () => {

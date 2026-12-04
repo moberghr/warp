@@ -29,6 +29,17 @@ public class PartnerShipmentNotice : IJob
     public string Reference { get; set; } = string.Empty;
 }
 
+/// <summary>
+/// An order was paid: published to the order-events SNS topic by the bridge (its handler), which fans it out to every
+/// queue subscribed to the topic; fulfilment-order-events is one, received back as a <see cref="RecordOrderPayment"/>.
+/// </summary>
+public class OrderPaidEvent : IJob
+{
+    public string OrderId { get; set; } = string.Empty;
+
+    public string Reference { get; set; } = string.Empty;
+}
+
 /// <summary>What the fulfilment side makes of an OrderPlaced message it receives from the orders queue.</summary>
 public class FulfilOrder : IJob
 {
@@ -37,7 +48,7 @@ public class FulfilOrder : IJob
     public string Reference { get; set; } = string.Empty;
 }
 
-/// <summary>An OrderPaid event published to the order-events SNS topic.</summary>
+/// <summary>What the fulfilment side makes of an OrderPaid event it receives through the order-events SNS topic.</summary>
 public class RecordOrderPayment : IJob
 {
     public string OrderId { get; set; } = string.Empty;

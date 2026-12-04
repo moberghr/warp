@@ -256,6 +256,37 @@ public abstract class SqsListenerTestsBase : IAsyncLifetime
     }
 
     [TimedFact]
+    public async Task PollOnceAsync_WarpSendPublishedTwiceThroughATopicWithoutRawDelivery_OneJobOneDuplicateInTheSendersTrace()
+    {
+        var (queueUrl, topicArn) = await SubscribedQueueAsync(rawDelivery: false);
+        var sender = await PublishWarpSendTwiceAsync(topicArn);
+        var listener = CreateListener(queueUrl, x => x.Mapper = SqsMappers.Sns(BridgeMappers.TypeAttribute().Map<BridgePurchaseEvent>("PurchaseEvent")));
+
+        var outcome = await PollUntilReceivedAsync(listener, 2);
+
+        outcome.ShouldBe((Created: 1, Duplicates: 1));
+        await AssertTheSendersJobAsync(queueUrl, sender);
+        var metadata = await SingleJobMetadataAsync();
+        metadata[BridgeMetadataKeys.SourceViaKind].GetString().ShouldBe("sns");
+        metadata[BridgeMetadataKeys.SourceViaAddress].GetString().ShouldBe(topicArn);
+    }
+
+    [TimedFact]
+    public async Task PollOnceAsync_WarpSendPublishedTwiceThroughATopicWithRawDelivery_OneJobOneDuplicateInTheSendersTrace()
+    {
+        // Raw delivery: SNS copies the message attributes to SQS message attributes; there is no envelope to unwrap.
+        var (queueUrl, topicArn) = await SubscribedQueueAsync(rawDelivery: true);
+        var sender = await PublishWarpSendTwiceAsync(topicArn);
+        var listener = CreateListener(queueUrl);
+
+        var outcome = await PollUntilReceivedAsync(listener, 2);
+
+        outcome.ShouldBe((Created: 1, Duplicates: 1));
+        await AssertTheSendersJobAsync(queueUrl, sender);
+        (await SingleJobMetadataAsync()).ContainsKey(BridgeMetadataKeys.SourceViaKind).ShouldBeFalse();
+    }
+
+    [TimedFact]
     public async Task PollOnceAsync_MappedMessage_RecordsTheSourceFactsAsMetadata()
     {
         var (queueUrl, _) = await SharedFlociContainer.CreateQueueAsync(_sqs, "in", ct: CT);
@@ -335,6 +366,77 @@ public abstract class SqsListenerTestsBase : IAsyncLifetime
         return provider.GetServices<WarpBackgroundService>()
             .OfType<BridgeListenerService<TestContext>>()
             .Single();
+    }
+
+    private async Task<(string QueueUrl, string TopicArn)> SubscribedQueueAsync(bool rawDelivery)
+    {
+        using var sns = await SharedFlociContainer.CreateSnsClientAsync(CT);
+        var topic = await sns.CreateTopicAsync($"purchases-{Guid.NewGuid():N}", CT);
+        var (queueUrl, queueArn) = await SharedFlociContainer.CreateQueueAsync(_sqs, "in", ct: CT);
+        await sns.SubscribeAsync(
+            new SubscribeRequest
+            {
+                TopicArn = topic.TopicArn,
+                Protocol = "sqs",
+                Endpoint = queueArn,
+                Attributes = rawDelivery ? new() { ["RawMessageDelivery"] = "true" } : null,
+            },
+            CT);
+
+        return (queueUrl, topic.TopicArn);
+    }
+
+    // What a retried Warp send through a topic does: two publishes of one message, each a new SNS MessageId, both
+    // carrying the sending job's warp-message-id and traceparent.
+    private static async Task<(Guid JobId, Guid TraceId)> PublishWarpSendTwiceAsync(string topicArn)
+    {
+        using var sns = await SharedFlociContainer.CreateSnsClientAsync(CT);
+        var broker = new SnsBridgeBroker(sns);
+        var sender = (JobId: Guid.NewGuid(), TraceId: Guid.NewGuid());
+        var message = new BridgeOutgoingMessage
+        {
+            Body = JsonSerializer.Serialize(new BridgePurchaseEvent { OrderId = "o-topic", Amount = 5 }),
+            Attributes = new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                ["Type"] = "PurchaseEvent",
+                [BridgeAttributeNames.WarpMessageId] = sender.JobId.ToString(),
+                [BridgeAttributeNames.TraceParent] = $"00-{sender.TraceId:N}-00f067aa0ba902b7-01",
+            },
+        };
+        var first = await broker.SendAsync(topicArn, message, CT);
+        var second = await broker.SendAsync(topicArn, message, CT);
+        first.MessageId.ShouldNotBe(second.MessageId);
+
+        return sender;
+    }
+
+    // The two publishes may arrive in one receive or two; a bounded number of long polls, no sleep.
+    private static async Task<(int Created, int Duplicates)> PollUntilReceivedAsync(BridgeListenerService<TestContext> listener, int expected)
+    {
+        var received = 0;
+        var created = 0;
+        var duplicates = 0;
+        for (var i = 0; i < 5 && received < expected; i++)
+        {
+            var outcome = await listener.PollOnceAsync(CT);
+            received += outcome.Received;
+            created += outcome.Created;
+            duplicates += outcome.Duplicates;
+        }
+
+        received.ShouldBe(expected);
+
+        return (created, duplicates);
+    }
+
+    private async Task AssertTheSendersJobAsync(string queueUrl, (Guid JobId, Guid TraceId) sender)
+    {
+        var job = await _fixture.CreateContext().Set<Job>().AsNoTracking().SingleAsync(CT);
+        JsonSerializer.Deserialize<BridgePurchaseEvent>(job.Message!)!.OrderId.ShouldBe("o-topic");
+        job.TraceId.ShouldBe(sender.TraceId);
+        var inbox = await _fixture.CreateContext().Set<ReceivedMessage>().AsNoTracking().SingleAsync(CT);
+        inbox.Id.ShouldBe(BridgeInboxId.Create(queueUrl, sender.JobId.ToString()));
+        (await SingleJobMetadataAsync())[BridgeMetadataKeys.SourceSenderJobId].GetString().ShouldBe(sender.JobId.ToString());
     }
 
     private async Task<Dictionary<string, JsonElement>> SingleJobMetadataAsync()

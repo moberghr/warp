@@ -6,7 +6,7 @@ namespace Warp.Bridge.Aws;
 /// <summary>
 /// Unwraps the SNS notification envelope (a subscription without raw delivery): the inner mapper sees
 /// <c>Message</c> as the body, the envelope's <c>MessageAttributes</c> merged over the SQS ones, and the SNS
-/// <c>MessageId</c> as the de-duplication key; the topic is recorded as the message's <see cref="BridgeVia"/>.
+/// <c>MessageId</c> as the de-duplication key when the sender set no <c>warp-message-id</c>; the topic is recorded as the message's <see cref="BridgeVia"/>.
 /// </summary>
 public sealed class SqsSnsMapper : IBridgeMessageMapper
 {

@@ -49,6 +49,30 @@ public abstract class BridgeTraceTestsBase : IAsyncLifetime
     }
 
     [TimedFact]
+    public async Task GetTrace_SentToATopicAndReceivedFromASubscribedQueue_TheQueueSpanNamesTheTopicItCameVia()
+    {
+        const string topic = "arn:aws:sns:us-east-1:000000000000:order-events";
+        var trace = Guid.NewGuid();
+        var sender = NewJob(trace, Basis, Target(topic, "sns-1", kind: "sns"));
+        var source = Source(Queue, sentAt: "2026-12-01T10:00:01.0000000Z", senderJobId: sender.Id);
+        source[BridgeMetadataKeys.SourceViaKind] = "sns";
+        source[BridgeMetadataKeys.SourceViaAddress] = topic;
+        source[BridgeMetadataKeys.SourceViaMessageId] = "sns-1";
+        var received = NewJob(trace, Basis.AddSeconds(2), source);
+        await SaveAsync(sender, received);
+
+        var result = await new TraceQueryService<TestContext>(_fixture.CreateContext()).GetTrace(trace, Ct);
+
+        result.ShouldNotBeNull();
+        var broker = result.Spans.Single(x => string.Equals(x.Source, "broker", StringComparison.Ordinal));
+        broker.Name.ShouldBe(Queue);
+        broker.BrokerKind.ShouldBe("sqs");
+        broker.BrokerViaKind.ShouldBe("sns");
+        broker.BrokerViaAddress.ShouldBe(topic);
+        broker.ParentId.ShouldBe(sender.Id);
+    }
+
+    [TimedFact]
     public async Task GetTrace_ForeignProducer_TheQueueIsTheOrigin()
     {
         var trace = Guid.NewGuid();

@@ -33,7 +33,7 @@ public static class BridgeServiceConfiguration
 
         builder.Services.AddSingleton<WarpBackgroundService>(sp => new BridgeListenerService<TContext>(
             options,
-            sp.GetRequiredKeyedService<IBridgeBroker>(brokerKind),
+            ReceivingBroker(sp, brokerKind, options.Address),
             sp.GetRequiredService<IServiceScopeFactory>(),
             sp.GetRequiredService<IErrorOccurrenceRecorder>(),
             sp.GetRequiredService<TimeProvider>(),
@@ -224,6 +224,20 @@ public static class BridgeServiceConfiguration
             services.AddSingleton<BridgeStartupCheckMarker>();
             services.AddHostedService(_ => new BridgeStartupCheck(services));
         }
+    }
+
+    // A send-only broker (SNS) cannot back a listener: fail when the host builds its services, naming the address.
+    private static IBridgeBroker ReceivingBroker(IServiceProvider services, string brokerKind, string address)
+    {
+        var broker = services.GetRequiredKeyedService<IBridgeBroker>(brokerKind);
+        if (!broker.CanReceive)
+        {
+            throw new InvalidOperationException(
+                $"The bridge listener for {address} uses the \"{brokerKind}\" broker, which is send-only: nothing can be received from it. "
+                + "Listen on a queue subscribed to it instead.");
+        }
+
+        return broker;
     }
 
     private static Func<IServiceProvider, object> HandlerFactory<T>(string brokerKind, BridgeSendRegistration registration)

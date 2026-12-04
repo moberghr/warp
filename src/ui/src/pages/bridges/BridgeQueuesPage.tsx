@@ -106,7 +106,7 @@ export default function BridgeQueuesPage() {
         <WindowPicker hours={hours} onChange={setHours} />
       </div>
       <p className="mb-4 text-sm text-muted-foreground">
-        External queues this application receives from or sends to, over the last {QUEUE_WINDOWS.find((x) => x.hours === hours)?.label}:{' '}
+        External queues and topics this application receives from or sends to, over the last {QUEUE_WINDOWS.find((x) => x.hours === hours)?.label}:{' '}
         {totals.received.toLocaleString(DASHBOARD_LOCALE)} received, {totals.sent.toLocaleString(DASHBOARD_LOCALE)} sent.
         Unmapped messages stay at the broker for its redrive and appear under Issues.
       </p>

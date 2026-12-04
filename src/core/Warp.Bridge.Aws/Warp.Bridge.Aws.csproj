@@ -5,10 +5,11 @@
 		<ImplicitUsings>enable</ImplicitUsings>
 		<Nullable>enable</Nullable>
 		<PackageId>Moberg.Warp.Bridge.Aws</PackageId>
-		<Description>Amazon SQS / SNS bridge for Warp: sends mapped jobs to SQS queues through the outbox, and turns SQS messages into de-duplicated Warp jobs.</Description>
+		<Description>Amazon SQS / SNS bridge for Warp: sends mapped jobs to SQS queues and SNS topics through the outbox, and turns SQS messages into de-duplicated Warp jobs.</Description>
 	</PropertyGroup>
 
 	<ItemGroup>
+		<PackageReference Include="AWSSDK.SimpleNotificationService" Version="4.1.0.1" />
 		<PackageReference Include="AWSSDK.SQS" Version="4.1.0.1" />
 	</ItemGroup>
 

@@ -212,6 +212,8 @@ public sealed class TraceQueryService<TContext> : ITraceQueryService
                 Id = BridgeTraceFacts.BrokerSpanId(id),
                 Name = source.Address,
                 BrokerKind = source.Kind,
+                BrokerViaKind = source.ViaKind,
+                BrokerViaAddress = source.ViaAddress,
                 StartTime = source.SentAt ?? createTime,
                 DurationMs = source.WaitMs,
                 Status = "Received",

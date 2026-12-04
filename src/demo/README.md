@@ -72,13 +72,13 @@ curl -X POST http://localhost:<warp-app-port>/seed/webhooks
 The AppHost runs Floci and the migrator creates the broker topology the bridge needs (the bridge itself never
 creates queues or topics) — see `Warp.Test.Shared/Bridge/DemoBridge.cs`:
 
-The demo tells an order story: the orders app (`warp-app`) sends `OrderPlacedEvent`, the fulfilment side
-(`warp-worker`) receives it.
+The demo tells an order story: the orders app (`warp-app`) sends `OrderPlacedEvent` to a queue and publishes
+`OrderPaidEvent` to a topic, the fulfilment side (`warp-worker`) receives both.
 
 | Queue | Fed by | Received by |
 |---|---|---|
 | `orders` | `warp-app`, which sends every `OrderPlacedEvent` job there (type attribute `Type: OrderPlacedEvent`, the default) | `warp-worker`'s `sqs:fulfilment` listener, as a `FulfilOrder` job |
-| `fulfilment-order-events` | the `order-events` SNS topic, one kind of event (subscription with raw delivery **off**, so the listener unwraps the SNS envelope with `SqsMappers.Sns`) | `sqs:order-events`, as a `RecordOrderPayment` job |
+| `fulfilment-order-events` | the `order-events` SNS topic, to which `warp-app` publishes every `OrderPaidEvent` job (`ToTopic`); one kind of event, subscription with raw delivery **off**, so the listener unwraps the SNS envelope with `SqsMappers.Sns` | `sqs:order-events`, as a `RecordOrderPayment` job |
 | `partner-shipments` | `warp-app`, which sends `PartnerShipmentNotice` jobs there for a shipping partner | nobody in Warp: a send-only queue |
 | `supplier-stock` | a supplier system that is not Warp (the seed endpoints use the AWS SDK directly) sending several types; after two receives an unmappable message moves to `supplier-stock-dlq` | `sqs:supplier-stock`, as a `StockLevelChanged` job |
 
@@ -90,6 +90,7 @@ opt.UseAwsBridge(x =>
 {
     x.Send<OrderPlacedEvent>().ToQueue(ordersUrl);
     x.Send<PartnerShipmentNotice>().ToQueue(partnerShipmentsUrl);   // nobody in Warp listens: send-only
+    x.Send<OrderPaidEvent>().ToTopic(orderEventsTopicArn);           // SNS fans it out to its subscriptions
 });
 
 // warp-worker
@@ -124,7 +125,7 @@ Seed endpoints on `warp-app` (no login; each returns the `reference` its payload
 curl -X POST 'http://localhost:5104/seed/bridge/send?count=5'   # Warp → SQS → Warp
 curl -X POST 'http://localhost:5104/seed/bridge/partner?count=3' # notices to partner-shipments (send-only)
 curl -X POST http://localhost:5104/seed/bridge/foreign          # a raw message on supplier-stock
-curl -X POST http://localhost:5104/seed/bridge/sns              # published to the SNS topic
+curl -X POST http://localhost:5104/seed/bridge/sns              # Warp → SNS → SQS → Warp (an OrderPaidEvent job)
 curl -X POST http://localhost:5104/seed/bridge/unmappable       # a type no mapper knows → an issue, no job
 curl -X POST http://localhost:5104/seed/bridge/duplicate        # two messages with one warp-message-id → one job
 curl 'http://localhost:5104/seed/bridge/jobs?reference=<reference>'   # the jobs that payload became
@@ -161,7 +162,8 @@ folder outside the repo): `WARP_SHOTS_DIR=/some/dir npx playwright test --config
 
 Needs Docker (Postgres and Floci images are pulled on the first run) and the ports 5104, 5230, 5442 and 4576
 free. `sqs-bridge.spec.ts` covers: send → receive with both job pages and the sender link, the trace with the queue
-between the two jobs, a foreign message whose trace starts at the queue, the SNS "via" topic, a duplicate
+between the two jobs, a foreign message whose trace starts at the queue, a Warp send through the SNS topic (the
+topic badge, the sender link, one trace, the topic row), a duplicate
 processed once, an unmappable message as a bridge issue with no job, the Bridges page numbers (wait, wait for a
 worker, depth) and the topology's queue nodes. It does **not** cover stopping and restarting the listener's host:
 the harness has no handle on a single Aspire resource (no Aspire CLI, and the Aspire dashboard needs a login

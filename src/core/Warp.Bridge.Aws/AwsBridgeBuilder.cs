@@ -4,7 +4,7 @@ using Warp.Core.Handlers;
 
 namespace Warp.Bridge.Aws;
 
-/// <summary>Configures the job types sent to SQS. Passed to <c>UseAwsBridge</c>.</summary>
+/// <summary>Configures the job types sent to SQS queues and SNS topics. Passed to <c>UseAwsBridge</c>.</summary>
 public sealed class AwsBridgeBuilder
 {
     private readonly List<Action<IWarpBuilder>> _registrations = [];
@@ -14,7 +14,7 @@ public sealed class AwsBridgeBuilder
     }
 
     /// <summary>
-    /// Sends every enqueued <typeparamref name="T"/> to SQS through Warp's bridge send: the job row is the outbox
+    /// Sends every enqueued <typeparamref name="T"/> to an SQS queue or SNS topic through Warp's bridge send: the job row is the outbox
     /// row and a failed send is an ordinary job failure. A type sent this way cannot also have a local handler.
     /// </summary>
     [RegistersJobHandler]
@@ -24,9 +24,8 @@ public sealed class AwsBridgeBuilder
         var target = new AwsSendTargetBuilder<T>();
         _registrations.Add(builder =>
         {
-            var queueUrl = target.QueueUrl
-                ?? throw new InvalidOperationException($"Send<{typeof(T).Name}>() needs a target: call ToQueue(url).");
-            builder.AddBridgeSend<T>(SqsBridgeBroker.Kind, queueUrl, x =>
+            var (kind, address) = target.Target.Require($"Send<{typeof(T).Name}>()");
+            builder.AddBridgeSend<T>(kind, address, x =>
             {
                 if (target.TypeAttributeName is { } name)
                 {
@@ -45,8 +44,8 @@ public sealed class AwsBridgeBuilder
 
     /// <summary>
     /// Sends every job type assignable to <typeparamref name="TMarker"/> (an interface or base class of your own) to
-    /// one queue, each with its default type attribute (its simple name). An explicit <see cref="Send{T}"/> of a
-    /// matched type wins, so "all of them to one queue, except these" works in either order. A matched type cannot
+    /// one queue or topic, each with its default type attribute (its simple name). An explicit <see cref="Send{T}"/> of a
+    /// matched type wins, so "all of them to one target, except these" works in either order. A matched type cannot
     /// also have a local handler; the host fails at startup if it does.
     /// </summary>
     [RegistersJobHandler(ByMarker = true)]
@@ -56,9 +55,8 @@ public sealed class AwsBridgeBuilder
         var target = new AwsSendAllTargetBuilder<TMarker>();
         _registrations.Add(builder =>
         {
-            var queueUrl = target.QueueUrl
-                ?? throw new InvalidOperationException($"SendAll<{typeof(TMarker).Name}>() needs a target: call ToQueue(url).");
-            builder.AddBridgeSendAll<TMarker>(SqsBridgeBroker.Kind, queueUrl, target.TypeAttributeName);
+            var (kind, address) = target.Target.Require($"SendAll<{typeof(TMarker).Name}>()");
+            builder.AddBridgeSendAll<TMarker>(kind, address, target.TypeAttributeName);
         });
 
         return target;

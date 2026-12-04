@@ -1,6 +1,4 @@
 using System.Text.Json;
-using Amazon.SimpleNotificationService;
-using Amazon.SimpleNotificationService.Model;
 using Amazon.SQS;
 using Amazon.SQS.Model;
 using Microsoft.EntityFrameworkCore;
@@ -69,18 +67,16 @@ internal static class BridgeSeedEndpoints
             return Results.Ok(new { reference, messageIds });
         });
 
-        // An order-paid event through the order-events SNS topic (it carries one kind, so no type attribute); fulfilment-order-events receives it in SNS's envelope.
-        app.MapPost("/seed/bridge/sns", async (IAmazonSimpleNotificationService sns, CancellationToken ct) =>
+        // Warp → SNS → SQS → Warp: an OrderPaidEvent job the bridge publishes to the order-events topic, which fans it
+        // out to fulfilment-order-events (raw delivery off); warp-worker's sqs:order-events listener unwraps the SNS
+        // envelope into a RecordOrderPayment job.
+        app.MapPost("/seed/bridge/sns", async (IPublisher publisher, CancellationToken ct) =>
         {
             var reference = NewReference();
-            var request = new PublishRequest
-            {
-                TopicArn = bridge.OrderEventsTopicArn,
-                Message = JsonSerializer.Serialize(new RecordOrderPayment { OrderId = $"ORD-{reference[..8]}", Reference = reference }, Json),
-            };
-            var published = await sns.PublishAsync(request, ct);
+            var jobId = await publisher.Enqueue(new OrderPaidEvent { OrderId = $"ORD-{reference[..8]}", Reference = reference });
+            await publisher.SaveChangesAsync(ct);
 
-            return Results.Ok(new { reference, messageId = published.MessageId });
+            return Results.Ok(new { reference, jobId });
         });
 
         // A message whose type no mapper knows.

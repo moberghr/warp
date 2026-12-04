@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { coveredMinutes, queueDatasets, seriesWithData, directionLabel, failureCount, formatBucketMs, perMinute, worstState } from './bridgeQueueModel';
+import { coveredMinutes, queueDatasets, seriesWithData, directionLabel, failureCount, formatBucketMs, isSendOnly, perMinute, worstState } from './bridgeQueueModel';
 import type { BridgeListener, BridgeQueueStats } from '@/types/bridges';
 
 const listener = (state: BridgeListener['state']): BridgeListener => ({
@@ -16,6 +16,12 @@ describe('bridge queue model', () => {
     expect(directionLabel({ listeners: [listener('running')], sentTo: false })).toBe('in');
     expect(directionLabel({ listeners: [], sentTo: true })).toBe('out');
     expect(directionLabel({ listeners: [listener('running')], sentTo: true })).toBe('in · out');
+  });
+
+  it('tells a send-only target (a partner queue, a topic) from a queue the application receives from', () => {
+    expect(isSendOnly({ sentTo: true, listeners: [], stats: stats({ sent: 4 }) })).toBe(true);
+    expect(isSendOnly({ sentTo: true, listeners: [], stats: stats({ received: 3 }) })).toBe(false);
+    expect(isSendOnly({ sentTo: true, listeners: [listener('running')], stats: stats({}) })).toBe(false);
   });
 
   it('formats bucket-resolution durations', () => {

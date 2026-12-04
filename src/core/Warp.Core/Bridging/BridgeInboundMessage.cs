@@ -23,8 +23,8 @@ public sealed class BridgeInboundMessage
     public IReadOnlyDictionary<string, string> Attributes { get; }
 
     /// <summary>
-    /// A key an envelope mapper found (the SNS <c>MessageId</c>); it wins over the sender's
-    /// <c>warp-message-id</c> and the broker message id when the inbox id is computed.
+    /// A key an envelope mapper found (the SNS <c>MessageId</c>). The inbox id is computed from the sender's
+    /// <c>warp-message-id</c> when the message carries one, else from this key, else from the broker message id.
     /// </summary>
     public string? DeduplicationKey { get; }
 

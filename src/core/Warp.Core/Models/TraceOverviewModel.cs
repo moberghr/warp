@@ -60,4 +60,13 @@ public class TraceSpanModel
     /// <see cref="Name"/> is then its address. Null on every other source.
     /// </summary>
     public string? BrokerKind { get; init; }
+
+    /// <summary>
+    /// For a received job's <c>broker</c> span: the envelope the message came through before the queue (an SNS topic),
+    /// its kind (<c>sns</c>). Null when it came straight to the queue.
+    /// </summary>
+    public string? BrokerViaKind { get; init; }
+
+    /// <summary>For a received job's <c>broker</c> span: the envelope's address (the topic ARN), with <see cref="BrokerViaKind"/>.</summary>
+    public string? BrokerViaAddress { get; init; }
 }

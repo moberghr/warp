@@ -16,6 +16,10 @@ export interface TraceSpan {
   parentId: string | null;
   /** For a broker span: the broker's kind (e.g. "sqs"). */
   brokerKind?: string | null;
+  /** For a received job's broker span: the envelope it came through before the queue (e.g. "sns"). */
+  brokerViaKind?: string | null;
+  /** For a received job's broker span: the envelope's address (the topic ARN). */
+  brokerViaAddress?: string | null;
 }
 
 export interface TraceOverview {

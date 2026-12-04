@@ -1,0 +1,117 @@
+using Amazon.SimpleNotificationService;
+using Amazon.SQS;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using Moq;
+using Shouldly;
+using Warp.Bridge.Aws;
+using Warp.Core;
+using Warp.Core.BackgroundServices;
+using Warp.Core.Bridging;
+using Warp.Tests.Bridging;
+
+namespace Warp.Tests.Bridge.Aws;
+
+// Where UseAwsBridge sends: a queue (ToQueue) or a topic (ToTopic), and the shapes refused at registration.
+[Trait("Category", "NoDb")]
+public class AwsSendTargetTests
+{
+    private const string QueueUrl = "https://sqs.eu-west-1.amazonaws.com/000000000000/orders";
+    private const string TopicArn = "arn:aws:sns:eu-west-1:000000000000:order-events";
+
+    [TimedFact]
+    public void ToTopic_Send_RegistersTheTopicAsAnSnsSendTarget()
+    {
+        using var provider = Provider(opt => opt.UseAwsBridge(x => x.Send<BridgeOutboundCommand>().ToTopic(TopicArn)));
+
+        var endpoint = provider.GetServices<BridgeSendEndpoint>().ShouldHaveSingleItem();
+        endpoint.Kind.ShouldBe("sns");
+        endpoint.Address.ShouldBe(TopicArn);
+        endpoint.Name.ShouldBe("order-events");
+    }
+
+    [TimedFact]
+    public void ToTopic_SendAll_SendsEveryMatchedTypeToTheTopic()
+    {
+        using var provider = Provider(opt => opt.UseAwsBridge(x => x.SendAll<IBridgeTestEvent>().ToTopic(TopicArn)));
+
+        var endpoints = provider.GetServices<BridgeSendEndpoint>().ToList();
+        endpoints.Select(x => x.JobType).ShouldBe([typeof(BridgeOrderEvent), typeof(BridgeRefundEvent)], ignoreOrder: true);
+        endpoints.ShouldAllBe(x => x.Kind == "sns" && x.Address == TopicArn);
+    }
+
+    [TimedFact]
+    public void ToTopic_FifoTopic_Throws()
+    {
+        var ex = Should.Throw<ArgumentException>(() => Provider(opt => opt.UseAwsBridge(x => x.Send<BridgeOutboundCommand>().ToTopic(TopicArn + ".fifo"))));
+
+        ex.Message.ShouldContain("FIFO");
+    }
+
+    [TimedFact]
+    public void ToTopic_QueueUrl_Throws()
+    {
+        var ex = Should.Throw<ArgumentException>(() => Provider(opt => opt.UseAwsBridge(x => x.Send<BridgeOutboundCommand>().ToTopic(QueueUrl))));
+
+        ex.Message.ShouldContain("not an SNS topic ARN");
+    }
+
+    [TimedFact]
+    public void ToQueue_TopicArn_Throws()
+    {
+        var ex = Should.Throw<ArgumentException>(() => Provider(opt => opt.UseAwsBridge(x => x.Send<BridgeOutboundCommand>().ToQueue(TopicArn))));
+
+        ex.Message.ShouldContain("ToTopic");
+    }
+
+    [TimedFact]
+    public void ToQueueThenToTopic_Throws()
+    {
+        var ex = Should.Throw<InvalidOperationException>(() => Provider(opt => opt.UseAwsBridge(x => x.Send<BridgeOutboundCommand>().ToQueue(QueueUrl).ToTopic(TopicArn))));
+
+        ex.Message.ShouldContain("one target");
+    }
+
+    [TimedFact]
+    public void Send_NoTarget_ThrowsNamingBothTargets()
+    {
+        var ex = Should.Throw<InvalidOperationException>(() => Provider(opt => opt.UseAwsBridge(x => x.Send<BridgeOutboundCommand>())));
+
+        ex.Message.ShouldContain("ToQueue(url) or ToTopic(arn)");
+    }
+
+    [TimedFact]
+    public void AddSqsListener_TopicArn_Throws()
+    {
+        var ex = Should.Throw<ArgumentException>(() => Provider(opt => opt.AddSqsListener(TopicArn, x => x.Mapper = BridgeMappers.OneType<BridgePurchaseEvent>())));
+
+        ex.Message.ShouldContain("cannot be received from");
+    }
+
+    [TimedFact]
+    public void AddBridgeListener_SnsKind_FailsWhenTheListenerIsBuilt()
+    {
+        using var provider = Provider(opt =>
+        {
+            opt.UseAwsBridge(x => x.Send<BridgeOutboundCommand>().ToTopic(TopicArn));
+            opt.AddBridgeListener("sns", new BridgeListenerOptions(TopicArn) { Mapper = BridgeMappers.OneType<BridgePurchaseEvent>() });
+        });
+
+        var ex = Should.Throw<InvalidOperationException>(() => provider.GetServices<WarpBackgroundService>().ToList());
+
+        ex.Message.ShouldContain("send-only");
+    }
+
+    private static ServiceProvider Provider(Action<IWarpBuilder<AwsTargetContext>> configure)
+    {
+        var services = new ServiceCollection();
+        services.AddDbContext<AwsTargetContext>(x => x.UseInMemoryDatabase("aws-targets"));
+        services.AddSingleton(Mock.Of<IAmazonSQS>());
+        services.AddSingleton(Mock.Of<IAmazonSimpleNotificationService>());
+        services.AddWarp<AwsTargetContext>(configure);
+
+        return services.BuildServiceProvider();
+    }
+
+    public sealed class AwsTargetContext(DbContextOptions<AwsTargetContext> options) : DbContext(options);
+}

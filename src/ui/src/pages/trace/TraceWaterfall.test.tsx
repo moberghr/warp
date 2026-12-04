@@ -61,6 +61,51 @@ describe('trace waterfall', () => {
   });
 });
 
+describe('trace waterfall across a topic', () => {
+  afterEach(() => {
+    api.defaults.adapter = createDemoAdapter(false);
+  });
+
+  it('names a queue span reached through a topic by both, topic first', async () => {
+    const now = new Date().toISOString();
+    api.defaults.adapter = (config) =>
+      Promise.resolve({
+        status: 200,
+        statusText: 'OK',
+        headers: {},
+        config,
+        data: {
+          traceId: '4bf92f3577b34da6a3ce929d0e0e4736',
+          spans: [
+            {
+              source: 'broker',
+              id: 'b0000000-0000-0000-0000-000000000001',
+              name: 'http://localhost:4576/000000000000/fulfilment-order-events',
+              brokerKind: 'sqs',
+              brokerViaKind: 'sns',
+              brokerViaAddress: 'arn:aws:sns:us-east-1:000000000000:order-events',
+              startTime: now,
+              durationMs: 120,
+              status: 'Received',
+              isError: false,
+              parentId: null,
+            },
+          ],
+          jobCount: 0,
+          endpointCount: 0,
+          adapterCount: 0,
+          clientCount: 0,
+          brokerCount: 1,
+          errorCount: 0,
+          isTruncated: false,
+        },
+      } as AxiosResponse);
+    renderWaterfall();
+
+    expect(await screen.findByText('SNS order-events → SQS fulfilment-order-events')).toBeTruthy();
+  });
+});
+
 describe('trace waterfall failure states', () => {
   afterEach(() => {
     api.defaults.adapter = createDemoAdapter(false);

@@ -5,7 +5,7 @@ import { test, expect, type APIRequestContext, type Locator, type Page } from '@
  * Not an assertion run: playwright.aspire-shots.config.ts runs it (`*.shots.ts`), the e2e-live config never does.
  *
  * Story: the orders app (warp-app) sends OrderPlacedEvent to the `orders` queue and fulfilment (warp-worker) receives it;
- * the `order-events` SNS topic feeds `fulfilment-order-events`; a supplier system writes to `supplier-stock`; the orders
+ * it also publishes OrderPaidEvent to the `order-events` SNS topic, which feeds `fulfilment-order-events`; a supplier system writes to `supplier-stock`; the orders
  * app also notifies a shipping partner on `partner-shipments`, which nothing in Warp listens on.
  * Several minutes of traffic, a few duplicates, three unmappable messages, and one period in which the fulfilment
  * listener's receives are held back (the demo's DemoIntakeGate), so a backlog and a wait spike show.
@@ -147,7 +147,9 @@ test('bridge walkthrough screenshots', async ({ request, page }) => {
   const sentJob = pair.find((x) => shortType(x.type) === 'OrderPlacedEvent')!;
   const receivedJob = pair.find((x) => shortType(x.type) === 'FulfilOrder')!;
   const sns = await seed<{ reference: string }>(request, '/seed/bridge/sns');
-  const [snsJob] = await completed(request, sns.reference, 1);
+  const snsPair = await completed(request, sns.reference, 2);
+  const snsSentJob = snsPair.find((x) => shortType(x.type) === 'OrderPaidEvent')!;
+  const snsJob = snsPair.find((x) => shortType(x.type) === 'RecordOrderPayment')!;
   const foreign = await seed<{ reference: string }>(request, '/seed/bridge/foreign');
   const [foreignJob] = await completed(request, foreign.reference, 1);
 
@@ -192,7 +194,12 @@ test('bridge walkthrough screenshots', async ({ request, page }) => {
 
   await page.goto(`/warp/detail/${snsJob.id}`);
   await expect(page.getByText('Via:')).toBeVisible();
+  await expect(page.getByTestId('bridge-sender')).toBeVisible();
   await shot(page, '05-job-received-via-sns', { fullPage: true });
+
+  await page.goto(`/warp/detail/${snsSentJob.id}`);
+  await expect(page.getByTestId('bridge-sent-badge')).toHaveText('Sent to SNS order-events');
+  await shot(page, '16-job-sent-to-topic', { fullPage: true });
 
   await page.goto(`/warp/detail/${foreignJob.id}`);
   await expect(page.getByTestId('bridge-received-badge')).toBeVisible();
@@ -207,6 +214,11 @@ test('bridge walkthrough screenshots', async ({ request, page }) => {
   await shot(page, '07-trace-waterfall', { fullPage: true });
   await expect(page.getByText('SQS queue').first()).toBeVisible();
   await shot(page, '08-trace-job-graph', { target: page.locator('.react-flow').first() });
+
+  // The topic fan-out's trace: the publishing job, the queue it reached through the topic, the received job.
+  await page.goto(`/warp/trace/${snsSentJob.traceId}`);
+  await expect(page.getByText('SNS order-events → SQS fulfilment-order-events', { exact: true }).first()).toBeVisible();
+  await shot(page, '17-trace-topic-waterfall', { fullPage: true });
 
   // === 09–10 Issues ===
   await page.goto('/warp/issues');

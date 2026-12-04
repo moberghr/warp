@@ -211,8 +211,11 @@ internal sealed class BridgeListenerService<TContext> : WarpBackgroundService
             }
 
             var mapped = result.Message!;
-            var key = mapped.DeduplicationKey
-                ?? mapped.Attributes.GetValueOrDefault(BridgeAttributeNames.WarpMessageId)
+
+            // The sender's warp-message-id first: a Warp send retried through an SNS topic is a new publish with a
+            // new SNS MessageId, but the same warp-message-id. Then the envelope's key, then the broker's id.
+            var key = mapped.Attributes.GetValueOrDefault(BridgeAttributeNames.WarpMessageId)
+                ?? mapped.DeduplicationKey
                 ?? message.MessageId;
             var inboxId = BridgeInboxId.Create(_options.Address, key);
 

@@ -9,16 +9,25 @@ public sealed class AwsSendAllTargetBuilder<TMarker>
     {
     }
 
-    internal string? QueueUrl { get; private set; }
+    internal AwsSendTarget Target { get; } = new();
 
     internal string? TypeAttributeName { get; private set; }
 
-    /// <summary>Sends to the SQS queue at <paramref name="queueUrl"/>.</summary>
+    /// <summary>Sends to the SQS queue at <paramref name="queueUrl"/> (any account the client can reach): point to point, the sender names the receiver's queue.</summary>
     public AwsSendAllTargetBuilder<TMarker> ToQueue(string queueUrl)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(queueUrl);
+        Target.ToQueue(queueUrl);
 
-        QueueUrl = queueUrl;
+        return this;
+    }
+
+    /// <summary>
+    /// Publishes to the SNS topic <paramref name="topicArn"/>, which fans out to its subscriptions: the sender names the
+    /// event's topic, not its receivers. Standard topics only; a FIFO topic (<c>.fifo</c>) is refused.
+    /// </summary>
+    public AwsSendAllTargetBuilder<TMarker> ToTopic(string topicArn)
+    {
+        Target.ToTopic(topicArn);
 
         return this;
     }

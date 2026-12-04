@@ -30,6 +30,14 @@ export function directionLabel(queue: Pick<BridgeQueue, 'listeners' | 'sentTo'>)
   return parts.join(' · ');
 }
 
+/**
+ * Only sent to: no listener and nothing received in the window (a partner's queue, an SNS topic). Its page leaves out
+ * the receive-side numbers, which would read as zero for something the application never receives from.
+ */
+export function isSendOnly(queue: Pick<BridgeQueue, 'listeners' | 'sentTo' | 'stats'>): boolean {
+  return queue.sentTo && queue.listeners.length === 0 && queue.stats.received === 0;
+}
+
 /** A bucket-resolution duration: "250 ms", "2.5 s", "15 min", "6 h"; a dash when there is no sample. */
 export function formatBucketMs(ms: number | null | undefined): string {
   if (ms == null) return '—';

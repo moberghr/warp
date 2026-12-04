@@ -56,7 +56,7 @@ Facts an agent should get right:
 - [HTTP Endpoints](https://moberghr.github.io/warp/docs/features/http.md): Expose IRequest<T> / IStreamRequest<T> handlers as ASP.NET endpoints via [WarpHttp...] attributes (inbound)
 - [Outbound Adapters](https://moberghr.github.io/warp/docs/features/adapters.md): Observe outbound calls to other services, cluster-shared rate limiting, capture on failure (AddAdapters)
 - [Durable Webhooks](https://moberghr.github.io/warp/docs/features/webhooks.md): Durable outbound webhook delivery: queue isolation, retries, attempt limits, public-address guard, signing, endpoint health, redelivery, exhaustion (built into Core, always on)
-- [Message Broker Bridges (SQS)](https://moberghr.github.io/warp/docs/features/bridges.md): Send jobs to SQS through the outbox and turn SQS messages into de-duplicated jobs (Moberg.Warp.Bridge.Aws); inbox table, mappers, unmappable messages as issues, Bridges page with per-queue throughput, wait and failures
+- [Message Broker Bridges (SQS, SNS)](https://moberghr.github.io/warp/docs/features/bridges.md): Send jobs to SQS queues or SNS topics through the outbox and turn SQS messages into de-duplicated jobs (Moberg.Warp.Bridge.Aws); inbox table, mappers, unmappable messages as issues, Bridges page with per-queue throughput, wait and failures
 
 ## Observability
 

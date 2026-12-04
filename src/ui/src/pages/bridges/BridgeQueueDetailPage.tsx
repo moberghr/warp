@@ -8,7 +8,7 @@ import { BridgeQueueChart, type QueueSeries } from '@/components/BridgeQueueChar
 import { bridgeEndpointName, bridgeKindLabel } from '@/lib/bridge';
 import { DASHBOARD_LOCALE } from '@/utils/format';
 import * as api from '@/api';
-import { directionLabel, formatBucketMs } from './bridgeQueueModel';
+import { directionLabel, formatBucketMs, isSendOnly } from './bridgeQueueModel';
 import { Count, StateBadge, WindowPicker } from './bridgeQueueParts';
 import { RecentMessagesCard } from './RecentMessagesCard';
 
@@ -43,6 +43,7 @@ export default function BridgeQueueDetailPage() {
 
   const { queue } = data;
   const s = queue.stats;
+  const sendOnly = isSendOnly(queue);
 
   return (
     <div className="space-y-4">
@@ -58,11 +59,16 @@ export default function BridgeQueueDetailPage() {
       <div className="font-mono text-xs text-muted-foreground break-all">{queue.address}</div>
 
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-        <Tile label="Received" value={<Count value={s.received} />} />
+        {!sendOnly && <Tile label="Received" value={<Count value={s.received} />} />}
         <Tile label="Sent" value={<Count value={s.sent} />} />
-        <Tile label="Wait in queue p50 / p95" value={<span data-testid="queue-wait">{formatBucketMs(s.waitP50Ms)} / {formatBucketMs(s.waitP95Ms)}</span>} />
+        {!sendOnly && <Tile label="Wait in queue p50 / p95" value={<span data-testid="queue-wait">{formatBucketMs(s.waitP50Ms)} / {formatBucketMs(s.waitP95Ms)}</span>} />}
         <Tile label="Send time p50 / p95" value={<span>{formatBucketMs(s.sendP50Ms)} / {formatBucketMs(s.sendP95Ms)}</span>} />
       </div>
+      {sendOnly && (
+        <p data-testid="queue-send-only" className="text-sm text-muted-foreground">
+          Sent to only: nothing in this application receives from it, so there is no wait or depth to show.
+        </p>
+      )}
       {queue.depth && (
         <p data-testid="queue-depth-line" className="text-sm text-muted-foreground">
           {queue.depth.messages.toLocaleString(DASHBOARD_LOCALE)} waiting in the queue

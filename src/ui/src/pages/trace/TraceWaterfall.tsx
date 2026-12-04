@@ -131,7 +131,11 @@ function WaterfallRow({ row }: { row: Row }) {
 
 function shortName(span: TraceSpan): string {
   if (span.source === 'broker') {
-    return bridgeEndpointLabel(span.brokerKind ?? 'broker', span.name);
+    const queue = bridgeEndpointLabel(span.brokerKind ?? 'broker', span.name);
+    // A message that crossed a topic into the queue: "SNS order-events → SQS fulfilment-order-events".
+    return span.brokerViaKind && span.brokerViaAddress
+      ? `${bridgeEndpointLabel(span.brokerViaKind, span.brokerViaAddress)} → ${queue}`
+      : queue;
   }
   // Job types are assembly-qualified; show the short type name.
   if (span.source === 'job') {

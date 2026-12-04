@@ -1,13 +1,19 @@
 namespace Warp.Core.Bridging;
 
 /// <summary>
-/// The seam between Warp and a message broker it bridges to (SQS today). A broker package implements it and
+/// The seam between Warp and a message broker it bridges to (SQS and SNS today). A broker package implements it and
 /// registers it as a keyed service under its <see cref="BridgeEndpoint.Kind"/>; Warp owns everything else:
 /// the listener loop, mapping, de-duplication against the inbox, the send job and the source/target facts.
 /// Addresses are the broker's own (an SQS queue URL), passed through untouched.
 /// </summary>
 public interface IBridgeBroker
 {
+    /// <summary>
+    /// False for a send-only broker (an SNS topic is published to, never received from): a listener on its kind
+    /// fails when the host starts instead of failing every receive. Defaults to true.
+    /// </summary>
+    bool CanReceive => true;
+
     /// <summary>Names the endpoint at <paramref name="address"/>; no I/O.</summary>
     BridgeEndpoint Describe(string address);
 
