@@ -100,3 +100,30 @@ public sealed class NamedLoggingService : WarpBackgroundService
         await _signal.CanFinish.WaitAsync(ct);
     }
 }
+
+/// <summary>
+/// A generic service: its <c>ILogger&lt;T&gt;</c> category is the type name without arity or arguments, unlike
+/// <see cref="Type.FullName"/>, so the test proves the host captures logs of a generic service.
+/// </summary>
+/// <typeparam name="TMarker">Any type; closes the generic.</typeparam>
+public sealed class GenericLoggingService<TMarker> : WarpBackgroundService
+{
+    private readonly ILogger<GenericLoggingService<TMarker>> _logger;
+    private readonly LoggingServiceSignal _signal;
+
+    public GenericLoggingService(ILogger<GenericLoggingService<TMarker>> logger, LoggingServiceSignal signal)
+    {
+        _logger = logger;
+        _signal = signal;
+    }
+
+    public override string Name => "generic-logging";
+
+    protected override async Task ExecuteAsync(CancellationToken ct)
+    {
+        _logger.LogWarning("from the generic service");
+
+        _signal.Logged.Release();
+        await _signal.CanFinish.WaitAsync(ct);
+    }
+}

@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -75,7 +76,7 @@ public sealed class BackgroundServiceHost<TContext> : BackgroundService
         foreach (var service in services)
         {
             var serviceType = service.GetType();
-            var categoryName = serviceType.FullName ?? serviceType.Name;
+            var categoryName = LoggerCategory(serviceType);
 
             var collector = new BackgroundServiceLogCollector(
                 service.Name,
@@ -203,5 +204,16 @@ public sealed class BackgroundServiceHost<TContext> : BackgroundService
                 "BackgroundServiceHost: best-effort cleanup of lease/instance rows for server {ServerId} failed",
                 serverId);
         }
+    }
+
+    // The category ILogger<T> asks a provider for: the type's full name without generic arity or arguments, nested
+    // types joined with '.' (Microsoft.Extensions.Logging's TypeNameHelper). Type.FullName differs for a generic or
+    // nested service, whose logs would otherwise never be captured.
+    internal static string LoggerCategory(Type type)
+    {
+        var definition = type.IsGenericType ? type.GetGenericTypeDefinition() : type;
+        var name = definition.FullName ?? definition.Name;
+
+        return Regex.Replace(name, "`[0-9]+", string.Empty, RegexOptions.None, TimeSpan.FromSeconds(1)).Replace('+', '.');
     }
 }

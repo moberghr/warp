@@ -93,6 +93,23 @@ public abstract class LogCaptureTestsBase : IntegrationTestBase
     }
 
     [TimedFact]
+    public async Task GenericService_UserLog_CapturedToDb()
+    {
+        var signal = new LoggingServiceSignal();
+
+        await using var server = await WarpTestServer.StartAsync(
+            Fixture,
+            configure: cfg => cfg.AddBackgroundService<GenericLoggingService<LoggingServiceSignal>>(),
+            configureServices: services => services.AddSingleton(signal));
+        (await signal.Logged.WaitAsync(TimeSpan.FromSeconds(5), Xunit.TestContext.Current.CancellationToken)).ShouldBeTrue();
+
+        var logs = await WaitForLogs("generic-logging", x => x.Source == BackgroundServiceLogSource.User, minCount: 1);
+
+        logs.Where(x => x.Source == BackgroundServiceLogSource.User).Select(x => x.Message).ShouldBe(["from the generic service"]);
+        signal.CanFinish.Release();
+    }
+
+    [TimedFact]
     public async Task UserLogAtInformation_CapturedToDb()
     {
         var signal = new LoggingServiceSignal();

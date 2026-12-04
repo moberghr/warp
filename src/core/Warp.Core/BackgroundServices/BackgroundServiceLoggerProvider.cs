@@ -10,7 +10,8 @@ namespace Warp.Core.BackgroundServices;
 /// </summary>
 /// <remarks>
 /// <c>CreateLogger(category)</c> returns a capturing <see cref="BackgroundServiceLogger"/>
-/// only when the category exactly matches the service's type full name. When one class backs
+/// only when the category exactly matches the service's logger category (its type's name as ILogger&lt;T&gt; spells it:
+/// no generic arity or arguments). When one class backs
 /// several registered services, each log call goes to the service running on that async flow.
 /// All other categories receive <c>NullLogger.Instance</c> so unrelated framework logs are
 /// not accidentally captured into the service's log table.
