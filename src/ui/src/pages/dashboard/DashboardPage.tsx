@@ -8,8 +8,6 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { getStatsHistory } from '@/api';
 import type { StatsHistoryPoint } from '@/types';
 import { DASHBOARD_LOCALE } from '@/utils/format';
-import { Link } from 'react-router-dom';
-import { ALL_TIME_HINT, JOB_OUTCOMES_HREF, allTimeOutcomes, formatCount } from '@/lib/allTimeTotals';
 import {
   Briefcase,
   XCircle,
@@ -94,7 +92,7 @@ export default function DashboardPage() {
     <div>
       <h1 className="text-2xl font-bold mb-6">Dashboard</h1>
       {/* Live counts */}
-      <div className="grid grid-cols-3 lg:grid-cols-6 gap-4 mb-3">
+      <div className="grid grid-cols-3 lg:grid-cols-6 gap-4 mb-8">
         <MetricCard label="Enqueued" value={stats.created} icon={<Briefcase className="h-5 w-5" />} href="/jobs/enqueued" />
         <MetricCard label="Processing" value={stats.processing} icon={<Loader className="h-5 w-5" />} color={stats.processing > 0 ? "text-purple-600" : undefined} href="/jobs/processing" />
         <MetricCard label="Scheduled" value={stats.scheduled} icon={<Clock className="h-5 w-5" />} href="/jobs/scheduled" />
@@ -107,16 +105,6 @@ export default function DashboardPage() {
           icon={<AlertTriangle className="h-5 w-5" />}
           color={stats.adapterRecordsDropped + stats.endpointRecordsDropped + stats.clientRecordsDropped > 0 ? "text-red-600" : undefined}
         />
-      </div>
-
-      {/* All-time outcome counters: secondary to the live counts above, which shrink as retention removes jobs. */}
-      <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1 mb-8 text-sm text-muted-foreground" title={ALL_TIME_HINT} data-testid="all-time-row">
-        <span className="text-xs font-semibold uppercase">All time</span>
-        {allTimeOutcomes(stats).map((x) => (
-          <Link key={x.key} to={JOB_OUTCOMES_HREF} className="hover:text-foreground hover:underline">
-            <span className="font-medium text-foreground tabular-nums">{formatCount(x.value)}</span> {x.label}
-          </Link>
-        ))}
       </div>
 
       {/* Realtime Graph */}

@@ -44,7 +44,7 @@ import {
 } from './navModel';
 import { CommandPalette } from '@/components/CommandPalette';
 import { isPaletteShortcut, shortcutHint } from '@/lib/shortcut';
-import { SIDEBAR_RETAINED_HINT } from '@/lib/allTimeTotals';
+import { jobsSidebarBadge } from '@/lib/allTimeTotals';
 
 // min-w keeps a changing count from jittering the bar; the full 40px is a
 // luxury only the widest tier can afford.
@@ -779,8 +779,10 @@ function JobsSidebar({
   };
 
   const renderItem = (item: { to: string; label: string; count: number; color: string }) => {
-    // Completed and Deleted count rows still retained, not every job ever in that state; the hint says so.
-    const hint = SIDEBAR_RETAINED_HINT[item.to];
+    // Completed and Deleted show the all-time outcome counter (their rows expire, the counter never goes down);
+    // the tooltip carries the exact number and the retained count. Both come from the dashboard store, which the
+    // /status poll and the SignalR push both write.
+    const badge = jobsSidebarBadge(item.to, item.count, stats);
 
     const isActive = location.pathname === item.to;
 
@@ -803,11 +805,11 @@ function JobsSidebar({
         <span>{item.label}</span>
         <span
           className={`text-xs px-2 py-0.5 rounded-full font-medium ${
-            item.count > 0 ? item.color : 'text-muted-foreground/50'
+            badge.count > 0 ? item.color : 'text-muted-foreground/50'
           }`}
-          title={hint}
+          title={badge.title}
         >
-          {item.count}
+          {badge.display}
         </span>
       </Link>
     );

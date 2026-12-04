@@ -2,86 +2,64 @@ import type { DashboardStatistics } from '@/types';
 import { DASHBOARD_LOCALE } from '@/utils/format';
 
 // Two different numbers sit behind "how many completed jobs":
-//   - the STATE count (stats.completed, a list's totalCount) counts job rows still in the table. Completed and
-//     deleted rows expire after JobExpirationTimeout, so this count shrinks as retention removes them.
-//   - the OUTCOME counters (stats:succeeded / stats:failed / stats:deleted, §8.33) count events ever recorded.
-//     They only increase, and a job that ran again after a requeue counts once per run.
-// The copy below keeps the two apart: "retained" for the state count, "succeeded / failed / deleted all time"
-// for the counters, never one presented as the other. The retention period itself is not on the status API, so it
-// is named by its setting rather than given a number.
+//   - the STATE count (stats.completed / stats.deleted) counts job rows still in the table. Completed and deleted
+//     rows expire after JobExpirationTimeout, so it shrinks as retention removes them.
+//   - the OUTCOME counters (stats:succeeded / stats:deleted, §8.33) count events ever recorded. They only increase,
+//     and a job that ran again after a requeue counts once per run.
+// The Completed and Deleted sidebar badges show the all-time counter; the tooltip gives the exact number, names it
+// for what it counts, and gives the retained count beside it. The retention period itself is not on the status API,
+// so it is named by its setting rather than given a number.
 
-/** Where the all-time numbers are broken down by reason. */
-export const JOB_OUTCOMES_HREF = '/counters/job-outcomes';
+const RETENTION_NOTE = 'Completed and deleted jobs are removed after their retention period (JobExpirationTimeout).';
 
-export const RETENTION_NOTE = 'Completed and deleted jobs are removed once their retention period (JobExpirationTimeout) ends.';
-
-export const SIDEBAR_RETAINED_HINT: Partial<Record<string, string>> = {
-  '/jobs/completed': `Completed jobs still retained. ${RETENTION_NOTE}`,
-  '/jobs/deleted': `Deleted jobs still retained. ${RETENTION_NOTE}`,
-};
-
-export const ALL_TIME_HINT =
-  'Outcomes recorded since Warp started counting. Unlike the counts above, they never go down when retention removes old jobs. A job that ran again after a requeue counts once per run.';
-
-export interface AllTimeOutcome {
-  key: 'succeeded' | 'failed' | 'deleted';
-  value: number;
-  label: string;
-}
-
-/** The Dashboard's "All time" row: the three outcome counters, in lifecycle order. */
-export function allTimeOutcomes(stats: Pick<DashboardStatistics, 'totalSucceeded' | 'totalFailed' | 'totalDeleted'>): AllTimeOutcome[] {
-  return [
-    { key: 'succeeded', value: stats.totalSucceeded, label: 'succeeded' },
-    { key: 'failed', value: stats.totalFailed, label: 'failed' },
-    { key: 'deleted', value: stats.totalDeleted, label: 'deleted' },
-  ];
-}
-
-export interface RetainedSummary {
-  retained: number;
-  allTime: number;
-  /** Follows the all-time number, e.g. "succeeded all time". */
-  allTimeLabel: string;
-  hint: string;
+export interface SidebarBadge {
+  /** Drives the badge colour (muted at zero). */
+  count: number;
+  /** What the badge prints: compact for the all-time counters so the badge stays narrow. */
+  display: string;
+  title?: string;
 }
 
 /**
- * The job list header for a state whose rows expire: the retained count beside the all-time counter. Null for every
- * other state, which keeps its plain "N total".
- *
- * Failed is deliberately left out. Failed jobs never expire (§8.2), so the list already shows every job that is in
- * Failed now and nothing is missing from it; stats:failed counts failures ever, including jobs since requeued or
- * deleted, so putting it beside the list's count would read as a gap that is not there.
+ * The Jobs sidebar badge for one state. Completed and Deleted show their all-time outcome counter; every other
+ * state shows its row count unchanged. Failed keeps its row count on purpose: failed jobs never expire (§8.2), so
+ * that count is already complete, and stats:failed counts failures (requeued and deleted jobs included), which is a
+ * different number.
  */
-export function retainedSummary(
-  state: string,
+export function jobsSidebarBadge(
+  to: string,
   retained: number,
   stats: Pick<DashboardStatistics, 'totalSucceeded' | 'totalDeleted'> | null,
-): RetainedSummary | null {
+): SidebarBadge {
+  const plain: SidebarBadge = { count: retained, display: String(retained) };
   if (!stats) {
-    return null;
+    return plain;
   }
 
-  if (state === 'completed') {
+  if (to === '/jobs/completed') {
     return {
-      retained,
-      allTime: stats.totalSucceeded,
-      allTimeLabel: 'succeeded all time',
-      hint: `Retained: completed jobs still stored. ${RETENTION_NOTE} Succeeded all time: successful runs ever recorded. It never goes down, and a job that ran again after a requeue counts once per run.`,
+      count: stats.totalSucceeded,
+      display: compactCount(stats.totalSucceeded),
+      title: `All time: ${formatCount(stats.totalSucceeded)} successful runs (a job that ran again after a requeue counts once per run). Still retained: ${formatCount(retained)} completed jobs. ${RETENTION_NOTE}`,
     };
   }
 
-  if (state === 'deleted') {
+  if (to === '/jobs/deleted') {
     return {
-      retained,
-      allTime: stats.totalDeleted,
-      allTimeLabel: 'deleted all time',
-      hint: `Retained: deleted jobs still stored. ${RETENTION_NOTE} Deleted all time: deletions ever recorded. It never goes down.`,
+      count: stats.totalDeleted,
+      display: compactCount(stats.totalDeleted),
+      title: `All time: ${formatCount(stats.totalDeleted)} deletions. Still retained: ${formatCount(retained)} deleted jobs. ${RETENTION_NOTE}`,
     };
   }
 
-  return null;
+  return plain;
+}
+
+const compact = new Intl.NumberFormat(DASHBOARD_LOCALE, { notation: 'compact', maximumFractionDigits: 1 });
+
+/** 999, 15.7K, 1.2M: short enough for a sidebar badge. The exact number goes in the tooltip. */
+export function compactCount(value: number): string {
+  return compact.format(value);
 }
 
 export function formatCount(value: number): string {

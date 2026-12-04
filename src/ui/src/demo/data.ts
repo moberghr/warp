@@ -230,7 +230,8 @@ export function getDashboardStats(): DashboardStatistics {
     messages: 156,
     // The all-time outcome counters run well ahead of the retained state counts above (completed/deleted rows
     // expire after JobExpirationTimeout; the counters never go down), as on any deployment older than its
-    // retention period, so the "retained · all time" copy reads as two different numbers in the demo too.
+    // retention period, so the Completed/Deleted sidebar badges (all time) and their tooltips' retained counts
+    // read as two different numbers in the demo too.
     totalSucceeded: 1248305,
     totalFailed: 1362,
     totalDeleted: 4817,
