@@ -41,4 +41,5 @@ paths:
   - **Mixed 7.7/8.0 clusters (REMOVE in the release after 8.x, with `LegacyTaskLock`):** while a 7.7 server row exists (`LegacyServerPresence`, starts alive), 8.0 applies NO offset and `HeartbeatAsync(..., writeLocalTime: true, ...)` writes local time. **A 7.7 row counts for as long as it EXISTS; its heartbeat is never compared.**
   - `AddWarp`-only processes: `ApplicationHeartbeatHost` writes `LastHeartbeatAt` in ONE `ExecuteUpdate` (database time unless a legacy server exists).
   - **Tests** that compare a server-stamped time with their own `DateTime.UtcNow` run with `HealthCheckInterval = null` (correction off).
+  - **SQLite:** every process is on one host, so the host clock is the database clock. The provider reads `TimeProvider.System` (never the DI `TimeProvider`, which tests fake) and passes it as a parameter; it never uses SQLite's own `now`, whose text form differs from what EF writes.
   - Guards: `ClockSkewIntegrationTests`, `DatabaseClockTests`, `HeartbeatSqlQueryTests`, `ApplicationRegistryTests`, `ClusterTaskQueriesTests.ClaimClusterTasks_ServerFromBeforeTheLeaseWithAnOldHeartbeat_IsAliveUntilItsRowIsGone`.

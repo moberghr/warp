@@ -22,6 +22,7 @@
   </Folder>
   <Folder Name="/core/providers/">
     <Project Path="core/providers/Warp.Provider.PostgreSql/Warp.Provider.PostgreSql.csproj" />
+    <Project Path="core/providers/Warp.Provider.Sqlite/Warp.Provider.Sqlite.csproj" />
     <Project Path="core/providers/Warp.Provider.SqlServer/Warp.Provider.SqlServer.csproj" />
   </Folder>
   <Folder Name="/tests/">

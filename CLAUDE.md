@@ -1,6 +1,6 @@
 # Warp — Engineering Standards
 
-> Distributed job processing and message queue library for .NET 10 and .NET 11. Provider-agnostic core + Postgres / SQL Server providers. Ships as `Warp.Core` (includes durable outbound webhook delivery — `Warp.Core.Webhooks`, always-on, no opt-in), `Warp.Worker`, `Warp.Dashboard`, `Warp.Http` (inbound HTTP endpoints), `Warp.Adapters.Http` + `Warp.Adapters.Refit` (outbound service-call observability), `Warp.Provider.PostgreSql`, `Warp.Provider.SqlServer`.
+> Distributed job processing and message queue library for .NET 10 and .NET 11. Provider-agnostic core + Postgres / SQL Server providers, and a single-host SQLite provider. Ships as `Warp.Core` (includes durable outbound webhook delivery — `Warp.Core.Webhooks`, always-on, no opt-in), `Warp.Worker`, `Warp.Dashboard`, `Warp.Http` (inbound HTTP endpoints), `Warp.Adapters.Http` + `Warp.Adapters.Refit` (outbound service-call observability), `Warp.Provider.PostgreSql`, `Warp.Provider.SqlServer`, `Warp.Provider.Sqlite` (single host).
 >
 > Source of truth for AI agents: this file + `.claude/rules/`. Reference docs in `.claude/references/`.
 
@@ -34,6 +34,7 @@
 - **Test (no DB):** `... -- --filter-trait "Category=NoDb"` (~2,170 tests)
 - **Test (PG):** `... -- --filter-trait "Category=PostgreSql"` (~1,910 tests)
 - **Test (SQL Server):** `... -- --filter-trait "Category=SqlServer"` (~1,910 tests)
+- **Test (SQLite):** `... -- --filter-trait "Category=Sqlite"` (~2,170 tests, no container)
 - **Format:** `dotnet format --verbosity quiet`
 - **Frontend (from `src/ui/`):** `npm install && npm run dev` (Vite on :5173, proxies `/api` → :5000)
 
@@ -44,7 +45,7 @@ For framework-specific guidance, see `.claude/skills/tech-stack-dotnet/SKILL.md`
 ## Project Profile
 
 - **Framework:** .NET 10 + .NET 11 (`net10.0` builds against EF Core 10 / Npgsql EF 10, `net11.0` against the 11.x line; per-TFM `PackageReference` groups in each csproj; `#if NET11_0_OR_GREATER` only where an API differs; C# 14 on both, set in `src/Directory.Build.props`) with netstandard2.0 source generators
-- **Solution:** `src/Warp.slnx` — 21 projects across `core/`, `core/providers/`, `tests/`, `benchmarks/`, `demo/`
+- **Solution:** `src/Warp.slnx` — 22 projects across `core/`, `core/providers/`, `tests/`, `benchmarks/`, `demo/`
 - **Data layer:** EF Core 10 / 11 per TFM (Postgres via Npgsql, SQL Server via Microsoft.EntityFrameworkCore.SqlServer); EFCore.NamingConventions for snake_case
 - **Distributed locking:** transaction-scoped by default (`RunUnderTransactionLockAsync`, pooler-safe); Medallion `DistributedLock.Postgres` + `DistributedLock.SqlServer` behind `IWarpLockProvider` for the few session-scoped sites, which need a **session-mode** connection (§2.16). Releasing a lock never throws (§2.17)
 - **Patterns:** Custom mediator (source-generated dispatch), unified `IRequest<T>` hierarchy, `IPipelineBehavior` chain, opt-in addons (§2.11); background services, queue metrics, error grouping and metrics retention tiers are base features, not addons.
@@ -92,7 +93,7 @@ Reference docs (read on-demand by skills and review agents):
 
 ## Build & PR Hygiene
 
-- **Tests on both DBs:** every new behavior asserts on both Postgres and SQL Server via `[GenerateDatabaseTests]` source generator.
+- **Tests on every provider:** every new behavior asserts on Postgres, SQL Server and SQLite via the `[GenerateDatabaseTests]` source generator. A base opts out of SQLite only with `SkipSqlite = "reason"`.
 - **Build must be analyzer-clean** — `TreatWarningsAsErrors=true` is non-negotiable.
 
 <!-- mtk-setup: v7.10.2

@@ -19,7 +19,7 @@ namespace Warp.Tests.Orchestration;
 // Processing and no batch or message in the table, so it must read next to nothing.
 //
 // The second test does the same for the queries that decide which AWAITING rows can move.
-[GenerateDatabaseTests]
+[GenerateDatabaseTests(SkipSqlite = "pins PostgreSQL and SQL Server query plans (rule 6.11); SQLite's planner has no such guard")]
 public abstract partial class OrchestratorReadyParentsPlanTestsBase : IAsyncLifetime
 {
     private const int RowsThatLeftProcessing = 3_000;

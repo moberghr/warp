@@ -10,6 +10,7 @@ using Warp.Core.Events;
 using Warp.Core.Notifications;
 using Warp.Core.Services;
 using Warp.Provider.PostgreSql;
+using Warp.Provider.Sqlite;
 using Warp.Provider.SqlServer;
 using Warp.Worker;
 using Warp.Worker.Services;
@@ -76,6 +77,11 @@ public static class TestTasks
         where TContext : DbContext
     {
         var names = WarpJobTableNames.FromModel(context.Model);
+        if (context.Database.IsSqlite())
+        {
+            return new SqliteWarpSqlQueries<TContext>(names);
+        }
+
         return IsPostgres(context)
             ? new PostgresWarpSqlQueries<TContext>(names)
             : new SqlServerWarpSqlQueries<TContext>(names);
@@ -84,6 +90,11 @@ public static class TestTasks
     public static IDatabaseExceptionClassifier ClassifierFor<TContext>(TContext context)
         where TContext : DbContext
     {
+        if (context.Database.IsSqlite())
+        {
+            return new SqliteExceptionClassifier();
+        }
+
         return IsPostgres(context)
             ? new PostgresExceptionClassifier()
             : new SqlServerExceptionClassifier();

@@ -18,6 +18,14 @@ namespace Warp.Worker;
 /// </summary>
 public static class DatabasePushServiceConfiguration
 {
+    // Thrown when no provider registered a notification transport: no provider at all, or the SQLite provider, which has
+    // no database push.
+    private const string NoPushProvider =
+        "UseDatabasePush needs a provider with database push: call opt.UsePostgreSql() (LISTEN/NOTIFY) or opt.UseSqlServer() "
+        + "(Service Broker) inside the AddWarp/AddWarpServer lambda BEFORE opt.UseDatabasePush(). The SQLite provider "
+        + "(opt.UseSqlite()) has no database push, because SQLite has no cross-process notification: leave "
+        + "UseDatabasePush() out, and a worker in another process picks up a new job at its next poll.";
+
     public static Warp.Core.IWarpBuilder<TContext> UseDatabasePush<TContext>(
         this Warp.Core.IWarpBuilder<TContext> builder,
         Action<WarpDatabasePushConfiguration>? configure = null)
@@ -31,7 +39,7 @@ public static class DatabasePushServiceConfiguration
         if (!builder.Services.Any(x => x.ServiceType == typeof(IWarpNotificationTransportFactory)))
         {
             throw new InvalidOperationException(
-                "UseDatabasePush requires a provider package. Call opt.UsePostgreSql() or opt.UseSqlServer() inside the AddWarp/AddWarpServer lambda BEFORE opt.UseDatabasePush().");
+                NoPushProvider);
         }
 
         var options = new WarpDatabasePushConfiguration();
@@ -71,7 +79,7 @@ public static class DatabasePushServiceConfiguration
         {
             var factory = sp.GetService<IWarpNotificationTransportFactory>()
                 ?? throw new InvalidOperationException(
-                    "UseDatabasePush requires a provider package. Call opt.UsePostgreSql() or opt.UseSqlServer() inside the AddWarp/AddWarpServer lambda before opt.UseDatabasePush().");
+                    NoPushProvider);
 
             // The stored connection, not TContext's options: building those adds the enqueue
             // interceptor, and a transport factory that triggers that is one cycle away from a

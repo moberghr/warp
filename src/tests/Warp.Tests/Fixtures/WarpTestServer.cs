@@ -22,6 +22,7 @@ using Warp.Core.Services;
 using Warp.Core.Timeout;
 using Warp.Core.Webhooks;
 using Warp.Provider.PostgreSql;
+using Warp.Provider.Sqlite;
 using Warp.Provider.SqlServer;
 using Warp.Tests.Fixtures;
 using Warp.Tests.Helpers;
@@ -218,6 +219,7 @@ public class WarpTestServer : IAsyncDisposable
         var tempCtx = fixture.CreateContext();
         var baseConnectionString = tempCtx.Database.GetConnectionString()!;
         var isPostgres = tempCtx.Database.ProviderName?.Contains("Npgsql", StringComparison.Ordinal) == true;
+        var isSqlite = tempCtx.Database.IsSqlite();
         await tempCtx.DisposeAsync();
         TestLifecycleTrace.Record("Fixture.CreateContext (probe) returned");
 
@@ -228,7 +230,9 @@ public class WarpTestServer : IAsyncDisposable
         // poison the pool that a replacement server then borrows from. Npgsql doesn't have the
         // same session-on-cancel pathology, and per-server pools blow past PostgreSQL's
         // max_connections under parallel test load, so we skip it there.
-        var connectionString = isPostgres
+        // SQLite: the fixture's own string, unchanged. Microsoft.Data.Sqlite keys its pool on the string, and the fixture
+        // clears that pool before it deletes the file.
+        var connectionString = isPostgres || isSqlite
             ? baseConnectionString
             : $"{baseConnectionString};Application Name=warp-test-{Guid.NewGuid():N}";
 
@@ -265,6 +269,12 @@ public class WarpTestServer : IAsyncDisposable
                         // max_connections under parallel test-class load.
                         options.UseNpgsql(connectionString, npg => npg.CommandTimeout(5)).UseSnakeCaseNamingConvention();
                     }
+                    else if (isSqlite)
+                    {
+                        // On SQLite the command timeout is also how long a statement waits for the database's
+                        // write lock before it fails with SQLITE_BUSY.
+                        options.UseSqlite(connectionString, sqlite => sqlite.CommandTimeout(5));
+                    }
                     else
                     {
                         options.UseSqlServer(connectionString, sql => sql.CommandTimeout(5));
@@ -281,6 +291,11 @@ public class WarpTestServer : IAsyncDisposable
                     if (isPostgres)
                     {
                         config.UsePostgreSql();
+                    }
+                    else if (isSqlite)
+                    {
+                        // Warp's default Schema stays: SQLite ignores it (SqliteSchemaTests).
+                        config.UseSqlite();
                     }
                     else
                     {
@@ -378,7 +393,7 @@ public class WarpTestServer : IAsyncDisposable
         // login burst — see issue #205. The lonely warm-up call primes SQL Server's auth path
         // and seeds the pool with one cached physical connection. Npgsql doesn't have the
         // same pathology, so we skip it there.
-        if (!isPostgres)
+        if (!isPostgres && !isSqlite)
         {
             ServerLifecycleTrace.Record(serverId, "SqlServer pool warm-up starting");
             await using var warmup = new SqlConnection(connectionString);

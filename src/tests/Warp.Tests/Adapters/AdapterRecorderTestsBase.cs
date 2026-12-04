@@ -443,6 +443,8 @@ public abstract class AdapterRecorderTestsBase : IAsyncLifetime
     [TimedFact]
     public async Task PersistWithFallback_PoisonRecord_DoesNotBlockSiblingsOrCounters()
     {
+        SqliteSkip.When(_fixture, "SQLite does not enforce column length (HasMaxLength), so the over-long operation is stored, not a poison row");
+
         // A directly-built record bypasses the scope clamp to simulate a poison row (over-long operation).
         // The batch SaveChanges fails; the fallback re-persists per record so the healthy sibling — row and
         // counters — still lands while only the poison row is dropped (F3).

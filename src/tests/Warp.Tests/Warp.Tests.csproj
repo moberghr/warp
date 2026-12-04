@@ -102,6 +102,7 @@
 		<ProjectReference Include="..\..\core\Warp.Adapters.Refit\Warp.Adapters.Refit.csproj" />
 		<ProjectReference Include="..\..\core\Warp.Http\Warp.Http.csproj" />
 		<ProjectReference Include="..\..\core\providers\Warp.Provider.PostgreSql\Warp.Provider.PostgreSql.csproj" />
+		<ProjectReference Include="..\..\core\providers\Warp.Provider.Sqlite\Warp.Provider.Sqlite.csproj" />
 		<ProjectReference Include="..\..\core\providers\Warp.Provider.SqlServer\Warp.Provider.SqlServer.csproj" />
 		<ProjectReference Include="..\..\core\Warp.Worker\Warp.Worker.csproj" />
 		<ProjectReference Include="..\..\core\Warp.Dashboard\Warp.Dashboard.csproj" />
@@ -111,7 +112,7 @@
 		     instantiate WarpHttpGenerator / WarpMediatorGenerator directly via Roslyn (see
 		     GeneratorTestHarness and MediatorGeneratorTestHarness). -->
 		<ProjectReference Include="..\..\core\Warp.Http.SourceGenerator\Warp.Http.SourceGenerator.csproj" OutputItemType="Analyzer" />
-		<ProjectReference Include="..\Warp.Tests.SourceGenerator\Warp.Tests.SourceGenerator.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
+		<ProjectReference Include="..\Warp.Tests.SourceGenerator\Warp.Tests.SourceGenerator.csproj" OutputItemType="Analyzer" />
 	</ItemGroup>
 
 </Project>

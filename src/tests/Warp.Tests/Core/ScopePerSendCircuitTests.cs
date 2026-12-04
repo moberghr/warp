@@ -105,6 +105,7 @@ public abstract class ScopePerSendCircuitTestsBase : IAsyncLifetime
         using var probe = _fixture.CreateContext();
         var connectionString = probe.Database.GetConnectionString()!;
         var isPostgres = probe.Database.ProviderName?.Contains("Npgsql", StringComparison.Ordinal) == true;
+        var isSqlite = probe.Database.IsSqlite();
 
         var services = new ServiceCollection();
         services.AddLogging();
@@ -114,6 +115,10 @@ public abstract class ScopePerSendCircuitTestsBase : IAsyncLifetime
             if (isPostgres)
             {
                 options.UseNpgsql(connectionString).UseSnakeCaseNamingConvention();
+            }
+            else if (isSqlite)
+            {
+                options.UseSqlite(connectionString);
             }
             else
             {

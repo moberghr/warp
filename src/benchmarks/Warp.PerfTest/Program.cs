@@ -17,6 +17,9 @@ var verbose = false;
 var repeat = 1;
 var completionFlushMs = (int?)null;
 var sqlServer = false;
+var sqlite = false;
+var workerCount = 5;
+var spawn = false;
 var singleBurst = false;
 var prefetchCount = (int?)null;
 var disabled = new List<string>();
@@ -57,6 +60,16 @@ while (queue.Count > 0)
         case "--sqlserver":
             sqlServer = true;
             break;
+        case "--sqlite":
+            sqlite = true;
+            break;
+        // Each job's handler enqueues a child through IPublisher, a write through the application's context.
+        case "--spawn":
+            spawn = true;
+            break;
+        case "--workers" when queue.Count > 0:
+            workerCount = int.Parse(queue.Dequeue(), CultureInfo.InvariantCulture);
+            break;
         case "--verbose":
             verbose = true;
             break;
@@ -71,9 +84,9 @@ if (string.Equals(mode, "idle", StringComparison.OrdinalIgnoreCase))
     return;
 }
 
-await RunWorkloadAsync(jobCount, filter, completionFlushMs, verbose, sqlServer, singleBurst, prefetchCount);
+await RunWorkloadAsync(jobCount, filter, completionFlushMs, verbose, sqlServer, singleBurst, prefetchCount, sqlite, workerCount, spawn);
 
-static async Task RunWorkloadAsync(int jobCount, string? filter, int? completionFlushMs, bool verbose, bool sqlServer, bool singleBurst, int? prefetchCount)
+static async Task RunWorkloadAsync(int jobCount, string? filter, int? completionFlushMs, bool verbose, bool sqlServer, bool singleBurst, int? prefetchCount, bool sqlite, int workerCount, bool spawn)
 {
     var scenarios = new (string Name, bool UseDispatcher, bool EnableDatabasePush)[]
     {
@@ -90,8 +103,14 @@ static async Task RunWorkloadAsync(int jobCount, string? filter, int? completion
             continue;
         }
 
+        // SQLite has no database push.
+        if (sqlite && push)
+        {
+            continue;
+        }
+
         await Console.Error.WriteLineAsync($"[{DateTime.UtcNow:HH:mm:ss}] Running workload scenario '{name}' with {jobCount} jobs...");
-        var result = await PerfScenario.RunAsync(name, jobCount, useDispatcher, push, completionFlushMs, verbose, sqlServer, singleBurst, prefetchCount);
+        var result = await PerfScenario.RunAsync(name, jobCount, useDispatcher, push, completionFlushMs, verbose, sqlServer, singleBurst, prefetchCount, sqlite, workerCount, spawn);
         await Console.Error.WriteLineAsync($"[{DateTime.UtcNow:HH:mm:ss}]   duration={result.Duration}, total commands={result.Total}");
         results.Add(result);
     }

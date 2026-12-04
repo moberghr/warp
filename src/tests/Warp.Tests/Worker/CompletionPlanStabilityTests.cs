@@ -18,7 +18,7 @@ namespace Warp.Tests.Worker;
 // was parsed again for every completed job, ~85,000 pages per 60-job flush, and dispatcher mode fell from
 // ~540 to ~120 jobs/s. Which plan was cached depended on the estimates at compile time, so it cannot be
 // reproduced on demand; what can be checked is the order the statement now pins.
-[GenerateDatabaseTests]
+[GenerateDatabaseTests(SkipSqlite = "pins SQL Server's completion plan (LOOP JOIN, rule 6.13); the SQLite completion has no hint")]
 public abstract class CompletionPlanStabilityTestsBase : IAsyncLifetime
 {
     private const string ShowplanNamespace = "http://schemas.microsoft.com/sqlserver/2004/07/showplan";
