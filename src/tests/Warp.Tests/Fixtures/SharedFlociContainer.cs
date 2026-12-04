@@ -16,6 +16,8 @@ internal static class SharedFlociContainer
     private const string DefaultImage = "floci/floci:2.5.0";
     private const int Port = 4566;
 
+    // Never read: the field keeps the started container referenced for the whole run (Testcontainers' reaper removes it
+    // when the process exits), so the unread-field diagnostics do not apply.
 #pragma warning disable IDE0052, S4487
     private static IContainer? _container;
 #pragma warning restore IDE0052, S4487
