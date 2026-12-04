@@ -84,7 +84,17 @@ public abstract class ReceivedMessageTestsBase : IAsyncLifetime
     private async Task SeedAsync(Guid id, DateTime receivedAt)
     {
         await using var ctx = _fixture.CreateContext();
-        ctx.Set<ReceivedMessage>().Add(new ReceivedMessage { Id = id, Source = "https://sqs/q", ReceivedAt = receivedAt });
+        ctx.Set<ReceivedMessage>().Add(new ReceivedMessage
+        {
+            Id = id,
+            Source = "https://sqs/q",
+            ReceivedAt = receivedAt,
+            QueueId = "0123456789abcdef",
+            JobId = Guid.NewGuid(),
+            MessageId = "m-1",
+            TypeName = "OrderPlaced",
+            SentAt = receivedAt.AddSeconds(-1),
+        });
         await ctx.SaveChangesAsync(Ct);
     }
 

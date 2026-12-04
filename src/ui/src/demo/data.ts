@@ -2095,5 +2095,27 @@ export function getBridgeQueueDetailDemo(id: string) {
   };
 }
 
+// A queue's received messages, 60 of them for a queue with a listener, none for a send-only queue; `before` is the
+// index to continue from (the demo's cursor).
+export function getBridgeReceivedMessagesDemo(id: string, before: string | null, limit: number) {
+  const queue = getBridgeQueuesDemo().find((x) => x.id === id);
+  if (!queue || queue.listeners.length === 0) return { items: [], next: null };
+  const start = before ? Number(before) : 0;
+  const total = 60;
+  const items = Array.from({ length: Math.max(0, Math.min(limit, total - start)) }, (_, i) => {
+    const n = start + i;
+    return {
+      receivedAt: ago(15 + n * 40),
+      typeName: n % 4 === 3 ? 'OrderCancelled' : 'OrderPlaced',
+      jobId: `0193a7c2-0000-7000-8000-${String(1000 + n).padStart(12, '0')}`,
+      jobState: n === 0 ? State.Processing : n === 5 ? State.Failed : n > 50 ? null : State.Completed,
+      waitMs: n === 2 ? 64_000 : 120 + (n % 7) * 40,
+      messageId: `7c9e6679-7425-40de-944b-${String(n).padStart(12, '0')}`,
+    };
+  });
+  const next = start + items.length < total ? String(start + items.length) : null;
+  return { items, next };
+}
+
 // Custom application metrics fixtures (Metrics page); served by routeMetrics in adapter.ts.
 export { demoMetrics, demoMetricSeries } from './data/metrics';

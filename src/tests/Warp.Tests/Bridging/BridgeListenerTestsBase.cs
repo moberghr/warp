@@ -87,6 +87,76 @@ public abstract class BridgeListenerTestsBase : IAsyncLifetime
     }
 
     [TimedFact]
+    public async Task PollOnceAsync_MappedMessage_WritesTheInboxRowTheQueuePageLists()
+    {
+        var sentAt = new DateTime(2026, 12, 2, 10, 0, 0, DateTimeKind.Utc);
+        var messageId = AddPurchase("o-1", sentAt: sentAt);
+        var listener = CreateListener();
+
+        await listener.PollOnceAsync(CT);
+
+        var job = await _fixture.CreateContext().Set<Job>().AsNoTracking().SingleAsync(CT);
+        var inbox = await _fixture.CreateContext().Set<ReceivedMessage>().AsNoTracking().SingleAsync(CT);
+        inbox.QueueId.ShouldBe(BridgeQueueKeys.QueueId(InMemoryBridgeBroker.Kind, Address));
+        inbox.JobId.ShouldBe(job.Id);
+        inbox.MessageId.ShouldBe(messageId);
+        inbox.TypeName.ShouldBe("PurchaseEvent");
+        inbox.SentAt.ShouldBe(sentAt);
+    }
+
+    [TimedFact]
+    public async Task RecentMessagesAsync_PagesNewestFirstForOneQueueWithTheJobsState()
+    {
+        AddPurchase("o-1");
+        AddPurchase("o-2");
+        AddPurchase("o-3");
+        var listener = CreateListener();
+        await listener.PollOnceAsync(CT);
+        AddPurchase("o-4");
+        await listener.PollOnceAsync(CT);
+        var queueId = BridgeQueueKeys.QueueId(InMemoryBridgeBroker.Kind, Address);
+        await using (var ctx = _fixture.CreateContext())
+        {
+            // Another queue's row, newer than all of them: never listed here.
+            ctx.Set<ReceivedMessage>().Add(new ReceivedMessage { Id = Guid.NewGuid(), Source = "memory://other", ReceivedAt = DateTime.UtcNow.AddMinutes(5), QueueId = "0000000000000000" });
+            await ctx.SaveChangesAsync(CT);
+        }
+
+        var newest = await _fixture.CreateContext().Set<ReceivedMessage>().AsNoTracking().Where(x => x.QueueId == queueId).OrderByDescending(x => x.ReceivedAt).FirstAsync(CT);
+        await _fixture.CreateContext().Set<Job>().Where(x => x.Id == newest.JobId).ExecuteDeleteAsync(CT);
+        await using var scope = _provider!.CreateAsyncScope();
+        var query = scope.ServiceProvider.GetRequiredService<IBridgeQueueQueryService>();
+
+        var first = await query.RecentMessagesAsync(queueId, before: null, limit: 2, CT);
+        var second = await query.RecentMessagesAsync(queueId, first.Next, limit: 2, CT);
+
+        first.Items.Count.ShouldBe(2);
+        first.Items[0].JobId.ShouldBe(newest.JobId);
+        first.Items[0].JobState.ShouldBeNull();
+        first.Items[1].JobState.ShouldBe(State.Enqueued);
+        first.Items[1].TypeName.ShouldBe("PurchaseEvent");
+        first.Next.ShouldNotBeNull();
+        second.Items.Count.ShouldBe(2);
+        second.Next.ShouldBeNull();
+        var all = first.Items.Concat(second.Items).ToList();
+        all.Select(x => x.JobId).Distinct().Count().ShouldBe(4);
+        all.Select(x => x.ReceivedAt).ShouldBeInOrder(SortDirection.Descending);
+    }
+
+    [TimedFact]
+    public async Task RecentMessagesAsync_UnknownQueue_IsEmpty()
+    {
+        AddPurchase("o-1");
+        await CreateListener().PollOnceAsync(CT);
+        await using var scope = _provider!.CreateAsyncScope();
+
+        var page = await scope.ServiceProvider.GetRequiredService<IBridgeQueueQueryService>().RecentMessagesAsync("ffffffffffffffff", null, 25, CT);
+
+        page.Items.ShouldBeEmpty();
+        page.Next.ShouldBeNull();
+    }
+
+    [TimedFact]
     public async Task PollOnceAsync_EnvelopeMapper_RecordsTheVia()
     {
         AddPurchase("o-1");

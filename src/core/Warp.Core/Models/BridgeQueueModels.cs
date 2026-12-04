@@ -1,3 +1,5 @@
+using Warp.Core.Enums;
+
 namespace Warp.Core.Models;
 
 /// <summary>
@@ -117,4 +119,33 @@ public sealed class BridgeQueueDetailModel
     public IReadOnlyList<BridgeQueuePointModel> Points { get; set; } = [];
 
     public IReadOnlyList<BridgeWarpQueueWaitModel> WarpQueues { get; set; } = [];
+}
+
+/// <summary>One message a listener received, from the inbox row written with its job. Identity and timing only, no payload.</summary>
+public sealed class BridgeReceivedMessageModel
+{
+    public DateTime ReceivedAt { get; set; }
+
+    /// <summary>The type name the mapper matched.</summary>
+    public string? TypeName { get; set; }
+
+    public Guid? JobId { get; set; }
+
+    /// <summary>The job's current state; null once the job row is gone (cleaned up or deleted).</summary>
+    public State? JobState { get; set; }
+
+    /// <summary>How long the message waited at the broker (received minus sent), when the broker said when it was sent.</summary>
+    public double? WaitMs { get; set; }
+
+    /// <summary>The broker's message id.</summary>
+    public string? MessageId { get; set; }
+}
+
+/// <summary>A page of a queue's received messages, newest first; <see cref="Next"/> fetches the older ones.</summary>
+public sealed class BridgeReceivedPageModel
+{
+    public IReadOnlyList<BridgeReceivedMessageModel> Items { get; set; } = [];
+
+    /// <summary>The cursor for the next (older) page; null when there is none.</summary>
+    public string? Next { get; set; }
 }

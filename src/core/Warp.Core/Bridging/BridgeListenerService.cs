@@ -311,17 +311,23 @@ internal sealed class BridgeListenerService<TContext> : WarpBackgroundService
             var traceParent = item.Message.TraceParent ?? mapped.Attributes.GetValueOrDefault(BridgeAttributeNames.TraceParent);
 
             using var activity = BridgeTrace.StartReceiveActivity(traceParent);
-            await item.Result.Enqueue!(publisher, new JobParameters
+            var jobId = await item.Result.Enqueue!(publisher, new JobParameters
             {
                 Queue = _options.Queue,
                 Metadata = BuildMetadata(item.Message, mapped),
             });
 
+            // The inbox row doubles as the queue page's record of the message: the job it became and its identity.
             context.Set<ReceivedMessage>().Add(new ReceivedMessage
             {
                 Id = item.InboxId,
                 Source = _options.Address,
                 ReceivedAt = now,
+                QueueId = _queueId,
+                JobId = jobId,
+                MessageId = Truncate(item.Message.MessageId, ReceivedMessageLimits.MessageId),
+                TypeName = Truncate(item.Result.TypeName, ReceivedMessageLimits.TypeName),
+                SentAt = item.Message.SentAt is { } sentAt ? DateTime.SpecifyKind(sentAt, DateTimeKind.Utc) : null,
             });
         }
 
@@ -473,4 +479,6 @@ internal sealed class BridgeListenerService<TContext> : WarpBackgroundService
     }
 
     private sealed record Received(BridgeReceivedMessage Message, BridgeMapResult Result, Guid InboxId);
+
+    private static string? Truncate(string? value, int max) => value is { Length: > 0 } && value.Length > max ? value[..max] : value;
 }

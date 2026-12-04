@@ -189,6 +189,12 @@ test.describe.serial('SQS bridge — live Aspire stack with Floci', () => {
     await sender.click();
     await expect(page).toHaveURL(new RegExp(`/warp/detail/${sent.id}$`));
     await expect(page.getByTestId('bridge-sent-badge')).toBeVisible();
+
+    // The queue page lists the message, linked to the job it became (newest first, so it is on the first page).
+    await page.goto(`/warp/bridges/${queueNamed(await queues(request), ORDERS).id}?hours=1`);
+    const recent = page.getByTestId('recent-messages');
+    await expect(recent.locator(`a[href="/warp/detail/${received.id}"]`)).toBeVisible();
+    await expect(recent.locator('tr', { has: page.locator(`a[href="/warp/detail/${received.id}"]`) })).toContainText('OrderPlacedEvent');
   });
 
   test('the trace of a sent and received pair shows the queue between the two jobs', async ({ request, page }) => {

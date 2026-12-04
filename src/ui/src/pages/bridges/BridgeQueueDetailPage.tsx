@@ -10,6 +10,7 @@ import { DASHBOARD_LOCALE } from '@/utils/format';
 import * as api from '@/api';
 import { directionLabel, formatBucketMs } from './bridgeQueueModel';
 import { Count, StateBadge, WindowPicker } from './bridgeQueueParts';
+import { RecentMessagesCard } from './RecentMessagesCard';
 
 const REFRESH_MS = 15_000;
 
@@ -118,6 +119,8 @@ export default function BridgeQueueDetailPage() {
           </Card>
         )}
       </div>
+
+      <RecentMessagesCard queue={queue} />
     </div>
   );
 }

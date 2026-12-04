@@ -6,7 +6,7 @@ sidebar_position: 6
 
 ## Unreleased
 
-**An inbox table in Core.** A new entity, `ReceivedMessage` (table `received_message`: `id`, `source`, `received_at`), is always in the schema, like the addon tables. Bridges that turn messages from outside Warp into jobs (the upcoming `Warp.Bridge.Sqs`) write one row per message in the transaction that stages the job, so a redelivered message is dropped instead of creating a second job. `ExpirationCleanup` removes rows older than the new `ReceivedMessageRetention` setting (default 1 day), in batches. Nothing writes to the table until a bridge is registered.
+**An inbox table in Core.** A new entity, `ReceivedMessage` (table `received_message`: `id`, `source`, `received_at`, and for the queue page's recent messages `queue_id`, `job_id`, `message_id`, `type_name`, `sent_at`; indexes on `received_at` and on `(queue_id, received_at, id)`), is always in the schema, like the addon tables. Bridges that turn messages from outside Warp into jobs (the upcoming `Warp.Bridge.Sqs`) write one row per message in the transaction that stages the job, so a redelivered message is dropped instead of creating a second job. The row holds identity and timing only, never the message body. `ExpirationCleanup` removes rows older than the new `ReceivedMessageRetention` setting (default 1 day), in batches. Nothing writes to the table until a bridge is registered.
 
 **Migration needed:** one new table with its primary key and one index. Add a migration to the project that owns your Warp migrations (for example `dotnet ef migrations add WarpReceivedMessage`) and apply it before deploying servers of this version; it is additive, so older servers keep running against the new schema.
 
@@ -20,6 +20,7 @@ sidebar_position: 6
 - the trace waterfall and job graph draw the external queue, and the wait in it, between the send job and the received job; a job from a non-Warp sender starts its trace at the queue;
 - a new **Bridges** page lists every external queue received from or sent to, with throughput, the wait in the queue (p50 / p95), duplicates and failures over a chosen window, and a chart page per queue; it shows in a dashboard-only host too, and where a listener polls the broker (SQS: `sqs:GetQueueAttributes`) the queue's depth, messages waiting and in flight, about once a minute;
 - the topology draws queues as nodes beside the job types sent to or received from them;
+- a queue's page lists its recent received messages (newest first, with the job each became and its state, the wait at the broker and the message id), from the inbox rows;
 - an unmappable message becomes an issue with the new source **Bridge**, without its body.
 
 **New API: `IErrorOccurrenceRecorder`.** Records an error that no job, request or call carries, so it is grouped into an issue like the others. It accepts `ErrorSource.Bridge` only (the other sources are recorded by Warp's own pipelines) and throws `ArgumentException` for the rest. Registered by `AddWarp`; does nothing while error grouping is off.

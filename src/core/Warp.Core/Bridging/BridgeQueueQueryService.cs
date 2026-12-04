@@ -1,6 +1,8 @@
+using System.Globalization;
 using Microsoft.EntityFrameworkCore;
 using Warp.Core.BackgroundServices;
 using Warp.Core.Data.Entities;
+using Warp.Core.Entities;
 using Warp.Core.Models;
 using Warp.Core.Services;
 
@@ -21,6 +23,13 @@ public interface IBridgeQueueQueryService
 
     /// <summary>One queue with its series over the last <paramref name="hours"/>; null for an unknown id.</summary>
     Task<BridgeQueueDetailModel?> GetAsync(string id, int hours, CancellationToken ct);
+
+    /// <summary>
+    /// The messages the queue's listeners received, newest first, <paramref name="limit"/> (1 to 100) at a time; pass
+    /// the previous page's <see cref="BridgeReceivedPageModel.Next"/> as <paramref name="before"/> for older ones. From
+    /// the inbox, so only messages that became a job and only within <c>ReceivedMessageRetention</c>; no total count.
+    /// </summary>
+    Task<BridgeReceivedPageModel> RecentMessagesAsync(string id, string? before, int limit, CancellationToken ct);
 }
 
 // Queues come from this process's registrations plus the identity rows running listeners and senders write (so a
@@ -29,6 +38,8 @@ public interface IBridgeQueueQueryService
 internal sealed class BridgeQueueQueryService : IBridgeQueueQueryService
 {
     public const int MaxHours = 168;
+
+    public const int MaxRecentMessages = 100;
 
     // Past this many days the key filter reads every bucket key of the family instead of one pattern per day.
     private const int MaxDayPatterns = 8;
@@ -125,6 +136,88 @@ internal sealed class BridgeQueueQueryService : IBridgeQueueQueryService
             Points = points,
             WarpQueues = warpQueues,
         };
+    }
+
+    public async Task<BridgeReceivedPageModel> RecentMessagesAsync(string id, string? before, int limit, CancellationToken ct)
+    {
+        var take = Math.Clamp(limit, 1, MaxRecentMessages);
+        var rows = _context.Set<ReceivedMessage>()
+            .AsNoTracking()
+            .Where(x => x.QueueId == id);
+
+        // Keyset on (ReceivedAt, Id), both descending: a seek on the (QueueId, ReceivedAt, Id) index, stable when a batch
+        // shares one ReceivedAt.
+        if (ParseCursor(before) is { } cursor)
+        {
+            rows = rows.Where(x => x.ReceivedAt < cursor.ReceivedAt || (x.ReceivedAt == cursor.ReceivedAt && x.Id.CompareTo(cursor.Id) < 0));
+        }
+
+        var page = await rows
+            .OrderByDescending(x => x.ReceivedAt)
+            .ThenByDescending(x => x.Id)
+            .Take(take + 1)
+            .Select(x =>
+                new
+                {
+                    x.Id,
+                    x.ReceivedAt,
+                    x.TypeName,
+                    x.JobId,
+                    x.MessageId,
+                    x.SentAt,
+                })
+            .ToListAsync(ct);
+
+        // Two-step (§5.2): the jobs' current state by primary key, for this page only.
+        var jobIds = page
+            .Take(take)
+            .Where(x => x.JobId is not null)
+            .Select(x => x.JobId!.Value)
+            .ToList();
+        var states = jobIds.Count == 0
+            ? []
+            : await _context.Set<Job>()
+                .AsNoTracking()
+                .Where(x => jobIds.Contains(x.Id))
+                .Select(x => new { x.Id, x.CurrentState })
+                .ToDictionaryAsync(x => x.Id, x => x.CurrentState, ct);
+
+        var items = page
+            .Take(take)
+            .Select(x =>
+                new BridgeReceivedMessageModel
+                {
+                    ReceivedAt = x.ReceivedAt,
+                    TypeName = x.TypeName,
+                    JobId = x.JobId,
+                    JobState = x.JobId is { } jobId && states.TryGetValue(jobId, out var state) ? state : null,
+                    WaitMs = x.SentAt is { } sent ? Math.Max(0, (x.ReceivedAt - sent).TotalMilliseconds) : null,
+                    MessageId = x.MessageId,
+                })
+            .ToList();
+
+        return new BridgeReceivedPageModel
+        {
+            Items = items,
+            Next = page.Count > take ? Cursor(page[take - 1].ReceivedAt, page[take - 1].Id) : null,
+        };
+    }
+
+    internal static string Cursor(DateTime receivedAt, Guid id) =>
+        string.Create(CultureInfo.InvariantCulture, $"{receivedAt.Ticks}.{id:N}");
+
+    internal static (DateTime ReceivedAt, Guid Id)? ParseCursor(string? cursor)
+    {
+        var dot = cursor?.IndexOf('.', StringComparison.Ordinal) ?? -1;
+        if (dot <= 0
+            || !long.TryParse(cursor![..dot], NumberStyles.None, CultureInfo.InvariantCulture, out var ticks)
+            || ticks > DateTime.MaxValue.Ticks
+            || !Guid.TryParseExact(cursor[(dot + 1)..], "N", out var id))
+        {
+            return null;
+        }
+
+        return (new DateTime(ticks, DateTimeKind.Utc), id);
     }
 
     internal static string StateOf(IReadOnlyCollection<BackgroundServiceStatus> statuses, DateTime? lastReceive, DateTime? lastError, DateTime now)
