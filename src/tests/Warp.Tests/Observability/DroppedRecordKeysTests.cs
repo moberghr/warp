@@ -16,6 +16,7 @@ public class DroppedRecordKeysTests
     [InlineData(DropPipeline.Adapter, "adapter")]
     [InlineData(DropPipeline.Endpoint, "endpoint")]
     [InlineData(DropPipeline.Client, "client")]
+    [InlineData(DropPipeline.Bridge, "bridge")]
     public void Token_MapsPipeline(DropPipeline pipeline, string token)
         => DroppedRecordKeys.Token(pipeline).ShouldBe(token);
 

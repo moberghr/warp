@@ -100,6 +100,36 @@ public abstract class ReceivedMessageTestsBase : IAsyncLifetime
         (await _fixture.CreateContext().Set<SentMessage>().Select(x => x.Id).ToListAsync(Ct)).ShouldBe([recent]);
     }
 
+    [TimedFact]
+    public async Task CleanupExpiredReceivedMessages_RowExactlyAtTheCutoff_IsKept()
+    {
+        // The retention is the duplicate-suppression window: a row as old as the retention still suppresses.
+        var atCutoff = Guid.NewGuid();
+        await SeedAsync(atCutoff, Now.AddDays(-1));
+        await SeedAsync(Guid.NewGuid(), Now.AddDays(-1).AddMilliseconds(-10));
+
+        var deleted = await CreateCleanup(TimeSpan.FromDays(1), batchSize: 1000).CleanupExpiredReceivedMessagesAsync(Ct);
+
+        deleted.ShouldBe(1);
+        (await _fixture.CreateContext().Set<ReceivedMessage>().Select(x => x.Id).ToListAsync(Ct)).ShouldBe([atCutoff]);
+    }
+
+    [TimedFact]
+    public async Task ExecuteAsync_SweepsBothBridgeTables()
+    {
+        await SeedAsync(Guid.NewGuid(), Now.AddDays(-2));
+        await using (var ctx = _fixture.CreateContext())
+        {
+            ctx.Set<SentMessage>().Add(new SentMessage { Id = Guid.CreateVersion7(), QueueId = "0123456789abcdef", SentAt = Now.AddDays(-2), JobId = Guid.NewGuid() });
+            await ctx.SaveChangesAsync(Ct);
+        }
+
+        await CreateCleanup(TimeSpan.FromDays(1), batchSize: 1000).ExecuteAsync(Ct);
+
+        (await _fixture.CreateContext().Set<ReceivedMessage>().CountAsync(Ct)).ShouldBe(0);
+        (await _fixture.CreateContext().Set<SentMessage>().CountAsync(Ct)).ShouldBe(0);
+    }
+
     private async Task SeedAsync(Guid id, DateTime receivedAt)
     {
         await using var ctx = _fixture.CreateContext();

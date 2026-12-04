@@ -48,6 +48,23 @@ public class SqsBridgeBrokerTests
     }
 
     [TimedFact]
+    public async Task ReceiveAsync_TraceParentAttributeAndAnXRayHeader_TheTraceParentWins()
+    {
+        ReceiveReturns(new Message
+        {
+            MessageId = "m-1",
+            ReceiptHandle = "rh-1",
+            Body = "{}",
+            MessageAttributes = new() { ["traceparent"] = new MessageAttributeValue { DataType = "String", StringValue = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01" } },
+            Attributes = new() { ["AWSTraceHeader"] = "Root=1-5759e988-bd862e3fe1be46a994272793;Parent=53995c3f42cd8ad8;Sampled=1" },
+        });
+
+        var received = await Broker().ReceiveAsync(QueueUrl, 10, CT);
+
+        received.ShouldHaveSingleItem().TraceParent.ShouldBe("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01");
+    }
+
+    [TimedFact]
     public async Task GetDepthAsync_QueueAttributes_ReadsVisibleAndInFlightWithoutAnAge()
     {
         GetQueueAttributesRequest? request = null;

@@ -258,6 +258,23 @@ public abstract class BridgeListenerTestsBase : IAsyncLifetime
     }
 
     [TimedFact]
+    public async Task PollOnceAsync_TraceParentAttributeAndABrokerTraceHeader_TheSendersAttributeWins()
+    {
+        // The broker's own trace header (X-Ray on SQS) arrives as BridgeReceivedMessage.TraceParent; the sender's
+        // traceparent attribute is the one that names the sending job's trace.
+        AddPurchase(
+            "o-1",
+            new() { [BridgeAttributeNames.TraceParent] = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01" },
+            traceParent: "00-5759e988bd862e3fe1be46a994272793-53995c3f42cd8ad8-01");
+        var listener = CreateListener();
+
+        await listener.PollOnceAsync(CT);
+
+        var job = await _fixture.CreateContext().Set<Job>().AsNoTracking().SingleAsync(CT);
+        job.TraceId.ShouldBe(new Guid("4bf92f3577b34da6a3ce929d0e0e4736"));
+    }
+
+    [TimedFact]
     public async Task PollOnceAsync_NoTraceParent_JobStartsItsOwnTrace()
     {
         AddPurchase("o-1");
@@ -482,6 +499,50 @@ public abstract class BridgeListenerTestsBase : IAsyncLifetime
         detail.ShouldNotBeNull();
         detail.Queue.Stats.Received.ShouldBe(1);
         detail.Points.Sum(x => x.Received).ShouldBe(1);
+    }
+
+    [TimedTheory]
+    [InlineData(0, 1)]
+    [InlineData(-5, 1)]
+    [InlineData(100_000, 3)]
+    public async Task RecentMessagesAsync_PageSizeOutOfRange_IsClampedToOneToTheMaximum(int limit, int expected)
+    {
+        AddPurchase("o-1");
+        AddPurchase("o-2");
+        AddPurchase("o-3");
+        await CreateListener().PollOnceAsync(CT);
+
+        await using var scope = _provider!.CreateAsyncScope();
+        var page = await scope.ServiceProvider.GetRequiredService<IBridgeQueueQueryService>().RecentMessagesAsync(BridgeQueueKeys.QueueId(InMemoryBridgeBroker.Kind, Address), null, limit, CT);
+
+        page.Items.Count.ShouldBe(expected);
+    }
+
+    [TimedFact]
+    public async Task RecentMessagesAsync_GarbageCursor_ReadsTheFirstPage()
+    {
+        AddPurchase("o-1");
+        await CreateListener().PollOnceAsync(CT);
+
+        await using var scope = _provider!.CreateAsyncScope();
+        var page = await scope.ServiceProvider.GetRequiredService<IBridgeQueueQueryService>().RecentMessagesAsync(BridgeQueueKeys.QueueId(InMemoryBridgeBroker.Kind, Address), "not-a-cursor", 25, CT);
+
+        page.Items.ShouldHaveSingleItem();
+    }
+
+    [TimedTheory]
+    [InlineData(0, 1)]
+    [InlineData(100_000, 168)]
+    public async Task GetAsync_WindowOutOfRange_IsClampedToOneHourToAWeek(int hours, int expectedHours)
+    {
+        AddPurchase("o-1");
+        await CreateListener().PollOnceAsync(CT);
+
+        await using var scope = _provider!.CreateAsyncScope();
+        var detail = await scope.ServiceProvider.GetRequiredService<IBridgeQueueQueryService>().GetAsync(BridgeQueueKeys.QueueId(InMemoryBridgeBroker.Kind, Address), hours, CT);
+
+        detail.ShouldNotBeNull();
+        (detail.To - detail.From).ShouldBe(TimeSpan.FromHours(expectedHours));
     }
 
     [TimedFact]

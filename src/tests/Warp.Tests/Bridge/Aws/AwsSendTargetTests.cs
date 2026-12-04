@@ -132,6 +132,20 @@ public class AwsSendTargetTests
         ex.Message.ShouldContain("WaitTimeSeconds must be 1–20");
     }
 
+    [TimedTheory]
+    [InlineData(0)]
+    [InlineData(11)]
+    public void AddSqsListener_MessagesPerReceiveOutsideOneToTen_Throws(int maxMessages)
+    {
+        var ex = Should.Throw<InvalidOperationException>(() => Provider(opt => opt.AddSqsListener(QueueUrl, x =>
+        {
+            x.Mapper = BridgeMappers.OneType<BridgePurchaseEvent>();
+            x.MaxMessages = maxMessages;
+        })));
+
+        ex.Message.ShouldContain("MaxMessages must be 1–10");
+    }
+
     [TimedFact]
     public void AddSqsListener_TwoQueuesWithOneName_ThrowsAndAsksForAName()
     {
