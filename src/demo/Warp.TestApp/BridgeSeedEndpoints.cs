@@ -40,6 +40,21 @@ internal static class BridgeSeedEndpoints
             return Results.Ok(new { reference, jobIds });
         });
 
+        // N notices for the shipping partner: sent to partner-shipments, which nothing in Warp listens on (send-only).
+        app.MapPost("/seed/bridge/partner", async (IPublisher publisher, int? count, CancellationToken ct) =>
+        {
+            var reference = NewReference();
+            var jobIds = new List<Guid>();
+            for (var i = 0; i < Math.Clamp(count ?? 1, 1, 100); i++)
+            {
+                jobIds.Add(await publisher.Enqueue(new PartnerShipmentNotice { OrderId = $"ORD-{reference[..8]}-{i}", Reference = reference }));
+            }
+
+            await publisher.SaveChangesAsync(ct);
+
+            return Results.Ok(new { reference, jobIds });
+        });
+
         // A message no Warp produced, straight onto supplier-stock with the AWS SDK.
         app.MapPost("/seed/bridge/foreign", async (IAmazonSQS sqs, int? count, CancellationToken ct) =>
         {

@@ -9,6 +9,7 @@ import { test, expect, type APIRequestContext, type Page } from '@playwright/tes
  *   orders                   warp-app sends OrderPlacedEvent (type attribute OrderPlacedEvent); warp-worker's
  *                            sqs:fulfilment listener receives it as FulfilOrder
  *   fulfilment-order-events  fed by the order-events SNS topic (raw delivery off, so the SNS envelope is unwrapped)
+ *   partner-shipments        warp-app sends PartnerShipmentNotice; nobody in Warp listens (send-only)
  *   supplier-stock           messages no Warp produced; unmappable ones go to supplier-stock-dlq after two receives
  *
  * Seed endpoints (/seed/bridge/*, src/demo/Warp.TestApp/BridgeSeedEndpoints.cs) give every payload a fresh
@@ -27,6 +28,8 @@ const ORDERS = 'orders';
 const ORDER_EVENTS = 'fulfilment-order-events';
 const SUPPLIER = 'supplier-stock';
 const TOPIC = 'order-events';
+// Sent to by warp-app, listened on by nobody: a send-only queue.
+const PARTNER_SHIPMENTS = 'partner-shipments';
 
 interface SeededJob {
   id: string;
@@ -145,10 +148,11 @@ test.describe.serial('SQS bridge — live Aspire stack with Floci', () => {
     // The dashboard (warp-app) runs no listener: it lists them from the identity rows warp-worker wrote.
     await expect
       .poll(async () => (await queues(request)).map((x) => `${x.address.split('/').pop()}:${x.listeners.map((y) => y.state).join(',')}`).sort())
-      .toEqual([`${ORDERS}:running`, `${SUPPLIER}:running`, `${ORDER_EVENTS}:running`].sort());
+      .toEqual([`${ORDERS}:running`, `${SUPPLIER}:running`, `${ORDER_EVENTS}:running`, `${PARTNER_SHIPMENTS}:`].sort());
 
     const all = await queues(request);
     expect(queueNamed(all, ORDERS).sentTo, 'warp-app sends to the orders queue').toBe(true);
+    expect(queueNamed(all, PARTNER_SHIPMENTS).sentTo, 'warp-app sends to the partner queue').toBe(true);
     for (const name of [ORDERS, ORDER_EVENTS, SUPPLIER]) {
       expect(queueNamed(all, name).listeners[0].instances, `${name} runs on warp-worker`).toBe(1);
     }

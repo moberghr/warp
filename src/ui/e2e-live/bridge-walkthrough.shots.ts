@@ -5,7 +5,8 @@ import { test, expect, type APIRequestContext, type Locator, type Page } from '@
  * Not an assertion run: playwright.aspire-shots.config.ts runs it (`*.shots.ts`), the e2e-live config never does.
  *
  * Story: the orders app (warp-app) sends OrderPlacedEvent to the `orders` queue and fulfilment (warp-worker) receives it;
- * the `order-events` SNS topic feeds `fulfilment-order-events`; a supplier system writes to `supplier-stock`.
+ * the `order-events` SNS topic feeds `fulfilment-order-events`; a supplier system writes to `supplier-stock`; the orders
+ * app also notifies a shipping partner on `partner-shipments`, which nothing in Warp listens on.
  * Several minutes of traffic, a few duplicates, three unmappable messages, and one period in which the fulfilment
  * listener's receives are held back (the demo's DemoIntakeGate), so a backlog and a wait spike show.
  *
@@ -90,6 +91,7 @@ async function round(request: APIRequestContext, orders: number): Promise<void> 
   await seed(request, '/seed/bridge/sns');
   await seed(request, '/seed/bridge/sns');
   await seed(request, '/seed/bridge/foreign?count=2');
+  await seed(request, '/seed/bridge/partner?count=2');
 }
 
 test('bridge walkthrough screenshots', async ({ request, page }) => {
@@ -172,6 +174,12 @@ test('bridge walkthrough screenshots', async ({ request, page }) => {
   const recentTop = (await recent.boundingBox())!.y + (await page.evaluate<number>('window.scrollY'));
   await page.screenshot({ path: `${OUT}/02-queue-detail-orders.png`, fullPage: true, clip: { x: 0, y: 0, width: 1440, height: Math.round(recentTop - 8) } });
   await shot(page, '14-queue-recent-messages', { target: recent });
+
+  // === 15 A send-only queue: the shipping partner's, which nothing in Warp listens on ===
+  const partner = await queue(request, 'partner-shipments');
+  await page.goto(`/warp/bridges/${partner.id}?hours=1`);
+  await expect(page.getByTestId('sent-messages')).toBeVisible();
+  await shot(page, '15-queue-send-only', { fullPage: true });
 
   // === 03–06 Job detail pages ===
   await page.goto(`/warp/detail/${sentJob.id}`);

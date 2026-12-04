@@ -79,13 +79,18 @@ The demo tells an order story: the orders app (`warp-app`) sends `OrderPlacedEve
 |---|---|---|
 | `orders` | `warp-app`, which sends every `OrderPlacedEvent` job there (type attribute `Type: OrderPlacedEvent`, the default) | `warp-worker`'s `sqs:fulfilment` listener, as a `FulfilOrder` job |
 | `fulfilment-order-events` | the `order-events` SNS topic, one kind of event (subscription with raw delivery **off**, so the listener unwraps the SNS envelope with `SqsMappers.Sns`) | `sqs:order-events`, as a `RecordOrderPayment` job |
+| `partner-shipments` | `warp-app`, which sends `PartnerShipmentNotice` jobs there for a shipping partner | nobody in Warp: a send-only queue |
 | `supplier-stock` | a supplier system that is not Warp (the seed endpoints use the AWS SDK directly) sending several types; after two receives an unmappable message moves to `supplier-stock-dlq` | `sqs:supplier-stock`, as a `StockLevelChanged` job |
 
 The registrations (`Warp.Test.Shared/Bridge/DemoBridgeRegistration.cs`):
 
 ```csharp
 // both apps
-opt.UseSqsBridge(x => x.Send<OrderPlacedEvent>().ToQueue(ordersUrl));
+opt.UseSqsBridge(x =>
+{
+    x.Send<OrderPlacedEvent>().ToQueue(ordersUrl);
+    x.Send<PartnerShipmentNotice>().ToQueue(partnerShipmentsUrl);   // nobody in Warp listens: send-only
+});
 
 // warp-worker
 opt.AddSqsListener(ordersUrl, x =>
@@ -117,6 +122,7 @@ Seed endpoints on `warp-app` (no login; each returns the `reference` its payload
 
 ```bash
 curl -X POST 'http://localhost:5104/seed/bridge/send?count=5'   # Warp → SQS → Warp
+curl -X POST 'http://localhost:5104/seed/bridge/partner?count=3' # notices to partner-shipments (send-only)
 curl -X POST http://localhost:5104/seed/bridge/foreign          # a raw message on supplier-stock
 curl -X POST http://localhost:5104/seed/bridge/sns              # published to the SNS topic
 curl -X POST http://localhost:5104/seed/bridge/unmappable       # a type no mapper knows → an issue, no job

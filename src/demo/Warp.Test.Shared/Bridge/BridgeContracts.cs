@@ -18,6 +18,17 @@ public class OrderPlacedEvent : IJob
     public string Reference { get; set; } = string.Empty;
 }
 
+/// <summary>
+/// Tells a shipping partner an order is ready: sent to the partner-shipments queue by the bridge (its handler), which
+/// nothing in Warp listens on, so the queue is send-only on the dashboard.
+/// </summary>
+public class PartnerShipmentNotice : IJob
+{
+    public string OrderId { get; set; } = string.Empty;
+
+    public string Reference { get; set; } = string.Empty;
+}
+
 /// <summary>What the fulfilment side makes of an OrderPlaced message it receives from the orders queue.</summary>
 public class FulfilOrder : IJob
 {
