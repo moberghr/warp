@@ -179,8 +179,8 @@ internal sealed class BridgeQueueQueryService : IBridgeQueueQueryService
             : await _context.Set<Job>()
                 .AsNoTracking()
                 .Where(x => jobIds.Contains(x.Id))
-                .Select(x => new { x.Id, x.CurrentState })
-                .ToDictionaryAsync(x => x.Id, x => x.CurrentState, ct);
+                .Select(x => new { x.Id, x.CurrentState, x.Type })
+                .ToDictionaryAsync(x => x.Id, ct);
 
         var items = page
             .Take(take)
@@ -190,7 +190,8 @@ internal sealed class BridgeQueueQueryService : IBridgeQueueQueryService
                     ReceivedAt = x.ReceivedAt,
                     TypeName = x.TypeName,
                     JobId = x.JobId,
-                    JobState = x.JobId is { } jobId && states.TryGetValue(jobId, out var state) ? state : null,
+                    JobState = x.JobId is { } jobId && states.TryGetValue(jobId, out var job) ? job.CurrentState : null,
+                    JobType = x.JobId is { } typedId && states.TryGetValue(typedId, out var typed) ? typed.Type : null,
                     WaitMs = x.SentAt is { } sent ? Math.Max(0, (x.ReceivedAt - sent).TotalMilliseconds) : null,
                     MessageId = x.MessageId,
                 })

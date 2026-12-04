@@ -86,6 +86,8 @@ export interface BridgeReceivedMessage {
   jobId: string | null;
   /** The job's current state; null once its row is gone. */
   jobState: State | null;
+  /** The job's type as stored (assembly-qualified); null once its row is gone. */
+  jobType: string | null;
   /** Received minus the broker's sent time. */
   waitMs: number | null;
   messageId: string | null;

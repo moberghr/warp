@@ -134,6 +134,9 @@ public sealed class BridgeReceivedMessageModel
     /// <summary>The job's current state; null once the job row is gone (cleaned up or deleted).</summary>
     public State? JobState { get; set; }
 
+    /// <summary>The job's type (assembly-qualified, as stored); null once the job row is gone.</summary>
+    public string? JobType { get; set; }
+
     /// <summary>How long the message waited at the broker (received minus sent), when the broker said when it was sent.</summary>
     public double? WaitMs { get; set; }
 

@@ -95,6 +95,7 @@ describe('bridge queues page', () => {
     expect(firstJob?.getAttribute('href')).toBe('/detail/0193a7c2-0000-7000-8000-000000001000');
     expect(rows()[0].textContent).toContain('Processing');
     expect(rows()[0].textContent).toContain('OrderPlaced');
+    expect(firstJob?.textContent).toBe('FulfilOrder');
     expect(screen.getByRole('link', { name: 'Issues' }).getAttribute('href')).toBe('/issues?source=bridge');
 
     fireEvent.click(screen.getByRole('button', { name: 'Load more' }));

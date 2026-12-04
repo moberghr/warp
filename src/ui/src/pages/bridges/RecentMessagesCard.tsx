@@ -5,7 +5,7 @@ import { Button } from '@/components/ui/button';
 import { RelativeTime } from '@/components/RelativeTime';
 import { StateBadge } from '@/components/StateBadge';
 import { formatBrokerWait } from '@/lib/bridge';
-import { shortId } from '@/utils/format';
+import { shortId, shortType } from '@/utils/format';
 import type { BridgeQueue } from '@/types/bridges';
 import * as api from '@/api';
 
@@ -67,7 +67,10 @@ export function RecentMessagesCard({ queue }: { queue: BridgeQueue }) {
                         <td className="py-2 pr-4 whitespace-nowrap">
                           {x.jobId ? (
                             <span className="inline-flex items-center gap-2">
-                              <Link to={`/detail/${x.jobId}`} className="font-mono text-xs text-primary hover:underline">{shortId(x.jobId)}</Link>
+                              {/* The job's type, not a short id: ids are time-ordered, so their first characters repeat. */}
+                              <Link to={`/detail/${x.jobId}`} className="text-primary hover:underline" title={x.jobId}>
+                                {x.jobType ? shortType(x.jobType) : shortId(x.jobId)}
+                              </Link>
                               {x.jobState != null
                                 ? <StateBadge state={x.jobState} />
                                 : <span className="text-xs text-muted-foreground">cleaned up</span>}

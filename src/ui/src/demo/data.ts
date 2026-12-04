@@ -2109,6 +2109,7 @@ export function getBridgeReceivedMessagesDemo(id: string, before: string | null,
       typeName: n % 4 === 3 ? 'OrderCancelled' : 'OrderPlaced',
       jobId: `0193a7c2-0000-7000-8000-${String(1000 + n).padStart(12, '0')}`,
       jobState: n === 0 ? State.Processing : n === 5 ? State.Failed : n > 50 ? null : State.Completed,
+      jobType: n > 50 ? null : n % 4 === 3 ? 'Shop.Fulfilment.CancelOrder, Shop' : 'Shop.Fulfilment.FulfilOrder, Shop',
       waitMs: n === 2 ? 64_000 : 120 + (n % 7) * 40,
       messageId: `7c9e6679-7425-40de-944b-${String(n).padStart(12, '0')}`,
     };

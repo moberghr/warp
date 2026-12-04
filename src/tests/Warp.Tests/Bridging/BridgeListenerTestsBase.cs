@@ -135,6 +135,8 @@ public abstract class BridgeListenerTestsBase : IAsyncLifetime
         first.Items[0].JobState.ShouldBeNull();
         first.Items[1].JobState.ShouldBe(State.Enqueued);
         first.Items[1].TypeName.ShouldBe("PurchaseEvent");
+        first.Items[1].JobType.ShouldNotBeNull().ShouldStartWith(typeof(BridgePurchaseEvent).FullName!);
+        first.Items[0].JobType.ShouldBeNull();
         first.Next.ShouldNotBeNull();
         second.Items.Count.ShouldBe(2);
         second.Next.ShouldBeNull();
