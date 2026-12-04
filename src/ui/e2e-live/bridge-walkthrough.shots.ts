@@ -100,14 +100,15 @@ test('bridge walkthrough screenshots', async ({ request, page }) => {
 
   // === Traffic ===
   if (!SKIP_TRAFFIC) {
-    // About two and a half minutes of steady traffic, with the duplicates and unmappable messages spread through it.
-    for (let i = 0; i < 15; i++) {
-      await round(request, 12);
-      if (i % 3 === 0) {
+    // About six minutes of steady traffic (the throughput chart's points are 5-minute buckets, so the whole run spans
+    // several), with the duplicates and unmappable messages spread through it.
+    for (let i = 0; i < 36; i++) {
+      await round(request, 6);
+      if (i % 7 === 0) {
         await seed(request, '/seed/bridge/duplicate');
       }
 
-      if (i === 4 || i === 8 || i === 12) {
+      if (i === 8 || i === 18 || i === 28) {
         await seed(request, '/seed/bridge/unmappable');
       }
 
@@ -119,11 +120,11 @@ test('bridge walkthrough screenshots', async ({ request, page }) => {
     const pausedAt = Date.now();
     let backlogShot = false;
     while (Date.now() - pausedAt < 150_000) {
-      await round(request, 12);
+      await round(request, 6);
       await sleep(10_000);
 
       // The depth is read from SQS about once a minute; once it shows the pile-up, capture the Bridges page.
-      if (!backlogShot && ((await queue(request, 'orders')).depth?.messages ?? 0) > 50) {
+      if (!backlogShot && ((await queue(request, 'orders')).depth?.messages ?? 0) > 30) {
         await page.goto('/warp/bridges');
         await page.getByRole('button', { name: '1 h' }).click();
         await shot(page, '13-bridges-backlog-building', { fullPage: true });
@@ -132,8 +133,8 @@ test('bridge walkthrough screenshots', async ({ request, page }) => {
     }
 
     // Back to normal for a while, so the charts show the recovery.
-    for (let i = 0; i < 6; i++) {
-      await round(request, 12);
+    for (let i = 0; i < 24; i++) {
+      await round(request, 6);
       await sleep(10_000);
     }
   }
@@ -161,7 +162,16 @@ test('bridge walkthrough screenshots', async ({ request, page }) => {
   const orders = await queue(request, 'orders');
   await page.goto(`/warp/bridges/${orders.id}?hours=1`);
   await expect(page.getByTestId('queue-wait')).toBeVisible();
-  await shot(page, '02-queue-detail-orders', { fullPage: true });
+  await expect(page.getByTestId('recent-messages')).toBeVisible();
+
+  // Everything above the Recent messages card (which gets its own shot): the page is long with it.
+  const recent = page.locator('div', { has: page.getByText('Recent messages', { exact: true }) }).filter({ has: page.getByTestId('recent-messages') }).last();
+  await page.waitForLoadState('networkidle');
+  await page.mouse.move(0, 0);
+  await sleep(1_500);
+  const recentTop = (await recent.boundingBox())!.y + (await page.evaluate<number>('window.scrollY'));
+  await page.screenshot({ path: `${OUT}/02-queue-detail-orders.png`, fullPage: true, clip: { x: 0, y: 0, width: 1440, height: Math.round(recentTop - 8) } });
+  await shot(page, '14-queue-recent-messages', { target: recent });
 
   // === 03–06 Job detail pages ===
   await page.goto(`/warp/detail/${sentJob.id}`);
