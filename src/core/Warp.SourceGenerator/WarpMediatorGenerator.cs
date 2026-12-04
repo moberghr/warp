@@ -753,6 +753,13 @@ public sealed class WarpMediatorGenerator : IIncrementalGenerator
             {
                 return false;
             }
+
+            // A file-local type (C# 11 `file`) cannot be named outside its file. Roslyn 4.1 has no IsFileLocal, but the
+            // compiler mangles such a type's metadata name ("<File>F…__Name").
+            if (current.MetadataName.StartsWith("<", StringComparison.Ordinal))
+            {
+                return false;
+            }
         }
 
         return true;
