@@ -12,4 +12,11 @@ namespace Warp.Core.Handlers;
 /// registration by reflection, or one in another project is not seen, and WARP003 stays (suppressible) there.
 /// </remarks>
 [AttributeUsage(AttributeTargets.Method, AllowMultiple = false, Inherited = false)]
-public sealed class RegistersJobHandlerAttribute : Attribute;
+public sealed class RegistersJobHandlerAttribute : Attribute
+{
+    /// <summary>
+    /// The type argument is a marker, not a job type: every job type assignable to it is handled (a bridge's
+    /// <c>SendAll&lt;TMarker&gt;()</c>). The generator then counts each job contract that implements or derives from it.
+    /// </summary>
+    public bool ByMarker { get; init; }
+}

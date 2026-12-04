@@ -91,11 +91,11 @@ internal static class UnhandledJobValidator
         // Only walked once something would otherwise be reported — it is a full scan of the compilation
         // and every reference, and the clean case must not pay for it.
         var sagaHandled = CollectSagaHandledMessages(compilation, iSagaHandlerSymbol);
-        var registered = CollectRegisteredByCall(compilation);
+        var (registered, markers) = CollectRegisteredByCall(compilation);
 
         foreach (var entry in unhandled)
         {
-            if (sagaHandled.Contains(entry.FullName) || registered.Contains(entry.FullName))
+            if (sagaHandled.Contains(entry.FullName) || registered.Contains(entry.FullName) || MatchesAny(entry.Contract, markers))
             {
                 continue;
             }
@@ -204,13 +204,14 @@ internal static class UnhandledJobValidator
     /// <c>[RegistersJobHandler]</c> and counts each concrete type argument. A type argument that is itself a
     /// type parameter (a helper generic over T) is not resolvable here and is skipped: WARP003 stays for it.
     /// </summary>
-    private static HashSet<string> CollectRegisteredByCall(Compilation compilation)
+    private static (HashSet<string> Registered, List<ITypeSymbol> Markers) CollectRegisteredByCall(Compilation compilation)
     {
         var registered = new HashSet<string>(StringComparer.Ordinal);
+        var markers = new List<ITypeSymbol>();
         var marker = compilation.GetTypeByMetadataName(RegistersJobHandlerAttributeMetadataName);
         if (marker is null)
         {
-            return registered;
+            return (registered, markers);
         }
 
         foreach (var tree in compilation.SyntaxTrees)
@@ -231,11 +232,14 @@ internal static class UnhandledJobValidator
                 }
 
                 var definition = method.ReducedFrom ?? method;
-                if (!definition.OriginalDefinition.GetAttributes().Any(x => Matches(x.AttributeClass, marker)))
+                var attribute = definition.OriginalDefinition.GetAttributes().FirstOrDefault(x => Matches(x.AttributeClass, marker));
+                if (attribute is null)
                 {
                     continue;
                 }
 
+                // ByMarker: the type argument is the host's marker; every contract assignable to it is handled.
+                var byMarker = attribute.NamedArguments.Any(x => string.Equals(x.Key, "ByMarker", StringComparison.Ordinal) && x.Value.Value is true);
                 foreach (var argument in method.TypeArguments)
                 {
                     if (argument.TypeKind == TypeKind.TypeParameter)
@@ -243,12 +247,40 @@ internal static class UnhandledJobValidator
                         continue;
                     }
 
-                    registered.Add(argument.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat));
+                    if (byMarker)
+                    {
+                        markers.Add(argument);
+                    }
+                    else
+                    {
+                        registered.Add(argument.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat));
+                    }
                 }
             }
         }
 
-        return registered;
+        return (registered, markers);
+    }
+
+    private static bool MatchesAny(INamedTypeSymbol contract, List<ITypeSymbol> markers)
+    {
+        foreach (var marker in markers)
+        {
+            if (contract.AllInterfaces.Any(x => SymbolEqualityComparer.Default.Equals(x, marker)))
+            {
+                return true;
+            }
+
+            for (var type = (INamedTypeSymbol?)contract; type is not null; type = type.BaseType)
+            {
+                if (SymbolEqualityComparer.Default.Equals(type, marker))
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
     }
 
     private static bool NamesTypeArguments(ExpressionSyntax expression) =>

@@ -445,6 +445,35 @@ public sealed class UnhandledJobDiagnosticTests
         diagnostics[0].GetMessage().ShouldContain("SentJob");
     }
 
+    [TimedFact]
+    public void TypeMatchingASendAllMarker_IsNotReported_AndOneThatDoesNot_IsStillReported()
+    {
+        var diagnostics = Run(BridgeSource + """
+            public interface IIntegrationEvent;
+
+            public sealed class OrderPlaced : IJob, IIntegrationEvent;
+
+            public abstract class AuditEvent : IJob;
+
+            public sealed class RefundIssued : AuditEvent;
+
+            public sealed class OrphanJob : IJob;
+
+            public static class Setup
+            {
+                public static void Configure(Warp.Core.IWarpBuilder builder)
+                {
+                    Warp.Core.Bridging.BridgeServiceConfiguration.AddBridgeSendAll<IIntegrationEvent>(builder, "sqs", "https://queue");
+                    Warp.Core.Bridging.BridgeServiceConfiguration.AddBridgeSendAll<AuditEvent>(builder, "sqs", "https://audit");
+                }
+            }
+            """);
+
+        diagnostics.Select(x => x.Id).ShouldBe(["WARP003", "WARP003"], ignoreOrder: true);
+        diagnostics.Select(x => x.GetMessage()).ShouldAllBe(x => x.Contains("OrphanJob") || x.Contains("SentJob"));
+        diagnostics.Select(x => x.GetMessage()).ShouldNotContain(x => x.Contains("OrderPlaced") || x.Contains("RefundIssued"));
+    }
+
     private static IReadOnlyList<Diagnostic> Run(string source, string? referencedSource = null) =>
         MediatorGeneratorTestHarness.RunAndGetGeneratorDiagnostics(Preamble + source, referencedSource);
 }

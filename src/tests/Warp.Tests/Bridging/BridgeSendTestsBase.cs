@@ -48,4 +48,25 @@ public abstract class BridgeSendTestsBase : IntegrationTestBase
         metadata[BridgeMetadataKeys.TargetAddress].GetString().ShouldBe(Address);
         metadata[BridgeMetadataKeys.TargetMessageId].GetString().ShouldBe("sent-1");
     }
+
+    [TimedFact]
+    public async Task AddBridgeSendAll_EnqueuedJobOfAMatchedType_IsSentWithItsDefaultName()
+    {
+        var broker = new InMemoryBridgeBroker();
+        await using var server = await WarpTestServer.StartAsync(
+            Fixture,
+            config => config.AddBridgeSendAll<IBridgeTestEvent>(InMemoryBridgeBroker.Kind, Address),
+            services => services.AddKeyedSingleton<IBridgeBroker>(InMemoryBridgeBroker.Kind, broker));
+        var publisher = server.CreatePublisher();
+        var jobId = await publisher.Enqueue(new BridgeRefundEvent { OrderId = "o-7" });
+        await publisher.SaveChangesAsync(CT);
+
+        await server.WaitForJobState(jobId, State.Completed);
+
+        var (address, message) = broker.Sent.ShouldHaveSingleItem();
+        address.ShouldBe(Address);
+        JsonSerializer.Deserialize<BridgeRefundEvent>(message.Body)!.OrderId.ShouldBe("o-7");
+        message.Attributes["Type"].ShouldBe(nameof(BridgeRefundEvent));
+        message.Attributes[BridgeAttributeNames.WarpMessageId].ShouldBe(jobId.ToString());
+    }
 }

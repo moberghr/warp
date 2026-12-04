@@ -43,6 +43,27 @@ public sealed class SqsBridgeBuilder
         return target;
     }
 
+    /// <summary>
+    /// Sends every job type assignable to <typeparamref name="TMarker"/> (an interface or base class of your own) to
+    /// one queue, each with its default type attribute (its simple name). An explicit <see cref="Send{T}"/> of a
+    /// matched type wins, so "all of them to one queue, except these" works in either order. A matched type cannot
+    /// also have a local handler; the host fails at startup if it does.
+    /// </summary>
+    [RegistersJobHandler(ByMarker = true)]
+    public SqsSendAllTargetBuilder<TMarker> SendAll<TMarker>()
+        where TMarker : class
+    {
+        var target = new SqsSendAllTargetBuilder<TMarker>();
+        _registrations.Add(builder =>
+        {
+            var queueUrl = target.QueueUrl
+                ?? throw new InvalidOperationException($"SendAll<{typeof(TMarker).Name}>() needs a target: call ToQueue(url).");
+            builder.AddBridgeSendAll<TMarker>(SqsBridgeBroker.Kind, queueUrl, target.TypeAttributeName);
+        });
+
+        return target;
+    }
+
     internal void Apply(IWarpBuilder builder)
     {
         foreach (var registration in _registrations)

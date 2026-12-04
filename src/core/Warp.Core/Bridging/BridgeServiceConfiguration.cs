@@ -57,7 +57,8 @@ public static class BridgeServiceConfiguration
     /// Sends every enqueued <typeparamref name="T"/> to <paramref name="address"/> through the
     /// <paramref name="brokerKind"/> broker: the bridge becomes the type's <see cref="IJobHandler{T}"/>, so the job
     /// row is the outbox row and a failed send is an ordinary job failure. A type sent this way cannot also have a
-    /// local handler; the host fails at startup if it does.
+    /// local handler; the host fails at startup if it does. It takes precedence over a
+    /// <see cref="AddBridgeSendAll{TMarker}"/> that also matches <typeparamref name="T"/>, in either order.
     /// </summary>
     [RegistersJobHandler]
     public static IWarpBuilder AddBridgeSend<T>(this IWarpBuilder builder, string brokerKind, string address, Action<BridgeSendOptions>? configure = null)
@@ -68,58 +69,171 @@ public static class BridgeServiceConfiguration
         ArgumentException.ThrowIfNullOrWhiteSpace(address);
 
         var services = builder.Services;
-        if (services.Any(x => x.ImplementationInstance is BridgeSendRegistration existing && existing.JobType == typeof(T)))
+        if (Registered(services, typeof(T)) is { } existing)
         {
-            throw new InvalidOperationException($"{typeof(T).Name} is already sent through a bridge; register it once.");
+            if (existing.Marker is null)
+            {
+                throw new InvalidOperationException($"{typeof(T).Name} is already sent through a bridge; register it once.");
+            }
+
+            // An explicit send wins over a marker's: "all to one queue, except these".
+            Remove(services, existing);
         }
 
         var options = new BridgeSendOptions(typeof(T));
         configure?.Invoke(options);
+        Register(services, typeof(T), brokerKind, address, options, marker: null);
+
+        return builder;
+    }
+
+    /// <summary>
+    /// Sends every job type assignable to <typeparamref name="TMarker"/> (the host's own interface or base class)
+    /// to <paramref name="address"/>, each as <see cref="AddBridgeSend{T}"/> would with its default type attribute
+    /// value (<see cref="BridgeTypeNames.DefaultFor"/>). The types are the job contracts Warp's source generator
+    /// recorded for the loaded assemblies (<see cref="WarpGeneratedHandlerRegistry"/>), read now, at registration.
+    /// An explicit <see cref="AddBridgeSend{T}"/> of a matched type wins, in either order. Throws when the marker
+    /// matches no job type, when a matched type is generic (it has no default wire name: send it explicitly with a
+    /// name), or when another marker already sends a matched type.
+    /// </summary>
+    [RegistersJobHandler(ByMarker = true)]
+    public static IWarpBuilder AddBridgeSendAll<TMarker>(this IWarpBuilder builder, string brokerKind, string address, string? typeAttributeName = null)
+        where TMarker : class
+    {
+        ArgumentNullException.ThrowIfNull(builder);
+        ArgumentException.ThrowIfNullOrWhiteSpace(brokerKind);
+        ArgumentException.ThrowIfNullOrWhiteSpace(address);
+
+        var matched = MatchedJobTypes(typeof(TMarker), WarpGeneratedHandlerRegistry.JobContracts);
+        if (matched.Count == 0)
+        {
+            throw new InvalidOperationException(
+                $"No job type is assignable to {typeof(TMarker).Name}, so SendAll<{typeof(TMarker).Name}>() would send nothing. "
+                + "Job types are found among the job contracts of assemblies that reference Warp.SourceGenerator and are loaded when the send is registered.");
+        }
+
+        if (matched.FirstOrDefault(x => x.IsGenericTypeDefinition) is { } generic)
+        {
+            throw new InvalidOperationException(
+                $"{generic.Name} matches SendAll<{typeof(TMarker).Name}>() but is generic, so it has no default wire name: send its closed types with Send<T>() and a type name.");
+        }
+
+        var services = builder.Services;
+        foreach (var jobType in matched)
+        {
+            if (Registered(services, jobType) is { } existing)
+            {
+                if (existing.Marker is null)
+                {
+                    // Sent explicitly already: the explicit send wins.
+                    continue;
+                }
+
+                throw new InvalidOperationException(
+                    $"{jobType.Name} matches both SendAll<{existing.Marker.Name}>() ({existing.Address}) and SendAll<{typeof(TMarker).Name}>() ({address}); "
+                    + "send it explicitly with Send<T>() to choose.");
+            }
+
+            var options = new BridgeSendOptions(jobType);
+            if (typeAttributeName is not null)
+            {
+                options.TypeAttributeName = typeAttributeName;
+            }
+
+            Register(services, jobType, brokerKind, address, options, typeof(TMarker));
+        }
+
+        return builder;
+    }
+
+    // Concrete job types implementing or deriving from the marker; generic definitions too, so the caller can name them.
+    internal static List<Type> MatchedJobTypes(Type marker, IEnumerable<Type> contracts) =>
+        [
+            .. contracts
+                .Where(x => x.IsGenericTypeDefinition ? DeclaresMarker(x, marker) : marker.IsAssignableFrom(x))
+                .OrderBy(x => x.FullName, StringComparer.Ordinal),
+        ];
+
+    private static bool DeclaresMarker(Type genericDefinition, Type marker) =>
+        genericDefinition.GetInterfaces().Any(x => x == marker)
+        || EnumerateBaseTypes(genericDefinition).Any(x => x == marker);
+
+    private static IEnumerable<Type> EnumerateBaseTypes(Type type)
+    {
+        for (var current = type.BaseType; current is not null; current = current.BaseType)
+        {
+            yield return current;
+        }
+    }
+
+    private static BridgeSendRegistration? Registered(IServiceCollection services, Type jobType) =>
+        services
+            .Select(x => x.ImplementationInstance)
+            .OfType<BridgeSendRegistration>()
+            .FirstOrDefault(x => x.JobType == jobType);
+
+    private static void Remove(IServiceCollection services, BridgeSendRegistration registration)
+    {
+        foreach (var descriptor in registration.Descriptors)
+        {
+            services.Remove(descriptor);
+        }
+    }
+
+    private static void Register(IServiceCollection services, Type jobType, string brokerKind, string address, BridgeSendOptions options, Type? marker)
+    {
         if (string.IsNullOrWhiteSpace(options.TypeAttributeName))
         {
-            throw new InvalidOperationException($"The bridge send of {typeof(T).Name} needs a type attribute name.");
+            throw new InvalidOperationException($"The bridge send of {jobType.Name} needs a type attribute name.");
         }
 
         if (string.IsNullOrWhiteSpace(options.TypeAttributeValue))
         {
-            options.TypeAttributeValue = BridgeTypeNames.Require(typeof(T), $"the bridge send of {typeof(T).Name}");
+            options.TypeAttributeValue = BridgeTypeNames.Require(jobType, $"the bridge send of {jobType.Name}");
         }
 
-        var registration = new BridgeSendRegistration(typeof(T), brokerKind, address, options);
+        var registration = new BridgeSendRegistration(jobType, brokerKind, address, options, marker);
 
         // One delegate instance, kept on the registration: the startup check recognises the bridge's own
-        // descriptor by reference.
-        registration.HandlerFactory = CreateHandler;
+        // descriptor by reference. Closed over the job type here, at registration, so resolving it costs no reflection.
+        registration.HandlerFactory = (Func<IServiceProvider, object>)typeof(BridgeServiceConfiguration)
+            .GetMethod(nameof(HandlerFactory), System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!
+            .MakeGenericMethod(jobType)
+            .Invoke(null, [brokerKind, registration])!;
 
-        services.AddSingleton(registration);
+        registration.Descriptors.Add(ServiceDescriptor.Singleton(registration));
 
         // The Queues page's send counts: recorded in memory by the handler, written in batches by one flusher.
         services.TryAddSingleton<BridgeSendRecorder>();
         services.TryAddEnumerable(ServiceDescriptor.Singleton<IHostedService, BridgeSendStatsFlusher>());
-        services.AddSingleton(sp =>
+        registration.Descriptors.Add(ServiceDescriptor.Singleton(sp =>
         {
             var endpoint = sp.GetRequiredKeyedService<IBridgeBroker>(brokerKind).Describe(address);
 
-            return new BridgeSendEndpoint(typeof(T), endpoint.Kind, endpoint.Address, endpoint.Name);
-        });
-        services.Add(new ServiceDescriptor(typeof(IJobHandler<T>), registration.HandlerFactory, ServiceLifetime.Transient));
+            return new BridgeSendEndpoint(jobType, endpoint.Kind, endpoint.Address, endpoint.Name);
+        }));
+        registration.Descriptors.Add(new ServiceDescriptor(typeof(IJobHandler<>).MakeGenericType(jobType), registration.HandlerFactory, ServiceLifetime.Transient));
+
+        foreach (var descriptor in registration.Descriptors)
+        {
+            services.Add(descriptor);
+        }
 
         if (!services.Any(x => x.ServiceType == typeof(BridgeStartupCheckMarker)))
         {
             services.AddSingleton<BridgeStartupCheckMarker>();
             services.AddHostedService(_ => new BridgeStartupCheck(services));
         }
-
-        return builder;
-
-        object CreateHandler(IServiceProvider sp) =>
-            new BridgeSendHandler<T>(
-                sp.GetRequiredKeyedService<IBridgeBroker>(brokerKind),
-                registration,
-                sp.GetRequiredService<IJobContext>(),
-                sp.GetRequiredService<BridgeSendRecorder>(),
-                sp.GetRequiredService<TimeProvider>());
     }
+
+    private static Func<IServiceProvider, object> HandlerFactory<T>(string brokerKind, BridgeSendRegistration registration)
+        where T : class, IJob =>
+        sp => new BridgeSendHandler<T>(
+            sp.GetRequiredKeyedService<IBridgeBroker>(brokerKind),
+            registration,
+            sp.GetRequiredService<IJobContext>(),
+            sp.GetRequiredService<BridgeSendRecorder>(),
+            sp.GetRequiredService<TimeProvider>());
 
     private sealed class BridgeStartupCheckMarker;
 }

@@ -61,6 +61,24 @@ await db.SaveChangesAsync();
 
 The message body is the serialized job. Warp adds three attributes: the type attribute (`Type: CardPurchased`, the class's simple name; `.TypeAttribute("Kind", "card-purchased")` names it otherwise), `warp-message-id` (the send job's id) and `traceparent`, so a receiving Warp joins the sender's trace and de-duplicates a retried send. A generic type has no default name (`Envelope`1` is a .NET detail a non-.NET peer should not have to match): give it one with `TypeAttribute`.
 
+### Many types to one queue
+
+When the types you send share an interface or base class of your own, one line sends them all:
+
+```csharp
+public interface IIntegrationEvent;
+public sealed class OrderPlaced : IJob, IIntegrationEvent { /* … */ }
+public sealed class OrderCancelled : IJob, IIntegrationEvent { /* … */ }
+
+opt.UseSqsBridge(sqs =>
+{
+    sqs.SendAll<IIntegrationEvent>().ToQueue(eventsUrl);       // OrderPlaced, OrderCancelled, … each as Type: <class name>
+    sqs.Send<OrderCancelled>().ToQueue(cancellationsUrl);      // except this one (in either order)
+});
+```
+
+Every job type assignable to the marker is registered as if by its own `Send<T>()`, with the class's simple name as its type attribute. The types are the job contracts Warp's source generator records for each assembly that references it, read when the send is registered; nothing is scanned while jobs run. An explicit `Send<T>()` of a matched type wins. The host refuses to start, naming the type, when a marker matches nothing, when a matched type is generic (it has no default name: send its closed types with `Send<T>()` and a name), when two markers send the same type to different places, or when a matched type also has a local handler. The source generator treats every type matching a `SendAll<TMarker>()` marker as handled (no WARP003).
+
 ## Listening
 
 ```csharp

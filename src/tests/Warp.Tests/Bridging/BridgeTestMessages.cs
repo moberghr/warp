@@ -21,3 +21,27 @@ public sealed class BridgeEnvelope<T> : IJob
 {
     public T? Item { get; set; }
 }
+
+// SendAll markers: the host's own interfaces. Every job type implementing one is sent by AddBridgeSendAll<TMarker>.
+public interface IBridgeTestEvent;
+
+public interface IBridgeAuditEvent;
+
+public interface IBridgeUnusedMarker;
+
+public interface IBridgeGenericMarker;
+
+public sealed class BridgeOrderEvent : IJob, IBridgeTestEvent
+{
+    public string OrderId { get; set; } = string.Empty;
+}
+
+public sealed class BridgeRefundEvent : IJob, IBridgeTestEvent, IBridgeAuditEvent
+{
+    public string OrderId { get; set; } = string.Empty;
+}
+
+public sealed class BridgeGenericEvent<T> : IJob, IBridgeGenericMarker
+{
+    public T? Item { get; set; }
+}
