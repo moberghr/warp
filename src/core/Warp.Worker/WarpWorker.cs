@@ -115,8 +115,8 @@ public class WarpWorker<TContext> : BackgroundService
         // its cleanup where a signal pulse racing with `linkedCts.CancelAsync()` could be
         // silently consumed by the still-pending signal task, dropping the wake-up.
         // The trade-off is that this path uses wall-clock time and ignores a fake
-        // TimeProvider — the only test that relied on TimeProvider for polling cadence is
-        // rewritten in real time with short intervals (see
+        // TimeProvider; tests of the backoff use the JobEnqueued signal and delays far apart instead
+        // of a fake clock (see
         // WarpWorkerResilienceTests.ExecuteAsync_AfterProcessingJob_ResetsBackoffToFloor).
         _ = _timeProvider;
         _ = await _signal.WaitAsync(delay, ct);

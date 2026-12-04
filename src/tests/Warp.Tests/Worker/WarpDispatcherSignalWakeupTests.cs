@@ -25,9 +25,10 @@ public class WarpDispatcherSignalWakeupTests
         // without UseDatabasePush() it sat out its whole backoff first: the dispatcher benchmarks took
         // ~21 s to drain 1,000 jobs against ~2.3 s single-worker.
         //
-        // The claim is mocked to return nothing, so the dispatcher backs off into a 10s wait. The test
-        // fires the signal mid-wait and requires the next claim within 2s, which the wall clock alone
-        // cannot explain.
+        // The claim is mocked to return nothing, so the dispatcher backs off into an hour-long wait. The
+        // test fires the signal mid-wait and requires the next claim within the test, which only the
+        // signal can explain. Nothing is timed: an earlier version compared a wall-clock gap with a 10s
+        // wait and so measured the runner's scheduler.
         var claims = 0;
         var firstWaitStarted = new TaskCompletionSource();
         using var secondClaimSeen = new SemaphoreSlim(0, 1);
@@ -67,9 +68,9 @@ public class WarpDispatcherSignalWakeupTests
             WorkerCount = 1,
             Queues = ["default"],
 
-            // Long enough that wall-clock cannot explain a sub-second wake-up.
-            PollingInterval = TimeSpan.FromSeconds(10),
-            MaxPollingInterval = TimeSpan.FromSeconds(30),
+            // Long enough that the wall clock cannot explain a second claim within the test.
+            PollingInterval = TimeSpan.FromHours(1),
+            MaxPollingInterval = TimeSpan.FromHours(1),
             PollingIntervalFactor = 2.0,
         };
 
@@ -89,12 +90,10 @@ public class WarpDispatcherSignalWakeupTests
         {
             await firstWaitStarted.Task.WaitAsync(TimeSpan.FromSeconds(2), Xunit.TestContext.Current.CancellationToken);
 
-            var signalAt = DateTime.UtcNow;
             signals.SignalJobEnqueued();
 
-            var observed = await secondClaimSeen.WaitAsync(TimeSpan.FromSeconds(2), Xunit.TestContext.Current.CancellationToken);
-            observed.ShouldBeTrue("dispatcher should claim again within 2s of SignalJobEnqueued; its configured wait is 10s");
-            (DateTime.UtcNow - signalAt).ShouldBeLessThan(TimeSpan.FromSeconds(2));
+            var observed = await secondClaimSeen.WaitAsync(TimeSpan.FromSeconds(5), Xunit.TestContext.Current.CancellationToken);
+            observed.ShouldBeTrue("SignalJobEnqueued must wake the dispatcher; without it the next claim is an hour away");
         }
         finally
         {
