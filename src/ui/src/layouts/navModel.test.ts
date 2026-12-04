@@ -382,7 +382,7 @@ describe('applyMenuLayout', () => {
     ]);
     expect(groupsOf(entries)[0].items.map((x) => x.page)).toEqual([
       'messages', 'batches', 'services', 'topology', 'adapters', 'endpoints',
-      'client', 'webhooks', 'queues', 'concurrency', 'ratelimits', 'sagas', 'slo', 'metrics', 'counters',
+      'client', 'webhooks', 'bridges', 'concurrency', 'ratelimits', 'sagas', 'slo', 'metrics', 'counters',
     ]);
   });
 

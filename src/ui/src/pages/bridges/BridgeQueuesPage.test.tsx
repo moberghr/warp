@@ -158,6 +158,6 @@ describe('bridge queues page', () => {
     const item = NAV_GROUPS.flatMap((x) => x.items).find((x) => x.to === '/bridges');
 
     expect(item?.addon).toBe('bridges');
-    expect(item?.page).toBe('queues');
+    expect(item?.page).toBe('bridges');
   });
 });
