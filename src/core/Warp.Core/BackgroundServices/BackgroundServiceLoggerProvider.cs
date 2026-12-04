@@ -10,24 +10,29 @@ namespace Warp.Core.BackgroundServices;
 /// </summary>
 /// <remarks>
 /// <c>CreateLogger(category)</c> returns a capturing <see cref="BackgroundServiceLogger"/>
-/// only when the category exactly matches the service's type full name.
+/// only when the category exactly matches the service's type full name. When one class backs
+/// several registered services, each log call goes to the service running on that async flow.
 /// All other categories receive <c>NullLogger.Instance</c> so unrelated framework logs are
 /// not accidentally captured into the service's log table.
 /// </remarks>
 public sealed class BackgroundServiceLoggerProvider : ILoggerProvider
 {
     private readonly string _serviceCategoryName;
-    private readonly LogLevel _minLogLevel;
-    private readonly IBackgroundServiceLogCollector _collector;
+    private readonly Dictionary<string, Route> _routes = new(StringComparer.Ordinal);
+    private readonly Lock _gate = new();
 
     public BackgroundServiceLoggerProvider(
         string serviceCategoryName,
         LogLevel minLogLevel,
         IBackgroundServiceLogCollector collector)
+        : this(serviceCategoryName)
+    {
+        _routes[string.Empty] = new Route(minLogLevel, collector);
+    }
+
+    internal BackgroundServiceLoggerProvider(string serviceCategoryName)
     {
         _serviceCategoryName = serviceCategoryName;
-        _minLogLevel = minLogLevel;
-        _collector = collector;
     }
 
     /// <inheritdoc/>
@@ -38,7 +43,7 @@ public sealed class BackgroundServiceLoggerProvider : ILoggerProvider
             return NullLogger.Instance;
         }
 
-        return new BackgroundServiceLogger(_minLogLevel, _collector);
+        return new BackgroundServiceLogger(this);
     }
 
     /// <inheritdoc/>
@@ -46,4 +51,34 @@ public sealed class BackgroundServiceLoggerProvider : ILoggerProvider
     {
         GC.SuppressFinalize(this);
     }
+
+    // One category (the service class) can back several registered services; each gets its own collector,
+    // keyed by service name.
+    internal void AddService(string serviceName, LogLevel minLogLevel, IBackgroundServiceLogCollector collector)
+    {
+        lock (_gate)
+        {
+            _routes[serviceName] = new Route(minLogLevel, collector);
+        }
+    }
+
+    // The collector for the log call on this flow: the one service of the category, or, when the class backs
+    // several, the service the supervisor marked as running. A call outside any service's flow with several
+    // candidates is dropped rather than written to the wrong service.
+    internal Route? Resolve()
+    {
+        lock (_gate)
+        {
+            if (_routes.Count == 1)
+            {
+                return _routes.Values.First();
+            }
+
+            return BackgroundServiceLogContext.CurrentServiceName is { } name && _routes.TryGetValue(name, out var route)
+                ? route
+                : null;
+        }
+    }
+
+    internal sealed record Route(LogLevel MinLogLevel, IBackgroundServiceLogCollector Collector);
 }

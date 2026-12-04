@@ -19,6 +19,9 @@ public sealed class WarpAddonsInfo
 
     public bool Sagas { get; init; }
 
+    // Broker bridges (#441): true when this process registered a bridge listener (AddBridgeListener).
+    public bool Bridges { get; init; }
+
     public bool Adapters { get; init; }
 
     public bool Endpoints { get; init; }

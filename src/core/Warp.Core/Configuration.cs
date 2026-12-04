@@ -315,6 +315,14 @@ public class WarpConfiguration
     public TimeSpan? ApplicationDeployRetention { get; set; }
 
     /// <summary>
+    /// How long <c>ReceivedMessage</c> rows (the inbox a bridge writes to de-duplicate redelivered messages) are
+    /// kept, by <c>ReceivedAt</c>. A redelivery older than this is no longer recognised as a duplicate, so keep it
+    /// longer than the source can redeliver (SQS: the queue's retention period at most). <c>ExpirationCleanup</c>
+    /// removes older rows in bounded batches. Default 1 day.
+    /// </summary>
+    public TimeSpan ReceivedMessageRetention { get; set; } = TimeSpan.FromDays(1);
+
+    /// <summary>
     /// Bucket width (minutes) of the finest metrics-retention tier (§8.30). Time-series <c>Statistic</c> keys
     /// (jobstat / qwait hist + pcth; other families emit hourly and are rolled) are emitted at this resolution
     /// (marked <c>m5</c>) and rolled up to hourly then daily by <c>StatisticRollup</c>. Larger values coarsen the

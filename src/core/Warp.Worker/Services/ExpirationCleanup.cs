@@ -71,6 +71,7 @@ public sealed class ExpirationCleanup<TContext> : IServerTask
         await CleanupExpiredApplicationInstanceLogsAsync(ct);
         await CleanupApplicationInstanceLogsByCountAsync(ct);
         await CleanupExpiredApplicationDeploysAsync(ct);
+        await CleanupExpiredReceivedMessagesAsync(ct);
         await CleanupExpiredErrorGroupsAsync(ct);
         await CleanupErrorGroupsByCountAsync(ct);
         await CleanupOrphanErrorOccurrencesAsync(ct);
@@ -1055,6 +1056,43 @@ public sealed class ExpirationCleanup<TContext> : IServerTask
             }
 
             total += await _context.Set<ApplicationDeploy>()
+                .Where(x => ids.Contains(x.Id))
+                .ExecuteDeleteAsync(ct);
+
+            if (ids.Count < batchSize)
+            {
+                break;
+            }
+        }
+
+        return total;
+    }
+
+    // The inbox (ReceivedMessage) past ReceivedMessageRetention, by ReceivedAt (indexed). Batched and capped by
+    // MaxSweepBatchesPerTick like the other sweeps: this runs inside the host's lock transaction (§6.2.1).
+    internal async Task<int> CleanupExpiredReceivedMessagesAsync(CancellationToken ct)
+    {
+        var cutoff = _time.GetUtcNow().UtcDateTime - _configuration.ReceivedMessageRetention;
+        var batchSize = _configuration.ExpirationBatchSize;
+        var batches = 0;
+        var total = 0;
+
+        while (!ct.IsCancellationRequested && batches < MaxSweepBatchesPerTick)
+        {
+            batches++;
+            var ids = await _context.Set<ReceivedMessage>()
+                .Where(x => x.ReceivedAt < cutoff)
+                .OrderBy(x => x.ReceivedAt)
+                .Select(x => x.Id)
+                .Take(batchSize)
+                .ToListAsync(ct);
+
+            if (ids.Count == 0)
+            {
+                break;
+            }
+
+            total += await _context.Set<ReceivedMessage>()
                 .Where(x => ids.Contains(x.Id))
                 .ExecuteDeleteAsync(ct);
 

@@ -168,6 +168,9 @@ internal sealed class BackgroundServiceSupervisor<TContext>
 
                 try
                 {
+                    // Log capture routes this flow's ILogger calls to this service's collector (two instances of one
+                    // class share a logger category).
+                    BackgroundServiceLogContext.CurrentServiceName = _service.Name;
                     await _service.InvokeExecuteAsync(executionScope.Token);
 
                     // User code returned without cancellation — treat as fault.

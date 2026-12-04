@@ -8,6 +8,7 @@ using Microsoft.Extensions.Options;
 using Warp.Core;
 using Warp.Core.Adapters;
 using Warp.Core.BackgroundServices;
+using Warp.Core.Bridging;
 using Warp.Core.ClientObservability;
 using Warp.Core.Concurrency;
 using Warp.Core.Endpoints;
@@ -240,18 +241,20 @@ public static class WarpEndpoints
         // signal. Always returns 200; per-addon flags reflect DI service presence. This
         // replaced the per-addon hide-on-404 probes (e.g. dashboard/push/probe) that were
         // removed when the dashboard switched to single-call discovery.
-        apiGroup.MapGet("addons", (
+        apiGroup.MapGet("addons", async (
             [FromServices] IConcurrencyLimitManager? concurrency,
             [FromServices] IRateLimitManager? rateLimits,
             [FromServices] IDashboardPushMarker? push,
             [FromServices] ISagaQueryService? sagas,
+            [FromServices] IBridgeQueueQueryService? bridges,
             [FromServices] IAdapterRecordingMarker? adapters,
             [FromServices] IEndpointObservabilityMarker? endpoints,
             [FromServices] IClientObservabilityMarker? client,
             [FromServices] IWebhookRedeliveryEnqueuer? webhooks,
             [FromServices] Warp.Core.Slo.ISloMarker? slo,
             [FromServices] Warp.Core.Metrics.IMetricsMarker? metrics,
-            [FromServices] IOptions<WarpConfiguration> configuration) =>
+            [FromServices] IOptions<WarpConfiguration> configuration,
+            CancellationToken ct) =>
             Results.Ok(new WarpAddonsInfo
             {
                 // Every marker below answers "is the addon registered in THIS process", which is the wrong
@@ -263,6 +266,10 @@ public static class WarpEndpoints
                 Push = push is not null,
                 RateLimits = rateLimits is not null,
                 Sagas = sagas is not null,
+
+                // Any listener registered here, or run by a server lately (its identity row): a dashboard-only
+                // process shows the page too. The one flag that reads the database: a primary-key prefix probe.
+                Bridges = bridges is not null && await bridges.HasQueuesAsync(ct),
 
                 // IWarpAdapters is registered only by AddAdapters(); IAdapterQueryService (always
                 // registered by AddWarp for dashboard-only processes) can't gate the flag.
@@ -532,6 +539,16 @@ public static class WarpEndpoints
         apiGroup.MapGet("scheduled", async ([FromServices] IJobQueryService jobQueryService, [AsParameters] BaseListRequest request) => await jobQueryService.GetScheduledJobs(request));
 
         // Sagas — endpoints return 404 when the addon isn't registered (drives sidebar hide).
+        // Bridge queues (#441): every queue a bridge receives from or sends to, with its numbers; 404 without any.
+        apiGroup.MapGet("bridges/queues", async ([FromServices] IBridgeQueueQueryService? svc, [FromQuery] int? hours, CancellationToken ct) =>
+            svc is null || !await svc.HasQueuesAsync(ct) ? Results.NotFound() : Results.Ok(await svc.ListAsync(hours ?? 24, ct)));
+        apiGroup.MapGet("bridges/queues/{id}", async ([FromServices] IBridgeQueueQueryService? svc, string id, [FromQuery] int? hours, CancellationToken ct) =>
+            svc is null || await svc.GetAsync(id, hours ?? 24, ct) is not { } detail ? Results.NotFound() : Results.Ok(detail));
+
+        // The queue's received messages from the inbox, newest first; `before` is the previous page's `next`.
+        apiGroup.MapGet("bridges/queues/{id}/messages", async ([FromServices] IBridgeQueueQueryService? svc, string id, [FromQuery] string? before, [FromQuery] int? limit, CancellationToken ct) =>
+            svc is null || !await svc.HasQueuesAsync(ct) ? Results.NotFound() : Results.Ok(await svc.RecentMessagesAsync(id, before, limit ?? 25, ct)));
+
         apiGroup.MapGet("sagas", async (
             [FromServices] ISagaQueryService? svc,
             [FromQuery] int page,

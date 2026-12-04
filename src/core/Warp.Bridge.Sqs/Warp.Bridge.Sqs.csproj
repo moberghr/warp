@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+	<PropertyGroup>
+		<TargetFrameworks>net10.0;net11.0</TargetFrameworks>
+		<ImplicitUsings>enable</ImplicitUsings>
+		<Nullable>enable</Nullable>
+		<PackageId>Moberg.Warp.Bridge.Sqs</PackageId>
+		<Description>Amazon SQS / SNS bridge for Warp: sends mapped jobs to SQS queues through the outbox, and turns SQS messages into de-duplicated Warp jobs.</Description>
+	</PropertyGroup>
+
+	<ItemGroup>
+		<PackageReference Include="AWSSDK.SQS" Version="4.1.0.1" />
+	</ItemGroup>
+
+	<ItemGroup>
+		<ProjectReference Include="..\Warp.Core\Warp.Core.csproj" />
+	</ItemGroup>
+
+	<!-- The bridge's own internals for its tests. It reaches Core through Core's public API only (§2.11). -->
+	<ItemGroup>
+		<InternalsVisibleTo Include="Warp.Tests" />
+	</ItemGroup>
+
+</Project>

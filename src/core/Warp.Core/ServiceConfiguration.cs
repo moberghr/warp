@@ -9,12 +9,14 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Warp.Core.Adapters;
 using Warp.Core.BackgroundServices;
+using Warp.Core.Bridging;
 using Warp.Core.Data.Converters;
 using Warp.Core.Data.Entities;
 using Warp.Core.Data.Queries;
 using Warp.Core.Diagnostics;
 using Warp.Core.Entities;
 using Warp.Core.Enums;
+using Warp.Core.ErrorGrouping;
 using Warp.Core.Events;
 using Warp.Core.Handlers;
 using Warp.Core.Interceptors;
@@ -234,6 +236,15 @@ public static class ServiceConfiguration
         // Unified trace view (§8.28) — one screen for a trace id, unioned from the rows Warp already persists
         // (client request + endpoint call + jobs + adapter calls). Registered by AddWarp so dashboard-only
         // processes resolve it; no new storage or span collector.
+        services.TryAddSingleton<IErrorOccurrenceRecorder, ErrorOccurrenceRecorder>();
+
+        // Bridge queues (#441): by AddWarp, so a dashboard-only process lists the queues its servers use.
+        services.TryAddScoped<IBridgeQueueQueryService>(x => new BridgeQueueQueryService(
+            x.GetRequiredService<IWarpContext>().Context,
+            x.GetServices<BridgeListenerRegistration>(),
+            x.GetServices<BridgeSendEndpoint>(),
+            x.GetRequiredService<TimeProvider>(),
+            x.GetRequiredService<IOptions<WarpConfiguration>>().Value));
         services.TryAddScoped<ITraceQueryService>(x => new TraceQueryService<TContext>(x.GetRequiredService<IWarpContext>().Context));
 
         // System topology (§8.35) — the aggregate of the trace view over a window, from the same existing rows. The
@@ -245,7 +256,11 @@ public static class ServiceConfiguration
             x.GetRequiredService<IOptions<WarpConfiguration>>().Value,
             x.GetRequiredService<TopologyCache>(),
             TopologyQueryService<TContext>.DefaultMaxJobRows,
-            TopologyQueryService<TContext>.DefaultMaxAdapterRows));
+            TopologyQueryService<TContext>.DefaultMaxAdapterRows)
+        {
+            BridgeSends = [.. x.GetServices<BridgeSendEndpoint>()],
+            BridgeListeners = [.. x.GetServices<BridgeListenerRegistration>()],
+        });
 
         // Error grouping / Issues read + command services (§8.29). Registered by AddWarp (like the other
         // observability read services) so dashboard-only / publisher-only processes serve /api/issues without
@@ -605,6 +620,7 @@ public static class ServiceConfiguration
         AddMetricBoardEntity(modelBuilder, schema);
         AddMetricBoardTileEntity(modelBuilder, schema);
         AddMetricAnnotationEntity(modelBuilder, schema);
+        AddReceivedMessageEntity(modelBuilder, schema);
     }
 
     private static void AddJobEntity(ModelBuilder modelBuilder, string? schema)
@@ -1730,6 +1746,32 @@ public static class ServiceConfiguration
         deploy.HasIndex(p => p.FirstSeenAt);
 
         deploy.Metadata.SetSchema(schema);
+    }
+
+    public static void AddReceivedMessageEntity(ModelBuilder modelBuilder, string? schema)
+    {
+        var received = modelBuilder.Entity<ReceivedMessage>();
+
+        // The id is computed by the receiver (a UUIDv5 of source and message), never generated: a duplicate
+        // delivery must collide on the primary key.
+        received.Property(p => p.Id).ValueGeneratedNever();
+        received.HasKey(p => p.Id);
+
+        received.Property(p => p.Source).HasMaxLength(2048).IsRequired();
+        received.Property(p => p.ReceivedAt);
+        received.Property(p => p.QueueId).HasMaxLength(ReceivedMessageLimits.QueueId);
+        received.Property(p => p.JobId);
+        received.Property(p => p.MessageId).HasMaxLength(ReceivedMessageLimits.MessageId);
+        received.Property(p => p.TypeName).HasMaxLength(ReceivedMessageLimits.TypeName);
+        received.Property(p => p.SentAt);
+
+        // The retention sweep (all queues, oldest first).
+        received.HasIndex(p => p.ReceivedAt);
+
+        // The queue page's recent messages: one queue, newest first, keyset on (ReceivedAt, Id) — a seek, not a scan.
+        received.HasIndex(p => new { p.QueueId, p.ReceivedAt, p.Id });
+
+        received.Metadata.SetSchema(schema);
     }
 
     public static void AddBackgroundServiceLogEntity(ModelBuilder modelBuilder, string? schema)

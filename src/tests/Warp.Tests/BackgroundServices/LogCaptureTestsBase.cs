@@ -68,6 +68,31 @@ public abstract class LogCaptureTestsBase : IntegrationTestBase
     }
 
     [TimedFact]
+    public async Task TwoServicesOfOneClass_EachCapturesOnlyItsOwnLogs()
+    {
+        var signal = new LoggingServiceSignal();
+        var ct = Xunit.TestContext.Current.CancellationToken;
+
+        await using var server = await WarpTestServer.StartAsync(
+            Fixture,
+            configure: null,
+            configureServices: services =>
+            {
+                services.AddSingleton(signal);
+                services.AddSingleton<WarpBackgroundService>(sp => new NamedLoggingService("named-a", sp.GetRequiredService<ILogger<NamedLoggingService>>(), signal));
+                services.AddSingleton<WarpBackgroundService>(sp => new NamedLoggingService("named-b", sp.GetRequiredService<ILogger<NamedLoggingService>>(), signal));
+            });
+        (await signal.Logged.WaitAsync(TimeSpan.FromSeconds(5), ct)).ShouldBeTrue();
+        (await signal.Logged.WaitAsync(TimeSpan.FromSeconds(5), ct)).ShouldBeTrue();
+
+        var logsA = await WaitForLogs("named-a", x => x.Source == BackgroundServiceLogSource.User, minCount: 1);
+        var logsB = await WaitForLogs("named-b", x => x.Source == BackgroundServiceLogSource.User, minCount: 1);
+
+        logsA.Where(x => x.Source == BackgroundServiceLogSource.User).Select(x => x.Message).ShouldBe(["from named-a"]);
+        logsB.Where(x => x.Source == BackgroundServiceLogSource.User).Select(x => x.Message).ShouldBe(["from named-b"]);
+    }
+
+    [TimedFact]
     public async Task UserLogAtInformation_CapturedToDb()
     {
         var signal = new LoggingServiceSignal();

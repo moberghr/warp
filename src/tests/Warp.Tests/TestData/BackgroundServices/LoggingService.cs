@@ -72,3 +72,31 @@ public sealed class DebugLoggingService : WarpBackgroundService
         await _signal.CanFinish.WaitAsync(ct);
     }
 }
+
+/// <summary>
+/// One class registered twice under different names: both share the <c>ILogger&lt;NamedLoggingService&gt;</c>
+/// category, so the test proves log capture is keyed by service name, not type.
+/// </summary>
+public sealed class NamedLoggingService : WarpBackgroundService
+{
+    private readonly string _name;
+    private readonly ILogger<NamedLoggingService> _logger;
+    private readonly LoggingServiceSignal _signal;
+
+    public NamedLoggingService(string name, ILogger<NamedLoggingService> logger, LoggingServiceSignal signal)
+    {
+        _name = name;
+        _logger = logger;
+        _signal = signal;
+    }
+
+    public override string Name => _name;
+
+    protected override async Task ExecuteAsync(CancellationToken ct)
+    {
+        _logger.LogInformation("from {Service}", _name);
+
+        _signal.Logged.Release();
+        await _signal.CanFinish.WaitAsync(ct);
+    }
+}

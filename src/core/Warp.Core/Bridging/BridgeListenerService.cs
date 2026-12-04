@@ -1,0 +1,484 @@
+using System.Globalization;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using Warp.Core.BackgroundServices;
+using Warp.Core.Data.Entities;
+using Warp.Core.Enums;
+using Warp.Core.ErrorGrouping;
+using Warp.Core.Helper;
+
+namespace Warp.Core.Bridging;
+
+// One per listener, on every server. Receive → map → insert job + ReceivedMessage in one transaction →
+// acknowledge after commit. A message is acknowledged only once its job (or an earlier delivery's job) is
+// committed; anything else stays at the broker and comes back, or goes to the broker's dead-letter queue.
+internal sealed class BridgeListenerService<TContext> : WarpBackgroundService
+    where TContext : DbContext
+{
+    /// <summary>The issue type of a message its mapper rejected without throwing.</summary>
+    internal const string UnmappableErrorType = "UnmappableMessage";
+
+    private readonly BridgeListenerOptions _options;
+    private readonly BridgeEndpoint _endpoint;
+    private readonly string _name;
+    private readonly IBridgeMessageMapper _mapper;
+    private readonly IBridgeBroker _broker;
+    private readonly IServiceScopeFactory _scopes;
+    private readonly IErrorOccurrenceRecorder _errors;
+    private readonly TimeProvider _time;
+    private readonly ILogger<BridgeListenerService<TContext>> _logger;
+    private readonly string _queueId;
+    private readonly int _fineMinutes;
+    private bool _depthSupported = true;
+
+    public BridgeListenerService(
+        BridgeListenerOptions options,
+        IBridgeBroker broker,
+        IServiceScopeFactory scopes,
+        IErrorOccurrenceRecorder errors,
+        TimeProvider time,
+        WarpConfiguration configuration,
+        ILogger<BridgeListenerService<TContext>> logger)
+    {
+        _errors = errors;
+        _fineMinutes = configuration.FineResolutionMinutes;
+        _options = options;
+        _endpoint = broker.Describe(options.Address);
+        _name = ResolveName(options, _endpoint);
+        _mapper = options.Mapper!;
+        _broker = broker;
+        _scopes = scopes;
+        _time = time;
+        _logger = logger;
+        _queueId = BridgeQueueKeys.QueueId(_endpoint.Kind, _endpoint.Address);
+    }
+
+    public override string Name => _name;
+
+    internal static string ResolveName(BridgeListenerOptions options, BridgeEndpoint endpoint) =>
+        options.Name ?? $"{endpoint.Kind}:{endpoint.Name}";
+
+    internal async Task<BridgePollOutcome> PollOnceAsync(CancellationToken ct)
+    {
+        var messages = await _broker.ReceiveAsync(_options.Address, _options.MaxMessages, ct);
+        if (messages.Count == 0)
+        {
+            return BridgePollOutcome.Empty;
+        }
+
+        return await ProcessAsync(messages, ct);
+    }
+
+    // The listener's identity row (BridgeListenerStats.Identity): any process can list the listener from it, a
+    // dashboard-only host included. Best effort: a listener that could not register still receives.
+    internal async Task RegisterAsync()
+    {
+        var registration = new BridgeListenerRegistration(Name, _endpoint.Kind, _endpoint.Address, _options.Queue, []);
+        var key = BridgeListenerStats.Identity(registration);
+        if (key.Length > BridgeListenerStats.MaxKeyLength)
+        {
+            _logger.LogInformation("Bridge listener {Listener} has an identity too long to register; only processes that register it list it", Name);
+
+            return;
+        }
+
+        try
+        {
+            await using var scope = _scopes.CreateAsyncScope();
+            var context = scope.ServiceProvider.GetRequiredService<IWarpContext>().Context;
+            var now = _time.GetUtcNow().UtcDateTime;
+            await BridgeListenerStats.MarkAsync(context, key, now, CancellationToken.None);
+
+            // The job types it produces, for the topology's receive edges in a process without the listener.
+            var jobTypes = _options.Mapper!.JobTypes
+                .Select(x => BridgeListenerStats.JobType(registration, BridgeListenerJobType.NameOf(x)))
+                .Where(x => x.Length <= BridgeListenerStats.MaxKeyLength);
+            foreach (var jobType in jobTypes)
+            {
+                await BridgeListenerStats.MarkAsync(context, jobType, now, CancellationToken.None);
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Bridge listener {Listener} could not register itself for the dashboard", Name);
+        }
+    }
+
+    // The queue's depth for the Bridges page, from the broker's optional GetDepthAsync; a broker that returns null is not
+    // asked again. Best effort: a failure is logged and retried at the next interval, never stops the receive loop.
+    internal async Task PollDepthAsync(CancellationToken ct)
+    {
+        try
+        {
+            var depth = await _broker.GetDepthAsync(_options.Address, ct);
+            if (depth is null)
+            {
+                _depthSupported = false;
+
+                return;
+            }
+
+            await using var scope = _scopes.CreateAsyncScope();
+            var context = scope.ServiceProvider.GetRequiredService<IWarpContext>().Context;
+            await BridgeListenerStats.SetAsync(context, BridgeListenerStats.Depth(_queueId), depth.Messages, ct);
+            if (depth.InFlight is { } inFlight)
+            {
+                await BridgeListenerStats.SetAsync(context, BridgeListenerStats.InFlight(_queueId), inFlight, ct);
+            }
+
+            if (depth.OldestMessageAge is { } age)
+            {
+                await BridgeListenerStats.SetAsync(context, BridgeListenerStats.OldestAge(_queueId), (long)age.TotalMilliseconds, ct);
+            }
+
+            await BridgeListenerStats.SetAsync(context, BridgeListenerStats.DepthAt(_queueId), new DateTimeOffset(_time.GetUtcNow().UtcDateTime).ToUnixTimeMilliseconds(), ct);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            // Stopping: the loop ends on its own check.
+        }
+        catch (Exception ex)
+        {
+            _logger.LogDebug(ex, "Bridge listener {Listener} could not read its queue's depth; it tries again in {Interval}", Name, BridgeListenerStats.DepthInterval);
+        }
+    }
+
+    protected override async Task ExecuteAsync(CancellationToken ct)
+    {
+        var registeredAt = _time.GetTimestamp();
+        long? depthPolledAt = null;
+        await RegisterAsync();
+        while (!ct.IsCancellationRequested)
+        {
+            if (_depthSupported && (depthPolledAt is null || _time.GetElapsedTime(depthPolledAt.Value) >= BridgeListenerStats.DepthInterval))
+            {
+                depthPolledAt = _time.GetTimestamp();
+                await PollDepthAsync(ct);
+            }
+
+            if (_time.GetElapsedTime(registeredAt) >= BridgeListenerStats.RegistrationInterval)
+            {
+                registeredAt = _time.GetTimestamp();
+                await RegisterAsync();
+            }
+
+            try
+            {
+                await PollOnceAsync(ct);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                return;
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Bridge listener {Listener} failed a receive; retrying in {Delay}", Name, _options.ErrorDelay);
+                await RecordReceiveErrorAsync();
+                try
+                {
+                    await Task.Delay(_options.ErrorDelay, _time, ct);
+                }
+                catch (OperationCanceledException)
+                {
+                    return;
+                }
+            }
+        }
+    }
+
+    private async Task<BridgePollOutcome> ProcessAsync(IReadOnlyList<BridgeReceivedMessage> messages, CancellationToken ct)
+    {
+        var toCommit = new List<Received>(messages.Count);
+        var toAcknowledge = new List<BridgeReceivedMessage>(messages.Count);
+        var seen = new HashSet<Guid>();
+        var unmapped = 0;
+        var duplicates = 0;
+
+        foreach (var message in messages)
+        {
+            var (result, mapperError) = Map(message);
+            if (!result.IsMapped)
+            {
+                unmapped++;
+                _logger.LogWarning(
+                    "Bridge listener {Listener} left message {MessageId} at the broker for redrive: {Reason}",
+                    Name,
+                    message.MessageId,
+                    result.Failure);
+                await RecordUnmappableAsync(message, result, mapperError, ct);
+                continue;
+            }
+
+            var mapped = result.Message!;
+            var key = mapped.DeduplicationKey
+                ?? mapped.Attributes.GetValueOrDefault(BridgeAttributeNames.WarpMessageId)
+                ?? message.MessageId;
+            var inboxId = BridgeInboxId.Create(_options.Address, key);
+
+            // The same key twice in one receive: EF would refuse to track two inbox rows with one id.
+            if (!seen.Add(inboxId))
+            {
+                duplicates++;
+                toAcknowledge.Add(message);
+                continue;
+            }
+
+            toCommit.Add(new Received(message, result, inboxId));
+        }
+
+        var created = 0;
+        var failed = 0;
+        if (toCommit.Count > 0)
+        {
+            if (await TryCommitAsync(toCommit, ct))
+            {
+                created = toCommit.Count;
+                toAcknowledge.AddRange(toCommit.Select(x => x.Message));
+            }
+            else
+            {
+                // A duplicate fails the whole batch; one at a time tells the duplicates from the new ones.
+                foreach (var item in toCommit)
+                {
+                    if (toCommit.Count > 1 && await TryCommitAsync([item], ct))
+                    {
+                        created++;
+                        toAcknowledge.Add(item.Message);
+                    }
+                    else if (await InboxContainsAsync(item.InboxId, ct))
+                    {
+                        duplicates++;
+                        toAcknowledge.Add(item.Message);
+                    }
+                    else
+                    {
+                        failed++;
+                        _logger.LogWarning(
+                            "Bridge listener {Listener} could not save message {MessageId}; it stays at the broker",
+                            Name,
+                            item.Message.MessageId);
+                    }
+                }
+            }
+        }
+
+        var acknowledgeFailures = await AcknowledgeAsync(toAcknowledge);
+        await RecordReceiveAsync(duplicates, unmapped);
+
+        return new BridgePollOutcome(messages.Count, created, duplicates, unmapped, failed, acknowledgeFailures);
+    }
+
+    private (BridgeMapResult Result, Exception? Error) Map(BridgeReceivedMessage message)
+    {
+        try
+        {
+            return (_mapper.Map(new BridgeInboundMessage(message.MessageId, message.Body, message.Attributes)), null);
+        }
+        catch (Exception ex)
+        {
+            // A mapper must not throw, but one that does must not stop the listener.
+            return (BridgeMapResult.Unmapped($"mapper threw {ex.GetType().Name}"), ex);
+        }
+    }
+
+    // No job exists for an unmappable message, so it becomes an issue of its own (§8.29): grouped per queue, and per
+    // unknown type when the mapper read one. Identity only (§1.2): the reason the mapper gave (never the body), and for
+    // a mapper that threw its exception type and stack frames, never the exception's message, which may quote the body.
+    private Task RecordUnmappableAsync(BridgeReceivedMessage message, BridgeMapResult result, Exception? mapperError, CancellationToken ct) =>
+        _errors.RecordAsync(
+            new ErrorOccurrenceReport
+            {
+                Source = ErrorSource.Bridge,
+                ErrorType = mapperError?.GetType().FullName ?? UnmappableErrorType,
+                Culprit = result.TypeName is { } typeName ? $"{_endpoint.Address} · {typeName}" : _endpoint.Address,
+                Message = result.Failure,
+                Stack = mapperError?.StackTrace,
+                TraceId = BridgeTrace.TraceId(message.TraceParent ?? message.Attributes.GetValueOrDefault(BridgeAttributeNames.TraceParent)),
+            },
+            ct);
+
+    private async Task<bool> TryCommitAsync(IReadOnlyList<Received> items, CancellationToken ct)
+    {
+        await using var scope = _scopes.CreateAsyncScope();
+        var context = scope.ServiceProvider.GetRequiredService<TContext>();
+        var publisher = scope.ServiceProvider.GetRequiredService<IPublisherFactory<TContext>>().Create(context);
+        var now = _time.GetUtcNow().UtcDateTime;
+
+        foreach (var item in items)
+        {
+            var mapped = item.Result.Message!;
+            var traceParent = item.Message.TraceParent ?? mapped.Attributes.GetValueOrDefault(BridgeAttributeNames.TraceParent);
+
+            using var activity = BridgeTrace.StartReceiveActivity(traceParent);
+            var jobId = await item.Result.Enqueue!(publisher, new JobParameters
+            {
+                Queue = _options.Queue,
+                Metadata = BuildMetadata(item.Message, mapped),
+            });
+
+            // The inbox row doubles as the queue page's record of the message: the job it became and its identity.
+            context.Set<ReceivedMessage>().Add(new ReceivedMessage
+            {
+                Id = item.InboxId,
+                Source = _options.Address,
+                ReceivedAt = now,
+                QueueId = _queueId,
+                JobId = jobId,
+                MessageId = Truncate(item.Message.MessageId, ReceivedMessageLimits.MessageId),
+                TypeName = Truncate(item.Result.TypeName, ReceivedMessageLimits.TypeName),
+                SentAt = item.Message.SentAt is { } sentAt ? DateTime.SpecifyKind(sentAt, DateTimeKind.Utc) : null,
+            });
+        }
+
+        // In the save that creates the jobs, so the received count is exact; with the time each message waited in the
+        // external queue, when the broker said when it was sent.
+        var tier = BridgeQueueKeys.TierSuffix(now, _fineMinutes);
+        var counters = items
+            .Where(x => x.Message.SentAt is not null)
+            .Select(x => BridgeQueueKeys.Sample(_queueId, BridgeQueueKeys.WaitHistogram, (now - DateTime.SpecifyKind(x.Message.SentAt!.Value, DateTimeKind.Utc)).TotalMilliseconds, tier))
+            .Append(BridgeQueueKeys.Count(_queueId, BridgeQueueKeys.Received, items.Count, tier));
+        context.Set<Counter>().AddRange(BridgeQueueKeys.Merge(counters));
+
+        try
+        {
+            await publisher.SaveChangesAsync(ct);
+
+            return true;
+        }
+        catch (DbUpdateException ex)
+        {
+            _logger.LogDebug(ex, "Bridge listener {Listener} could not insert {Count} message(s) together", Name, items.Count);
+
+            return false;
+        }
+    }
+
+    private Dictionary<string, object> BuildMetadata(BridgeReceivedMessage received, BridgeInboundMessage message)
+    {
+        var metadata = new Dictionary<string, object>(StringComparer.Ordinal);
+        foreach (var (name, value) in message.Attributes)
+        {
+            metadata[BridgeMetadataKeys.AttributePrefix + name] = value;
+        }
+
+        // The source facts, after the attribute copies so a sender cannot overwrite them.
+        metadata[BridgeMetadataKeys.SourceKind] = _endpoint.Kind;
+        metadata[BridgeMetadataKeys.SourceAddress] = _endpoint.Address;
+        metadata[BridgeMetadataKeys.SourceMessageId] = received.MessageId;
+        if (received.SentAt is { } sentAt)
+        {
+            metadata[BridgeMetadataKeys.SourceSentAt] = DateTime.SpecifyKind(sentAt, DateTimeKind.Utc).ToString("O", CultureInfo.InvariantCulture);
+        }
+
+        if (received.DeliveryAttempt is { } attempt)
+        {
+            metadata[BridgeMetadataKeys.SourceAttempt] = attempt;
+        }
+
+        if (message.Attributes.GetValueOrDefault(BridgeAttributeNames.WarpMessageId) is { } senderJobId)
+        {
+            metadata[BridgeMetadataKeys.SourceSenderJobId] = senderJobId;
+        }
+
+        if (message.Via is { } via)
+        {
+            metadata[BridgeMetadataKeys.SourceViaKind] = via.Kind;
+            metadata[BridgeMetadataKeys.SourceViaAddress] = via.Address;
+            metadata[BridgeMetadataKeys.SourceViaMessageId] = via.MessageId;
+        }
+
+        _options.MetadataHook?.Invoke(message, metadata);
+
+        return metadata;
+    }
+
+    // The Queues page's facts for a receive that returned messages, after the batch was acknowledged. Best
+    // effort and never cancelled with the loop: a lost count must not cost a message.
+    private async Task RecordReceiveAsync(int duplicates, int unmapped)
+    {
+        try
+        {
+            await using var scope = _scopes.CreateAsyncScope();
+            var context = scope.ServiceProvider.GetRequiredService<IWarpContext>().Context;
+            var tier = BridgeQueueKeys.TierSuffix(_time.GetUtcNow().UtcDateTime, _fineMinutes);
+            context.Set<Counter>().AddRange(BridgeQueueKeys.Merge(
+            [
+                BridgeQueueKeys.Count(_queueId, BridgeQueueKeys.Duplicate, duplicates, tier),
+                BridgeQueueKeys.Count(_queueId, BridgeQueueKeys.Unmapped, unmapped, tier),
+            ]));
+            await context.SaveChangesAsync(CancellationToken.None);
+            await BridgeListenerStats.MarkAsync(context, BridgeListenerStats.LastReceive(Name), _time.GetUtcNow().UtcDateTime, CancellationToken.None);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Bridge listener {Listener} could not record its receive counts", Name);
+        }
+    }
+
+    private async Task RecordReceiveErrorAsync()
+    {
+        try
+        {
+            await using var scope = _scopes.CreateAsyncScope();
+            var context = scope.ServiceProvider.GetRequiredService<IWarpContext>().Context;
+            var now = _time.GetUtcNow().UtcDateTime;
+            context.Set<Counter>().Add(BridgeQueueKeys.Count(_queueId, BridgeQueueKeys.ReceiveFailed, 1, BridgeQueueKeys.TierSuffix(now, _fineMinutes)));
+            await context.SaveChangesAsync(CancellationToken.None);
+            await BridgeListenerStats.MarkAsync(context, BridgeListenerStats.LastError(Name), now, CancellationToken.None);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogDebug(ex, "Bridge listener {Listener} could not record its failed receive", Name);
+        }
+    }
+
+    private async Task<bool> InboxContainsAsync(Guid inboxId, CancellationToken ct)
+    {
+        await using var scope = _scopes.CreateAsyncScope();
+
+        return await scope.ServiceProvider.GetRequiredService<TContext>()
+            .Set<ReceivedMessage>()
+            .AsNoTracking()
+            .Where(x => x.Id == inboxId)
+            .AnyAsync(ct);
+    }
+
+    // After commit. Not cancelled with the loop: the jobs exist, and a message not acknowledged comes back as a
+    // duplicate the inbox drops. Returns the number of messages not acknowledged.
+    private async Task<int> AcknowledgeAsync(List<BridgeReceivedMessage> messages)
+    {
+        if (messages.Count == 0)
+        {
+            return 0;
+        }
+
+        IReadOnlyList<BridgeAcknowledgeFailure> failures;
+        try
+        {
+            failures = await _broker.AcknowledgeAsync(_options.Address, messages, CancellationToken.None);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Bridge listener {Listener} could not acknowledge {Count} committed message(s); they will be redelivered and dropped as duplicates", Name, messages.Count);
+
+            return messages.Count;
+        }
+
+        foreach (var failure in failures)
+        {
+            _logger.LogWarning(
+                "Bridge listener {Listener} could not acknowledge committed message {MessageId} ({Code}: {Reason}); it will be redelivered and dropped as a duplicate",
+                Name,
+                failure.MessageId,
+                failure.Code,
+                failure.Reason);
+        }
+
+        return failures.Count;
+    }
+
+    private sealed record Received(BridgeReceivedMessage Message, BridgeMapResult Result, Guid InboxId);
+
+    private static string? Truncate(string? value, int max) => value is { Length: > 0 } && value.Length > max ? value[..max] : value;
+}

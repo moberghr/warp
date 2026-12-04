@@ -1,5 +1,6 @@
 // Aspire orchestrator for the Warp adapters + webhooks demo. Runs, together with one `dotnet run`:
 //   • a Postgres container (provisions the DB and injects its connection string),
+//   • a Floci container (an AWS emulator speaking SQS + SNS) for the SQS bridge demo,
 //   • the migrator — a ONE-SHOT that creates the schema (EnsureCreated) + seeds the product catalog and
 //     runs to COMPLETION before anything else starts, so the web + worker never race a missing table,
 //   • the partner service (an external vendor API + webhook receiver),
@@ -21,12 +22,24 @@ var database = builder.AddPostgres("postgres", postgresUser, postgresPassword)
     .WithHostPort(5442)
     .AddDatabase("TestContext");
 
+// Floci, an MIT-licensed AWS emulator (SQS + SNS, no account), for the SQS bridge demo. Same image tag the bridge
+// tests pin. Published on the fixed host port 4576 (clear of LocalStack's 4566, so both can run side by side), and
+// FLOCI_BASE_URL makes the queue URLs it hands out carry that port. Its URL reaches the migrator (which creates the
+// queues and the SNS topic — the bridge never manages broker topology) and both apps as Bridge__ServiceUrl.
+var floci = builder.AddContainer("floci", "floci/floci", "2.5.0")
+    .WithEndpoint(port: 4576, targetPort: 4566, scheme: "http", name: "http", isProxied: false)
+    .WithEnvironment("FLOCI_BASE_URL", "http://localhost:4576")
+    .WithHttpHealthCheck("/_floci/health", endpointName: "http");
+var flociUrl = floci.GetEndpoint("http");
+
 // The one-shot schema provisioner. It wipes + recreates a fresh schema (EnsureCreated) and seeds the
 // product catalog, then exits 0. No WARP_DEMO_PRESERVE_DB, so every run starts clean. The web + worker
 // WaitForCompletion(migrator) below, so they only start once the schema exists — no startup race.
 var migrator = builder.AddProject<Projects.Warp_Demo_Migrator>("migrator")
     .WithReference(database)
-    .WaitFor(database);
+    .WaitFor(database)
+    .WithEnvironment("Bridge__ServiceUrl", flociUrl)
+    .WaitFor(floci);
 
 // The external service the demo calls through the outbound adapters and delivers webhooks to.
 // Non-proxied http endpoint so it is reachable directly on its fixed port (http://localhost:5230/partner).
@@ -46,7 +59,8 @@ builder.AddProject<Projects.Warp_Test_App>("warp-app")
     .WithUrlForEndpoint("http", _ => new() { Url = "/warp", DisplayText = "Warp dashboard" })
     .WithReference(database)
     .WaitForCompletion(migrator)
-    .WithEnvironment("PartnerApi__BaseUrl", partner.GetEndpoint("http"));
+    .WithEnvironment("PartnerApi__BaseUrl", partner.GetEndpoint("http"))
+    .WithEnvironment("Bridge__ServiceUrl", flociUrl);
 
 // The Warp worker — the demo's sole server. It executes every job, so it owns the outbound adapters and
 // therefore references partner-api (the service those adapters call) and gets PartnerApi__BaseUrl (the
@@ -57,6 +71,7 @@ builder.AddProject<Projects.Warp_Test_Worker>("warp-worker")
     .WithReference(partner)
     .WithEnvironment("PartnerApi__BaseUrl", partner.GetEndpoint("http"))
     .WaitForCompletion(migrator)
-    .WithEnvironment("WARP_DEMO_PRESERVE_DB", "1");
+    .WithEnvironment("WARP_DEMO_PRESERVE_DB", "1")
+    .WithEnvironment("Bridge__ServiceUrl", flociUrl);
 
 await builder.Build().RunAsync();

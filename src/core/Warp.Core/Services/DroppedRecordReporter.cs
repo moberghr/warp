@@ -25,7 +25,7 @@ internal sealed class DroppedRecordReporter<TContext> : BackgroundService
 {
     private readonly TimeSpan _interval = TimeSpan.FromSeconds(30);
     private readonly TimeSpan _alertCooldown = TimeSpan.FromMinutes(5);
-    private readonly DropPipeline[] _pipelines = [DropPipeline.Adapter, DropPipeline.Endpoint, DropPipeline.Client];
+    private readonly DropPipeline[] _pipelines = [DropPipeline.Adapter, DropPipeline.Endpoint, DropPipeline.Client, DropPipeline.Bridge];
 
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly WarpConfiguration _configuration;

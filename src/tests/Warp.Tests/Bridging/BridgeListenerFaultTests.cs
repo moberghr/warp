@@ -1,0 +1,148 @@
+using Microsoft.Data.Sqlite;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using Shouldly;
+using Warp.Core;
+using Warp.Core.BackgroundServices;
+using Warp.Core.Bridging;
+using Warp.Core.Data.Entities;
+using Warp.Core.Entities;
+using Warp.Tests.Fixtures;
+
+namespace Warp.Tests.Bridging;
+
+// Broker faults through the in-memory broker and an in-memory SQLite database.
+[Trait("Category", "NoDb")]
+public sealed class BridgeListenerFaultTests : IAsyncLifetime
+{
+    private const string Address = "memory://in";
+
+    private readonly InMemoryBridgeBroker _broker = new();
+    private SqliteConnection _connection = null!;
+    private ServiceProvider _provider = null!;
+
+    private static CancellationToken CT => Xunit.TestContext.Current.CancellationToken;
+
+    public async ValueTask InitializeAsync()
+    {
+        _connection = new SqliteConnection("DataSource=:memory:");
+        await _connection.OpenAsync(CT);
+
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddDbContext<HarnessContext>(o => o.UseSqlite(_connection));
+        services.AddKeyedSingleton<IBridgeBroker>(InMemoryBridgeBroker.Kind, _broker);
+        services.AddSingleton<Warp.Core.Data.IDatabaseExceptionClassifier, FakeExceptionClassifier>();
+        services.AddWarp<HarnessContext>(opt =>
+        {
+            opt.Schema = null;
+            opt.UseInProcessLock();
+            opt.AddBridgeListener(InMemoryBridgeBroker.Kind, new BridgeListenerOptions(Address) { Mapper = BridgeMappers.TypeAttribute().Map<BridgePurchaseEvent>("PurchaseEvent") });
+        });
+        _provider = services.BuildServiceProvider(validateScopes: true);
+
+        await using var scope = _provider.CreateAsyncScope();
+        await scope.ServiceProvider.GetRequiredService<HarnessContext>().Database.EnsureCreatedAsync(CT);
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        await _provider.DisposeAsync();
+        await _connection.DisposeAsync();
+    }
+
+    [TimedFact]
+    public async Task PollOnceAsync_AcknowledgeEntryFails_KeepsTheJobAndReportsTheFailure()
+    {
+        AddPurchase();
+        var second = AddPurchase();
+        _broker.FailAcknowledge = x => string.Equals(x.MessageId, second, StringComparison.Ordinal)
+            ? new BridgeAcknowledgeFailure(x.MessageId, "ReceiptHandleIsInvalid", "expired")
+            : null;
+
+        var outcome = await Listener().PollOnceAsync(CT);
+
+        outcome.ShouldBe(new BridgePollOutcome(Received: 2, Created: 2, Duplicates: 0, Unmapped: 0, Failed: 0, AcknowledgeFailures: 1));
+        (await CountAsync<Job>()).ShouldBe(2);
+        _broker.Count(Address).ShouldBe(1);
+    }
+
+    [TimedFact]
+    public async Task PollOnceAsync_AcknowledgeThrowsAfterCommit_KeepsTheJobs()
+    {
+        AddPurchase();
+        _broker.AcknowledgeException = new InvalidOperationException("broker unavailable");
+
+        var outcome = await Listener().PollOnceAsync(CT);
+
+        outcome.ShouldBe(new BridgePollOutcome(Received: 1, Created: 1, Duplicates: 0, Unmapped: 0, Failed: 0, AcknowledgeFailures: 1));
+        (await CountAsync<Job>()).ShouldBe(1);
+        (await CountAsync<ReceivedMessage>()).ShouldBe(1);
+    }
+
+    [TimedFact]
+    public async Task PollOnceAsync_ReceiveThrows_ThrowsAndCreatesNothing()
+    {
+        AddPurchase();
+        _broker.ReceiveException = new InvalidOperationException("throttled");
+
+        await Should.ThrowAsync<InvalidOperationException>(() => Listener().PollOnceAsync(CT));
+
+        (await CountAsync<Job>()).ShouldBe(0);
+        _broker.Count(Address).ShouldBe(1);
+    }
+
+    [TimedFact]
+    public async Task PollOnceAsync_EmptyReceive_DoesNothing()
+    {
+        var outcome = await Listener().PollOnceAsync(CT);
+
+        outcome.ShouldBe(BridgePollOutcome.Empty);
+    }
+
+    [TimedFact]
+    public async Task PollOnceAsync_MapperThrows_LeavesTheMessageAtTheBroker()
+    {
+        AddPurchase();
+        var listener = CreateListenerWithMapper(new ThrowingMapper());
+
+        var outcome = await listener.PollOnceAsync(CT);
+
+        outcome.Unmapped.ShouldBe(1);
+        (await CountAsync<Job>()).ShouldBe(0);
+        _broker.Count(Address).ShouldBe(1);
+    }
+
+    private BridgeListenerService<HarnessContext> Listener() =>
+        _provider.GetServices<WarpBackgroundService>()
+            .OfType<BridgeListenerService<HarnessContext>>()
+            .Single();
+
+    private BridgeListenerService<HarnessContext> CreateListenerWithMapper(IBridgeMessageMapper mapper) =>
+        new(
+            new BridgeListenerOptions(Address) { Mapper = mapper },
+            _broker,
+            _provider.GetRequiredService<IServiceScopeFactory>(),
+            _provider.GetRequiredService<Warp.Core.ErrorGrouping.IErrorOccurrenceRecorder>(),
+            TimeProvider.System,
+            new Warp.Core.WarpConfiguration(),
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<BridgeListenerService<HarnessContext>>.Instance);
+
+    private string AddPurchase() =>
+        _broker.Add(Address, "{\"orderId\":\"o-1\"}", new() { ["Type"] = "PurchaseEvent" });
+
+    private async Task<int> CountAsync<T>()
+        where T : class
+    {
+        await using var scope = _provider.CreateAsyncScope();
+
+        return await scope.ServiceProvider.GetRequiredService<HarnessContext>().Set<T>().CountAsync(CT);
+    }
+
+    public sealed class HarnessContext(DbContextOptions<HarnessContext> options) : DbContext(options);
+
+    private sealed class ThrowingMapper : IBridgeMessageMapper
+    {
+        public BridgeMapResult Map(BridgeInboundMessage message) => throw new InvalidOperationException("bad mapper");
+    }
+}

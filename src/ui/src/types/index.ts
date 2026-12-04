@@ -158,8 +158,33 @@ export interface UnifiedJobDetailModel {
   spawnedJobs: ContinuationInfo[];
   spawnedJobCount: number;
   origin: JobOriginModel | null;
+  /** The broker queue a bridge listener received this job from (#441). */
+  bridgeSource?: JobBridgeSourceModel | null;
+  /** The broker queue or topic a bridge send job sent to (#441). */
+  bridgeTarget?: JobBridgeTargetModel | null;
   metadata: Record<string, string> | null;
   logs: JobLogModel[];
+}
+
+/** Mirrors Warp.Core/Models/JobBridgeModels.cs. `kind` is the broker's own string (e.g. "sqs"). */
+export interface JobBridgeSourceModel {
+  kind: string;
+  address: string;
+  messageId: string | null;
+  sentAt: string | null;
+  waitMs: number | null;
+  attempt: number | null;
+  senderJobId: string | null;
+  senderJob: ContinuationInfo | null;
+  viaKind: string | null;
+  viaAddress: string | null;
+  viaMessageId: string | null;
+}
+
+export interface JobBridgeTargetModel {
+  kind: string;
+  address: string;
+  messageId: string | null;
 }
 
 export interface JobOriginModel {
@@ -179,6 +204,10 @@ export interface TraceJobModel {
   parentJobId: string | null;
   spawnedByJobId: string | null;
   createTime: string;
+  /** The broker queue a bridge listener received this job from (#441). */
+  bridgeSource?: JobBridgeSourceModel | null;
+  /** The broker queue or topic this bridge send job sent to (#441). */
+  bridgeTarget?: JobBridgeTargetModel | null;
 }
 
 /** The trace's earliest jobs for the job graph, capped at 500; `isTruncated` says the trace has more. */
@@ -392,6 +421,8 @@ export interface WarpAddonsInfo {
   rateLimits: boolean;
   push: boolean;
   sagas: boolean;
+  /** Bridge listeners page (#441). True where AddBridgeListener ran in this process; optional for older servers. */
+  bridges?: boolean;
   adapters: boolean;
   endpoints: boolean;
   client: boolean;

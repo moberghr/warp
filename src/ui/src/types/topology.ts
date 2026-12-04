@@ -1,6 +1,7 @@
 // Mirrors Warp.Core/Models/TopologyModel.cs (§8.35), serialized camelCase.
 
-export type TopologyNodeKind = 'endpoint' | 'recurring' | 'external' | 'message' | 'batch' | 'job' | 'adapter' | 'webhook';
+/** `broker-source`: a queue a bridge listener receives from; `broker-target`: where a bridge send goes (#441). */
+export type TopologyNodeKind = 'endpoint' | 'recurring' | 'external' | 'message' | 'batch' | 'job' | 'adapter' | 'webhook' | 'broker-source' | 'broker-target';
 
 export type TopologyEdgeKind =
   | 'published'
@@ -11,7 +12,9 @@ export type TopologyEdgeKind =
   | 'endpoint'
   | 'external'
   | 'call'
-  | 'webhook';
+  | 'webhook'
+  | 'sent'
+  | 'received';
 
 export interface TopologyBadges {
   slo: string | null;
@@ -28,6 +31,8 @@ export interface TopologyNode {
   application: string | null;
   /** Adapter nodes: the adapter's name (it may contain dots, so it is never split from the operation). */
   adapter: string | null;
+  /** Broker nodes: the queue's id on the Bridges page; absent from older servers. */
+  queueId?: string | null;
   otherApplications: string[];
   identifiedBy: 'type' | 'handler' | null;
   queues: string[];

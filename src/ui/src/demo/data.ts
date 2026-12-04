@@ -2026,8 +2026,9 @@ export function getTraceOverviewDemo() {
     traceId: '4bf92f3577b34da6a3ce929d0e0e4736',
     clientCount: 1,
     endpointCount: 1,
-    jobCount: 3,
+    jobCount: 5,
     adapterCount: 1,
+    brokerCount: 1,
     errorCount: 0,
     isTruncated: false,
     spans: [
@@ -2036,8 +2037,85 @@ export function getTraceOverviewDemo() {
       { source: 'job', id: 'a1b2c3d4-0000-0000-0000-000000000010', name: 'Acme.Orders.ProcessOrderRequest', startTime: iso(60), durationMs: 130, status: 'Completed', isError: false, parentId: null },
       { source: 'adapter', id: 'a1b2c3d4-0000-0000-0000-000000000020', name: 'payments.Charge', startTime: iso(80), durationMs: 90, status: 'Success', isError: false, parentId: null },
       { source: 'job', id: 'a1b2c3d4-0000-0000-0000-000000000011', name: 'Acme.Orders.SendConfirmationRequest', startTime: iso(200), durationMs: 40, status: 'Completed', isError: false, parentId: 'a1b2c3d4-0000-0000-0000-000000000010' },
+      // A bridge send (#441): the job sent OrderPlaced to an external queue, waited there, and was received here.
+      { source: 'job', id: 'a1b2c3d4-0000-0000-0000-000000000012', name: 'Acme.Orders.OrderPlaced', startTime: iso(210), durationMs: 25, status: 'Completed', isError: false, parentId: 'a1b2c3d4-0000-0000-0000-000000000010' },
+      { source: 'broker', id: 'a1b2c3d4-0000-0000-0000-000000000030', name: 'https://sqs.eu-west-1.amazonaws.com/000000000000/order-events', brokerKind: 'sqs', startTime: iso(235), durationMs: 180, status: 'Received', isError: false, parentId: 'a1b2c3d4-0000-0000-0000-000000000012' },
+      { source: 'job', id: 'a1b2c3d4-0000-0000-0000-000000000013', name: 'Acme.Billing.OrderPlaced', startTime: iso(425), durationMs: 35, status: 'Completed', isError: false, parentId: 'a1b2c3d4-0000-0000-0000-000000000030' },
     ],
   };
+}
+
+// Bridge queues (#441): a queue received from (healthy), a FIFO queue received from (failing, unmappable messages),
+// and a queue only sent to.
+const demoStats = (s: Partial<Record<string, number | null>>) => ({
+  received: 0, duplicates: 0, unmapped: 0, receiveFailures: 0, sent: 0, sendFailures: 0,
+  waitP50Ms: null, waitP95Ms: null, sendP50Ms: null, sendP95Ms: null, ...s,
+});
+
+export function getBridgeQueuesDemo() {
+  return [
+    {
+      id: 'a1b2c3d4e5f60718', kind: 'sqs', address: 'https://sqs.eu-west-1.amazonaws.com/000000000000/order-events', sentTo: false,
+      listeners: [{ name: 'sqs:order-events', kind: 'sqs', address: 'https://sqs.eu-west-1.amazonaws.com/000000000000/order-events', queue: 'order-events', state: 'running', instances: 2, lastSeenAt: ago(600), lastReceiveAt: ago(12), lastErrorAt: null }],
+      stats: demoStats({ received: 18342, duplicates: 12, waitP50Ms: 250, waitP95Ms: 2500 }),
+      depth: { messages: 1284, inFlight: 20, oldestMessageAgeMs: null, measuredAt: ago(30) },
+    },
+    {
+      id: 'b2c3d4e5f6071829', kind: 'sqs', address: 'https://sqs.eu-west-1.amazonaws.com/000000000000/partner-payments.fifo', sentTo: false,
+      listeners: [{ name: 'sqs:partner-payments', kind: 'sqs', address: 'https://sqs.eu-west-1.amazonaws.com/000000000000/partner-payments.fifo', queue: 'partner-payments', state: 'failing', instances: 2, lastSeenAt: ago(900), lastReceiveAt: ago(840), lastErrorAt: ago(60) }],
+      stats: demoStats({ received: 2210, duplicates: 3, unmapped: 7, receiveFailures: 4, waitP50Ms: 1000, waitP95Ms: 60000 }),
+    },
+    {
+      id: 'c3d4e5f607182930', kind: 'sqs', address: 'https://sqs.eu-west-1.amazonaws.com/000000000000/purchases', sentTo: true, listeners: [],
+      stats: demoStats({ sent: 9120, sendFailures: 2, sendP50Ms: 25, sendP95Ms: 100 }),
+    },
+  ];
+}
+
+export function getBridgeQueueDetailDemo(id: string) {
+  const queue = getBridgeQueuesDemo().find((x) => x.id === id);
+  if (!queue) return null;
+  const now = Date.now();
+  const points = Array.from({ length: 72 }, (_, i) => {
+    const start = new Date(now - (72 - i) * 5 * 60_000);
+    const wave = 1 + Math.sin(i / 6) * 0.4;
+    return {
+      start: start.toISOString(), minutes: 5,
+      received: queue.listeners.length > 0 ? Math.round(320 * wave) : 0,
+      duplicates: queue.listeners.length > 0 && i % 9 === 0 ? 1 : 0,
+      unmapped: queue.stats.unmapped > 0 && i % 11 === 0 ? 1 : 0,
+      receiveFailures: queue.stats.receiveFailures > 0 && i === 70 ? 2 : 0,
+      sent: queue.sentTo ? Math.round(150 * wave) : 0,
+      sendFailures: queue.sentTo && i % 30 === 0 ? 1 : 0,
+    };
+  });
+  return {
+    queue, from: new Date(now - 6 * 3_600_000).toISOString(), to: new Date(now).toISOString(), points,
+    warpQueues: queue.listeners.map((x) => ({ queue: x.queue ?? 'default', claimed: queue.stats.received, waitP50Ms: 50, waitP95Ms: 500 })),
+  };
+}
+
+// A queue's received messages, 60 of them for a queue with a listener, none for a send-only queue; `before` is the
+// index to continue from (the demo's cursor).
+export function getBridgeReceivedMessagesDemo(id: string, before: string | null, limit: number) {
+  const queue = getBridgeQueuesDemo().find((x) => x.id === id);
+  if (!queue || queue.listeners.length === 0) return { items: [], next: null };
+  const start = before ? Number(before) : 0;
+  const total = 60;
+  const items = Array.from({ length: Math.max(0, Math.min(limit, total - start)) }, (_, i) => {
+    const n = start + i;
+    return {
+      receivedAt: ago(15 + n * 40),
+      typeName: n % 4 === 3 ? 'OrderCancelled' : 'OrderPlaced',
+      jobId: `0193a7c2-0000-7000-8000-${String(1000 + n).padStart(12, '0')}`,
+      jobState: n === 0 ? State.Processing : n === 5 ? State.Failed : n > 50 ? null : State.Completed,
+      jobType: n > 50 ? null : n % 4 === 3 ? 'Shop.Fulfilment.CancelOrder, Shop' : 'Shop.Fulfilment.FulfilOrder, Shop',
+      waitMs: n === 2 ? 64_000 : 120 + (n % 7) * 40,
+      messageId: `7c9e6679-7425-40de-944b-${String(n).padStart(12, '0')}`,
+    };
+  });
+  const next = start + items.length < total ? String(start + items.length) : null;
+  return { items, next };
 }
 
 // Custom application metrics fixtures (Metrics page); served by routeMetrics in adapter.ts.
