@@ -59,13 +59,14 @@ Set on `AddWarp` (or `AddWarpServer`, which inherits them) and only meaningful w
 
 To keep application versions apart in the stored series (old vs new during a rolling deploy), call `ByVersion()` inside `AddMetrics` on the hosts that should record it. It is off by default and needs `ApplicationName` and `ApplicationVersion`. See [Comparing versions](/docs/features/custom-metrics#comparing-versions).
 
-### Inbox
+### Bridge tables
 
-Set on `AddWarp` (or `AddWarpServer`, which inherits it). The `received_message` table is always in the schema; a bridge (such as `Warp.Bridge.Aws`) writes one row per message it turns into a job, in the same transaction, so a redelivered message is recognised and dropped.
+Set on `AddWarp` (or `AddWarpServer`, which inherits them). The `received_message` and `sent_message` tables are always in the schema. A bridge (such as `Warp.Bridge.Aws`) writes one `received_message` row per message it turns into a job, in the same transaction, so a redelivered message is recognised and dropped; and one `sent_message` row per successful send, in batches off the send job, for the queue page's sent list.
 
 | Option | Type | Default | Description |
 |--------|------|---------|-------------|
 | `ReceivedMessageRetention` | `TimeSpan` | `1 day` | How long an inbox row is kept, by receive time. `ExpirationCleanup` deletes older rows in batches of `ExpirationBatchSize`. A redelivery older than this is no longer recognised as a duplicate, so keep it at least as long as the source can redeliver a message. New in the next release. |
+| `SentMessageRetention` | `TimeSpan` | `1 day` | How long a sent-message row is kept, by send time. `ExpirationCleanup` deletes older rows in batches of `ExpirationBatchSize`. Only the queue page's sent list reads them; the sends themselves are the jobs. New in the next release. |
 
 ### Webhooks
 

@@ -163,7 +163,7 @@ Everything below works the same for messages a Warp application sent and for mes
 - **Topology.** Queues appear as nodes: a sent job type has an edge to its queue on the right, and a listener's queue on the left has an edge to each job type its mapper produces. A process that runs no listener (a dashboard-only host) draws the listener queues too, from the job types each listener records when it starts.
 - **Issues.** Unmappable messages, under the **Bridge** source filter.
 
-All of it is read from the job's metadata, Warp's counters and the registrations: the bridge adds no table besides the inbox. The counts are time-bucketed counters (`bridgeq:` keys) kept for the same retention tiers as the other metrics ([metrics retention](./metrics-retention.md)); the waits are bucket histograms, so a median reads as the bucket it falls in (250 ms, 1 s, 1 min, 15 min, 1 h, 6 h, 1 day). Send counts are recorded in memory by the send job and written in batches off the job, so a process that crashes loses its last few seconds of send counts, never a send.
+All of it is read from the job's metadata, Warp's counters and the registrations: the bridge adds no table besides the inbox (`ReceivedMessage`) and the sent list (`SentMessage`). The counts are time-bucketed counters (`bridgeq:` keys) kept for the same retention tiers as the other metrics ([metrics retention](./metrics-retention.md)); the waits are bucket histograms, so a median reads as the bucket it falls in (250 ms, 1 s, 1 min, 15 min, 1 h, 6 h, 1 day). Send counts are recorded in memory by the send job and written in batches off the job, so a process that crashes loses its last few seconds of send counts, never a send.
 
 ### Not yet
 

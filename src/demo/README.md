@@ -145,7 +145,7 @@ from**, the **Via** SNS topic, the link to the sending job), its trace (the queu
 
 `src/ui/e2e-live` holds Playwright specs that boot this whole stack (`playwright.aspire.config.ts` runs
 `dotnet run --project ../demo/Warp.Demo.AppHost`), drive real work and assert on what the dashboard shows.
-They are not part of `dotnet test` or of any CI workflow.
+They are not part of `dotnet test`; CI runs them nightly (and on demand) in the `e2e-live` workflow (`.github/workflows/e2e-live.yml`).
 
 ```bash
 cd src/ui

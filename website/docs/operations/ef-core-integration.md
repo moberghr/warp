@@ -121,20 +121,20 @@ For unit-testing a handler that publishes **without** any Warp store at all, use
 
 ## Addon entities are always in the schema
 
-Every addon's EF entities (`ConcurrencyLimit`, `CircuitBreakerState`, `RateLimitBucket`, `RateLimitOverride`, `SagaState`, `SagaJobLink`) and the inbox (`ReceivedMessage`, written by bridges such as `Warp.Bridge.Aws`) are registered unconditionally by `WarpModelCustomizer`, regardless of whether the host called `opt.AddConcurrency()` / `AddCircuitBreaker()` / `AddRateLimit()` / `AddSagas()`. This means:
+Every addon's EF entities (`ConcurrencyLimit`, `CircuitBreakerState`, `RateLimitBucket`, `RateLimitOverride`, `SagaState`, `SagaJobLink`) and the bridge tables (the inbox `ReceivedMessage` and the sent list `SentMessage`, written by bridges such as `Warp.Bridge.Aws`) are registered unconditionally by `WarpModelCustomizer`, regardless of whether the host called `opt.AddConcurrency()` / `AddCircuitBreaker()` / `AddRateLimit()` / `AddSagas()`. This means:
 
 - A single migration covers every Warp deployment shape — no need to mirror opt-ins between your API host, Workers host, and the migrations host.
 - An empty schema on day one is identical to the schema after you opt into the rate-limit addon a year later.
 - The builder methods (`opt.AddRateLimit()` etc.) still gate the **runtime behavior**: pipeline behaviors, admin services, and dashboard endpoints. Without opting in, the tables exist but the `[Mutex]` / `[RateLimit]` / `[CircuitBreaker]` attributes on your handlers are no-ops.
 
-The tradeoff: 7 unused tables in deployments that don't use these addons or a bridge. They're cheap (empty B-trees, no inserts, no indexes touched) and the operational simplification — one schema, no opt-in mirroring — is worth it. If you actively need to avoid the tables (multi-tenant DB with very strict schema discipline), file an issue.
+The tradeoff: 8 unused tables in deployments that don't use these addons or a bridge. They're cheap (empty B-trees, no inserts, no indexes touched) and the operational simplification — one schema, no opt-in mirroring — is worth it. If you actively need to avoid the tables (multi-tenant DB with very strict schema discipline), file an issue.
 
 ## `IModelCustomizer` and naming conventions
 
 `AddWarp` wires a custom `IModelCustomizer` on `DbContextOptions<TContext>`. That customizer:
 
 1. Adds Warp's core entities (`Job`, `JobLog`, `Server`, `Worker`, `ServerTask`, `ServerLog`, `RecurringJob`, `RecurringJobLog`, `BackgroundServiceDefinition`, `BackgroundServiceInstance`, `BackgroundServiceLease`, `BackgroundServiceLog`).
-2. Adds every addon entity unconditionally (`ConcurrencyLimit`, `CircuitBreakerState`, `RateLimitBucket`, `RateLimitOverride`, `SagaState`, `SagaJobLink`) and the inbox (`ReceivedMessage`) — see "Addon entities are always in the schema" above.
+2. Adds every addon entity unconditionally (`ConcurrencyLimit`, `CircuitBreakerState`, `RateLimitBucket`, `RateLimitOverride`, `SagaState`, `SagaJobLink`) and the bridge tables (`ReceivedMessage`, `SentMessage`) — see "Addon entities are always in the schema" above.
 3. Replays any callbacks contributed via `WarpConfiguration.EntityConfigurators` (extension point for third-party / provider-package entities).
 4. Sets the schema via `entity.Metadata.SetSchema(schema)` — **not** `.ToTable(...)` — so EF naming conventions (e.g., `UseSnakeCaseNamingConvention()`) can transform table and column names without you having to re-pin them.
 
