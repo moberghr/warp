@@ -6,7 +6,9 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Warp.Core.BackgroundServices;
 using Warp.Core.ErrorGrouping;
+using Warp.Core.Events;
 using Warp.Core.Handlers;
+using Warp.Core.Notifications;
 
 namespace Warp.Core.Bridging;
 
@@ -45,6 +47,8 @@ public static class BridgeServiceConfiguration
             sp.GetRequiredService<IErrorOccurrenceRecorder>(),
             sp.GetRequiredService<TimeProvider>(),
             sp.GetRequiredService<IOptions<WarpConfiguration>>().Value,
+            sp.GetRequiredService<ServerTaskSignals<TContext>>(),
+            sp.GetRequiredService<IWarpNotificationTransport>(),
             sp.GetRequiredService<ILogger<BridgeListenerService<TContext>>>()));
 
         // The Listeners page: this listener's identity as this process knows it.

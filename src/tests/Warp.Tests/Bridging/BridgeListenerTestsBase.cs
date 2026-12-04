@@ -1,6 +1,7 @@
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Microsoft.Extensions.Time.Testing;
@@ -16,6 +17,7 @@ using Warp.Core.Services;
 using Warp.Provider.PostgreSql;
 using Warp.Provider.SqlServer;
 using Warp.Tests.Fixtures;
+using Warp.Tests.Helpers;
 
 namespace Warp.Tests.Bridging;
 
@@ -30,6 +32,7 @@ public abstract class BridgeListenerTestsBase : IAsyncLifetime
     private readonly IDatabaseFixture _fixture;
     private readonly InMemoryBridgeBroker _broker = new();
     private ServiceProvider? _provider;
+    private int _hostContextResolutions;
 
     protected BridgeListenerTestsBase(IDatabaseFixture fixture)
     {
@@ -67,6 +70,20 @@ public abstract class BridgeListenerTestsBase : IAsyncLifetime
         var inbox = await _fixture.CreateContext().Set<ReceivedMessage>().AsNoTracking().SingleAsync(CT);
         inbox.Source.ShouldBe(Address);
         _broker.Count(Address).ShouldBe(0);
+    }
+
+    [TimedFact]
+    public async Task PollOnceAsync_MappedAndUnmappableMessages_NeverResolvesTheHostsContext()
+    {
+        AddPurchase("o-1");
+        _broker.Add(Address, "{}", new() { ["Type"] = "NobodyKnowsMe" });
+        var listener = CreateListener();
+        Volatile.Write(ref _hostContextResolutions, 0);
+
+        var outcome = await listener.PollOnceAsync(CT);
+
+        outcome.Created.ShouldBe(1);
+        Volatile.Read(ref _hostContextResolutions).ShouldBe(0, "the listener runs on the server context, never the host's TContext (§2.14)");
     }
 
     [TimedFact]
@@ -803,6 +820,13 @@ public abstract class BridgeListenerTestsBase : IAsyncLifetime
             }
         });
         services.AddKeyedSingleton<IBridgeBroker>(InMemoryBridgeBroker.Kind, _broker);
+
+        // What a server registers: the listener's own context, built here, never resolved as TestContext.
+        var serverOptions = isPostgres
+            ? new DbContextOptionsBuilder<TestContext>().UseNpgsql(connectionString).UseSnakeCaseNamingConvention().Options
+            : new DbContextOptionsBuilder<TestContext>().UseSqlServer(connectionString).Options;
+        services.AddScoped<IWarpServerContext>(_ => new OwnedServerContext(new TestContext(serverOptions)));
+
         if (time is not null)
         {
             services.AddSingleton(time);
@@ -831,6 +855,14 @@ public abstract class BridgeListenerTestsBase : IAsyncLifetime
                 opt.AddBridgeListener(InMemoryBridgeBroker.Kind, options);
             }
         });
+
+        // After AddWarp, so this registration is the one resolved. The host's context counts its resolutions: the listener must never resolve it (§2.14).
+        services.Replace(ServiceDescriptor.Scoped(sp =>
+        {
+            Interlocked.Increment(ref _hostContextResolutions);
+
+            return new TestContext(sp.GetRequiredService<DbContextOptions<TestContext>>());
+        }));
 
         return services.BuildServiceProvider(validateScopes: true);
     }

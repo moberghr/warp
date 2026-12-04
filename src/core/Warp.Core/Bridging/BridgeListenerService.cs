@@ -6,7 +6,9 @@ using Warp.Core.BackgroundServices;
 using Warp.Core.Data.Entities;
 using Warp.Core.Enums;
 using Warp.Core.ErrorGrouping;
+using Warp.Core.Events;
 using Warp.Core.Helper;
+using Warp.Core.Notifications;
 
 namespace Warp.Core.Bridging;
 
@@ -27,6 +29,9 @@ internal sealed class BridgeListenerService<TContext> : WarpBackgroundService
     private readonly IServiceScopeFactory _scopes;
     private readonly IErrorOccurrenceRecorder _errors;
     private readonly TimeProvider _time;
+    private readonly WarpConfiguration _configuration;
+    private readonly ServerTaskSignals<TContext> _signals;
+    private readonly IWarpNotificationTransport _transport;
     private readonly ILogger<BridgeListenerService<TContext>> _logger;
     private readonly string _queueId;
     private readonly int _fineMinutes;
@@ -39,8 +44,13 @@ internal sealed class BridgeListenerService<TContext> : WarpBackgroundService
         IErrorOccurrenceRecorder errors,
         TimeProvider time,
         WarpConfiguration configuration,
+        ServerTaskSignals<TContext> signals,
+        IWarpNotificationTransport transport,
         ILogger<BridgeListenerService<TContext>> logger)
     {
+        _configuration = configuration;
+        _signals = signals;
+        _transport = transport;
         _errors = errors;
         _fineMinutes = configuration.FineResolutionMinutes;
         _options = options;
@@ -326,9 +336,11 @@ internal sealed class BridgeListenerService<TContext> : WarpBackgroundService
 
     private async Task<CommitAttempt> TryCommitAsync(IReadOnlyList<Received> items, CancellationToken ct)
     {
+        // The server context (§2.14), never the host's TContext: the mapper's Enqueue delegate stages the job on it through
+        // a publisher that runs the same pipeline as Publisher, and the job, the inbox row and the counters save together.
         await using var scope = _scopes.CreateAsyncScope();
-        var context = scope.ServiceProvider.GetRequiredService<TContext>();
-        var publisher = scope.ServiceProvider.GetRequiredService<IPublisherFactory<TContext>>().Create(context);
+        var context = scope.ServiceProvider.GetRequiredService<IWarpServerContext>().Context;
+        var publisher = new BridgeStagingPublisher(context, _configuration, _time, scope.ServiceProvider);
         var now = _time.GetUtcNow().UtcDateTime;
 
         foreach (var item in items)
@@ -378,11 +390,12 @@ internal sealed class BridgeListenerService<TContext> : WarpBackgroundService
             .Append(BridgeQueueKeys.Count(_queueId, BridgeQueueKeys.Received, items.Count, tier));
         context.Set<Counter>().AddRange(BridgeQueueKeys.Merge(counters));
 
+        // Captured before the save, which flips the Added rows to Unchanged; dispatched after the commit, as a server task
+        // that enqueues does (§6.3).
+        var wake = NotificationDispatch.CapturePending(context);
         try
         {
-            await publisher.SaveChangesAsync(ct);
-
-            return CommitAttempt.Committed();
+            await context.SaveChangesAsync(ct);
         }
         catch (DbUpdateException ex)
         {
@@ -390,6 +403,10 @@ internal sealed class BridgeListenerService<TContext> : WarpBackgroundService
 
             return CommitAttempt.NotSaved(ex);
         }
+
+        await NotificationDispatch.DispatchAsync(wake, _signals, _transport, CancellationToken.None);
+
+        return CommitAttempt.Committed();
     }
 
     private Dictionary<string, object> BuildMetadata(BridgeReceivedMessage received, BridgeInboundMessage message)
@@ -478,7 +495,7 @@ internal sealed class BridgeListenerService<TContext> : WarpBackgroundService
     {
         await using var scope = _scopes.CreateAsyncScope();
 
-        return await scope.ServiceProvider.GetRequiredService<TContext>()
+        return await scope.ServiceProvider.GetRequiredService<IWarpServerContext>().Context
             .Set<ReceivedMessage>()
             .AsNoTracking()
             .Where(x => x.Id == inboxId)

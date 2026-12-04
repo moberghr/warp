@@ -9,6 +9,7 @@ using Warp.Core.Bridging;
 using Warp.Core.Data.Entities;
 using Warp.Core.Entities;
 using Warp.Tests.Fixtures;
+using Warp.Tests.Helpers;
 
 namespace Warp.Tests.Bridging;
 
@@ -33,6 +34,10 @@ public sealed class BridgeListenerFaultTests : IAsyncLifetime
         var services = new ServiceCollection();
         services.AddLogging();
         services.AddDbContext<HarnessContext>(o => o.UseSqlite(_connection).AddInterceptors(_saves));
+
+        // A server runs the listener on its server context (§2.14); SQLite has no server-context provider, so the harness
+        // hands it the SQLite context directly.
+        services.AddScoped<IWarpServerContext>(sp => new TestServerContext(sp.GetRequiredService<HarnessContext>()));
         services.AddKeyedSingleton<IBridgeBroker>(InMemoryBridgeBroker.Kind, _broker);
         services.AddSingleton<Warp.Core.Data.IDatabaseExceptionClassifier, FakeExceptionClassifier>();
         services.AddWarp<HarnessContext>(opt =>
@@ -144,6 +149,8 @@ public sealed class BridgeListenerFaultTests : IAsyncLifetime
             _provider.GetRequiredService<Warp.Core.ErrorGrouping.IErrorOccurrenceRecorder>(),
             TimeProvider.System,
             new Warp.Core.WarpConfiguration(),
+            _provider.GetRequiredService<Warp.Core.Events.ServerTaskSignals<HarnessContext>>(),
+            _provider.GetRequiredService<Warp.Core.Notifications.IWarpNotificationTransport>(),
             Microsoft.Extensions.Logging.Abstractions.NullLogger<BridgeListenerService<HarnessContext>>.Instance);
 
     private string AddPurchase(string orderId = "o-1") =>

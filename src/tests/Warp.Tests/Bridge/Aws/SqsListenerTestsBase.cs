@@ -16,6 +16,7 @@ using Warp.Provider.PostgreSql;
 using Warp.Provider.SqlServer;
 using Warp.Tests.Bridging;
 using Warp.Tests.Fixtures;
+using Warp.Tests.Helpers;
 using MessageAttributeValue = Amazon.SQS.Model.MessageAttributeValue;
 
 namespace Warp.Tests.Bridge.Aws;
@@ -340,6 +341,12 @@ public abstract class SqsListenerTestsBase : IAsyncLifetime
             }
         });
         services.AddSingleton<IAmazonSQS>(_sqs);
+
+        // What a server registers: the listener's own context (§2.14).
+        var serverOptions = isPostgres
+            ? new DbContextOptionsBuilder<TestContext>().UseNpgsql(connectionString).UseSnakeCaseNamingConvention().Options
+            : new DbContextOptionsBuilder<TestContext>().UseSqlServer(connectionString).Options;
+        services.AddScoped<IWarpServerContext>(_ => new OwnedServerContext(new TestContext(serverOptions)));
         services.AddWarp<TestContext>(opt =>
         {
             if (isPostgres)
