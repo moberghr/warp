@@ -2,6 +2,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 using Shouldly;
+using Warp.Core.Events;
 using Warp.Tests.Helpers;
 using Warp.Worker;
 
@@ -74,19 +75,19 @@ public class WarpWorkerResilienceTests
     [TimedFact]
     public async Task ExecuteAsync_AfterProcessingJob_ResetsBackoffToFloor()
     {
-        // Regression coverage for PR #123 review F5: there was no test proving currentDelay
-        // actually resets after a successful process. The backoff math is pure (tested in
-        // PollingBackoffTests); this test pins the reset hook in WarpWorker.ExecuteAsync.
+        // Regression coverage for PR #123 review F5: pins the reset of currentDelay after a
+        // successful poll in WarpWorker.ExecuteAsync (the backoff math itself is PollingBackoffTests').
         //
-        // The wait inside WarpWorker uses SemaphoreSlim.WaitAsync(delay, ct) which is
-        // wall-clock and does not honour a custom TimeProvider, so this test runs on real
-        // time. To stay deterministic on CI: use a very small floor (10ms) and assert by call
-        // timing (the first wait after the success is 20ms, not max=200ms).
-        var floor = TimeSpan.FromMilliseconds(10);
-        var max = TimeSpan.FromMilliseconds(200);
-
-        var callTimestamps = new List<DateTime>();
-        var callLock = new Lock();
+        // The worker waits with SemaphoreSlim.WaitAsync(delay, ct), which runs on the wall clock and
+        // ignores TimeProvider, so a FakeTimeProvider cannot drive it. Timing the gap between two polls
+        // measured the runner's scheduler instead (a 20 ms wait once took 106 ms on CI). This version
+        // does not time anything:
+        //   * The JobEnqueued signal ends a wait without touching currentDelay, so firing it from inside
+        //     an empty poll ramps the backoff to the cap without any real waiting.
+        //   * floor * factor is 10 ms and the cap is 100 s. With the reset, the empty poll after the
+        //     success asks for 10 ms; without it, it asks for the cap and the next poll cannot arrive
+        //     within the test at all. The two outcomes are 10,000x apart, not 5x.
+        var signals = new ServerTaskSignals<TestContext>();
         var callCount = 0;
         using var sawCall8 = new SemaphoreSlim(0, 1);
 
@@ -94,28 +95,30 @@ public class WarpWorkerResilienceTests
         mockService.Setup(x => x.GetAndProcessJob(It.IsAny<CancellationToken>()))
             .Returns((CancellationToken _) =>
             {
-                lock (callLock)
+                var n = Interlocked.Increment(ref callCount);
+
+                // Calls 1 to 5 are empty and ramp currentDelay 10 ms -> 100 ms -> 1 s -> 10 s -> 100 s (the
+                // cap); the signal fired here makes each of their waits return at once. Call 6 succeeds,
+                // which is where the reset happens, and a success never waits. Call 7 is empty with no
+                // signal, so call 8 only comes once the delay call 7 asked for has run out.
+                if (n <= 5)
                 {
-                    callTimestamps.Add(DateTime.UtcNow);
+                    signals.SignalJobEnqueued();
                 }
 
-                var n = Interlocked.Increment(ref callCount);
                 if (n == 8)
                 {
                     sawCall8.Release();
                 }
 
-                // Calls 1 to 5 are empty and ramp the backoff to the cap. Call 6 succeeds, which is
-                // where the reset happens. Call 7 follows at once either way, because a success
-                // never waits, and is empty. The wait before call 8 shows whether the delay was reset.
                 return Task.FromResult(n == 6);
             });
 
         var groupConfig = new WorkerGroupConfiguration
         {
-            PollingInterval = floor,
-            MaxPollingInterval = max,
-            PollingIntervalFactor = 2.0,
+            PollingInterval = TimeSpan.FromMilliseconds(1),
+            MaxPollingInterval = TimeSpan.FromSeconds(100),
+            PollingIntervalFactor = 10.0,
         };
 
         var worker = new WarpWorker<TestContext>(
@@ -125,37 +128,18 @@ public class WarpWorkerResilienceTests
             new PauseStateHolder(),
             TimeProvider.System,
             Guid.NewGuid(),
-            TestTasks.NullSignals);
+            signals);
 
         await worker.StartAsync(CancellationToken.None);
         try
         {
-            var saw = await sawCall8.WaitAsync(TimeSpan.FromSeconds(2), Xunit.TestContext.Current.CancellationToken);
-            saw.ShouldBeTrue("worker should reach call #8 within 2s");
+            var saw = await sawCall8.WaitAsync(TimeSpan.FromSeconds(5), Xunit.TestContext.Current.CancellationToken);
+            saw.ShouldBeTrue(
+                $"the first empty poll after a success must wait from the floor (10 ms); the worker stopped at call {Volatile.Read(ref callCount)}, which means it asked for the 100 s cap and currentDelay was not reset");
         }
         finally
         {
             await worker.StopAsync(CancellationToken.None);
         }
-
-        DateTime[] timestamps;
-        lock (callLock)
-        {
-            timestamps = [.. callTimestamps];
-        }
-
-        timestamps.Length.ShouldBeGreaterThanOrEqualTo(8, "worker did not progress through enough iterations");
-
-        // The gap between call 7 (the first empty poll after the success) and call 8 is the
-        // assertion target. With the reset, call 7 schedules Next(floor) = 20ms. Without it the
-        // delay is still at the cap from calls 1..5 and call 7 schedules Next(max) = 200ms.
-        // The 6 -> 7 gap cannot tell the two apart: a successful poll never waits, reset or not.
-        //
-        // 100ms sits between the two outcomes with 80ms of CI scheduling slack on the passing
-        // side and 100ms on the failing one.
-        var gap7to8 = timestamps[7] - timestamps[6];
-        gap7to8.ShouldBeLessThan(
-            TimeSpan.FromMilliseconds(100),
-            "the first empty poll after a success must wait from the floor; a gap near the cap means currentDelay was not reset");
     }
 }
