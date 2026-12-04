@@ -19,10 +19,17 @@ export function bridgeEndpointLabel(kind: string, address: string): string {
   return `${bridgeKindLabel(kind)} ${bridgeEndpointName(address)}`;
 }
 
-/** A wait at the broker, rounded for a badge: 850ms, 3.4s, 2m 5s, 1h 3m. */
+/**
+ * A wait at the broker, rounded for a badge: 850ms, 3.4s, 2m 5s, 1h 3m. Each tier rounds to its smaller unit first
+ * and then splits, so a value just under a boundary carries over ("2m 0s", never "1m 60s").
+ */
 export function formatBrokerWait(ms: number): string {
-  if (ms < 1000) return `${Math.round(ms)}ms`;
-  if (ms < 60_000) return `${(ms / 1000).toFixed(1)}s`;
-  if (ms < 3_600_000) return `${Math.floor(ms / 60_000)}m ${Math.round((ms % 60_000) / 1000)}s`;
-  return `${Math.floor(ms / 3_600_000)}h ${Math.round((ms % 3_600_000) / 60_000)}m`;
+  const millis = Math.round(ms);
+  if (millis < 1000) return `${millis}ms`;
+  const tenths = Math.round(ms / 100);
+  if (tenths < 600) return `${(tenths / 10).toFixed(1)}s`;
+  const seconds = Math.round(ms / 1000);
+  if (seconds < 3600) return `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
+  const minutes = Math.round(ms / 60_000);
+  return `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
 }

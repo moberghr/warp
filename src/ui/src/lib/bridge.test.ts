@@ -33,4 +33,12 @@ describe('bridge display helpers', () => {
     expect(formatBrokerWait(125_000)).toBe('2m 5s');
     expect(formatBrokerWait(3_780_000)).toBe('1h 3m');
   });
+
+  it('carries a rounded-up smaller unit into the larger one at every tier boundary', () => {
+    expect(formatBrokerWait(999.6)).toBe('1.0s');
+    expect(formatBrokerWait(59_960)).toBe('1m 0s');
+    expect(formatBrokerWait(119_500)).toBe('2m 0s');
+    expect(formatBrokerWait(3_599_500)).toBe('1h 0m');
+    expect(formatBrokerWait(7_199_000)).toBe('2h 0m');
+  });
 });
