@@ -26,8 +26,43 @@ describe('shortType', () => {
 });
 
 describe('shortId', () => {
-  it('takes the first 8 chars', () => {
-    expect(shortId('0123456789abcdef')).toBe('01234567');
+  it('takes the last 8 chars', () => {
+    expect(shortId('0123456789abcdef')).toBe('89abcdef');
+  });
+
+  it('tells apart two UUIDv7 ids created in the same millisecond', () => {
+    // Same 48-bit timestamp (and so the same first 12 hex digits); only the random bits differ.
+    const a = '019ae5c3-01a2-7b3c-9d4e-5f60718293a4';
+    const b = '019ae5c3-01a2-7e1f-8a2b-3c4d5e6f7081';
+    expect(a.slice(0, 8)).toBe(b.slice(0, 8));
+    expect(shortId(a)).not.toBe(shortId(b));
+  });
+
+  it('tells apart generated UUIDv7 ids sharing one millisecond', () => {
+    // Laid out like the backend's WarpId: 48-bit ms, version nibble, variant bits, the rest random.
+    const v7 = (ms: number) => {
+      const bytes = crypto.getRandomValues(new Uint8Array(16));
+      for (let i = 0; i < 6; i++) bytes[i] = Math.floor(ms / 2 ** (8 * (5 - i))) & 0xff;
+      bytes[6] = (bytes[6] & 0x0f) | 0x70;
+      bytes[8] = (bytes[8] & 0x3f) | 0x80;
+      const hex = Array.from(bytes, (x) => x.toString(16).padStart(2, '0')).join('');
+      return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+    };
+    const ms = Date.UTC(2026, 11, 4, 10, 0, 0, 123);
+    const a = v7(ms);
+    const b = v7(ms);
+    expect(a.slice(0, 13)).toBe(b.slice(0, 13));
+    expect(shortId(a)).not.toBe(shortId(b));
+  });
+
+  it('is a substring of the full id, so it can be searched for', () => {
+    const id = '019ae5c3-01a2-7b3c-9d4e-5f60718293a4';
+    expect(shortId(id)).toBe('718293a4');
+    expect(id.includes(shortId(id))).toBe(true);
+  });
+
+  it('returns an id shorter than 8 chars unchanged', () => {
+    expect(shortId('abc')).toBe('abc');
   });
 });
 
