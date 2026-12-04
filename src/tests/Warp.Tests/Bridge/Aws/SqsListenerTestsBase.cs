@@ -219,6 +219,43 @@ public abstract class SqsListenerTestsBase : IAsyncLifetime
     }
 
     [TimedFact]
+    public async Task PollOnceAsync_SnsEnvelopeTraceParentAndAnXRayHeader_JobContinuesTheSendersTrace()
+    {
+        // An enveloped message from a topic with X-Ray active tracing: SQS adds AWSTraceHeader, the sender's traceparent
+        // is in the envelope. The sender's wins.
+        var (queueUrl, _) = await SharedFlociContainer.CreateQueueAsync(_sqs, "in", ct: CT);
+        var envelope = new
+        {
+            Type = "Notification",
+            MessageId = Guid.NewGuid().ToString(),
+            TopicArn = "arn:aws:sns:us-east-1:000000000000:purchases",
+            Message = JsonSerializer.Serialize(new BridgePurchaseEvent { OrderId = "o-1", Amount = 5 }),
+            MessageAttributes = new Dictionary<string, object>
+            {
+                ["Type"] = new { Type = "String", Value = "PurchaseEvent" },
+                [BridgeAttributeNames.TraceParent] = new { Type = "String", Value = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01" },
+            },
+        };
+        await _sqs.SendMessageAsync(
+            new SendMessageRequest
+            {
+                QueueUrl = queueUrl,
+                MessageBody = JsonSerializer.Serialize(envelope),
+                MessageSystemAttributes = new()
+                {
+                    ["AWSTraceHeader"] = new MessageSystemAttributeValue { DataType = "String", StringValue = "Root=1-5759e988-bd862e3fe1be46a994272793;Parent=53995c3f42cd8ad8;Sampled=1" },
+                },
+            },
+            CT);
+        var listener = CreateListener(queueUrl, x => x.Mapper = SqsMappers.Sns(BridgeMappers.TypeAttribute().Map<BridgePurchaseEvent>("PurchaseEvent")));
+
+        await listener.PollOnceAsync(CT);
+
+        var job = await _fixture.CreateContext().Set<Job>().AsNoTracking().SingleAsync(CT);
+        job.TraceId.ShouldBe(new Guid("4bf92f3577b34da6a3ce929d0e0e4736"));
+    }
+
+    [TimedFact]
     public async Task PollOnceAsync_MappedMessage_RecordsTheSourceFactsAsMetadata()
     {
         var (queueUrl, _) = await SharedFlociContainer.CreateQueueAsync(_sqs, "in", ct: CT);

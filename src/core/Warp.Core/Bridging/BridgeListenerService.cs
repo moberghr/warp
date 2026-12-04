@@ -308,7 +308,10 @@ internal sealed class BridgeListenerService<TContext> : WarpBackgroundService
         foreach (var item in items)
         {
             var mapped = item.Result.Message!;
-            var traceParent = item.Message.TraceParent ?? mapped.Attributes.GetValueOrDefault(BridgeAttributeNames.TraceParent);
+
+            // The mapped traceparent attribute first: an envelope's (SNS) is only in the mapped attributes, and the
+            // broker's own trace header (X-Ray's AWSTraceHeader on an SQS message) must not replace the sender's.
+            var traceParent = mapped.Attributes.GetValueOrDefault(BridgeAttributeNames.TraceParent) ?? item.Message.TraceParent;
 
             using var activity = BridgeTrace.StartReceiveActivity(traceParent);
             var jobId = await item.Result.Enqueue!(publisher, new JobParameters
