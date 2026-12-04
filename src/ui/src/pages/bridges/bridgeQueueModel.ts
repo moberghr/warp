@@ -91,9 +91,42 @@ export function queueDatasets(points: BridgeQueuePoint[], series: QueueSeries[],
     borderDash: s.dashed ? [6, 4] : undefined,
     order: s.dashed ? -1 : 0,
     stack: rate ? undefined : 's',
-    data: points.map((p) => ({
+    data: (rate ? withQuietBuckets(points, windowEnd) : points).map((p) => ({
       x: new Date(p.start).getTime(),
       y: rate ? perMinute(s.value(p), coveredMinutes(p.start, p.minutes, windowEnd)) : s.value(p),
     })),
   }));
+}
+
+const quiet = (start: number, minutes: number): BridgeQueuePoint => ({
+  start: new Date(start).toISOString(),
+  minutes,
+  received: 0,
+  duplicates: 0,
+  unmapped: 0,
+  receiveFailures: 0,
+  sent: 0,
+  sendFailures: 0,
+});
+
+/**
+ * The server returns only buckets with traffic, so a line drawn through them crossed a quiet stretch as one
+ * diagonal. This adds zero points where a gap starts and ends (and after the last bucket, up to the window end), so
+ * the line drops to zero and stays there.
+ */
+export function withQuietBuckets(points: BridgeQueuePoint[], windowEnd: string): BridgeQueuePoint[] {
+  const sorted = [...points].sort((a, b) => new Date(a.start).getTime() - new Date(b.start).getTime());
+  const end = new Date(windowEnd).getTime();
+  const filled: BridgeQueuePoint[] = [];
+  sorted.forEach((p, i) => {
+    filled.push(p);
+    const pEnd = new Date(p.start).getTime() + p.minutes * 60_000;
+    const next = sorted[i + 1];
+    const gapEnd = next ? new Date(next.start).getTime() : end;
+    if (pEnd >= gapEnd) return;
+    filled.push(quiet(pEnd, p.minutes));
+    const lastQuiet = next ? gapEnd - next.minutes * 60_000 : null;
+    if (lastQuiet != null && lastQuiet > pEnd) filled.push(quiet(lastQuiet, next!.minutes));
+  });
+  return filled;
 }

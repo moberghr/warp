@@ -78,6 +78,18 @@ describe('queueDatasets', () => {
     expect(sent.order).toBeLessThan(received.order);
   });
 
+  it('drops a rate line to zero across buckets with no traffic instead of drawing a diagonal over them', () => {
+    const later = { ...point, start: '2026-12-03T13:05:00Z' };
+    const [received] = queueDatasets([point, later], series, true, '2026-12-03T13:10:00Z');
+
+    expect(received.data.map((x) => [new Date(x.x).toISOString(), x.y])).toEqual([
+      ['2026-12-03T12:45:00.000Z', 8],
+      ['2026-12-03T12:50:00.000Z', 0],
+      ['2026-12-03T13:00:00.000Z', 0],
+      ['2026-12-03T13:05:00.000Z', 8],
+    ]);
+  });
+
   it('plots the filling bucket at its rate so far', () => {
     const [received] = queueDatasets([point], series, true, '2026-12-03T12:47:00Z');
 
