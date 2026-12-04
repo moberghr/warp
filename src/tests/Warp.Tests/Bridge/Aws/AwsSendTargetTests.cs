@@ -132,6 +132,31 @@ public class AwsSendTargetTests
         ex.Message.ShouldContain("WaitTimeSeconds must be 1–20");
     }
 
+    [TimedFact]
+    public void AddSqsListener_TwoQueuesWithOneName_ThrowsAndAsksForAName()
+    {
+        var ex = Should.Throw<InvalidOperationException>(() => Provider(opt => opt
+            .AddSqsListener("https://sqs.eu-west-1.amazonaws.com/111111111111/orders", x => x.Mapper = BridgeMappers.OneType<BridgePurchaseEvent>())
+            .AddSqsListener("https://sqs.eu-west-1.amazonaws.com/222222222222/orders", x => x.Mapper = BridgeMappers.OneType<BridgePurchaseEvent>())));
+
+        ex.Message.ShouldContain("sqs:orders");
+        ex.Message.ShouldContain("set Name");
+    }
+
+    [TimedFact]
+    public void AddSqsListener_TwoQueuesWithOneNameButDistinctNames_Registers()
+    {
+        using var provider = Provider(opt => opt
+            .AddSqsListener("https://sqs.eu-west-1.amazonaws.com/111111111111/orders", x =>
+            {
+                x.Name = "sqs:orders-eu";
+                x.Mapper = BridgeMappers.OneType<BridgePurchaseEvent>();
+            })
+            .AddSqsListener("https://sqs.eu-west-1.amazonaws.com/222222222222/orders", x => x.Mapper = BridgeMappers.OneType<BridgePurchaseEvent>()));
+
+        provider.GetServices<BridgeListenerRegistration>().Select(x => x.Name).ShouldBe(["sqs:orders-eu", "sqs:orders"], ignoreOrder: true);
+    }
+
     private static ServiceProvider Provider(Action<IWarpBuilder<AwsTargetContext>> configure)
     {
         var services = new ServiceCollection();

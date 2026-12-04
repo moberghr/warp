@@ -57,6 +57,9 @@ public static class AwsBridgeServiceConfiguration
         var options = new SqsListenerOptions(queueUrl);
         configure(options);
         options.ValidateSqs();
+
+        // The broker's default name, set now so two queues that end in the same name are refused at registration.
+        options.Name ??= $"{SqsBridgeBroker.Kind}:{queueUrl[(queueUrl.LastIndexOf('/') + 1)..]}";
         settings.Set(queueUrl, options.WaitTimeSeconds);
 
         return builder.AddBridgeListener(SqsBridgeBroker.Kind, options);

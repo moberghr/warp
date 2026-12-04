@@ -31,6 +31,13 @@ public static class BridgeServiceConfiguration
 
         options.Validate(options.Name ?? options.Address);
 
+        // A name known now (set, or filled in by the broker package with its default, as AddSqsListener does) must be
+        // unique. A default only the broker's Describe can work out is not known yet and is not checked here.
+        if (options.Name is { } name)
+        {
+            Names(builder.Services).Add(name);
+        }
+
         builder.Services.AddSingleton<WarpBackgroundService>(sp => new BridgeListenerService<TContext>(
             options,
             ReceivingBroker(sp, brokerKind, options.Address),
@@ -224,6 +231,19 @@ public static class BridgeServiceConfiguration
             services.AddSingleton<BridgeStartupCheckMarker>();
             services.AddHostedService(_ => new BridgeStartupCheck(services));
         }
+    }
+
+    private static BridgeListenerNames Names(IServiceCollection services)
+    {
+        if (services.LastOrDefault(x => x.ServiceType == typeof(BridgeListenerNames))?.ImplementationInstance is BridgeListenerNames names)
+        {
+            return names;
+        }
+
+        names = new BridgeListenerNames();
+        services.AddSingleton(names);
+
+        return names;
     }
 
     // A send-only broker (SNS) cannot back a listener: fail when the host builds its services, naming the address.

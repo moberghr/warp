@@ -119,7 +119,7 @@ builder.Services.AddWarpServer<AppDbContext>(opt =>
 public class PaymentReceivedHandler(AppDbContext db) : IJobHandler<PaymentReceived> { /* … */ }
 ```
 
-A listener is a `WarpBackgroundService` that runs on every server. Each loop:
+A listener is a `WarpBackgroundService` that runs on every server, named `sqs:<queue name>` unless you set `Name`. Names must be unique: two queues that end in the same name (in two accounts or regions) are refused at registration until one gets a `Name`. Each loop:
 
 1. **Receives** up to `MaxMessages` (1–10, default 10) with a long poll of `WaitTimeSeconds` (1–20, default 20). The next receive starts as soon as one returns, so a short poll (0) is refused at registration: on an empty queue it would be a tight loop of billed requests.
 2. **Maps** each message to a job. Message attributes are copied into job metadata (`attr.<name>`), and the `Metadata` hook can add more.
