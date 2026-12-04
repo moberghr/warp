@@ -233,9 +233,7 @@ public static class ServiceConfiguration
         // recorder/flusher/ingest endpoint plus the addons flag (§8.27).
         services.TryAddScoped<IClientEventQueryService>(x => new ClientEventQueryService<TContext>(x.GetRequiredService<IWarpContext>().Context));
 
-        // Unified trace view (§8.28) — one screen for a trace id, unioned from the rows Warp already persists
-        // (client request + endpoint call + jobs + adapter calls). Registered by AddWarp so dashboard-only
-        // processes resolve it; no new storage or span collector.
+        // Records an error no job, request or call carries (an unmappable bridge message) into the issue pipeline (§8.29).
         services.TryAddSingleton<IErrorOccurrenceRecorder, ErrorOccurrenceRecorder>();
 
         // Bridge queues (#441): by AddWarp, so a dashboard-only process lists the queues its servers use.
@@ -245,6 +243,10 @@ public static class ServiceConfiguration
             x.GetServices<BridgeSendEndpoint>(),
             x.GetRequiredService<TimeProvider>(),
             x.GetRequiredService<IOptions<WarpConfiguration>>().Value));
+
+        // Unified trace view (§8.28) — one screen for a trace id, unioned from the rows Warp already persists
+        // (client request + endpoint call + jobs + adapter calls). Registered by AddWarp so dashboard-only
+        // processes resolve it; no new storage or span collector.
         services.TryAddScoped<ITraceQueryService>(x => new TraceQueryService<TContext>(x.GetRequiredService<IWarpContext>().Context));
 
         // System topology (§8.35) — the aggregate of the trace view over a window, from the same existing rows. The

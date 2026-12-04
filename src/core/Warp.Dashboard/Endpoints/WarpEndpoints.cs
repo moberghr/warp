@@ -538,7 +538,6 @@ public static class WarpEndpoints
 
         apiGroup.MapGet("scheduled", async ([FromServices] IJobQueryService jobQueryService, [AsParameters] BaseListRequest request) => await jobQueryService.GetScheduledJobs(request));
 
-        // Sagas — endpoints return 404 when the addon isn't registered (drives sidebar hide).
         // Bridge queues (#441): every queue a bridge receives from or sends to, with its numbers; 404 without any.
         apiGroup.MapGet("bridges/queues", async ([FromServices] IBridgeQueueQueryService? svc, [FromQuery] int? hours, CancellationToken ct) =>
             svc is null || !await svc.HasQueuesAsync(ct) ? Results.NotFound() : Results.Ok(await svc.ListAsync(hours ?? 24, ct)));
@@ -551,6 +550,7 @@ public static class WarpEndpoints
         apiGroup.MapGet("bridges/queues/{id}/sent", async ([FromServices] IBridgeQueueQueryService? svc, string id, [FromQuery] string? before, [FromQuery] int? limit, CancellationToken ct) =>
             svc is null || !await svc.HasQueuesAsync(ct) ? Results.NotFound() : Results.Ok(await svc.SentMessagesAsync(id, before, limit ?? 25, ct)));
 
+        // Sagas — endpoints return 404 when the addon isn't registered (drives sidebar hide).
         apiGroup.MapGet("sagas", async (
             [FromServices] ISagaQueryService? svc,
             [FromQuery] int page,
