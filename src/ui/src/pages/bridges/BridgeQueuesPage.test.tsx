@@ -71,13 +71,34 @@ describe('bridge queues page', () => {
     expect((await screen.findByRole('heading', { level: 1 })).textContent).toContain('Bridges');
   });
 
-  it('sets the queue kind and direction on the name\'s baseline', async () => {
+  it('titles a queue with its name, kind and direction', async () => {
     renderAt('/bridges/a1b2c3d4e5f60718?hours=1');
 
     const title = await screen.findByTestId('queue-title');
-    expect(title.className).toContain('items-baseline');
-    expect(title.querySelector('h1')?.className).toContain('mb-0');
+    expect(title.querySelector('h1')?.textContent).toContain('order-events');
     expect(title.textContent).toContain('SQS · in');
+  });
+
+  it('opens a queue in the window chosen on the list', async () => {
+    renderAt('/bridges');
+    await screen.findByText('order-events');
+    fireEvent.click(screen.getByRole('button', { name: '7 d' }));
+    await waitFor(() => expect(requested.some((x) => x.url === '/bridges/queues' && x.hours === 168)).toBe(true));
+
+    fireEvent.click(await screen.findByText('order-events'));
+
+    expect(await screen.findByTestId('queue-title')).toBeTruthy();
+    expect(requested.some((x) => x.url === '/bridges/queues/a1b2c3d4e5f60718' && x.hours === 168)).toBe(true);
+  });
+
+  it('asks the server again when the window is changed on a queue', async () => {
+    renderAt('/bridges/a1b2c3d4e5f60718');
+    await screen.findByTestId('queue-title');
+    expect(requested.some((x) => x.url === '/bridges/queues/a1b2c3d4e5f60718' && x.hours === 24)).toBe(true);
+
+    fireEvent.click(screen.getByRole('button', { name: '6 h' }));
+
+    await waitFor(() => expect(requested.some((x) => x.url === '/bridges/queues/a1b2c3d4e5f60718' && x.hours === 6)).toBe(true));
   });
 
   it('asks the server for the chosen window', async () => {

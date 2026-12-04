@@ -90,6 +90,20 @@ describe('queueDatasets', () => {
     ]);
   });
 
+  it('stacks raw counts, without gap points, for the failures chart', () => {
+    const later = { ...point, start: '2026-12-03T13:05:00Z', received: 3 };
+    const datasets = queueDatasets([point, later], series, false, '2026-12-03T13:10:00Z');
+
+    expect(datasets.map((x) => x.stack)).toEqual(['s', 's']);
+    expect(datasets[0].data.map((x) => x.y)).toEqual([40, 3]);
+  });
+
+  it('draws nothing from no points', () => {
+    const datasets = queueDatasets([], series, true, '2026-12-03T13:10:00Z');
+
+    expect(datasets.map((x) => x.data)).toEqual([[], []]);
+  });
+
   it('plots the filling bucket at its rate so far', () => {
     const [received] = queueDatasets([point], series, true, '2026-12-03T12:47:00Z');
 

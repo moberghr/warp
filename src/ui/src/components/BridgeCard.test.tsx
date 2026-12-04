@@ -42,7 +42,22 @@ describe('BridgeCard', () => {
 
     expect(screen.getByTestId('bridge-wait').textContent).toContain('3.4s');
     expect(screen.getByText('SNS order-placed')).toBeTruthy();
-    expect(screen.getByText('Delivery attempt:')).toBeTruthy();
+    expect(screen.getByText('Delivery attempt:').parentElement?.textContent).toBe('Delivery attempt: 2');
+  });
+
+  it('shows a send job its target address and message id, and no source facts', () => {
+    renderIn(<BridgeCard target={{ kind: 'sns', address: 'arn:aws:sns:eu-west-1:000000000000:order-events', messageId: 'sns-1' }} />);
+
+    expect(screen.getByText('Sent to:').parentElement?.textContent).toBe('Sent to: arn:aws:sns:eu-west-1:000000000000:order-events');
+    expect(screen.getByText('Message id:').parentElement?.textContent).toBe('Message id: sns-1');
+    expect(screen.queryByTestId('bridge-wait')).toBeNull();
+    expect(screen.queryByTestId('bridge-sender')).toBeNull();
+  });
+
+  it('renders nothing for a job no bridge touched', () => {
+    const { container } = renderIn(<BridgeCard />);
+
+    expect(container.textContent).toBe('');
   });
 
   it('shows a sender in another database as text', () => {
