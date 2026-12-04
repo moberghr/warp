@@ -465,6 +465,25 @@ public abstract class BridgeListenerTestsBase : IAsyncLifetime
     }
 
     [TimedFact]
+    public async Task GetAsync_AnotherQueuesCounts_AreNotItsOwn()
+    {
+        AddPurchase("o-1");
+        var listener = CreateListener();
+        await listener.PollOnceAsync(CT);
+        var ctx = _fixture.CreateContext();
+        var tier = BridgeQueueKeys.TierSuffix(DateTime.UtcNow, new WarpConfiguration().FineResolutionMinutes);
+        ctx.Set<Counter>().Add(BridgeQueueKeys.Count(BridgeQueueKeys.QueueId(InMemoryBridgeBroker.Kind, "memory://other"), BridgeQueueKeys.Received, 7, tier));
+        await ctx.SaveChangesAsync(CT);
+
+        await using var scope = _provider!.CreateAsyncScope();
+        var detail = await scope.ServiceProvider.GetRequiredService<IBridgeQueueQueryService>().GetAsync(BridgeQueueKeys.QueueId(InMemoryBridgeBroker.Kind, Address), 1, CT);
+
+        detail.ShouldNotBeNull();
+        detail.Queue.Stats.Received.ShouldBe(1);
+        detail.Points.Sum(x => x.Received).ShouldBe(1);
+    }
+
+    [TimedFact]
     public async Task GetAsync_UnknownId_IsNull()
     {
         CreateListener();

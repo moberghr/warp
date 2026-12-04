@@ -108,7 +108,7 @@ internal sealed class BridgeQueueQueryService : IBridgeQueueQueryService
             return null;
         }
 
-        var buckets = (await BucketsAsync(from, to, ct))
+        var buckets = (await BucketsAsync(from, to, ct, id))
             .Where(x => string.Equals(x.QueueId, id, StringComparison.Ordinal))
             .ToList();
         queue.Stats = Stats(buckets);
@@ -442,10 +442,12 @@ internal sealed class BridgeQueueQueryService : IBridgeQueueQueryService
     }
 
     // The window's bridgeq bucket rows, folded and pending alike, parsed. A bucket counts when it starts inside the window.
-    private async Task<List<Bucket>> BucketsAsync(DateTime from, DateTime to, CancellationToken ct)
+    // Every queue's buckets, or one queue's (the detail page): its keys start with bridgeq:{id}, the id a fixed-length
+    // hash, followed by ':' (a count) or '.' (a histogram).
+    private async Task<List<Bucket>> BucketsAsync(DateTime from, DateTime to, CancellationToken ct, string? onlyQueueId = null)
     {
         var patterns = BucketKeyFilters.ForWindow(from, to, MaxDayPatterns);
-        const string prefix = BridgeQueueKeys.Prefix + ":";
+        var prefix = onlyQueueId is null ? BridgeQueueKeys.Prefix + ":" : $"{BridgeQueueKeys.Prefix}:{onlyQueueId}";
 
         var folded = await BucketKeyFilters.WhereKeyLikeAny(_context.Set<Statistic>().AsNoTracking(), x => x.Key, patterns)
             .Where(x => x.Key.StartsWith(prefix))
