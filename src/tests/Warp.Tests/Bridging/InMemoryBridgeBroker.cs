@@ -11,12 +11,21 @@ internal sealed class InMemoryBridgeBroker : IBridgeBroker
     private readonly Lock _gate = new();
     private readonly Dictionary<string, List<Entry>> _queues = new(StringComparer.Ordinal);
     private int _sequence;
+    private int _receiveCalls;
 
     public bool RedeliverUnacknowledged { get; set; }
 
     public bool DropAcknowledgements { get; set; }
 
     public Exception? ReceiveException { get; set; }
+
+    // When set, ReceiveException is thrown this many times, then receives succeed again.
+    public int? ReceiveFailuresLeft { get; set; }
+
+    public int ReceiveCalls => Volatile.Read(ref _receiveCalls);
+
+    // Released after each acknowledge, so a test driving the listener loop knows a batch was committed.
+    public SemaphoreSlim Acknowledged { get; } = new(0);
 
     public Exception? AcknowledgeException { get; set; }
 
@@ -56,8 +65,14 @@ internal sealed class InMemoryBridgeBroker : IBridgeBroker
 
     public Task<IReadOnlyList<BridgeReceivedMessage>> ReceiveAsync(string address, int maxMessages, CancellationToken ct)
     {
-        if (ReceiveException is { } exception)
+        Interlocked.Increment(ref _receiveCalls);
+        if (ReceiveException is { } exception && ReceiveFailuresLeft is not 0)
         {
+            if (ReceiveFailuresLeft is { } left)
+            {
+                ReceiveFailuresLeft = left - 1;
+            }
+
             throw exception;
         }
 
@@ -103,6 +118,8 @@ internal sealed class InMemoryBridgeBroker : IBridgeBroker
                 }
             }
         }
+
+        Acknowledged.Release();
 
         return Task.FromResult<IReadOnlyList<BridgeAcknowledgeFailure>>(failures);
     }

@@ -3,6 +3,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
+using Microsoft.Extensions.Time.Testing;
 using Shouldly;
 using Warp.Core;
 using Warp.Core.BackgroundServices;
@@ -585,7 +586,7 @@ public abstract class BridgeListenerTestsBase : IAsyncLifetime
     }
 
     [TimedFact]
-    public async Task PollDepthAsync_BrokerWithoutDepth_PageHasNoneAndTheBrokerIsNotAskedAgain()
+    public async Task PollDepthAsync_BrokerWithoutDepth_PageHasNoDepth()
     {
         var listener = CreateListener();
 
@@ -595,6 +596,58 @@ public abstract class BridgeListenerTestsBase : IAsyncLifetime
         (await scope.ServiceProvider.GetRequiredService<IBridgeQueueQueryService>().ListAsync(1, CT)).ShouldHaveSingleItem().Depth.ShouldBeNull();
         (await _fixture.CreateContext().Set<Statistic>().CountAsync(x => x.Key.StartsWith(BridgeListenerStats.GaugePrefix + "depth"), CT)).ShouldBe(0);
         _broker.DepthReads.ShouldBe(1);
+    }
+
+    [TimedFact]
+    public async Task ExecuteAsync_ReceiveThrowsThenRecovers_RecordsTheFailureCommitsTheMessageAndStopsOnCancel()
+    {
+        AddPurchase("o-1");
+        _broker.ReceiveException = new InvalidOperationException("throttled");
+        _broker.ReceiveFailuresLeft = 1;
+        var time = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        var listener = CreateListener(x => x.ErrorDelay = TimeSpan.Zero, time: time);
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(CT);
+
+        // On its own thread: an in-memory receive completes synchronously, so the loop never yields.
+        var run = Task.Run(() => listener.InvokeExecuteAsync(cts.Token), CT);
+        (await _broker.Acknowledged.WaitAsync(TimeSpan.FromSeconds(5), CT)).ShouldBeTrue("the receive after the failure commits the message");
+
+        // Past the depth interval: a broker that reported no depth must still not be asked again.
+        time.Advance(BridgeListenerStats.DepthInterval * 2);
+        var callsAfterCommit = _broker.ReceiveCalls;
+        while (_broker.ReceiveCalls < callsAfterCommit + 2)
+        {
+            await Task.Yield();
+        }
+
+        await cts.CancelAsync();
+        await run.WaitAsync(TimeSpan.FromSeconds(5), CT);
+
+        (await _fixture.CreateContext().Set<Job>().CountAsync(CT)).ShouldBe(1);
+        _broker.Count(Address).ShouldBe(0);
+        var counters = await _fixture.CreateContext().Set<Counter>().AsNoTracking().Select(x => x.Key).ToListAsync(CT);
+        counters.ShouldContain(x => x.Contains(BridgeQueueKeys.ReceiveFailed, StringComparison.Ordinal));
+        (await _fixture.CreateContext().Set<Statistic>().AsNoTracking().AnyAsync(x => x.Key == BridgeListenerStats.LastError(listener.Name), CT)).ShouldBeTrue();
+        _broker.DepthReads.ShouldBe(1, "a broker without depth is asked once, not on every pass of the loop");
+    }
+
+    [TimedFact]
+    public async Task ExecuteAsync_CancelledWhileWaitingOutAFailure_Stops()
+    {
+        _broker.ReceiveException = new InvalidOperationException("throttled");
+        var listener = CreateListener(x => x.ErrorDelay = TimeSpan.FromHours(1));
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(CT);
+
+        var run = Task.Run(() => listener.InvokeExecuteAsync(cts.Token), CT);
+        while (_broker.ReceiveCalls < 1)
+        {
+            await Task.Yield();
+        }
+
+        await cts.CancelAsync();
+
+        await run.WaitAsync(TimeSpan.FromSeconds(5), CT);
+        _broker.ReceiveCalls.ShouldBe(1);
     }
 
     [TimedFact]
@@ -659,9 +712,9 @@ public abstract class BridgeListenerTestsBase : IAsyncLifetime
         return _broker.Add(Address, $"{{\"orderId\":\"{orderId}\",\"amount\":12.5}}", attributes, traceParent, sentAt);
     }
 
-    private BridgeListenerService<TestContext> CreateListener(Action<BridgeListenerOptions>? configure = null, Action<WarpConfiguration>? warp = null)
+    private BridgeListenerService<TestContext> CreateListener(Action<BridgeListenerOptions>? configure = null, Action<WarpConfiguration>? warp = null, TimeProvider? time = null)
     {
-        _provider = CreateServices(addListener: true, configure, warp);
+        _provider = CreateServices(addListener: true, configure, warp, time);
 
         return _provider.GetServices<WarpBackgroundService>()
             .OfType<BridgeListenerService<TestContext>>()
@@ -669,7 +722,7 @@ public abstract class BridgeListenerTestsBase : IAsyncLifetime
     }
 
     // addListener: false is a dashboard-only process: AddWarp with a provider, no listener registered.
-    private ServiceProvider CreateServices(bool addListener, Action<BridgeListenerOptions>? configure = null, Action<WarpConfiguration>? warp = null)
+    private ServiceProvider CreateServices(bool addListener, Action<BridgeListenerOptions>? configure = null, Action<WarpConfiguration>? warp = null, TimeProvider? time = null)
     {
         using var probe = _fixture.CreateContext();
         var connectionString = probe.Database.GetConnectionString()!;
@@ -689,6 +742,11 @@ public abstract class BridgeListenerTestsBase : IAsyncLifetime
             }
         });
         services.AddKeyedSingleton<IBridgeBroker>(InMemoryBridgeBroker.Kind, _broker);
+        if (time is not null)
+        {
+            services.AddSingleton(time);
+        }
+
         services.AddWarp<TestContext>(opt =>
         {
             if (isPostgres)
