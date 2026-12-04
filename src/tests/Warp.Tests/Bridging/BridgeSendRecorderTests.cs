@@ -11,17 +11,22 @@ public sealed class BridgeSendRecorderTests
     private const int Capacity = 10_000;
 
     [TimedFact]
-    public void Record_PastCapacity_KeepsTheFirstSamplesAndDoesNotThrow()
+    public void Record_PastCapacity_KeepsTheFirstSamplesAndReportsEachDrop()
     {
         var recorder = new BridgeSendRecorder();
+        var dropped = 0;
 
         for (var i = 0; i < Capacity + 3; i++)
         {
-            recorder.Record(new BridgeSendSample("sqs", "memory://out", Succeeded: true, 1, DateTime.UtcNow));
+            if (!recorder.Record(new BridgeSendSample("sqs", "memory://out", Succeeded: true, 1, DateTime.UtcNow)))
+            {
+                dropped++;
+            }
         }
 
-        // The drops are counted in DroppedRecordCounters, process-wide; a server in another test may drain that
-        // counter at any time, so the bounded queue is what this test pins.
+        // Every drop is reported at the producer (and tracked in DroppedRecordCounters, process-wide, which a server in
+        // another test may drain at any time, so it is not asserted here).
+        dropped.ShouldBe(3);
         recorder.Reader.Count.ShouldBe(Capacity);
     }
 }

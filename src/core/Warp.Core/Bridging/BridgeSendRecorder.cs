@@ -15,12 +15,17 @@ internal sealed class BridgeSendRecorder
 
     public ChannelReader<BridgeSendSample> Reader => _queue.Reader;
 
-    public void Record(BridgeSendSample sample)
+    // False when the sample was dropped (and counted as a drop); the send handler ignores it.
+    public bool Record(BridgeSendSample sample)
     {
-        if (!_queue.TryAdd(sample))
+        if (_queue.TryAdd(sample))
         {
-            DroppedRecordCounters.Track(DropPipeline.Bridge, 1);
+            return true;
         }
+
+        DroppedRecordCounters.Track(DropPipeline.Bridge, 1);
+
+        return false;
     }
 
     public void Complete() => _queue.Complete();
