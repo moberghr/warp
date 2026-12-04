@@ -20,7 +20,7 @@ import { shortType, shortId } from '@/utils/format';
 import { LoadingState, ErrorState } from '@/components/PageState';
 import { Briefcase, Mail, Layers, Inbox } from 'lucide-react';
 import { brokerNodes, type BrokerNode } from '@/lib/traceBridge';
-import { bridgeEndpointName, bridgeKindLabel, formatBrokerWait } from '@/lib/bridge';
+import { bridgeEndpointLabel, bridgeEndpointName, bridgeKindLabel, formatBrokerWait } from '@/lib/bridge';
 import type { State } from '@/types';
 import type { TraceJobModel, TraceGraph } from '@/types';
 import * as api from '@/api';
@@ -104,7 +104,7 @@ function BrokerGraphNode({ data }: NodeProps) {
     <div
       className="border border-dashed border-amber-400 rounded-lg px-3 py-2 bg-amber-50 dark:bg-amber-950/30"
       style={{ width: NODE_WIDTH, minHeight: NODE_HEIGHT }}
-      title={d.address}
+      title={d.viaAddress ? `${d.viaAddress} → ${d.address}` : d.address}
     >
       <Handle type="target" position={Position.Left} className="!bg-transparent !border-0 !w-0 !h-0" />
       <div className="flex items-center gap-2 mb-1">
@@ -112,6 +112,9 @@ function BrokerGraphNode({ data }: NodeProps) {
         <span className="text-xs text-muted-foreground">{bridgeKindLabel(d.kind)} queue</span>
       </div>
       <div className="text-sm font-medium truncate">{bridgeEndpointName(d.address)}</div>
+      {d.viaKind && d.viaAddress && (
+        <div data-testid="broker-node-via" className="text-xs text-muted-foreground truncate">via {bridgeEndpointLabel(d.viaKind, d.viaAddress)}</div>
+      )}
       {d.waitMs != null && <div className="text-xs text-muted-foreground mt-1">waited {formatBrokerWait(d.waitMs)}</div>}
       <Handle type="source" position={Position.Right} className="!bg-transparent !border-0 !w-0 !h-0" />
     </div>

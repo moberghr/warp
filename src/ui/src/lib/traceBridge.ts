@@ -13,6 +13,9 @@ export interface BrokerNode {
   from: string | null;
   /** The job after the queue: the received job. Null for a target leaf. */
   to: string | null;
+  /** The envelope the message came through before the queue (an SNS topic): its kind and address. */
+  viaKind?: string | null;
+  viaAddress?: string | null;
 }
 
 export function brokerNodes(jobs: TraceJobModel[]): BrokerNode[] {
@@ -25,7 +28,16 @@ export function brokerNodes(jobs: TraceJobModel[]): BrokerNode[] {
     if (!source) continue;
     const from = source.senderJobId && inTrace.has(source.senderJobId) ? source.senderJobId : null;
     if (from) received.add(from);
-    nodes.push({ id: `broker-in-${job.id}`, kind: source.kind, address: source.address, waitMs: source.waitMs, from, to: job.id });
+    nodes.push({
+      id: `broker-in-${job.id}`,
+      kind: source.kind,
+      address: source.address,
+      waitMs: source.waitMs,
+      from,
+      to: job.id,
+      viaKind: source.viaKind,
+      viaAddress: source.viaAddress,
+    });
   }
 
   for (const job of jobs) {

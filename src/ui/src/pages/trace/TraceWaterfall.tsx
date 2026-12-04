@@ -104,14 +104,15 @@ function WaterfallRow({ row }: { row: Row }) {
   const { span, depth, leftPct, widthPct } = row;
   const s = SOURCE_STYLES[span.source];
   const detail = detailLink(span);
-  const name = <span className="font-mono text-xs truncate">{shortName(span)}</span>;
+  const label = shortName(span);
+  const name = <span className="font-mono text-xs truncate" title={label}>{label}</span>;
 
   return (
     <div className="flex items-center gap-2 px-2 py-1.5 text-sm">
       <div className="w-16 shrink-0">
         <span className={`inline-block rounded px-1.5 py-0.5 text-xs font-medium ${s.badge}`}>{s.label}</span>
       </div>
-      <div className="w-64 shrink-0 min-w-0 truncate" style={{ paddingLeft: `${depth * 14}px` }}>
+      <div className="w-64 lg:w-96 shrink-0 min-w-0 truncate" style={{ paddingLeft: `${depth * 14}px` }}>
         {detail ? <Link to={detail} className="text-primary hover:underline">{name}</Link> : name}
       </div>
       <div className="relative flex-1 h-4">

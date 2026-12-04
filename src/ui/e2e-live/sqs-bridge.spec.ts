@@ -315,6 +315,8 @@ test.describe.serial('SQS bridge — live Aspire stack with Floci', () => {
 
     await page.goto(`/warp/trace/${sent.traceId}`);
     await expect(page.getByText(`SNS ${TOPIC} → SQS ${ORDER_EVENTS}`, { exact: true }).first()).toBeVisible();
+    // The job graph's queue node names the topic too.
+    await expect(page.getByTestId('broker-node-via').first()).toHaveText(`via SNS ${TOPIC}`);
 
     // The topic's own page reads as a send target: no depth, the publish in its sent list.
     await page.goto(`/warp/bridges/${queueNamed(await queues(request), TOPIC).id}?hours=1`);

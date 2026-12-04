@@ -36,7 +36,7 @@ describe('brokerNodes', () => {
     const nodes = brokerNodes([job('s', { bridgeTarget: target }), job('r', { bridgeSource: source('s') })]);
 
     expect(nodes).toEqual([
-      { id: 'broker-in-r', kind: 'sqs', address: target.address, waitMs: 1200, from: 's', to: 'r' },
+      { id: 'broker-in-r', kind: 'sqs', address: target.address, waitMs: 1200, from: 's', to: 'r', viaKind: null, viaAddress: null },
     ]);
   });
 
@@ -44,7 +44,7 @@ describe('brokerNodes', () => {
     const nodes = brokerNodes([job('r', { bridgeSource: source('elsewhere') })]);
 
     expect(nodes).toEqual([
-      { id: 'broker-in-r', kind: 'sqs', address: target.address, waitMs: 1200, from: null, to: 'r' },
+      { id: 'broker-in-r', kind: 'sqs', address: target.address, waitMs: 1200, from: null, to: 'r', viaKind: null, viaAddress: null },
     ]);
   });
 
@@ -53,6 +53,18 @@ describe('brokerNodes', () => {
 
     expect(nodes).toEqual([
       { id: 'broker-out-s', kind: 'sqs', address: target.address, waitMs: null, from: 's', to: null },
+    ]);
+  });
+
+  it('keeps the topic a message came through before the queue', () => {
+    const topic = 'arn:aws:sns:us-east-1:000000000000:order-events';
+    const nodes = brokerNodes([
+      job('s', { bridgeTarget: { kind: 'sns', address: topic, messageId: 'n-1' } }),
+      job('r', { bridgeSource: { ...source('s'), viaKind: 'sns', viaAddress: topic, viaMessageId: 'n-1' } }),
+    ]);
+
+    expect(nodes).toEqual([
+      { id: 'broker-in-r', kind: 'sqs', address: target.address, waitMs: 1200, from: 's', to: 'r', viaKind: 'sns', viaAddress: topic },
     ]);
   });
 
