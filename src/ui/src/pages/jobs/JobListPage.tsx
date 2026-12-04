@@ -23,6 +23,8 @@ import {
 } from '@/api/hooks/useJobs';
 import { State } from '@/types';
 import type { JobModel } from '@/types';
+import { useDashboardStore } from '@/stores/dashboard';
+import { JOB_OUTCOMES_HREF, formatCount, retainedSummary } from '@/lib/allTimeTotals';
 
 type PendingAction =
   | { kind: 'requeue-one'; id: string }
@@ -58,6 +60,10 @@ export default function JobListPage() {
   const deleteByType = useDeleteFailedJobsByType();
 
   const [pending, setPending] = useState<PendingAction | null>(null);
+
+  // The all-time counters ride the status payload, which the store gets from both the /status poll and the SignalR
+  // push, so the header follows either path without a fetch of its own.
+  const stats = useDashboardStore((x) => x.stats);
 
   const runPending = () => {
     if (!pending) return;
@@ -249,7 +255,7 @@ export default function JobListPage() {
     <div>
       <div className="flex items-center justify-between mb-4">
         <h1 className="text-2xl font-bold">{title} Jobs</h1>
-        <span className="text-sm text-muted-foreground">{data.totalCount} total</span>
+        <ListCount state={activeState} totalCount={data.totalCount} stats={stats} />
       </div>
 
       {/* Failed type filter bar */}
@@ -351,6 +357,31 @@ export default function JobListPage() {
         onConfirm={runPending}
       />
     </div>
+  );
+}
+
+function ListCount({
+  state,
+  totalCount,
+  stats,
+}: {
+  state: string;
+  totalCount: number;
+  stats: Parameters<typeof retainedSummary>[2];
+}) {
+  const summary = retainedSummary(state, totalCount, stats);
+  if (!summary) {
+    return <span className="text-sm text-muted-foreground">{totalCount} total</span>;
+  }
+
+  return (
+    <span className="text-sm text-muted-foreground" title={summary.hint} data-testid="retained-summary">
+      {formatCount(summary.retained)} retained
+      {' · '}
+      <Link to={JOB_OUTCOMES_HREF} className="hover:text-foreground hover:underline">
+        {formatCount(summary.allTime)} {summary.allTimeLabel}
+      </Link>
+    </span>
   );
 }
 

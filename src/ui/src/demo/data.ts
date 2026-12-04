@@ -228,9 +228,12 @@ export function getDashboardStats(): DashboardStatistics {
     messagesCompleted: 143,
     messagesFailed: 5,
     messages: 156,
-    totalSucceeded: 15692,
-    totalFailed: 47,
-    totalDeleted: 62,
+    // The all-time outcome counters run well ahead of the retained state counts above (completed/deleted rows
+    // expire after JobExpirationTimeout; the counters never go down), as on any deployment older than its
+    // retention period, so the "retained · all time" copy reads as two different numbers in the demo too.
+    totalSucceeded: 1248305,
+    totalFailed: 1362,
+    totalDeleted: 4817,
     totalCreated: 15847,
     adapterRecordsDropped: 0,
     endpointRecordsDropped: 0,
