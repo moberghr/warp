@@ -1,11 +1,11 @@
-namespace Warp.Bridge.Sqs;
+namespace Warp.Bridge.Aws;
 
-/// <summary>Configures where the job types matching one marker go. Returned by <see cref="SqsBridgeBuilder.SendAll{TMarker}"/>.</summary>
+/// <summary>Configures where the job types matching one marker go. Returned by <see cref="AwsBridgeBuilder.SendAll{TMarker}"/>.</summary>
 /// <typeparam name="TMarker">The host's marker interface or base class.</typeparam>
-public sealed class SqsSendAllTargetBuilder<TMarker>
+public sealed class AwsSendAllTargetBuilder<TMarker>
     where TMarker : class
 {
-    internal SqsSendAllTargetBuilder()
+    internal AwsSendAllTargetBuilder()
     {
     }
 
@@ -14,7 +14,7 @@ public sealed class SqsSendAllTargetBuilder<TMarker>
     internal string? TypeAttributeName { get; private set; }
 
     /// <summary>Sends to the SQS queue at <paramref name="queueUrl"/>.</summary>
-    public SqsSendAllTargetBuilder<TMarker> ToQueue(string queueUrl)
+    public AwsSendAllTargetBuilder<TMarker> ToQueue(string queueUrl)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(queueUrl);
 
@@ -24,7 +24,7 @@ public sealed class SqsSendAllTargetBuilder<TMarker>
     }
 
     /// <summary>Names the message attribute that carries each type's name (default <c>Type</c>); the value is each type's default wire name.</summary>
-    public SqsSendAllTargetBuilder<TMarker> TypeAttribute(string name)
+    public AwsSendAllTargetBuilder<TMarker> TypeAttribute(string name)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
 

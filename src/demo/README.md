@@ -86,7 +86,7 @@ The registrations (`Warp.Test.Shared/Bridge/DemoBridgeRegistration.cs`):
 
 ```csharp
 // both apps
-opt.UseSqsBridge(x =>
+opt.UseAwsBridge(x =>
 {
     x.Send<OrderPlacedEvent>().ToQueue(ordersUrl);
     x.Send<PartnerShipmentNotice>().ToQueue(partnerShipmentsUrl);   // nobody in Warp listens: send-only

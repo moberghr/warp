@@ -4,13 +4,13 @@ using Amazon.SQS;
 using Amazon.SQS.Model;
 using Microsoft.Extensions.DependencyInjection;
 using Shouldly;
-using Warp.Bridge.Sqs;
+using Warp.Bridge.Aws;
 using Warp.Core.Bridging;
 using Warp.Core.Enums;
 using Warp.Tests.Bridging;
 using Warp.Tests.Fixtures;
 
-namespace Warp.Tests.Bridge.Sqs;
+namespace Warp.Tests.Bridge.Aws;
 
 // The outbound send end to end: a job enqueued through the outbox, run by a real server, lands in an emulator queue.
 [GenerateDatabaseTests(SerializeInCollection = "HeavyIntegration")]
@@ -31,7 +31,7 @@ public abstract class SqsOutboundTestsBase : IntegrationTestBase
         var (queueUrl, _) = await SharedFlociContainer.CreateQueueAsync(sqs, "out", ct: CT);
         await using var server = await WarpTestServer.StartAsync(
             Fixture,
-            config => config.UseSqsBridge(x => x.Send<BridgeOutboundCommand>().ToQueue(queueUrl).TypeAttribute("MessageType", "OrderShipped")),
+            config => config.UseAwsBridge(x => x.Send<BridgeOutboundCommand>().ToQueue(queueUrl).TypeAttribute("MessageType", "OrderShipped")),
             services => services.AddSingleton<IAmazonSQS>(sqs));
         var publisher = server.CreatePublisher();
         var jobId = await publisher.Enqueue(new BridgeOutboundCommand { OrderId = "o-42" });

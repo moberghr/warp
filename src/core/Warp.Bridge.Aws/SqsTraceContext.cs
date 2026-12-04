@@ -1,4 +1,4 @@
-namespace Warp.Bridge.Sqs;
+namespace Warp.Bridge.Aws;
 
 internal static class SqsTraceContext
 {

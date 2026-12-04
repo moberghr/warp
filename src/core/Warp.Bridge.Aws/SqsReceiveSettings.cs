@@ -1,4 +1,4 @@
-namespace Warp.Bridge.Sqs;
+namespace Warp.Bridge.Aws;
 
 // Per-queue long-poll wait, set by AddSqsListener; the broker is one per process.
 internal sealed class SqsReceiveSettings

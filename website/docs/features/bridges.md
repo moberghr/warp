@@ -13,12 +13,12 @@ A bridge replaces that code for an application that already runs Warp. It works 
 
 Everything after that is Warp as it is: retries and `Decide`, scheduling, the dashboard, issues, notifiers.
 
-The broker-neutral part (the listener loop, the mappers, de-duplication, the send job, the dashboard) lives in Core under `Warp.Core.Bridging`. `Moberg.Warp.Bridge.Sqs` holds only the AWS calls, so Core takes no AWS dependency.
+The broker-neutral part (the listener loop, the mappers, de-duplication, the send job, the dashboard) lives in Core under `Warp.Core.Bridging`. `Moberg.Warp.Bridge.Aws` holds only the AWS calls, so Core takes no AWS dependency.
 
 ## Setup
 
 ```bash
-dotnet add package Moberg.Warp.Bridge.Sqs
+dotnet add package Moberg.Warp.Bridge.Aws
 ```
 
 The bridge uses the `IAmazonSQS` registered in DI, or, when there is none, a default `AmazonSQSClient` (the AWS credential chain, the region from the environment). Credentials never go into Warp configuration.
@@ -41,7 +41,7 @@ The migration is additive. Rows are removed by `ExpirationCleanup` once they are
 builder.Services.AddWarp<AppDbContext>(opt =>
 {
     opt.UsePostgreSql();
-    opt.UseSqsBridge(sqs =>
+    opt.UseAwsBridge(sqs =>
     {
         sqs.Send<CardPurchased>().ToQueue("https://sqs.eu-west-1.amazonaws.com/123456789012/purchases");
     });
@@ -70,7 +70,7 @@ public interface IIntegrationEvent;
 public sealed class OrderPlaced : IJob, IIntegrationEvent { /* … */ }
 public sealed class OrderCancelled : IJob, IIntegrationEvent { /* … */ }
 
-opt.UseSqsBridge(sqs =>
+opt.UseAwsBridge(sqs =>
 {
     sqs.SendAll<IIntegrationEvent>().ToQueue(eventsUrl);       // OrderPlaced, OrderCancelled, … each as Type: <class name>
     sqs.Send<OrderCancelled>().ToQueue(cancellationsUrl);      // except this one (in either order)

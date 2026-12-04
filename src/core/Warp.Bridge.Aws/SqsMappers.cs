@@ -1,6 +1,6 @@
 using Warp.Core.Bridging;
 
-namespace Warp.Bridge.Sqs;
+namespace Warp.Bridge.Aws;
 
 /// <summary>AWS envelope mappers. The broker-neutral ones are in <see cref="BridgeMappers"/>.</summary>
 public static class SqsMappers

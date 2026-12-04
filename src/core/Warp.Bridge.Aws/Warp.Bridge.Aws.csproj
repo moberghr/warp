@@ -4,7 +4,7 @@
 		<TargetFrameworks>net10.0;net11.0</TargetFrameworks>
 		<ImplicitUsings>enable</ImplicitUsings>
 		<Nullable>enable</Nullable>
-		<PackageId>Moberg.Warp.Bridge.Sqs</PackageId>
+		<PackageId>Moberg.Warp.Bridge.Aws</PackageId>
 		<Description>Amazon SQS / SNS bridge for Warp: sends mapped jobs to SQS queues through the outbox, and turns SQS messages into de-duplicated Warp jobs.</Description>
 	</PropertyGroup>
 

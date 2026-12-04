@@ -2,10 +2,10 @@ using Amazon.SQS;
 using Amazon.SQS.Model;
 using Moq;
 using Shouldly;
-using Warp.Bridge.Sqs;
+using Warp.Bridge.Aws;
 using Warp.Core.Bridging;
 
-namespace Warp.Tests.Bridge.Sqs;
+namespace Warp.Tests.Bridge.Aws;
 
 // The SQS side of the broker seam, against a stubbed IAmazonSQS: request shapes, result mapping, and the faults an
 // emulator cannot produce on demand (a partial batch delete, an empty receive).

@@ -1484,9 +1484,9 @@ var id = await dispatcher.SendAsync(new WebhookSend
 
 ---
 
-## Message Broker Bridges (Moberg.Warp.Bridge.Sqs)
+## Message Broker Bridges (Moberg.Warp.Bridge.Aws)
 
-A bridge works at the edges: SQS is not Warp's transport. **Outbound:** `opt.UseSqsBridge(sqs => sqs.Send<T>().ToQueue(url))` makes the bridge `T`'s job handler, so the job row is the outbox row and a failed send is a job failure (retry, `Decide`, Failed); a sent type cannot also have a local handler (startup fails). Attributes added: the type attribute (default `Type`), `warp-message-id` (the send job id), `traceparent`. **Inbound:** `opt.AddSqsListener(url, sqs => { sqs.Queue = "..."; sqs.Mapper = BridgeMappers.TypeAttribute("Type").Map<T>("T"); })` on `AddWarpServer` runs a `WarpBackgroundService` per listener on every server: receive (long poll), map, insert job + `ReceivedMessage` inbox row in one transaction (id = UUIDv5 of queue URL + SNS MessageId / `warp-message-id` / SQS MessageId; a duplicate is dropped), delete after commit. `SqsMappers.Sns(inner)` unwraps an SNS envelope.
+A bridge works at the edges: SQS is not Warp's transport. **Outbound:** `opt.UseAwsBridge(sqs => sqs.Send<T>().ToQueue(url))` makes the bridge `T`'s job handler, so the job row is the outbox row and a failed send is a job failure (retry, `Decide`, Failed); a sent type cannot also have a local handler (startup fails). Attributes added: the type attribute (default `Type`), `warp-message-id` (the send job id), `traceparent`. **Inbound:** `opt.AddSqsListener(url, sqs => { sqs.Queue = "..."; sqs.Mapper = BridgeMappers.TypeAttribute("Type").Map<T>("T"); })` on `AddWarpServer` runs a `WarpBackgroundService` per listener on every server: receive (long poll), map, insert job + `ReceivedMessage` inbox row in one transaction (id = UUIDv5 of queue URL + SNS MessageId / `warp-message-id` / SQS MessageId; a duplicate is dropped), delete after commit. `SqsMappers.Sns(inner)` unwraps an SNS envelope.
 
 - **Migration:** the inbox table `ReceivedMessage` is always in the schema; add one migration. `ReceivedMessageRetention` (default 1 day) bounds it.
 - **Unmappable messages** stay at the broker (its redrive → DLQ) and become issues with `ErrorSource.Bridge`, grouped per queue and unknown type, never with the body.

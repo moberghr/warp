@@ -2,7 +2,7 @@ using Amazon.Runtime;
 using Amazon.SQS;
 using Amazon.SQS.Model;
 
-namespace Warp.Tests.Bridge.Sqs;
+namespace Warp.Tests.Bridge.Aws;
 
 // A real client against the emulator whose deletes can be dropped: the listener commits, the delete "succeeds",
 // and the message comes back, which is SQS redelivering after a lost delete.

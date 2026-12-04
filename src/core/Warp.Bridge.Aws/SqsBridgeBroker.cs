@@ -3,7 +3,7 @@ using Amazon.SQS;
 using Amazon.SQS.Model;
 using Warp.Core.Bridging;
 
-namespace Warp.Bridge.Sqs;
+namespace Warp.Bridge.Aws;
 
 // Warp's broker seam over the SQS API: everything AWS-shaped (request types, attribute data types, system
 // attributes, X-Ray) stays here; Core sees strings.

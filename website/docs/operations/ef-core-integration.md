@@ -121,7 +121,7 @@ For unit-testing a handler that publishes **without** any Warp store at all, use
 
 ## Addon entities are always in the schema
 
-Every addon's EF entities (`ConcurrencyLimit`, `CircuitBreakerState`, `RateLimitBucket`, `RateLimitOverride`, `SagaState`, `SagaJobLink`) and the inbox (`ReceivedMessage`, written by bridges such as `Warp.Bridge.Sqs`) are registered unconditionally by `WarpModelCustomizer`, regardless of whether the host called `opt.AddConcurrency()` / `AddCircuitBreaker()` / `AddRateLimit()` / `AddSagas()`. This means:
+Every addon's EF entities (`ConcurrencyLimit`, `CircuitBreakerState`, `RateLimitBucket`, `RateLimitOverride`, `SagaState`, `SagaJobLink`) and the inbox (`ReceivedMessage`, written by bridges such as `Warp.Bridge.Aws`) are registered unconditionally by `WarpModelCustomizer`, regardless of whether the host called `opt.AddConcurrency()` / `AddCircuitBreaker()` / `AddRateLimit()` / `AddSagas()`. This means:
 
 - A single migration covers every Warp deployment shape — no need to mirror opt-ins between your API host, Workers host, and the migrations host.
 - An empty schema on day one is identical to the schema after you opt into the rate-limit addon a year later.

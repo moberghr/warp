@@ -6,16 +6,16 @@ using Warp.Core;
 using Warp.Core.BackgroundServices;
 using Warp.Core.Bridging;
 
-namespace Warp.Bridge.Sqs;
+namespace Warp.Bridge.Aws;
 
 /// <summary>Registers the SQS bridge on a Warp builder.</summary>
-public static class SqsBridgeServiceConfiguration
+public static class AwsBridgeServiceConfiguration
 {
     /// <summary>
     /// Sends mapped job types to SQS. The <see cref="IAmazonSQS"/> client comes from DI; when none is registered
     /// the default AWS client (credential chain, region from the environment) is used.
     /// </summary>
-    public static IWarpBuilder<TContext> UseSqsBridge<TContext>(this IWarpBuilder<TContext> builder, Action<SqsBridgeBuilder> configure)
+    public static IWarpBuilder<TContext> UseAwsBridge<TContext>(this IWarpBuilder<TContext> builder, Action<AwsBridgeBuilder> configure)
         where TContext : DbContext
     {
         ArgumentNullException.ThrowIfNull(builder);
@@ -23,7 +23,7 @@ public static class SqsBridgeServiceConfiguration
 
         AddBroker(builder.Services);
 
-        var bridge = new SqsBridgeBuilder();
+        var bridge = new AwsBridgeBuilder();
         configure(bridge);
         bridge.Apply(builder);
 

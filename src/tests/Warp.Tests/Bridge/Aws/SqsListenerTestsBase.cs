@@ -5,7 +5,7 @@ using Amazon.SQS.Model;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Shouldly;
-using Warp.Bridge.Sqs;
+using Warp.Bridge.Aws;
 using Warp.Core;
 using Warp.Core.BackgroundServices;
 using Warp.Core.Bridging;
@@ -18,7 +18,7 @@ using Warp.Tests.Bridging;
 using Warp.Tests.Fixtures;
 using MessageAttributeValue = Amazon.SQS.Model.MessageAttributeValue;
 
-namespace Warp.Tests.Bridge.Sqs;
+namespace Warp.Tests.Bridge.Aws;
 
 // The inbound listener against the emulator and a real database: one receive per test through PollOnceAsync,
 // no running server.

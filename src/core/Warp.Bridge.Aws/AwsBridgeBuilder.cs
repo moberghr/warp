@@ -2,14 +2,14 @@ using Warp.Core;
 using Warp.Core.Bridging;
 using Warp.Core.Handlers;
 
-namespace Warp.Bridge.Sqs;
+namespace Warp.Bridge.Aws;
 
-/// <summary>Configures the job types sent to SQS. Passed to <c>UseSqsBridge</c>.</summary>
-public sealed class SqsBridgeBuilder
+/// <summary>Configures the job types sent to SQS. Passed to <c>UseAwsBridge</c>.</summary>
+public sealed class AwsBridgeBuilder
 {
     private readonly List<Action<IWarpBuilder>> _registrations = [];
 
-    internal SqsBridgeBuilder()
+    internal AwsBridgeBuilder()
     {
     }
 
@@ -18,10 +18,10 @@ public sealed class SqsBridgeBuilder
     /// row and a failed send is an ordinary job failure. A type sent this way cannot also have a local handler.
     /// </summary>
     [RegistersJobHandler]
-    public SqsSendTargetBuilder<T> Send<T>()
+    public AwsSendTargetBuilder<T> Send<T>()
         where T : class, IJob
     {
-        var target = new SqsSendTargetBuilder<T>();
+        var target = new AwsSendTargetBuilder<T>();
         _registrations.Add(builder =>
         {
             var queueUrl = target.QueueUrl
@@ -50,10 +50,10 @@ public sealed class SqsBridgeBuilder
     /// also have a local handler; the host fails at startup if it does.
     /// </summary>
     [RegistersJobHandler(ByMarker = true)]
-    public SqsSendAllTargetBuilder<TMarker> SendAll<TMarker>()
+    public AwsSendAllTargetBuilder<TMarker> SendAll<TMarker>()
         where TMarker : class
     {
-        var target = new SqsSendAllTargetBuilder<TMarker>();
+        var target = new AwsSendAllTargetBuilder<TMarker>();
         _registrations.Add(builder =>
         {
             var queueUrl = target.QueueUrl

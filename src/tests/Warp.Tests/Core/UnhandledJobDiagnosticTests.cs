@@ -390,7 +390,7 @@ public sealed class UnhandledJobDiagnosticTests
     [TimedFact]
     public void TypeSentThroughAMarkedInstanceMethod_IsNotReported()
     {
-        // The shape of a broker package's builder (SqsBridgeBuilder.Send<T>()), called as an extension or member.
+        // The shape of a broker package's builder (AwsBridgeBuilder.Send<T>()), called as an extension or member.
         var diagnostics = Run(BridgeSource + """
             public sealed class SendBuilder
             {

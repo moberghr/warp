@@ -11,7 +11,7 @@ using Warp.Core.Handlers;
 namespace Warp.Core.Bridging;
 
 /// <summary>
-/// Registers bridge listeners and sends. A broker package (Warp.Bridge.Sqs) calls these with its own kind after
+/// Registers bridge listeners and sends. A broker package (Warp.Bridge.Aws) calls these with its own kind after
 /// registering its <see cref="IBridgeBroker"/> as a keyed service under that kind; applications use the
 /// package's own methods.
 /// </summary>

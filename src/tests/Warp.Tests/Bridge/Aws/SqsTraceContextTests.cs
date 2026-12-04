@@ -1,7 +1,7 @@
 using Shouldly;
-using Warp.Bridge.Sqs;
+using Warp.Bridge.Aws;
 
-namespace Warp.Tests.Bridge.Sqs;
+namespace Warp.Tests.Bridge.Aws;
 
 [Trait("Category", "NoDb")]
 public class SqsTraceContextTests

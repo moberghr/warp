@@ -1,5 +1,5 @@
 using Microsoft.EntityFrameworkCore;
-using Warp.Bridge.Sqs;
+using Warp.Bridge.Aws;
 using Warp.Core;
 using Warp.Core.Bridging;
 
@@ -15,7 +15,7 @@ public static class DemoBridgeRegistration
     public static void AddDemoBridgeSend<TContext>(this IWarpBuilder<TContext> builder, DemoBridgeEndpoints endpoints)
         where TContext : DbContext
     {
-        builder.UseSqsBridge(x =>
+        builder.UseAwsBridge(x =>
         {
             x.Send<OrderPlacedEvent>().ToQueue(endpoints.OrdersQueueUrl);
             x.Send<PartnerShipmentNotice>().ToQueue(endpoints.PartnerShipmentsQueueUrl);

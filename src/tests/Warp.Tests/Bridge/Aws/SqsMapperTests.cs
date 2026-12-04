@@ -1,10 +1,10 @@
 using System.Text.Json;
 using Shouldly;
-using Warp.Bridge.Sqs;
+using Warp.Bridge.Aws;
 using Warp.Core.Bridging;
 using Warp.Tests.Bridging;
 
-namespace Warp.Tests.Bridge.Sqs;
+namespace Warp.Tests.Bridge.Aws;
 
 [Trait("Category", "NoDb")]
 public class SqsMapperTests

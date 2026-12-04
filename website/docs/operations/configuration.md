@@ -61,7 +61,7 @@ To keep application versions apart in the stored series (old vs new during a rol
 
 ### Inbox
 
-Set on `AddWarp` (or `AddWarpServer`, which inherits it). The `received_message` table is always in the schema; a bridge (such as `Warp.Bridge.Sqs`) writes one row per message it turns into a job, in the same transaction, so a redelivered message is recognised and dropped.
+Set on `AddWarp` (or `AddWarpServer`, which inherits it). The `received_message` table is always in the schema; a bridge (such as `Warp.Bridge.Aws`) writes one row per message it turns into a job, in the same transaction, so a redelivered message is recognised and dropped.
 
 | Option | Type | Default | Description |
 |--------|------|---------|-------------|

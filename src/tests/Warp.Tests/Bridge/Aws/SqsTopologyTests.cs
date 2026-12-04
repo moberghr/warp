@@ -3,14 +3,14 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Moq;
 using Shouldly;
-using Warp.Bridge.Sqs;
+using Warp.Bridge.Aws;
 using Warp.Core;
 using Warp.Core.Bridging;
 using Warp.Core.Models;
 using Warp.Core.Services;
 using Warp.Tests.Bridging;
 
-namespace Warp.Tests.Bridge.Sqs;
+namespace Warp.Tests.Bridge.Aws;
 
 // A listener behind the SNS envelope mapper still tells the topology which job types it produces: the envelope
 // forwards its inner mapper's JobTypes, so the queue gets its receive edges like a plain TypeAttribute listener.

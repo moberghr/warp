@@ -1,6 +1,6 @@
 using Warp.Core.Bridging;
 
-namespace Warp.Bridge.Sqs;
+namespace Warp.Bridge.Aws;
 
 /// <summary>One SQS listener: the bridge listener settings plus SQS's long-poll wait.</summary>
 public sealed class SqsListenerOptions : BridgeListenerOptions

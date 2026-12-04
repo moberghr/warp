@@ -1,7 +1,7 @@
 using System.Text.Json;
 using Warp.Core.Bridging;
 
-namespace Warp.Bridge.Sqs;
+namespace Warp.Bridge.Aws;
 
 /// <summary>
 /// Unwraps the SNS notification envelope (a subscription without raw delivery): the inner mapper sees
