@@ -115,6 +115,37 @@ public abstract class ReceivedMessageTestsBase : IAsyncLifetime
     }
 
     [TimedFact]
+    public async Task CleanupExpiredReceivedMessages_MoreThanATicksBatches_StopsAtTheCapAndLeavesTheRestForTheNextTick()
+    {
+        // Two batches of one row per tick: the cap that bounds the host's lock transaction (§6.2.1).
+        await SeedAsync(Guid.NewGuid(), Now.AddDays(-3));
+        await SeedAsync(Guid.NewGuid(), Now.AddDays(-3).AddSeconds(1));
+        await SeedAsync(Guid.NewGuid(), Now.AddDays(-3).AddSeconds(2));
+        var cleanup = CreateCleanup(TimeSpan.FromDays(1), batchSize: 1, maxBatchesPerTick: 2);
+
+        var deleted = await cleanup.CleanupExpiredReceivedMessagesAsync(Ct);
+
+        deleted.ShouldBe(2);
+        (await _fixture.CreateContext().Set<ReceivedMessage>().CountAsync(Ct)).ShouldBe(1);
+        (await cleanup.CleanupExpiredReceivedMessagesAsync(Ct)).ShouldBe(1, "the next tick drains the rest");
+    }
+
+    [TimedFact]
+    public async Task CleanupExpiredSentMessages_MoreThanATicksBatches_StopsAtTheCap()
+    {
+        await using (var ctx = _fixture.CreateContext())
+        {
+            ctx.Set<SentMessage>().AddRange(Enumerable.Range(0, 3).Select(x => new SentMessage { Id = Guid.CreateVersion7(), QueueId = "0123456789abcdef", SentAt = Now.AddDays(-3).AddSeconds(x), JobId = Guid.NewGuid() }));
+            await ctx.SaveChangesAsync(Ct);
+        }
+
+        var deleted = await CreateCleanup(TimeSpan.FromDays(1), batchSize: 1, maxBatchesPerTick: 2).CleanupExpiredSentMessagesAsync(Ct);
+
+        deleted.ShouldBe(2);
+        (await _fixture.CreateContext().Set<SentMessage>().CountAsync(Ct)).ShouldBe(1);
+    }
+
+    [TimedFact]
     public async Task ExecuteAsync_SweepsBothBridgeTables()
     {
         await SeedAsync(Guid.NewGuid(), Now.AddDays(-2));
@@ -147,7 +178,8 @@ public abstract class ReceivedMessageTestsBase : IAsyncLifetime
         await ctx.SaveChangesAsync(Ct);
     }
 
-    private ExpirationCleanup<TestContext> CreateCleanup(TimeSpan retention, int batchSize)
+    // maxBatchesPerTick: the sweep's per-tick cap (100 in production), lowered so a few rows reach it.
+    private ExpirationCleanup<TestContext> CreateCleanup(TimeSpan retention, int batchSize, int maxBatchesPerTick = 100)
     {
         var configuration = new WarpServerConfiguration
         {
@@ -160,6 +192,9 @@ public abstract class ReceivedMessageTestsBase : IAsyncLifetime
             new TestServerContext(_fixture.CreateContext()),
             new FakeTimeProvider(new DateTimeOffset(Now)),
             Options.Create(configuration),
-            TestNotifiers.EmptyDispatcher());
+            TestNotifiers.EmptyDispatcher())
+        {
+            MaxSweepBatchesPerTick = maxBatchesPerTick,
+        };
     }
 }

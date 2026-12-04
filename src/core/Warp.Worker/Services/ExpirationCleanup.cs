@@ -394,7 +394,11 @@ public sealed class ExpirationCleanup<TContext> : IServerTask
     // requalify against the snapshotted now, so the loop naturally terminates. A pathological zero or
     // negative retention would let the flusher's live INSERTs requalify mid-loop — the cap converts that
     // into bounded work per tick instead of an endless chase.
-    private const int MaxSweepBatchesPerTick = 100;
+    private const int DefaultMaxSweepBatchesPerTick = 100;
+
+    // The batches each sweep runs per tick. A seam for tests only, so a handful of rows reaches the cap; never set in
+    // production.
+    internal int MaxSweepBatchesPerTick { get; init; } = DefaultMaxSweepBatchesPerTick;
 
     private static TimeSpan StaleRateLimitBucketAge => TimeSpan.FromSeconds(RateLimitAttribute.MaxWindowSeconds) + TimeSpan.FromDays(1);
 
