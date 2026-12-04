@@ -1,5 +1,6 @@
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using Shouldly;
 using Warp.Core;
@@ -18,6 +19,7 @@ public sealed class BridgeListenerFaultTests : IAsyncLifetime
     private const string Address = "memory://in";
 
     private readonly InMemoryBridgeBroker _broker = new();
+    private readonly FailingSaveInterceptor _saves = new();
     private SqliteConnection _connection = null!;
     private ServiceProvider _provider = null!;
 
@@ -30,7 +32,7 @@ public sealed class BridgeListenerFaultTests : IAsyncLifetime
 
         var services = new ServiceCollection();
         services.AddLogging();
-        services.AddDbContext<HarnessContext>(o => o.UseSqlite(_connection));
+        services.AddDbContext<HarnessContext>(o => o.UseSqlite(_connection).AddInterceptors(_saves));
         services.AddKeyedSingleton<IBridgeBroker>(InMemoryBridgeBroker.Kind, _broker);
         services.AddSingleton<Warp.Core.Data.IDatabaseExceptionClassifier, FakeExceptionClassifier>();
         services.AddWarp<HarnessContext>(opt =>
@@ -113,6 +115,22 @@ public sealed class BridgeListenerFaultTests : IAsyncLifetime
         _broker.Count(Address).ShouldBe(1);
     }
 
+    [TimedFact]
+    public async Task PollOnceAsync_SaveFailsForAnotherReason_CountsAFailedReceiveAndCommitsTheRest()
+    {
+        AddPurchase("o-good");
+        AddPurchase("o-bad");
+        _saves.FailWhen = x => x.ChangeTracker.Entries<Job>().Any(y => y.State == EntityState.Added && y.Entity.Message!.Contains("o-bad", StringComparison.Ordinal));
+
+        var outcome = await Listener().PollOnceAsync(CT);
+
+        outcome.ShouldBe(new BridgePollOutcome(Received: 2, Created: 1, Duplicates: 0, Unmapped: 0, Failed: 1, AcknowledgeFailures: 0));
+        _broker.Count(Address).ShouldBe(1);
+        await using var scope = _provider.CreateAsyncScope();
+        var counters = await scope.ServiceProvider.GetRequiredService<HarnessContext>().Set<Counter>().Select(x => x.Key).ToListAsync(CT);
+        counters.ShouldContain(x => x.Contains(BridgeQueueKeys.ReceiveFailed, StringComparison.Ordinal), "the Bridges page reads failed saves as failed receives");
+    }
+
     private BridgeListenerService<HarnessContext> Listener() =>
         _provider.GetServices<WarpBackgroundService>()
             .OfType<BridgeListenerService<HarnessContext>>()
@@ -128,8 +146,8 @@ public sealed class BridgeListenerFaultTests : IAsyncLifetime
             new Warp.Core.WarpConfiguration(),
             Microsoft.Extensions.Logging.Abstractions.NullLogger<BridgeListenerService<HarnessContext>>.Instance);
 
-    private string AddPurchase() =>
-        _broker.Add(Address, "{\"orderId\":\"o-1\"}", new() { ["Type"] = "PurchaseEvent" });
+    private string AddPurchase(string orderId = "o-1") =>
+        _broker.Add(Address, $"{{\"orderId\":\"{orderId}\"}}", new() { ["Type"] = "PurchaseEvent" });
 
     private async Task<int> CountAsync<T>()
         where T : class
@@ -144,5 +162,21 @@ public sealed class BridgeListenerFaultTests : IAsyncLifetime
     private sealed class ThrowingMapper : IBridgeMessageMapper
     {
         public BridgeMapResult Map(BridgeInboundMessage message) => throw new InvalidOperationException("bad mapper");
+    }
+
+    // Fails a save that is not a key clash (a full disk, a lost connection) when FailWhen says so.
+    private sealed class FailingSaveInterceptor : SaveChangesInterceptor
+    {
+        public Func<DbContext, bool>? FailWhen { get; set; }
+
+        public override ValueTask<InterceptionResult<int>> SavingChangesAsync(DbContextEventData eventData, InterceptionResult<int> result, CancellationToken cancellationToken = default)
+        {
+            if (eventData.Context is { } context && FailWhen?.Invoke(context) == true)
+            {
+                throw new DbUpdateException("the disk is full");
+            }
+
+            return base.SavingChangesAsync(eventData, result, cancellationToken);
+        }
     }
 }

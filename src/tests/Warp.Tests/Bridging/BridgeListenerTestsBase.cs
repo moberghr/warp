@@ -372,6 +372,45 @@ public abstract class BridgeListenerTestsBase : IAsyncLifetime
     }
 
     [TimedFact]
+    public async Task PollOnceAsync_MetadataHookThrowsForOneMessage_LeavesItAsAnIssueAndCommitsTheOther()
+    {
+        AddPurchase("o-good");
+        AddPurchase("o-bad");
+        var listener = CreateListener(x => x.Metadata((message, _) =>
+        {
+            if (message.Body.Contains("o-bad", StringComparison.Ordinal))
+            {
+                throw new InvalidOperationException("hook broke");
+            }
+        }));
+
+        var outcome = await listener.PollOnceAsync(CT);
+
+        outcome.ShouldBe(new BridgePollOutcome(Received: 2, Created: 1, Duplicates: 0, Unmapped: 1, Failed: 0, AcknowledgeFailures: 0));
+        var job = await _fixture.CreateContext().Set<Job>().AsNoTracking().SingleAsync(CT);
+        JsonSerializer.Deserialize<BridgePurchaseEvent>(job.Message!)!.OrderId.ShouldBe("o-good");
+        _broker.Count(Address).ShouldBe(1);
+        var occurrence = await _fixture.CreateContext().Set<ErrorOccurrence>().AsNoTracking().SingleAsync(CT);
+        occurrence.ExceptionType.ShouldBe(typeof(InvalidOperationException).FullName);
+        occurrence.Message.ShouldBe("staging the job threw InvalidOperationException");
+    }
+
+    [TimedFact]
+    public async Task PollOnceAsync_EnqueueDelegateThrowsForOneMessage_LeavesItAtTheBrokerAndCommitsTheOther()
+    {
+        AddPurchase("o-good");
+        AddPurchase("o-bad");
+        var listener = CreateListener(x => x.Mapper = new ThrowingEnqueueMapper(BridgeMappers.TypeAttribute().Map<BridgePurchaseEvent>("PurchaseEvent")));
+
+        var outcome = await listener.PollOnceAsync(CT);
+
+        outcome.ShouldBe(new BridgePollOutcome(Received: 2, Created: 1, Duplicates: 0, Unmapped: 1, Failed: 0, AcknowledgeFailures: 0));
+        (await _fixture.CreateContext().Set<Job>().CountAsync(CT)).ShouldBe(1);
+        (await _fixture.CreateContext().Set<ReceivedMessage>().CountAsync(CT)).ShouldBe(1);
+        _broker.Count(Address).ShouldBe(1);
+    }
+
+    [TimedFact]
     public async Task PollOnceAsync_ErrorGroupingOff_RecordsNoIssue()
     {
         _broker.Add(Address, "{}", new() { ["Type"] = "NobodyKnowsMe" });
@@ -662,6 +701,21 @@ public abstract class BridgeListenerTestsBase : IAsyncLifetime
     private sealed class ThrowingMapper : IBridgeMessageMapper
     {
         public BridgeMapResult Map(BridgeInboundMessage message) => throw new FormatException($"cannot read {message.Body}");
+    }
+
+    // Maps as inner does, but the job of an "o-bad" message throws when it is staged.
+    private sealed class ThrowingEnqueueMapper(IBridgeMessageMapper inner) : IBridgeMessageMapper
+    {
+        public BridgeMapResult Map(BridgeInboundMessage message)
+        {
+            var result = inner.Map(message);
+            if (!message.Body.Contains("o-bad", StringComparison.Ordinal))
+            {
+                return result;
+            }
+
+            return BridgeMapResult.Mapped(result.Message!, result.TypeName!, (_, _) => throw new FormatException("cannot stage"));
+        }
     }
 
     // An envelope mapper stand-in: unwraps nothing, but reports a via and its own de-duplication key, as SNS does.

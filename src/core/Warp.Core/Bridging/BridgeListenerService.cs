@@ -230,11 +230,32 @@ internal sealed class BridgeListenerService<TContext> : WarpBackgroundService
             toCommit.Add(new Received(message, result, inboxId));
         }
 
+        // A message whose metadata hook or Enqueue delegate throws is taken out and treated as unmappable (an issue, left
+        // at the broker); the rest are committed without it.
+        var attempt = CommitAttempt.Committed();
+        while (toCommit.Count > 0)
+        {
+            attempt = await TryCommitAsync(toCommit, ct);
+            if (attempt.Poisoned is not { } poisoned)
+            {
+                break;
+            }
+
+            toCommit.Remove(poisoned.Item);
+            unmapped++;
+            _logger.LogWarning(
+                poisoned.Error,
+                "Bridge listener {Listener} left message {MessageId} at the broker for redrive: staging its job threw",
+                Name,
+                poisoned.Item.Message.MessageId);
+            await RecordUnmappableAsync(poisoned.Item.Message, BridgeMapResult.Unmapped($"staging the job threw {poisoned.Error.GetType().Name}", poisoned.Item.Result.TypeName), poisoned.Error, ct);
+        }
+
         var created = 0;
         var failed = 0;
         if (toCommit.Count > 0)
         {
-            if (await TryCommitAsync(toCommit, ct))
+            if (attempt.Saved)
             {
                 created = toCommit.Count;
                 toAcknowledge.AddRange(toCommit.Select(x => x.Message));
@@ -244,7 +265,8 @@ internal sealed class BridgeListenerService<TContext> : WarpBackgroundService
                 // A duplicate fails the whole batch; one at a time tells the duplicates from the new ones.
                 foreach (var item in toCommit)
                 {
-                    if (toCommit.Count > 1 && await TryCommitAsync([item], ct))
+                    var single = toCommit.Count > 1 ? await TryCommitAsync([item], ct) : attempt;
+                    if (single.Saved)
                     {
                         created++;
                         toAcknowledge.Add(item.Message);
@@ -258,6 +280,7 @@ internal sealed class BridgeListenerService<TContext> : WarpBackgroundService
                     {
                         failed++;
                         _logger.LogWarning(
+                            single.SaveError,
                             "Bridge listener {Listener} could not save message {MessageId}; it stays at the broker",
                             Name,
                             item.Message.MessageId);
@@ -267,7 +290,7 @@ internal sealed class BridgeListenerService<TContext> : WarpBackgroundService
         }
 
         var acknowledgeFailures = await AcknowledgeAsync(toAcknowledge);
-        await RecordReceiveAsync(duplicates, unmapped);
+        await RecordReceiveAsync(duplicates, unmapped, failed);
 
         return new BridgePollOutcome(messages.Count, created, duplicates, unmapped, failed, acknowledgeFailures);
     }
@@ -301,7 +324,7 @@ internal sealed class BridgeListenerService<TContext> : WarpBackgroundService
             },
             ct);
 
-    private async Task<bool> TryCommitAsync(IReadOnlyList<Received> items, CancellationToken ct)
+    private async Task<CommitAttempt> TryCommitAsync(IReadOnlyList<Received> items, CancellationToken ct)
     {
         await using var scope = _scopes.CreateAsyncScope();
         var context = scope.ServiceProvider.GetRequiredService<TContext>();
@@ -317,11 +340,20 @@ internal sealed class BridgeListenerService<TContext> : WarpBackgroundService
             var traceParent = mapped.Attributes.GetValueOrDefault(BridgeAttributeNames.TraceParent) ?? item.Message.TraceParent;
 
             using var activity = BridgeTrace.StartReceiveActivity(traceParent);
-            var jobId = await item.Result.Enqueue!(publisher, new JobParameters
+            Guid jobId;
+            try
             {
-                Queue = _options.Queue,
-                Metadata = BuildMetadata(item.Message, mapped),
-            });
+                jobId = await item.Result.Enqueue!(publisher, new JobParameters
+                {
+                    Queue = _options.Queue,
+                    Metadata = BuildMetadata(item.Message, mapped),
+                });
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+            {
+                // The scope (and whatever the delegate staged) is discarded; the caller retries without this message.
+                return CommitAttempt.Poison(item, ex);
+            }
 
             // The inbox row doubles as the queue page's record of the message: the job it became and its identity.
             context.Set<ReceivedMessage>().Add(new ReceivedMessage
@@ -350,13 +382,13 @@ internal sealed class BridgeListenerService<TContext> : WarpBackgroundService
         {
             await publisher.SaveChangesAsync(ct);
 
-            return true;
+            return CommitAttempt.Committed();
         }
         catch (DbUpdateException ex)
         {
             _logger.LogDebug(ex, "Bridge listener {Listener} could not insert {Count} message(s) together", Name, items.Count);
 
-            return false;
+            return CommitAttempt.NotSaved(ex);
         }
     }
 
@@ -399,9 +431,10 @@ internal sealed class BridgeListenerService<TContext> : WarpBackgroundService
         return metadata;
     }
 
-    // The Queues page's facts for a receive that returned messages, after the batch was acknowledged. Best
-    // effort and never cancelled with the loop: a lost count must not cost a message.
-    private async Task RecordReceiveAsync(int duplicates, int unmapped)
+    // The Bridges page's facts for a receive that returned messages, after the batch was acknowledged. Best
+    // effort and never cancelled with the loop: a lost count must not cost a message. A message that could not be
+    // saved counts as a failed receive, and marks the listener as failing rather than as having received.
+    private async Task RecordReceiveAsync(int duplicates, int unmapped, int failed)
     {
         try
         {
@@ -412,9 +445,11 @@ internal sealed class BridgeListenerService<TContext> : WarpBackgroundService
             [
                 BridgeQueueKeys.Count(_queueId, BridgeQueueKeys.Duplicate, duplicates, tier),
                 BridgeQueueKeys.Count(_queueId, BridgeQueueKeys.Unmapped, unmapped, tier),
+                BridgeQueueKeys.Count(_queueId, BridgeQueueKeys.ReceiveFailed, failed, tier),
             ]));
             await context.SaveChangesAsync(CancellationToken.None);
-            await BridgeListenerStats.MarkAsync(context, BridgeListenerStats.LastReceive(Name), _time.GetUtcNow().UtcDateTime, CancellationToken.None);
+            var mark = failed > 0 ? BridgeListenerStats.LastError(Name) : BridgeListenerStats.LastReceive(Name);
+            await BridgeListenerStats.MarkAsync(context, mark, _time.GetUtcNow().UtcDateTime, CancellationToken.None);
         }
         catch (Exception ex)
         {
@@ -485,6 +520,16 @@ internal sealed class BridgeListenerService<TContext> : WarpBackgroundService
     }
 
     private sealed record Received(BridgeReceivedMessage Message, BridgeMapResult Result, Guid InboxId);
+
+    // One commit attempt: saved, not saved (SaveError: a duplicate, or anything else), or one message's staging threw.
+    private sealed record CommitAttempt(bool Saved, DbUpdateException? SaveError, (Received Item, Exception Error)? Poisoned)
+    {
+        public static CommitAttempt Committed() => new(Saved: true, SaveError: null, Poisoned: null);
+
+        public static CommitAttempt NotSaved(DbUpdateException error) => new(Saved: false, error, Poisoned: null);
+
+        public static CommitAttempt Poison(Received item, Exception error) => new(Saved: false, SaveError: null, (item, error));
+    }
 
     private static string? Truncate(string? value, int max) => value is { Length: > 0 } && value.Length > max ? value[..max] : value;
 }
