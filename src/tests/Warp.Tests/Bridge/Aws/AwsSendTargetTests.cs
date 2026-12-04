@@ -102,6 +102,20 @@ public class AwsSendTargetTests
         ex.Message.ShouldContain("send-only");
     }
 
+    [TimedTheory]
+    [InlineData(0)]
+    [InlineData(21)]
+    public void AddSqsListener_WaitTimeOutsideOneToTwenty_Throws(int seconds)
+    {
+        var ex = Should.Throw<InvalidOperationException>(() => Provider(opt => opt.AddSqsListener(QueueUrl, x =>
+        {
+            x.Mapper = BridgeMappers.OneType<BridgePurchaseEvent>();
+            x.WaitTimeSeconds = seconds;
+        })));
+
+        ex.Message.ShouldContain("WaitTimeSeconds must be 1–20");
+    }
+
     private static ServiceProvider Provider(Action<IWarpBuilder<AwsTargetContext>> configure)
     {
         var services = new ServiceCollection();

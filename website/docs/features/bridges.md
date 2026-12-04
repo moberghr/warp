@@ -120,7 +120,7 @@ public class PaymentReceivedHandler(AppDbContext db) : IJobHandler<PaymentReceiv
 
 A listener is a `WarpBackgroundService` that runs on every server. Each loop:
 
-1. **Receives** up to `MaxMessages` (default 10) with a long poll of `WaitTimeSeconds` (default 20).
+1. **Receives** up to `MaxMessages` (1–10, default 10) with a long poll of `WaitTimeSeconds` (1–20, default 20). The next receive starts as soon as one returns, so a short poll (0) is refused at registration: on an empty queue it would be a tight loop of billed requests.
 2. **Maps** each message to a job. Message attributes are copied into job metadata (`attr.<name>`), and the `Metadata` hook can add more.
 3. **Inserts** the job and an inbox row in one transaction. The inbox id is derived from the queue URL and the message's key: the sender's `warp-message-id`, else the SNS `MessageId` (an enveloped message from another sender), else the SQS `MessageId`. A Warp send retried through a topic is a new publish with a new SNS `MessageId` but the same `warp-message-id`, so it is still one job. A duplicate id means "already received": no second job. If a batch hits a duplicate, the listener falls back to one message at a time.
 4. **Deletes** the messages from SQS after the commit, duplicates included. A failed delete means a redelivery, which the inbox drops.

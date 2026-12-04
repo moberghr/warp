@@ -10,14 +10,17 @@ public sealed class SqsListenerOptions : BridgeListenerOptions
     {
     }
 
-    /// <summary>Long-poll wait, 0–20 seconds. Default 20.</summary>
+    /// <summary>
+    /// Long-poll wait, 1–20 seconds. Default 20. 0 (a short poll) is refused: the listener receives again as soon as
+    /// a receive returns, so a short poll on an empty queue would be a tight loop of billed requests.
+    /// </summary>
     public int WaitTimeSeconds { get; set; } = 20;
 
     internal void ValidateSqs()
     {
-        if (WaitTimeSeconds is < 0 or > 20)
+        if (WaitTimeSeconds is < 1 or > 20)
         {
-            throw new InvalidOperationException($"SQS listener for {Address}: WaitTimeSeconds must be 0–20.");
+            throw new InvalidOperationException($"SQS listener for {Address}: WaitTimeSeconds must be 1–20 (a long poll; 0 would receive in a tight loop on an empty queue).");
         }
 
         if (MaxMessages is < 1 or > 10)
