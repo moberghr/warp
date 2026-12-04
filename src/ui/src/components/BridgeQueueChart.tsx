@@ -2,7 +2,7 @@ import { useRef, useEffect } from 'react';
 import { Chart, BarController, BarElement, LineController, LineElement, PointElement, LinearScale, TimeScale, Tooltip, Legend } from 'chart.js';
 import 'chartjs-adapter-luxon';
 import type { BridgeQueuePoint } from '@/types/bridges';
-import { queueDatasets, type QueueSeries } from '@/pages/bridges/bridgeQueueModel';
+import { queueDatasets, seriesWithData, type QueueSeries } from '@/pages/bridges/bridgeQueueModel';
 
 Chart.register(BarController, BarElement, LineController, LineElement, PointElement, LinearScale, TimeScale, Tooltip, Legend);
 
@@ -35,7 +35,7 @@ export function BridgeQueueChart({ points, windowEnd, series, rate, yLabel, empt
     const chart = new Chart(canvasRef.current, {
       type: rate ? 'line' : 'bar',
       data: {
-        datasets: queueDatasets(points, series, rate, windowEnd),
+        datasets: queueDatasets(points, seriesWithData(points, series), rate, windowEnd),
       },
       options: {
         responsive: true,

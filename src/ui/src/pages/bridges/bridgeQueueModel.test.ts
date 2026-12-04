@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { coveredMinutes, queueDatasets, directionLabel, failureCount, formatBucketMs, perMinute, worstState } from './bridgeQueueModel';
+import { coveredMinutes, queueDatasets, seriesWithData, directionLabel, failureCount, formatBucketMs, perMinute, worstState } from './bridgeQueueModel';
 import type { BridgeListener, BridgeQueueStats } from '@/types/bridges';
 
 const listener = (state: BridgeListener['state']): BridgeListener => ({
@@ -76,5 +76,20 @@ describe('queueDatasets', () => {
     const [received] = queueDatasets([point], series, true, '2026-12-03T12:47:00Z');
 
     expect(received.data[0].y).toBe(20);
+  });
+});
+
+describe('seriesWithData', () => {
+  it('drops a series that is zero at every point, as Received on a send-only queue', () => {
+    const points = [
+      { start: '2026-12-03T12:40:00Z', minutes: 5, received: 0, sent: 12, duplicates: 0, unmapped: 0, receiveFailures: 0, sendFailures: 0 },
+      { start: '2026-12-03T12:45:00Z', minutes: 5, received: 0, sent: 9, duplicates: 0, unmapped: 0, receiveFailures: 0, sendFailures: 0 },
+    ];
+    const series = [
+      { label: 'Received / min', color: 'blue', value: (p: (typeof points)[number]) => p.received },
+      { label: 'Sent / min', color: 'violet', value: (p: (typeof points)[number]) => p.sent },
+    ];
+
+    expect(seriesWithData(points, series).map((x) => x.label)).toEqual(['Sent / min']);
   });
 });

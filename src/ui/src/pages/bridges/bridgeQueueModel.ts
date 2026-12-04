@@ -62,6 +62,14 @@ export interface QueueSeries {
 }
 
 /**
+ * The series with at least one non-zero point: a send-only queue's chart has no Received line lying on zero (and a
+ * receive-only one no Sent line), and a failure chart lists only the kinds that happened.
+ */
+export function seriesWithData(points: BridgeQueuePoint[], series: QueueSeries[]): QueueSeries[] {
+  return series.filter((s) => points.some((p) => s.value(p) > 0));
+}
+
+/**
  * The chart.js datasets of a queue chart: per-minute rates as lines (`rate`), otherwise stacked counts. Chart.js
  * draws the first dataset on top, so a dashed series is ordered first: drawn under an equal solid line it vanished.
  */
