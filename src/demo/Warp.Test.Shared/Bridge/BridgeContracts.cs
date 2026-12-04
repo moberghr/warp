@@ -34,8 +34,8 @@ public class RecordOrderPayment : IJob
     public string Reference { get; set; } = string.Empty;
 }
 
-/// <summary>A StockLevelChanged message a supplier system (not Warp) put on the supplier-stock queue.</summary>
-public class UpdateStockLevel : IJob
+/// <summary>A StockLevelChanged message a supplier system (not Warp) put on the supplier-stock queue; the job is named like the message.</summary>
+public class StockLevelChanged : IJob
 {
     public string Sku { get; set; } = string.Empty;
 
@@ -78,16 +78,16 @@ public class RecordOrderPaymentHandler : IJobHandler<RecordOrderPayment>
     }
 }
 
-public class UpdateStockLevelHandler : IJobHandler<UpdateStockLevel>
+public class StockLevelChangedHandler : IJobHandler<StockLevelChanged>
 {
-    private readonly ILogger<UpdateStockLevelHandler> _logger;
+    private readonly ILogger<StockLevelChangedHandler> _logger;
 
-    public UpdateStockLevelHandler(ILogger<UpdateStockLevelHandler> logger)
+    public StockLevelChangedHandler(ILogger<StockLevelChangedHandler> logger)
     {
         _logger = logger;
     }
 
-    public Task HandleAsync(UpdateStockLevel message, CancellationToken cancellationToken)
+    public Task HandleAsync(StockLevelChanged message, CancellationToken cancellationToken)
     {
         _logger.LogInformation("Supplier stock for {Sku} is now {Quantity}", message.Sku, message.Quantity);
 

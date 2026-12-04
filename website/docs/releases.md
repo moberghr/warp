@@ -10,6 +10,8 @@ sidebar_position: 6
 
 **Migration needed:** one new table with its primary key and one index. Add a migration to the project that owns your Warp migrations (for example `dotnet ef migrations add WarpReceivedMessage`) and apply it before deploying servers of this version; it is additive, so older servers keep running against the new schema.
 
+**Bridge mappers in one line.** A listener on a queue that carries one kind of message is `opt.AddSqsListener(url, sqs => sqs.Receive<PaymentReceived>())` (`BridgeMappers.OneType<T>()` underneath, also usable inside `SqsMappers.Sns`). Where messages are told apart by type, `BridgeMappers.TypeAttribute().Map<CardPurchased>()` takes the class's simple name, the same rule a Warp send uses for its `Type` attribute (one shared `BridgeTypeNames.DefaultFor`); `.Map<T>("name")` still takes any other name. A generic type has no default wire name on either side and must be named.
+
 **WARP003 knows bridge sends.** A job type sent through a bridge (`AddBridgeSend<T>`, `sqs.Send<T>()`) has no handler class, yet it is handled. The generator now counts the concrete type argument of a direct call to any generic method marked with the new `[RegistersJobHandler]` attribute as handled. A call through a helper generic over the type still warns.
 
 **Bridges in the dashboard.** Jobs a bridge sends or receives are first-class, read from the job's metadata with no further schema change ([Message Broker Bridges](./features/bridges.md)):

@@ -6,8 +6,8 @@ import { test, expect, type APIRequestContext, type Page } from '@playwright/tes
  * SQS and SNS; every assertion is on what the dashboard shows or serves.
  *
  * Topology (created by the migrator, see src/demo/Warp.Test.Shared/Bridge/DemoBridge.cs):
- *   orders                   warp-app sends OrderPlacedEvent (type OrderPlaced); warp-worker's sqs:fulfilment listener
- *                            receives it as FulfilOrder
+ *   orders                   warp-app sends OrderPlacedEvent (type attribute OrderPlacedEvent); warp-worker's
+ *                            sqs:fulfilment listener receives it as FulfilOrder
  *   fulfilment-order-events  fed by the order-events SNS topic (raw delivery off, so the SNS envelope is unwrapped)
  *   supplier-stock           messages no Warp produced; unmappable ones go to supplier-stock-dlq after two receives
  *
@@ -218,7 +218,7 @@ test.describe.serial('SQS bridge — live Aspire stack with Floci', () => {
     const before = await stats(request, SUPPLIER);
 
     const seeded = await seed<{ reference: string }>(request, '/seed/bridge/foreign');
-    const [job] = await completedJobs(request, seeded.reference, ['UpdateStockLevel']);
+    const [job] = await completedJobs(request, seeded.reference, ['StockLevelChanged']);
 
     const spans = await trace(request, job.traceId!);
     const broker = spans.find((x) => x.source === 'broker');
@@ -257,7 +257,7 @@ test.describe.serial('SQS bridge — live Aspire stack with Floci', () => {
     const after = await stats(request, SUPPLIER);
     expect(after.duplicates - before.duplicates, 'one duplicate').toBe(1);
     expect(after.received - before.received, 'one received message').toBe(1);
-    await completedJobs(request, seeded.reference, ['UpdateStockLevel']);
+    await completedJobs(request, seeded.reference, ['StockLevelChanged']);
   });
 
   test('an unmappable message becomes a bridge issue and no job', async ({ request, page }) => {

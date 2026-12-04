@@ -29,11 +29,6 @@ public static class DemoBridge
     /// <summary>The Warp queue every demo listener feeds; the worker drains it.</summary>
     public const string WarpQueue = "bridge-in";
 
-    public const string TypeAttribute = "Type";
-    public const string OrderPlacedType = "OrderPlaced";
-    public const string OrderPaidType = "OrderPaid";
-    public const string StockLevelChangedType = "StockLevelChanged";
-
     // Floci accepts any credentials; these are the emulator's conventional placeholders, not secrets (§1.1).
     private static readonly BasicAWSCredentials EmulatorCredentials = new("test", "test");
 

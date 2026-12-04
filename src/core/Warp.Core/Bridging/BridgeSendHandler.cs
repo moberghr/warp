@@ -35,7 +35,7 @@ internal sealed class BridgeSendHandler<T> : IJobHandler<T>
             Body = JsonSerializer.Serialize(message),
             Attributes = new Dictionary<string, string>(StringComparer.Ordinal)
             {
-                [_registration.Options.TypeAttributeName] = _registration.Options.TypeAttributeValue,
+                [_registration.Options.TypeAttributeName] = _registration.Options.TypeAttributeValue!,
                 [BridgeAttributeNames.WarpMessageId] = _jobContext.JobId.ToString(),
                 [BridgeAttributeNames.TraceParent] = BridgeTrace.CurrentTraceParent(_jobContext.TraceId),
             },

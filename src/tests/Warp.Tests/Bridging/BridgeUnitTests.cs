@@ -56,6 +56,116 @@ public class BridgeMapperTests
 }
 
 [Trait("Category", "NoDb")]
+public class BridgeWireNameTests
+{
+    [TimedFact]
+    public void DefaultFor_PlainType_IsItsSimpleName()
+    {
+        BridgeTypeNames.DefaultFor(typeof(BridgePurchaseEvent)).ShouldBe(nameof(BridgePurchaseEvent));
+    }
+
+    [TimedFact]
+    public void DefaultFor_GenericType_IsNone()
+    {
+        BridgeTypeNames.DefaultFor(typeof(BridgeEnvelope<BridgePurchaseEvent>)).ShouldBeNull();
+    }
+
+    [TimedFact]
+    public void Map_WithoutAName_ReceivesWhatASendOfTheSameClassWrites()
+    {
+        var sent = new BridgeSendOptions(typeof(BridgePurchaseEvent));
+        var mapper = BridgeMappers.TypeAttribute().Map<BridgePurchaseEvent>();
+
+        var result = mapper.Map(new BridgeInboundMessage(
+            "m-1",
+            "{\"orderId\":\"o-1\"}",
+            new Dictionary<string, string>(StringComparer.Ordinal) { [sent.TypeAttributeName] = sent.TypeAttributeValue! }));
+
+        result.IsMapped.ShouldBeTrue();
+        result.TypeName.ShouldBe(nameof(BridgePurchaseEvent));
+    }
+
+    [TimedFact]
+    public void Map_WithoutANameForAGenericType_Throws()
+    {
+        var ex = Should.Throw<InvalidOperationException>(() => BridgeMappers.TypeAttribute().Map<BridgeEnvelope<BridgePurchaseEvent>>());
+
+        ex.Message.ShouldContain("explicit type name");
+    }
+
+    [TimedFact]
+    public void AddBridgeSend_GenericTypeWithoutAName_Throws()
+    {
+        var services = new ServiceCollection();
+        services.AddDbContext<BridgeSendHandlerTests.BridgeCheckContext>(x => x.UseInMemoryDatabase("bridge-wire-name"));
+
+        Should.Throw<InvalidOperationException>(() => services.AddWarp<BridgeSendHandlerTests.BridgeCheckContext>(opt =>
+            opt.AddBridgeSend<BridgeEnvelope<BridgePurchaseEvent>>(InMemoryBridgeBroker.Kind, "memory://q")));
+    }
+
+    [TimedFact]
+    public void AddBridgeSend_GenericTypeWithAName_Registers()
+    {
+        var services = new ServiceCollection();
+        services.AddDbContext<BridgeSendHandlerTests.BridgeCheckContext>(x => x.UseInMemoryDatabase("bridge-wire-name"));
+
+        services.AddWarp<BridgeSendHandlerTests.BridgeCheckContext>(opt =>
+            opt.AddBridgeSend<BridgeEnvelope<BridgePurchaseEvent>>(InMemoryBridgeBroker.Kind, "memory://q", x => x.TypeAttributeValue = "PurchaseEnvelope"));
+
+        services.Where(x => x.ImplementationInstance is BridgeSendRegistration)
+            .Select(x => ((BridgeSendRegistration)x.ImplementationInstance!).Options.TypeAttributeValue)
+            .ShouldBe(["PurchaseEnvelope"]);
+    }
+}
+
+[Trait("Category", "NoDb")]
+public class BridgeOneTypeMapperTests
+{
+    private static readonly BridgeSingleTypeMapper<BridgePurchaseEvent> Mapper = BridgeMappers.OneType<BridgePurchaseEvent>();
+
+    [TimedFact]
+    public void Map_AnyAttributes_MapsTheBody()
+    {
+        var result = Mapper.Map(new BridgeInboundMessage("m-1", "{\"orderId\":\"o-1\",\"amount\":12.5}", new Dictionary<string, string>(StringComparer.Ordinal) { ["Type"] = "Whatever" }));
+
+        result.IsMapped.ShouldBeTrue();
+        result.TypeName.ShouldBe(nameof(BridgePurchaseEvent));
+    }
+
+    [TimedFact]
+    public void Map_BodyNotJson_IsUnmappedWithoutQuotingTheBody()
+    {
+        var result = Mapper.Map(new BridgeInboundMessage("m-1", "card 4111111111111111", new Dictionary<string, string>(StringComparer.Ordinal)));
+
+        result.IsMapped.ShouldBeFalse();
+        result.Failure.ShouldNotBeNull();
+        result.Failure.ShouldNotContain("4111");
+    }
+
+    [TimedFact]
+    public void Map_NullBody_IsUnmapped()
+    {
+        Mapper.Map(new BridgeInboundMessage("m-1", "null", new Dictionary<string, string>(StringComparer.Ordinal))).Failure.ShouldBe("body is null");
+    }
+
+    [TimedFact]
+    public void JobTypes_IsTheOneType()
+    {
+        Mapper.JobTypes.ShouldBe([typeof(BridgePurchaseEvent)]);
+    }
+
+    [TimedFact]
+    public void Receive_SetsAOneTypeMapper()
+    {
+        var options = new BridgeListenerOptions("memory://in");
+
+        options.Receive<BridgePurchaseEvent>();
+
+        options.Mapper.ShouldBeOfType<BridgeSingleTypeMapper<BridgePurchaseEvent>>().JobTypes.ShouldBe([typeof(BridgePurchaseEvent)]);
+    }
+}
+
+[Trait("Category", "NoDb")]
 public class BridgeInboxIdTests
 {
     [TimedFact]

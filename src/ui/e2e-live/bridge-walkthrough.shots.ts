@@ -4,7 +4,7 @@ import { test, expect, type APIRequestContext, type Locator, type Page } from '@
  * Screenshots of the bridge UI for a walkthrough, taken from the live Aspire stack with real traffic through Floci.
  * Not an assertion run: playwright.aspire-shots.config.ts runs it (`*.shots.ts`), the e2e-live config never does.
  *
- * Story: the orders app (warp-app) sends OrderPlaced to the `orders` queue and fulfilment (warp-worker) receives it;
+ * Story: the orders app (warp-app) sends OrderPlacedEvent to the `orders` queue and fulfilment (warp-worker) receives it;
  * the `order-events` SNS topic feeds `fulfilment-order-events`; a supplier system writes to `supplier-stock`.
  * Several minutes of traffic, a few duplicates, three unmappable messages, and one period in which the fulfilment
  * listener's receives are held back (the demo's DemoIntakeGate), so a backlog and a wait spike show.

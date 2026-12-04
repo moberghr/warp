@@ -75,9 +75,14 @@ public static class BridgeServiceConfiguration
 
         var options = new BridgeSendOptions(typeof(T));
         configure?.Invoke(options);
-        if (string.IsNullOrWhiteSpace(options.TypeAttributeName) || string.IsNullOrWhiteSpace(options.TypeAttributeValue))
+        if (string.IsNullOrWhiteSpace(options.TypeAttributeName))
         {
-            throw new InvalidOperationException($"The bridge send of {typeof(T).Name} needs a type attribute name and value.");
+            throw new InvalidOperationException($"The bridge send of {typeof(T).Name} needs a type attribute name.");
+        }
+
+        if (string.IsNullOrWhiteSpace(options.TypeAttributeValue))
+        {
+            options.TypeAttributeValue = BridgeTypeNames.Require(typeof(T), $"the bridge send of {typeof(T).Name}");
         }
 
         var registration = new BridgeSendRegistration(typeof(T), brokerKind, address, options);

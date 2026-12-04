@@ -9,7 +9,6 @@ using Warp.Core.Bridging;
 using Warp.Core.Entities;
 using Warp.Test.Shared;
 using Warp.Test.Shared.Bridge;
-using SnsAttribute = Amazon.SimpleNotificationService.Model.MessageAttributeValue;
 using SqsAttribute = Amazon.SQS.Model.MessageAttributeValue;
 
 namespace Warp.TestApp;
@@ -48,14 +47,14 @@ internal static class BridgeSeedEndpoints
             var messageIds = new List<string>();
             for (var i = 0; i < Math.Clamp(count ?? 1, 1, 10); i++)
             {
-                var body = new UpdateStockLevel { Sku = "SKU-MUG", Quantity = 10 + i, Reference = reference };
-                messageIds.Add(await SendAsync(sqs, bridge.SupplierQueueUrl, DemoBridge.StockLevelChangedType, body, ct));
+                var body = new StockLevelChanged { Sku = "SKU-MUG", Quantity = 10 + i, Reference = reference };
+                messageIds.Add(await SendAsync(sqs, bridge.SupplierQueueUrl, nameof(StockLevelChanged), body, ct));
             }
 
             return Results.Ok(new { reference, messageIds });
         });
 
-        // An OrderPaid event through the order-events SNS topic; fulfilment-order-events receives it in SNS's envelope.
+        // An order-paid event through the order-events SNS topic (it carries one kind, so no type attribute); fulfilment-order-events receives it in SNS's envelope.
         app.MapPost("/seed/bridge/sns", async (IAmazonSimpleNotificationService sns, CancellationToken ct) =>
         {
             var reference = NewReference();
@@ -63,10 +62,6 @@ internal static class BridgeSeedEndpoints
             {
                 TopicArn = bridge.OrderEventsTopicArn,
                 Message = JsonSerializer.Serialize(new RecordOrderPayment { OrderId = $"ORD-{reference[..8]}", Reference = reference }, Json),
-                MessageAttributes = new()
-                {
-                    [DemoBridge.TypeAttribute] = new SnsAttribute { DataType = "String", StringValue = DemoBridge.OrderPaidType },
-                },
             };
             var published = await sns.PublishAsync(request, ct);
 
@@ -77,7 +72,7 @@ internal static class BridgeSeedEndpoints
         app.MapPost("/seed/bridge/unmappable", async (IAmazonSQS sqs, CancellationToken ct) =>
         {
             var reference = NewReference();
-            var body = new UpdateStockLevel { Sku = "SKU-CAP", Quantity = 0, Reference = reference };
+            var body = new StockLevelChanged { Sku = "SKU-CAP", Quantity = 0, Reference = reference };
             var messageId = await SendAsync(sqs, bridge.SupplierQueueUrl, UnmappableType, body, ct);
 
             return Results.Ok(new { reference, messageId, typeName = UnmappableType });
@@ -88,9 +83,9 @@ internal static class BridgeSeedEndpoints
         {
             var reference = NewReference();
             var warpMessageId = Guid.NewGuid().ToString();
-            var body = new UpdateStockLevel { Sku = "SKU-TEE", Quantity = 7, Reference = reference };
-            var first = await SendAsync(sqs, bridge.SupplierQueueUrl, DemoBridge.StockLevelChangedType, body, ct, warpMessageId);
-            var second = await SendAsync(sqs, bridge.SupplierQueueUrl, DemoBridge.StockLevelChangedType, body, ct, warpMessageId);
+            var body = new StockLevelChanged { Sku = "SKU-TEE", Quantity = 7, Reference = reference };
+            var first = await SendAsync(sqs, bridge.SupplierQueueUrl, nameof(StockLevelChanged), body, ct, warpMessageId);
+            var second = await SendAsync(sqs, bridge.SupplierQueueUrl, nameof(StockLevelChanged), body, ct, warpMessageId);
 
             return Results.Ok(new { reference, warpMessageId, messageIds = new[] { first, second } });
         });
@@ -141,7 +136,7 @@ internal static class BridgeSeedEndpoints
     {
         var attributes = new Dictionary<string, SqsAttribute>
         {
-            [DemoBridge.TypeAttribute] = new() { DataType = "String", StringValue = typeName },
+            [BridgeAttributeNames.DefaultType] = new() { DataType = "String", StringValue = typeName },
         };
         if (warpMessageId is not null)
         {

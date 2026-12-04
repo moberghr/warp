@@ -72,14 +72,40 @@ curl -X POST http://localhost:<warp-app-port>/seed/webhooks
 The AppHost runs Floci and the migrator creates the broker topology the bridge needs (the bridge itself never
 creates queues or topics) — see `Warp.Test.Shared/Bridge/DemoBridge.cs`:
 
-The demo tells an order story: the orders app (`warp-app`) sends `OrderPlaced`, the fulfilment side
+The demo tells an order story: the orders app (`warp-app`) sends `OrderPlacedEvent`, the fulfilment side
 (`warp-worker`) receives it.
 
 | Queue | Fed by | Received by |
 |---|---|---|
-| `orders` | `warp-app`, which sends every `OrderPlacedEvent` job there with type attribute `OrderPlaced` (`UseSqsBridge(x => x.Send<OrderPlacedEvent>()…)`) | `warp-worker`'s `sqs:fulfilment` listener, as a `FulfilOrder` job |
-| `fulfilment-order-events` | the `order-events` SNS topic (subscription with raw delivery **off**, so the listener unwraps the SNS envelope with `SqsMappers.Sns`) | `sqs:order-events`, as a `RecordOrderPayment` job (type `OrderPaid`) |
-| `supplier-stock` | a supplier system that is not Warp (the seed endpoints use the AWS SDK directly); after two receives an unmappable message moves to `supplier-stock-dlq` | `sqs:supplier-stock`, as an `UpdateStockLevel` job (type `StockLevelChanged`) |
+| `orders` | `warp-app`, which sends every `OrderPlacedEvent` job there (type attribute `Type: OrderPlacedEvent`, the default) | `warp-worker`'s `sqs:fulfilment` listener, as a `FulfilOrder` job |
+| `fulfilment-order-events` | the `order-events` SNS topic, one kind of event (subscription with raw delivery **off**, so the listener unwraps the SNS envelope with `SqsMappers.Sns`) | `sqs:order-events`, as a `RecordOrderPayment` job |
+| `supplier-stock` | a supplier system that is not Warp (the seed endpoints use the AWS SDK directly) sending several types; after two receives an unmappable message moves to `supplier-stock-dlq` | `sqs:supplier-stock`, as a `StockLevelChanged` job |
+
+The registrations (`Warp.Test.Shared/Bridge/DemoBridgeRegistration.cs`):
+
+```csharp
+// both apps
+opt.UseSqsBridge(x => x.Send<OrderPlacedEvent>().ToQueue(ordersUrl));
+
+// warp-worker
+opt.AddSqsListener(ordersUrl, x =>
+{
+    x.Queue = "bridge-in";
+    x.Mapper = BridgeMappers.TypeAttribute().Map<FulfilOrder>(nameof(OrderPlacedEvent)); // the classes differ on purpose
+});
+opt.AddSqsListener(orderEventsUrl, x =>
+{
+    x.Queue = "bridge-in";
+    x.Mapper = SqsMappers.Sns(BridgeMappers.OneType<RecordOrderPayment>()); // one kind of message: no type lookup
+});
+opt.AddSqsListener(supplierUrl, x =>
+{
+    x.Queue = "bridge-in";
+    x.Mapper = BridgeMappers.TypeAttribute().Map<StockLevelChanged>(); // wire name = class name
+});
+```
+
+A queue with one kind of message and no envelope is one line: `opt.AddSqsListener(url, x => x.Receive<T>())`.
 
 The send is registered on **both** apps (`AddDemoBridgeSend`): `warp-app` stages the job and lists the queue as a
 send target, `warp-worker` executes the job, so the bridge has to be its handler there. The three listeners run on

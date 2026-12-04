@@ -43,9 +43,7 @@ builder.Services.AddWarp<AppDbContext>(opt =>
     opt.UsePostgreSql();
     opt.UseSqsBridge(sqs =>
     {
-        sqs.Send<CardPurchased>()
-            .ToQueue("https://sqs.eu-west-1.amazonaws.com/123456789012/purchases")
-            .TypeAttribute("Type");          // optional; defaults to "Type" and the type's simple name
+        sqs.Send<CardPurchased>().ToQueue("https://sqs.eu-west-1.amazonaws.com/123456789012/purchases");
     });
 });
 
@@ -61,18 +59,23 @@ await db.SaveChangesAsync();
 - **The payload is on the job row**, visible in the dashboard like any job.
 - Use Warp's `Schedule` for delays, not SQS `DelaySeconds`.
 
-The message body is the serialized job. Warp adds three attributes: the type attribute, `warp-message-id` (the send job's id) and `traceparent`, so a receiving Warp joins the sender's trace and de-duplicates a retried send.
+The message body is the serialized job. Warp adds three attributes: the type attribute (`Type: CardPurchased`, the class's simple name; `.TypeAttribute("Kind", "card-purchased")` names it otherwise), `warp-message-id` (the send job's id) and `traceparent`, so a receiving Warp joins the sender's trace and de-duplicates a retried send. A generic type has no default name (`Envelope`1` is a .NET detail a non-.NET peer should not have to match): give it one with `TypeAttribute`.
 
 ## Listening
 
 ```csharp
 builder.Services.AddWarpServer<AppDbContext>(opt =>
 {
-    opt.AddSqsListener("https://sqs.eu-west-1.amazonaws.com/123456789012/payments", sqs =>
+    // A queue that carries one kind of message: every message is a PaymentReceived.
+    opt.AddSqsListener("https://sqs.eu-west-1.amazonaws.com/123456789012/payments", sqs => sqs.Receive<PaymentReceived>());
+
+    // A queue that carries several, told apart by the Type attribute a Warp send writes (the class name).
+    opt.AddSqsListener("https://sqs.eu-west-1.amazonaws.com/123456789012/purchases", sqs =>
     {
-        sqs.Queue = "sqs-payments";                         // the Warp queue the jobs go to
-        sqs.Mapper = BridgeMappers.TypeAttribute("Type")
-            .Map<PaymentReceived>("PaymentReceived");
+        sqs.Queue = "sqs-purchases";                         // the Warp queue the jobs go to (default: the default queue)
+        sqs.Mapper = BridgeMappers.TypeAttribute()
+            .Map<CardPurchased>()                             // Type: CardPurchased
+            .Map<CardRefunded>("refund");                     // a name the sender chose
         sqs.Metadata((message, meta) => meta["tenant"] = "t-1");   // optional
     });
 });
@@ -96,11 +99,15 @@ The job continues the sender's trace from `traceparent`, else from `AWSTraceHead
 
 | Mapper | Type comes from |
 |---|---|
-| `BridgeMappers.TypeAttribute(name)` | a message attribute; the body is JSON (camelCase, case-insensitive by default) |
+| `sqs.Receive<T>()` / `BridgeMappers.OneType<T>()` | nowhere: every message is a `T` (a queue that carries one kind) |
+| `BridgeMappers.TypeAttribute(name = "Type")` | a message attribute: `.Map<T>()` takes the class's simple name, the name a Warp send of `T` writes; `.Map<T>("name")` any other |
 | `SqsMappers.Sns(inner)` | unwraps the SNS envelope of a topic subscription, keeps its message attributes and `MessageId`, then runs `inner` |
 
+The body is JSON (camelCase, case-insensitive by default; each mapper takes `JsonSerializerOptions`). No mapper reads a .NET type name from the message: the type is always one you registered.
+
 ```csharp
-sqs.Mapper = SqsMappers.Sns(BridgeMappers.TypeAttribute().Map<OrderPlaced>("OrderPlaced"));
+sqs.Mapper = SqsMappers.Sns(BridgeMappers.OneType<OrderPlaced>());
+sqs.Mapper = SqsMappers.Sns(BridgeMappers.TypeAttribute().Map<OrderPlaced>().Map<OrderCancelled>());
 ```
 
 A custom `IBridgeMessageMapper` can also return the job types it produces from `JobTypes` (optional; empty by default), so the topology draws an edge from its queue to each. The built-in mappers do, and the SNS envelope mapper forwards its inner mapper's.
