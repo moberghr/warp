@@ -6,6 +6,7 @@
   </Configurations>
   <Folder Name="/Benchmarks/">
     <Project Path="benchmarks/Warp.Benchmarks/Warp.Benchmarks.csproj" />
+    <Project Path="benchmarks/Warp.MemoryFootprint/Warp.MemoryFootprint.csproj" />
     <Project Path="benchmarks/Warp.PerfTest/Warp.PerfTest.csproj" />
     <Project Path="benchmarks/Warp.Comparison/Warp.Comparison.csproj" />
     <Project Path="benchmarks/Warp.ServerBenchmarks/Warp.ServerBenchmarks.csproj" />
