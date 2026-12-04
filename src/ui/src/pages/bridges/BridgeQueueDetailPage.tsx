@@ -46,9 +46,12 @@ export default function BridgeQueueDetailPage() {
 
   return (
     <div className="space-y-4">
+      {/* The heading carries no bottom margin here, so the kind and direction sit on the name's baseline. */}
       <div className="flex items-center gap-4">
-        <PageHeading>{bridgeEndpointName(queue.address)}</PageHeading>
-        <span className="text-sm text-muted-foreground">{bridgeKindLabel(queue.kind)} · {directionLabel(queue)}</span>
+        <div data-testid="queue-title" className="flex items-baseline gap-3">
+          <PageHeading className="mb-0">{bridgeEndpointName(queue.address)}</PageHeading>
+          <span className="text-sm text-muted-foreground">{bridgeKindLabel(queue.kind)} · {directionLabel(queue)}</span>
+        </div>
         <div className="flex-1" />
         <WindowPicker hours={hours} onChange={(h) => setParams({ hours: String(h) })} />
       </div>

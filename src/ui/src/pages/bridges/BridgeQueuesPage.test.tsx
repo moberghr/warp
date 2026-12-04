@@ -50,6 +50,21 @@ describe('bridge queues page', () => {
     expect(screen.getAllByTestId('queue-depth').map((x) => x.textContent)).toEqual(['1,284', '—', '—']);
   });
 
+  it('is headed Bridges, like its nav entry', async () => {
+    renderAt('/bridges');
+
+    expect((await screen.findByRole('heading', { level: 1 })).textContent).toContain('Bridges');
+  });
+
+  it('sets the queue kind and direction on the name\'s baseline', async () => {
+    renderAt('/bridges/a1b2c3d4e5f60718?hours=1');
+
+    const title = await screen.findByTestId('queue-title');
+    expect(title.className).toContain('items-baseline');
+    expect(title.querySelector('h1')?.className).toContain('mb-0');
+    expect(title.textContent).toContain('SQS · in');
+  });
+
   it('asks the server for the chosen window', async () => {
     renderAt('/bridges');
     await screen.findByText('order-events');
