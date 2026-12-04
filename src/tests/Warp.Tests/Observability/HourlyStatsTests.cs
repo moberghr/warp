@@ -6,6 +6,7 @@ using Microsoft.Extensions.Options;
 using Microsoft.Extensions.Time.Testing;
 using Shouldly;
 using Warp.Core;
+using Warp.Core.Bridging;
 using Warp.Core.Data.Entities;
 using Warp.Core.Entities;
 using Warp.Core.Enums;
@@ -314,6 +315,25 @@ public abstract class HourlyStatsTestsBase : IAsyncLifetime
         var counters = await svc.GetCounters();
 
         counters.ShouldHaveSingleItem().Key.ShouldBe("jobstat:type:Acme.Work:succeeded");
+    }
+
+    [TimedFact]
+    public async Task GetCounters_BridgeIdentityAndGaugeRows_ExcludedFromTheTable()
+    {
+        // The bridge's identity and gauge rows hold timestamps and readings, not counts; the Bridges page shows them.
+        var ctx = _fixture.CreateContext();
+        ctx.Set<Statistic>().AddRange(
+            new Statistic { Key = "stats:succeeded", Value = 3 },
+            new Statistic { Key = $"{BridgeListenerStats.IdentityPrefix}sqs:orders", Value = 1_764_669_600_000 },
+            new Statistic { Key = $"{BridgeListenerStats.JobTypePrefix}sqs:orders:Acme.Work", Value = 1_764_669_600_000 },
+            new Statistic { Key = $"{BridgeListenerStats.SendIdentityPrefix}sqs:orders", Value = 1_764_669_600_000 },
+            new Statistic { Key = $"{BridgeListenerStats.GaugePrefix}depth:q1", Value = 17 });
+        await ctx.SaveChangesAsync(Xunit.TestContext.Current.CancellationToken);
+
+        var svc = new DashboardStatsService<TestContext>(_fixture.CreateContext(), TimeProvider.System);
+        var counters = await svc.GetCounters();
+
+        counters.ShouldHaveSingleItem().Key.ShouldBe("stats:succeeded");
     }
 
     [TimedFact]
