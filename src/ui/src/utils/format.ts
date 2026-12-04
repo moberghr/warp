@@ -160,8 +160,11 @@ export function stateColor(state: State): string {
   }
 }
 
+// Job ids are UUIDv7: the leading 12 hex digits are the creation millisecond, so jobs created close
+// together share a prefix. The tail is random (on v4 ids too), and it is still a literal substring of
+// the full id, so a short id can be found by searching the full id on the detail page or in logs.
 export function shortId(id: string): string {
-  return id.substring(0, 8);
+  return id.slice(-8);
 }
 
 // IANA reason phrases for the status codes that realistically show up in call logs; anything
