@@ -81,6 +81,25 @@ public abstract class ReceivedMessageTestsBase : IAsyncLifetime
         (await _fixture.CreateContext().Set<ReceivedMessage>().CountAsync(Ct)).ShouldBe(1);
     }
 
+    [TimedFact]
+    public async Task CleanupExpiredSentMessages_PastRetention_DeletesOnlyTheOldRows()
+    {
+        var old = Guid.CreateVersion7();
+        var recent = Guid.CreateVersion7();
+        await using (var ctx = _fixture.CreateContext())
+        {
+            ctx.Set<SentMessage>().AddRange(
+                new SentMessage { Id = old, QueueId = "0123456789abcdef", SentAt = Now.AddDays(-1).AddMinutes(-1), JobId = Guid.NewGuid(), MessageId = "m-1", TypeName = "OrderPlaced", DurationMs = 4 },
+                new SentMessage { Id = recent, QueueId = "0123456789abcdef", SentAt = Now.AddHours(-23), JobId = Guid.NewGuid() });
+            await ctx.SaveChangesAsync(Ct);
+        }
+
+        var deleted = await CreateCleanup(TimeSpan.FromDays(1), batchSize: 1000).CleanupExpiredSentMessagesAsync(Ct);
+
+        deleted.ShouldBe(1);
+        (await _fixture.CreateContext().Set<SentMessage>().Select(x => x.Id).ToListAsync(Ct)).ShouldBe([recent]);
+    }
+
     private async Task SeedAsync(Guid id, DateTime receivedAt)
     {
         await using var ctx = _fixture.CreateContext();
@@ -103,6 +122,7 @@ public abstract class ReceivedMessageTestsBase : IAsyncLifetime
         var configuration = new WarpServerConfiguration
         {
             ReceivedMessageRetention = retention,
+            SentMessageRetention = retention,
             ExpirationBatchSize = batchSize,
         };
 

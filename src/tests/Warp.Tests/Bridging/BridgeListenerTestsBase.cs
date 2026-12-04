@@ -1,6 +1,8 @@
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
 using Shouldly;
 using Warp.Core;
 using Warp.Core.BackgroundServices;
@@ -143,6 +145,72 @@ public abstract class BridgeListenerTestsBase : IAsyncLifetime
         var all = first.Items.Concat(second.Items).ToList();
         all.Select(x => x.JobId).Distinct().Count().ShouldBe(4);
         all.Select(x => x.ReceivedAt).ShouldBeInOrder(SortDirection.Descending);
+    }
+
+    [TimedFact]
+    public async Task BridgeSendStatsFlusher_SuccessfulSends_WriteSentRows_FailedSendsDoNot()
+    {
+        await using var services = CreateServices(addListener: false);
+        var recorder = new BridgeSendRecorder();
+        var flusher = new BridgeSendStatsFlusher(
+            recorder,
+            services.GetRequiredService<IServiceScopeFactory>(),
+            TimeProvider.System,
+            services.GetRequiredService<IOptions<WarpConfiguration>>(),
+            NullLogger<BridgeSendStatsFlusher>.Instance);
+        var jobId = Guid.NewGuid();
+        var sentAt = new DateTime(2026, 12, 4, 10, 0, 0, DateTimeKind.Utc);
+
+        // Not started: StopAsync drains what is queued, in one flush with the drain budget's token (no race with a loop).
+        recorder.Record(new BridgeSendSample(InMemoryBridgeBroker.Kind, "memory://out", Succeeded: true, 12.6, sentAt) { JobId = jobId, MessageId = "sent-1", TypeName = "OrderPlaced" });
+        recorder.Record(new BridgeSendSample(InMemoryBridgeBroker.Kind, "memory://out", Succeeded: false, 30, sentAt) { JobId = Guid.NewGuid() });
+        await flusher.StopAsync(CT);
+
+        var row = await _fixture.CreateContext().Set<SentMessage>().AsNoTracking().SingleAsync(CT);
+        (row.QueueId, row.JobId, row.MessageId, row.TypeName, row.DurationMs, row.SentAt)
+            .ShouldBe((BridgeQueueKeys.QueueId(InMemoryBridgeBroker.Kind, "memory://out"), jobId, "sent-1", "OrderPlaced", 13, sentAt));
+    }
+
+    [TimedFact]
+    public async Task SentMessagesAsync_PagesNewestFirstForOneQueueWithTheJobsState()
+    {
+        AddPurchase("o-1");
+        var listener = CreateListener();
+        await listener.PollOnceAsync(CT);
+        var job = await _fixture.CreateContext().Set<Job>().AsNoTracking().SingleAsync(CT);
+        var queueId = BridgeQueueKeys.QueueId(InMemoryBridgeBroker.Kind, "memory://out");
+        var at = new DateTime(2026, 12, 4, 10, 0, 0, DateTimeKind.Utc);
+        await using (var ctx = _fixture.CreateContext())
+        {
+            // Three sends sharing one time (a batch), one older, one on another queue; the newest's job row is gone.
+            ctx.Set<SentMessage>().AddRange(
+                new SentMessage { Id = Guid.CreateVersion7(), QueueId = queueId, SentAt = at, JobId = job.Id, MessageId = "a", TypeName = "OrderPlaced", DurationMs = 5 },
+                new SentMessage { Id = Guid.CreateVersion7(), QueueId = queueId, SentAt = at, JobId = Guid.NewGuid(), MessageId = "b" },
+                new SentMessage { Id = Guid.CreateVersion7(), QueueId = queueId, SentAt = at, JobId = Guid.NewGuid(), MessageId = "c" },
+                new SentMessage { Id = Guid.CreateVersion7(), QueueId = queueId, SentAt = at.AddMinutes(-1), JobId = Guid.NewGuid(), MessageId = "d" },
+                new SentMessage { Id = Guid.CreateVersion7(), QueueId = "0000000000000000", SentAt = at.AddMinutes(1), JobId = Guid.NewGuid(), MessageId = "other" });
+            await ctx.SaveChangesAsync(CT);
+        }
+
+        await using var scope = _provider!.CreateAsyncScope();
+        var query = scope.ServiceProvider.GetRequiredService<IBridgeQueueQueryService>();
+
+        var first = await query.SentMessagesAsync(queueId, before: null, limit: 2, CT);
+        var second = await query.SentMessagesAsync(queueId, first.Next, limit: 2, CT);
+
+        first.Items.Count.ShouldBe(2);
+        first.Next.ShouldNotBeNull();
+        second.Items.Count.ShouldBe(2);
+        second.Next.ShouldBeNull();
+        var all = first.Items.Concat(second.Items).ToList();
+
+        // Newest first; the three sends of one batch in id order, which is the database's own order for a GUID.
+        all.Select(x => x.MessageId).Take(3).ShouldBe(["a", "b", "c"], ignoreOrder: true);
+        all[3].MessageId.ShouldBe("d");
+        var known = all.Single(x => string.Equals(x.MessageId, "a", StringComparison.Ordinal));
+        (known.JobState, known.SendMs, known.TypeName).ShouldBe((State.Enqueued, 5, "OrderPlaced"));
+        known.JobType.ShouldNotBeNull();
+        all.Single(x => string.Equals(x.MessageId, "b", StringComparison.Ordinal)).JobState.ShouldBeNull();
     }
 
     [TimedFact]

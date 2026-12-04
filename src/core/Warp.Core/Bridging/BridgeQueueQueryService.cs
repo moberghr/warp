@@ -3,6 +3,7 @@ using Microsoft.EntityFrameworkCore;
 using Warp.Core.BackgroundServices;
 using Warp.Core.Data.Entities;
 using Warp.Core.Entities;
+using Warp.Core.Enums;
 using Warp.Core.Models;
 using Warp.Core.Services;
 
@@ -30,6 +31,13 @@ public interface IBridgeQueueQueryService
     /// the inbox, so only messages that became a job and only within <c>ReceivedMessageRetention</c>; no total count.
     /// </summary>
     Task<BridgeReceivedPageModel> RecentMessagesAsync(string id, string? before, int limit, CancellationToken ct);
+
+    /// <summary>
+    /// The messages bridges sent to the queue, newest first, like <see cref="RecentMessagesAsync"/>. Best effort: written
+    /// in batches off the send job, so a crash can drop the last few seconds; successful sends only, within
+    /// <c>SentMessageRetention</c>; no total count.
+    /// </summary>
+    Task<BridgeSentPageModel> SentMessagesAsync(string id, string? before, int limit, CancellationToken ct);
 }
 
 // Queues come from this process's registrations plus the identity rows running listeners and senders write (so a
@@ -174,13 +182,7 @@ internal sealed class BridgeQueueQueryService : IBridgeQueueQueryService
             .Where(x => x.JobId is not null)
             .Select(x => x.JobId!.Value)
             .ToList();
-        var states = jobIds.Count == 0
-            ? []
-            : await _context.Set<Job>()
-                .AsNoTracking()
-                .Where(x => jobIds.Contains(x.Id))
-                .Select(x => new { x.Id, x.CurrentState, x.Type })
-                .ToDictionaryAsync(x => x.Id, ct);
+        var states = await JobsAsync(jobIds, ct);
 
         var items = page
             .Take(take)
@@ -201,6 +203,59 @@ internal sealed class BridgeQueueQueryService : IBridgeQueueQueryService
         {
             Items = items,
             Next = page.Count > take ? Cursor(page[take - 1].ReceivedAt, page[take - 1].Id) : null,
+        };
+    }
+
+    public async Task<BridgeSentPageModel> SentMessagesAsync(string id, string? before, int limit, CancellationToken ct)
+    {
+        var take = Math.Clamp(limit, 1, MaxRecentMessages);
+        var rows = _context.Set<SentMessage>()
+            .AsNoTracking()
+            .Where(x => x.QueueId == id);
+
+        // Keyset on (SentAt, Id), both descending: a seek on the (QueueId, SentAt, Id) index.
+        if (ParseCursor(before) is { } cursor)
+        {
+            rows = rows.Where(x => x.SentAt < cursor.ReceivedAt || (x.SentAt == cursor.ReceivedAt && x.Id.CompareTo(cursor.Id) < 0));
+        }
+
+        var page = await rows
+            .OrderByDescending(x => x.SentAt)
+            .ThenByDescending(x => x.Id)
+            .Take(take + 1)
+            .Select(x =>
+                new
+                {
+                    x.Id,
+                    x.SentAt,
+                    x.TypeName,
+                    x.JobId,
+                    x.MessageId,
+                    x.DurationMs,
+                })
+            .ToListAsync(ct);
+
+        // Two-step (§5.2): the send jobs' current state by primary key, for this page only.
+        var jobs = await JobsAsync([.. page.Take(take).Select(x => x.JobId)], ct);
+        var items = page
+            .Take(take)
+            .Select(x =>
+                new BridgeSentMessageModel
+                {
+                    SentAt = x.SentAt,
+                    TypeName = x.TypeName,
+                    JobId = x.JobId,
+                    JobState = jobs.TryGetValue(x.JobId, out var job) ? job.CurrentState : null,
+                    JobType = jobs.TryGetValue(x.JobId, out var typed) ? typed.Type : null,
+                    SendMs = x.DurationMs,
+                    MessageId = x.MessageId,
+                })
+            .ToList();
+
+        return new BridgeSentPageModel
+        {
+            Items = items,
+            Next = page.Count > take ? Cursor(page[take - 1].SentAt, page[take - 1].Id) : null,
         };
     }
 
@@ -464,4 +519,20 @@ internal sealed class BridgeQueueQueryService : IBridgeQueueQueryService
     }
 
     internal sealed record Bucket(string QueueId, DateTime Start, int Minutes, string? Token, string? Histogram, int UpperMs, long Value);
+
+    private async Task<Dictionary<Guid, (State CurrentState, string? Type)>> JobsAsync(List<Guid> ids, CancellationToken ct)
+    {
+        if (ids.Count == 0)
+        {
+            return [];
+        }
+
+        var jobs = await _context.Set<Job>()
+            .AsNoTracking()
+            .Where(x => ids.Contains(x.Id))
+            .Select(x => new { x.Id, x.CurrentState, x.Type })
+            .ToListAsync(ct);
+
+        return jobs.ToDictionary(x => x.Id, x => (x.CurrentState, x.Type));
+    }
 }

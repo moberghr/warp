@@ -2118,5 +2118,27 @@ export function getBridgeReceivedMessagesDemo(id: string, before: string | null,
   return { items, next };
 }
 
+// A queue's sent messages, 40 of them for a queue the application sends to, none otherwise; `before` is the index.
+export function getBridgeSentMessagesDemo(id: string, before: string | null, limit: number) {
+  const queue = getBridgeQueuesDemo().find((x) => x.id === id);
+  if (!queue || !queue.sentTo) return { items: [], next: null };
+  const start = before ? Number(before) : 0;
+  const total = 40;
+  const items = Array.from({ length: Math.max(0, Math.min(limit, total - start)) }, (_, i) => {
+    const n = start + i;
+    return {
+      sentAt: ago(20 + n * 55),
+      typeName: 'CardPurchased',
+      jobId: `0193a7c2-1111-7000-8000-${String(2000 + n).padStart(12, '0')}`,
+      jobState: n > 35 ? null : State.Completed,
+      jobType: n > 35 ? null : 'Shop.Billing.CardPurchased, Shop',
+      sendMs: 18 + (n % 5) * 6,
+      messageId: `5f0c1a2b-9d3e-4c4f-8a6b-${String(n).padStart(12, '0')}`,
+    };
+  });
+  const next = start + items.length < total ? String(start + items.length) : null;
+  return { items, next };
+}
+
 // Custom application metrics fixtures (Metrics page); served by routeMetrics in adapter.ts.
 export { demoMetrics, demoMetricSeries } from './data/metrics';

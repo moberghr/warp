@@ -195,6 +195,14 @@ test.describe.serial('SQS bridge — live Aspire stack with Floci', () => {
     const recent = page.getByTestId('recent-messages');
     await expect(recent.locator(`a[href="/warp/detail/${received.id}"]`)).toBeVisible();
     await expect(recent.locator('tr', { has: page.locator(`a[href="/warp/detail/${received.id}"]`) })).toContainText('OrderPlacedEvent');
+
+    // The same queue is sent to, so the card has a Sent tab, listing the send job. Its row is written in batches off
+    // the send job, so reload until the batch is in.
+    await expect(async () => {
+      await page.reload();
+      await page.getByRole('tab', { name: 'Sent' }).click();
+      await expect(page.getByTestId('sent-messages').locator(`a[href="/warp/detail/${sent.id}"]`)).toBeVisible({ timeout: 3_000 });
+    }).toPass();
   });
 
   test('the trace of a sent and received pair shows the queue between the two jobs', async ({ request, page }) => {

@@ -152,3 +152,35 @@ public sealed class BridgeReceivedPageModel
     /// <summary>The cursor for the next (older) page; null when there is none.</summary>
     public string? Next { get; set; }
 }
+
+/// <summary>One message a bridge sent, from the sent-list row the send-stats flusher wrote. Identity and timing only.</summary>
+public sealed class BridgeSentMessageModel
+{
+    public DateTime SentAt { get; set; }
+
+    /// <summary>The type attribute's value the send wrote.</summary>
+    public string? TypeName { get; set; }
+
+    /// <summary>The send job.</summary>
+    public Guid JobId { get; set; }
+
+    /// <summary>The send job's current state; null once its row is gone.</summary>
+    public State? JobState { get; set; }
+
+    /// <summary>The send job's type (assembly-qualified, as stored); null once its row is gone.</summary>
+    public string? JobType { get; set; }
+
+    /// <summary>How long the send took.</summary>
+    public int? SendMs { get; set; }
+
+    /// <summary>The broker's message id.</summary>
+    public string? MessageId { get; set; }
+}
+
+/// <summary>A page of a queue's sent messages, newest first; <see cref="Next"/> fetches the older ones.</summary>
+public sealed class BridgeSentPageModel
+{
+    public IReadOnlyList<BridgeSentMessageModel> Items { get; set; } = [];
+
+    public string? Next { get; set; }
+}

@@ -8,8 +8,8 @@ using Warp.Core.Data.Entities;
 
 namespace Warp.Core.Bridging;
 
-// Writes the send samples as BridgeQueueKeys counters on Warp's own context, one save per batch, and keeps each target's
-// identity row fresh (at most hourly per target) so a dashboard-only process lists the queues sent to.
+// Writes the send samples as BridgeQueueKeys counters and SentMessage rows on Warp's own context, one save per batch, and
+// keeps each target's identity row fresh (at most hourly per target) so a dashboard-only process lists the queues sent to.
 internal sealed class BridgeSendStatsFlusher : DrainService<BridgeSendSample>
 {
     private readonly BridgeSendRecorder _recorder;
@@ -43,6 +43,11 @@ internal sealed class BridgeSendStatsFlusher : DrainService<BridgeSendSample>
             await using var scope = _scopes.CreateAsyncScope();
             var context = scope.ServiceProvider.GetRequiredService<IWarpContext>().Context;
             context.Set<Counter>().AddRange(BridgeQueueKeys.Merge(batch.SelectMany(x => Counters(x, _configuration.FineResolutionMinutes))));
+
+            // The queue page's sent list, in the same save: successful sends only (a failed one is the job's failure).
+            context.Set<SentMessage>().AddRange(batch
+                .Where(x => x.Succeeded)
+                .Select(SentRow));
             await context.SaveChangesAsync(cancellationToken);
 
             foreach (var target in batch.Select(x => (x.Kind, x.Address)).Distinct())
@@ -64,6 +69,20 @@ internal sealed class BridgeSendStatsFlusher : DrainService<BridgeSendSample>
         yield return BridgeQueueKeys.Count(queueId, sample.Succeeded ? BridgeQueueKeys.Sent : BridgeQueueKeys.SendFailed, 1, tier);
         yield return BridgeQueueKeys.Sample(queueId, BridgeQueueKeys.SendHistogram, sample.DurationMs, tier);
     }
+
+    internal static SentMessage SentRow(BridgeSendSample sample) =>
+        new()
+        {
+            Id = Guid.CreateVersion7(),
+            QueueId = BridgeQueueKeys.QueueId(sample.Kind, sample.Address),
+            SentAt = sample.At,
+            JobId = sample.JobId,
+            MessageId = Truncate(sample.MessageId, ReceivedMessageLimits.MessageId),
+            TypeName = Truncate(sample.TypeName, ReceivedMessageLimits.TypeName),
+            DurationMs = (int)Math.Round(Math.Clamp(sample.DurationMs, 0, int.MaxValue)),
+        };
+
+    private static string? Truncate(string? value, int max) => value is not null && value.Length > max ? value[..max] : value;
 
     private async Task RegisterAsync(DbContext context, (string Kind, string Address) target, CancellationToken ct)
     {

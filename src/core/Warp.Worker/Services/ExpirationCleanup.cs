@@ -72,6 +72,7 @@ public sealed class ExpirationCleanup<TContext> : IServerTask
         await CleanupApplicationInstanceLogsByCountAsync(ct);
         await CleanupExpiredApplicationDeploysAsync(ct);
         await CleanupExpiredReceivedMessagesAsync(ct);
+        await CleanupExpiredSentMessagesAsync(ct);
         await CleanupExpiredErrorGroupsAsync(ct);
         await CleanupErrorGroupsByCountAsync(ct);
         await CleanupOrphanErrorOccurrencesAsync(ct);
@@ -1093,6 +1094,42 @@ public sealed class ExpirationCleanup<TContext> : IServerTask
             }
 
             total += await _context.Set<ReceivedMessage>()
+                .Where(x => ids.Contains(x.Id))
+                .ExecuteDeleteAsync(ct);
+
+            if (ids.Count < batchSize)
+            {
+                break;
+            }
+        }
+
+        return total;
+    }
+
+    // The bridge's sent list (SentMessage) past SentMessageRetention, by SentAt (indexed), in the same bounded slices.
+    internal async Task<int> CleanupExpiredSentMessagesAsync(CancellationToken ct)
+    {
+        var cutoff = _time.GetUtcNow().UtcDateTime - _configuration.SentMessageRetention;
+        var batchSize = _configuration.ExpirationBatchSize;
+        var batches = 0;
+        var total = 0;
+
+        while (!ct.IsCancellationRequested && batches < MaxSweepBatchesPerTick)
+        {
+            batches++;
+            var ids = await _context.Set<SentMessage>()
+                .Where(x => x.SentAt < cutoff)
+                .OrderBy(x => x.SentAt)
+                .Select(x => x.Id)
+                .Take(batchSize)
+                .ToListAsync(ct);
+
+            if (ids.Count == 0)
+            {
+                break;
+            }
+
+            total += await _context.Set<SentMessage>()
                 .Where(x => ids.Contains(x.Id))
                 .ExecuteDeleteAsync(ct);
 

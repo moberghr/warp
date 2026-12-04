@@ -12,9 +12,24 @@ import BridgeQueueDetailPage from './BridgeQueueDetailPage';
 const demo = createDemoAdapter(false);
 const requested: { url?: string; hours?: unknown }[] = [];
 
+// A queue the application both receives from and sends to: the demo fixtures have one of each direction only, so
+// this id serves the send-only queue's detail with a listener added, and both directions' lists.
+const BOTH = 'd4e5f60718293041';
+
 beforeAll(() => {
-  const recording: AxiosAdapter = (config) => {
+  const recording: AxiosAdapter = async (config) => {
     requested.push({ url: config.url, hours: (config.params as { hours?: unknown } | undefined)?.hours });
+    if (config.url?.startsWith(`/bridges/queues/${BOTH}`)) {
+      const rest = config.url.slice(`/bridges/queues/${BOTH}`.length);
+      const source = rest === '/messages' ? 'a1b2c3d4e5f60718' : 'c3d4e5f607182930';
+      const response = await demo({ ...config, url: `/bridges/queues/${source}${rest}` });
+      if (rest === '') {
+        const detail = response.data as { queue: { id: string; listeners: unknown[] } };
+        const listener = { name: 'sqs:purchases', kind: 'sqs', address: 'q', queue: null, state: 'running', instances: 1, lastReceiveAt: null, lastErrorAt: null };
+        return { ...response, data: { ...detail, queue: { ...detail.queue, id: BOTH, listeners: [listener] } } };
+      }
+      return response;
+    }
     return demo(config);
   };
   api.defaults.adapter = recording;
@@ -91,6 +106,8 @@ describe('bridge queues page', () => {
     const table = await screen.findByTestId('recent-messages');
     const rows = () => table.querySelectorAll('tbody tr');
     expect(rows()).toHaveLength(25);
+    expect(screen.getByText('Received messages')).toBeTruthy();
+    expect(screen.queryByRole('tablist')).toBeNull();
     const firstJob = rows()[0].querySelector('a');
     expect(firstJob?.getAttribute('href')).toBe('/detail/0193a7c2-0000-7000-8000-000000001000');
     expect(rows()[0].textContent).toContain('Processing');
@@ -104,12 +121,37 @@ describe('bridge queues page', () => {
     expect(requested.some((x) => x.url === '/bridges/queues/a1b2c3d4e5f60718/messages')).toBe(true);
   });
 
-  it('says where a send-only queue\'s messages are instead of an empty list', async () => {
+  it('shows a send-only queue its sent messages, linked to the jobs that sent them', async () => {
     renderAt('/bridges/c3d4e5f607182930?hours=1');
 
-    expect(await screen.findByTestId('recent-messages-send-only')).toBeTruthy();
+    const table = await screen.findByTestId('sent-messages');
+    const rows = () => table.querySelectorAll('tbody tr');
+    expect(rows()).toHaveLength(25);
+    expect(screen.getByText('Sent messages')).toBeTruthy();
+    expect(screen.queryByRole('tablist')).toBeNull();
     expect(screen.queryByTestId('recent-messages')).toBeNull();
+    const job = rows()[0].querySelector('a');
+    expect(job?.getAttribute('href')).toBe('/detail/0193a7c2-1111-7000-8000-000000002000');
+    expect(job?.textContent).toBe('CardPurchased');
+    expect(screen.getByTestId('sent-messages-note').textContent).toContain('Best effort');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Load more' }));
+
+    await waitFor(() => expect(rows()).toHaveLength(40));
     expect(requested.some((x) => x.url === '/bridges/queues/c3d4e5f607182930/messages')).toBe(false);
+  });
+
+  it('gives a queue used in both directions a tab per direction', async () => {
+    renderAt(`/bridges/${BOTH}?hours=1`);
+
+    expect(await screen.findByTestId('recent-messages')).toBeTruthy();
+    expect(screen.getByText('Recent messages')).toBeTruthy();
+    expect(screen.getByRole('tab', { name: 'Received' }).getAttribute('aria-selected')).toBe('true');
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Sent' }));
+
+    expect(await screen.findByTestId('sent-messages')).toBeTruthy();
+    expect(screen.queryByTestId('recent-messages')).toBeNull();
   });
 
   it('is gated on the bridges addon flag in the nav', () => {

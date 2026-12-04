@@ -621,6 +621,7 @@ public static class ServiceConfiguration
         AddMetricBoardTileEntity(modelBuilder, schema);
         AddMetricAnnotationEntity(modelBuilder, schema);
         AddReceivedMessageEntity(modelBuilder, schema);
+        AddSentMessageEntity(modelBuilder, schema);
     }
 
     private static void AddJobEntity(ModelBuilder modelBuilder, string? schema)
@@ -1746,6 +1747,29 @@ public static class ServiceConfiguration
         deploy.HasIndex(p => p.FirstSeenAt);
 
         deploy.Metadata.SetSchema(schema);
+    }
+
+    public static void AddSentMessageEntity(ModelBuilder modelBuilder, string? schema)
+    {
+        var sent = modelBuilder.Entity<SentMessage>();
+
+        sent.Property(p => p.Id).ValueGeneratedNever();
+        sent.HasKey(p => p.Id);
+
+        sent.Property(p => p.QueueId).HasMaxLength(ReceivedMessageLimits.QueueId).IsRequired();
+        sent.Property(p => p.SentAt);
+        sent.Property(p => p.JobId);
+        sent.Property(p => p.MessageId).HasMaxLength(ReceivedMessageLimits.MessageId);
+        sent.Property(p => p.TypeName).HasMaxLength(ReceivedMessageLimits.TypeName);
+        sent.Property(p => p.DurationMs);
+
+        // The retention sweep (all queues, oldest first).
+        sent.HasIndex(p => p.SentAt);
+
+        // The queue page's sent list: one queue, newest first, keyset on (SentAt, Id).
+        sent.HasIndex(p => new { p.QueueId, p.SentAt, p.Id });
+
+        sent.Metadata.SetSchema(schema);
     }
 
     public static void AddReceivedMessageEntity(ModelBuilder modelBuilder, string? schema)

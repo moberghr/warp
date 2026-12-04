@@ -55,7 +55,12 @@ internal sealed class BridgeSendHandler<T> : IJobHandler<T>
             throw;
         }
 
-        _stats.Record(new BridgeSendSample(endpoint.Kind, endpoint.Address, Succeeded: true, _time.GetElapsedTime(started).TotalMilliseconds, _time.GetUtcNow().UtcDateTime));
+        _stats.Record(new BridgeSendSample(endpoint.Kind, endpoint.Address, Succeeded: true, _time.GetElapsedTime(started).TotalMilliseconds, _time.GetUtcNow().UtcDateTime)
+        {
+            JobId = _jobContext.JobId,
+            MessageId = result.MessageId,
+            TypeName = _registration.Options.TypeAttributeValue,
+        });
         if (result.MessageId is { } messageId)
         {
             _jobContext.Metadata[BridgeMetadataKeys.TargetMessageId] = messageId;

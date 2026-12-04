@@ -232,6 +232,34 @@ public class BridgeSendHandlerTests
     }
 
     [TimedFact]
+    public async Task HandleAsync_Sent_RecordsTheListFieldsForTheFlusher()
+    {
+        var recorder = new BridgeSendRecorder();
+        var jobContext = new JobContext { JobId = Guid.NewGuid() };
+        var handler = new BridgeSendHandler<BridgeOutboundCommand>(new InMemoryBridgeBroker(), Registration(), jobContext, recorder, TimeProvider.System);
+
+        await handler.HandleAsync(new BridgeOutboundCommand(), CT);
+
+        recorder.Reader.TryRead(out var sample).ShouldBeTrue();
+        (sample!.Succeeded, sample.JobId, sample.MessageId, sample.TypeName).ShouldBe((true, jobContext.JobId, "sent-1", nameof(BridgeOutboundCommand)));
+    }
+
+    [TimedFact]
+    public void SentRow_MapsTheSampleWithoutPayload()
+    {
+        var at = new DateTime(2026, 12, 4, 10, 0, 0, DateTimeKind.Utc);
+        var jobId = Guid.NewGuid();
+        var sample = new BridgeSendSample("sqs", "https://sqs.example/000000000000/orders", Succeeded: true, 7.4, at) { JobId = jobId, MessageId = "m-1", TypeName = new string('T', 300) };
+
+        var row = BridgeSendStatsFlusher.SentRow(sample);
+
+        row.QueueId.ShouldBe(BridgeQueueKeys.QueueId("sqs", "https://sqs.example/000000000000/orders"));
+        (row.SentAt, row.JobId, row.MessageId, row.DurationMs).ShouldBe((at, jobId, "m-1", 7));
+        row.TypeName!.Length.ShouldBe(256);
+        row.Id.ShouldNotBe(Guid.Empty);
+    }
+
+    [TimedFact]
     public void Check_SentTypeWithALocalHandler_Throws()
     {
         var services = new ServiceCollection();

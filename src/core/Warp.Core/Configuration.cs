@@ -323,6 +323,13 @@ public class WarpConfiguration
     public TimeSpan ReceivedMessageRetention { get; set; } = TimeSpan.FromDays(1);
 
     /// <summary>
+    /// How long a bridge's sent-message rows (<c>SentMessage</c>, the queue page's sent list) are kept, by <c>SentAt</c>.
+    /// Only the list reads them (nothing de-duplicates on them), so this is a display window. <c>ExpirationCleanup</c>
+    /// removes older rows in bounded batches. Default 1 day, like <see cref="ReceivedMessageRetention"/>.
+    /// </summary>
+    public TimeSpan SentMessageRetention { get; set; } = TimeSpan.FromDays(1);
+
+    /// <summary>
     /// Bucket width (minutes) of the finest metrics-retention tier (§8.30). Time-series <c>Statistic</c> keys
     /// (jobstat / qwait hist + pcth; other families emit hourly and are rolled) are emitted at this resolution
     /// (marked <c>m5</c>) and rolled up to hourly then daily by <c>StatisticRollup</c>. Larger values coarsen the

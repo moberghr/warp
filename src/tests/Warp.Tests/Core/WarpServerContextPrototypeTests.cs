@@ -83,6 +83,22 @@ public sealed class WarpServerContextPrototypeTests
             .ShouldBe(user.GetIndexes().Select(x => string.Join(',', x.Properties.Select(y => y.Name))), ignoreOrder: true);
     }
 
+    [TimedFact]
+    public void ServerContext_MirrorsTheSentMessageLog()
+    {
+        using var provider = BuildProvider();
+
+        var user = provider.GetRequiredService<SnakeContext>().Model.FindEntityType(typeof(SentMessage))!;
+        var server = provider.GetRequiredService<WarpServerContext<SnakeContext>>().Model.FindEntityType(typeof(SentMessage));
+
+        server.ShouldNotBeNull();
+        user.GetTableName().ShouldBe("sent_message");
+        server.GetTableName().ShouldBe(user.GetTableName());
+        ColumnName(server, nameof(SentMessage.SentAt)).ShouldBe("sent_at");
+        server.GetIndexes().Select(x => string.Join(',', x.Properties.Select(y => y.Name)))
+            .ShouldBe(user.GetIndexes().Select(x => string.Join(',', x.Properties.Select(y => y.Name))), ignoreOrder: true);
+    }
+
     private static IReadOnlyEntityType UserEntity(ServiceProvider provider)
     {
         return provider.GetRequiredService<SnakeContext>().Model.FindEntityType(typeof(Job))!;

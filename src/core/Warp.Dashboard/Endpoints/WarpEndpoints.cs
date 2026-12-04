@@ -548,6 +548,8 @@ public static class WarpEndpoints
         // The queue's received messages from the inbox, newest first; `before` is the previous page's `next`.
         apiGroup.MapGet("bridges/queues/{id}/messages", async ([FromServices] IBridgeQueueQueryService? svc, string id, [FromQuery] string? before, [FromQuery] int? limit, CancellationToken ct) =>
             svc is null || !await svc.HasQueuesAsync(ct) ? Results.NotFound() : Results.Ok(await svc.RecentMessagesAsync(id, before, limit ?? 25, ct)));
+        apiGroup.MapGet("bridges/queues/{id}/sent", async ([FromServices] IBridgeQueueQueryService? svc, string id, [FromQuery] string? before, [FromQuery] int? limit, CancellationToken ct) =>
+            svc is null || !await svc.HasQueuesAsync(ct) ? Results.NotFound() : Results.Ok(await svc.SentMessagesAsync(id, before, limit ?? 25, ct)));
 
         apiGroup.MapGet("sagas", async (
             [FromServices] ISagaQueryService? svc,

@@ -4,7 +4,7 @@ import api from './client';
 import { encodeUrlSafeId } from '@/lib/urlSafeId';
 import type { DashboardStatistics, JobModel, JobGroupModel, JobGroupDetailModel, RecurringJobModel, RecurringJobDetailModel, RecurringJobHistoryModel, ServerModel, ServerTaskSummary, ServerLogModel, PagedList, BulkResult, StatsHistoryPoint, CounterModel, CounterHistoryPoint, ConcurrencyLimitInfo, RateLimitInfo, TypeCountModel, WorkerDetailModel, WorkerJobLogModel, JobLogModel, PagedSlice, JobProgressModel, TraceGraph, UnifiedJobDetailModel, SagaListItem, SagaDetail, SagaActivityResponse, SagaStats, AuthStatus, WarpAddonsInfo } from '@/types';
 import type { AdapterListItem, AdapterDetail, AdapterCallDetail, AdapterHistoryPoint } from '@/types/adapters';
-import type { BridgeQueue, BridgeQueueDetail, BridgeReceivedPage } from '@/types/bridges';
+import type { BridgeQueue, BridgeQueueDetail, BridgeReceivedPage, BridgeSentPage } from '@/types/bridges';
 import type {
   ApplicationSummaryModel,
   ApplicationDetailModel,
@@ -288,6 +288,9 @@ export const getBridgeQueue = (id: string, hours: number) =>
 
 export const getBridgeReceivedMessages = (id: string, before?: string | null, limit = 25) =>
   api.get<BridgeReceivedPage>(`/bridges/queues/${encodeURIComponent(id)}/messages`, { params: { before: before ?? undefined, limit } }).then(r => r.data);
+
+export const getBridgeSentMessages = (id: string, before?: string | null, limit = 25) =>
+  api.get<BridgeSentPage>(`/bridges/queues/${encodeURIComponent(id)}/sent`, { params: { before: before ?? undefined, limit } }).then(r => r.data);
 
 // Sagas
 export const listSagas = (page = 0, pageSize = 20, type?: string, key?: string) => {

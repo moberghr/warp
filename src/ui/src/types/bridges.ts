@@ -98,3 +98,20 @@ export interface BridgeReceivedPage {
   items: BridgeReceivedMessage[];
   next: string | null;
 }
+
+/** One message a bridge sent (successful sends only), from the sent-list row written off the send job. */
+export interface BridgeSentMessage {
+  sentAt: string;
+  typeName: string | null;
+  jobId: string;
+  jobState: State | null;
+  jobType: string | null;
+  /** How long the send took. */
+  sendMs: number | null;
+  messageId: string | null;
+}
+
+export interface BridgeSentPage {
+  items: BridgeSentMessage[];
+  next: string | null;
+}
