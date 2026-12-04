@@ -16,4 +16,10 @@ public sealed class BridgeSendOptions
     /// generic type, which must name itself).
     /// </summary>
     public string? TypeAttributeValue { get; set; }
+
+    /// <summary>
+    /// Sends the job's host metadata (a tenant, say) in the <c>warp-metadata</c> attribute, for a receiving Warp to restore.
+    /// Default true; turn it off for a target whose readers are other systems that should not see it.
+    /// </summary>
+    public bool CarryMetadata { get; set; } = true;
 }

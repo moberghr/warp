@@ -8,6 +8,7 @@ using Shouldly;
 using Warp.Bridge.Aws;
 using Warp.Core.Bridging;
 using Warp.Core.Enums;
+using Warp.Core.Helper;
 using Warp.Tests.Bridging;
 using Warp.Tests.Fixtures;
 
@@ -39,7 +40,7 @@ public abstract class SnsOutboundTestsBase : IntegrationTestBase
             config => config.UseAwsBridge(x => x.Send<BridgeOutboundCommand>().ToTopic(topic.TopicArn).TypeAttribute("MessageType", "OrderShipped")),
             services => services.AddSingleton<IAmazonSimpleNotificationService>(sns));
         var publisher = server.CreatePublisher();
-        var jobId = await publisher.Enqueue(new BridgeOutboundCommand { OrderId = "o-42" });
+        var jobId = await publisher.Enqueue(new BridgeOutboundCommand { OrderId = "o-42" }, new JobParameters { Metadata = new() { ["tenant"] = "t1" } });
         await publisher.SaveChangesAsync(CT);
 
         await server.WaitForJobState(jobId, State.Completed);
@@ -53,6 +54,7 @@ public abstract class SnsOutboundTestsBase : IntegrationTestBase
         var attributes = root.GetProperty("MessageAttributes");
         attributes.GetProperty("MessageType").GetProperty("Value").GetString().ShouldBe("OrderShipped");
         attributes.GetProperty(BridgeAttributeNames.WarpMessageId).GetProperty("Value").GetString().ShouldBe(jobId.ToString());
+        attributes.GetProperty(BridgeAttributeNames.WarpMetadata).GetProperty("Value").GetString()!.ShouldContain("\"tenant\":\"t1\"");
         var job = await server.GetJob(jobId);
         ActivityContext.TryParse(attributes.GetProperty(BridgeAttributeNames.TraceParent).GetProperty("Value").GetString(), null, out var trace).ShouldBeTrue();
         new Guid(trace.TraceId.ToHexString()).ShouldBe(job.TraceId!.Value);

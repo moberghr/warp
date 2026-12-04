@@ -87,6 +87,35 @@ public abstract class BridgeListenerTestsBase : IAsyncLifetime
     }
 
     [TimedFact]
+    public async Task PollOnceAsync_WarpMetadataAttribute_RestoresTheSendersKeysUnderWarpsSourceFactsAndTheHook()
+    {
+        AddPurchase("o-1", new() { [BridgeAttributeNames.WarpMetadata] = "{\"tenant\":\"t1\",\"count\":3,\"region\":\"eu\",\"WarpSourceKind\":\"forged\"}" });
+        var listener = CreateListener(x => x.Metadata((_, meta) => meta["region"] = "us"));
+
+        await listener.PollOnceAsync(CT);
+
+        var metadata = Metadata(await _fixture.CreateContext().Set<Job>().AsNoTracking().SingleAsync(CT));
+        metadata["tenant"].GetString().ShouldBe("t1");
+        metadata["count"].GetInt32().ShouldBe(3);
+        metadata["region"].GetString().ShouldBe("us", "the listener's Metadata hook overrides a sender's key");
+        metadata[BridgeMetadataKeys.SourceKind].GetString().ShouldBe(InMemoryBridgeBroker.Kind);
+        metadata.ContainsKey(BridgeMetadataKeys.AttributePrefix + BridgeAttributeNames.WarpMetadata).ShouldBeFalse();
+    }
+
+    [TimedFact]
+    public async Task PollOnceAsync_MessageWithoutWarpMetadata_CopiesItsAttributesAsAttr()
+    {
+        AddPurchase("o-1", new() { ["tenant"] = "t1" });
+        var listener = CreateListener();
+
+        await listener.PollOnceAsync(CT);
+
+        var metadata = Metadata(await _fixture.CreateContext().Set<Job>().AsNoTracking().SingleAsync(CT));
+        metadata[BridgeMetadataKeys.AttributePrefix + "tenant"].GetString().ShouldBe("t1");
+        metadata.ContainsKey("tenant").ShouldBeFalse();
+    }
+
+    [TimedFact]
     public async Task PollOnceAsync_MappedMessage_RecordsTheSourceFacts()
     {
         var senderJobId = Guid.NewGuid().ToString();

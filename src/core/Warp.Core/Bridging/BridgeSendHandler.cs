@@ -27,18 +27,27 @@ internal sealed class BridgeSendHandler<T> : IJobHandler<T>
     public async Task HandleAsync(T message, CancellationToken cancellationToken)
     {
         var endpoint = _broker.Describe(_registration.Address);
+
+        // Packed before the target facts are added (they are Warp's own keys and would be left out anyway).
+        var carried = _registration.Options.CarryMetadata ? BridgeMetadataCarry.Pack(_jobContext.Metadata) : null;
         _jobContext.Metadata[BridgeMetadataKeys.TargetKind] = endpoint.Kind;
         _jobContext.Metadata[BridgeMetadataKeys.TargetAddress] = endpoint.Address;
+
+        var attributes = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            [_registration.Options.TypeAttributeName] = _registration.Options.TypeAttributeValue!,
+            [BridgeAttributeNames.WarpMessageId] = _jobContext.JobId.ToString(),
+            [BridgeAttributeNames.TraceParent] = BridgeTrace.CurrentTraceParent(_jobContext.TraceId),
+        };
+        if (carried is not null)
+        {
+            attributes[BridgeAttributeNames.WarpMetadata] = carried;
+        }
 
         var outgoing = new BridgeOutgoingMessage
         {
             Body = JsonSerializer.Serialize(message),
-            Attributes = new Dictionary<string, string>(StringComparer.Ordinal)
-            {
-                [_registration.Options.TypeAttributeName] = _registration.Options.TypeAttributeValue!,
-                [BridgeAttributeNames.WarpMessageId] = _jobContext.JobId.ToString(),
-                [BridgeAttributeNames.TraceParent] = BridgeTrace.CurrentTraceParent(_jobContext.TraceId),
-            },
+            Attributes = attributes,
         };
 
         // Counted per target for the Queues page: an in-memory add, written later off the job (BridgeSendStatsFlusher).

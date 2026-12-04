@@ -27,6 +27,8 @@ public sealed class AwsBridgeBuilder
             var (kind, address) = target.Target.Require($"Send<{typeof(T).Name}>()");
             builder.AddBridgeSend<T>(kind, address, x =>
             {
+                x.CarryMetadata = target.CarryMetadata;
+
                 if (target.TypeAttributeName is { } name)
                 {
                     x.TypeAttributeName = name;
@@ -56,7 +58,7 @@ public sealed class AwsBridgeBuilder
         _registrations.Add(builder =>
         {
             var (kind, address) = target.Target.Require($"SendAll<{typeof(TMarker).Name}>()");
-            builder.AddBridgeSendAll<TMarker>(kind, address, target.TypeAttributeName);
+            builder.AddBridgeSendAll<TMarker>(kind, address, target.TypeAttributeName, target.CarryMetadata);
         });
 
         return target;

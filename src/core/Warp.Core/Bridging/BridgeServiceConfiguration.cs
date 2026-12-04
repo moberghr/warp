@@ -108,7 +108,7 @@ public static class BridgeServiceConfiguration
     /// name), or when another marker already sends a matched type.
     /// </summary>
     [RegistersJobHandler(ByMarker = true)]
-    public static IWarpBuilder AddBridgeSendAll<TMarker>(this IWarpBuilder builder, string brokerKind, string address, string? typeAttributeName = null)
+    public static IWarpBuilder AddBridgeSendAll<TMarker>(this IWarpBuilder builder, string brokerKind, string address, string? typeAttributeName = null, bool carryMetadata = true)
         where TMarker : class
     {
         ArgumentNullException.ThrowIfNull(builder);
@@ -145,7 +145,7 @@ public static class BridgeServiceConfiguration
                     + "send it explicitly with Send<T>() to choose.");
             }
 
-            var options = new BridgeSendOptions(jobType);
+            var options = new BridgeSendOptions(jobType) { CarryMetadata = carryMetadata };
             if (typeAttributeName is not null)
             {
                 options.TypeAttributeName = typeAttributeName;

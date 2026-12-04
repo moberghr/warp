@@ -412,9 +412,20 @@ internal sealed class BridgeListenerService<TContext> : WarpBackgroundService
     private Dictionary<string, object> BuildMetadata(BridgeReceivedMessage received, BridgeInboundMessage message)
     {
         var metadata = new Dictionary<string, object>(StringComparer.Ordinal);
+
+        // A Warp sender's host metadata, restored under its own keys: before the source facts, so it cannot overwrite
+        // them, and before the Metadata hook, so the host still can.
+        foreach (var (name, value) in BridgeMetadataCarry.Unpack(message.Attributes.GetValueOrDefault(BridgeAttributeNames.WarpMetadata)))
+        {
+            metadata[name] = value;
+        }
+
         foreach (var (name, value) in message.Attributes)
         {
-            metadata[BridgeMetadataKeys.AttributePrefix + name] = value;
+            if (!string.Equals(name, BridgeAttributeNames.WarpMetadata, StringComparison.Ordinal))
+            {
+                metadata[BridgeMetadataKeys.AttributePrefix + name] = value;
+            }
         }
 
         // The source facts, after the attribute copies so a sender cannot overwrite them.

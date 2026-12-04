@@ -288,6 +288,21 @@ public abstract class SqsListenerTestsBase : IAsyncLifetime
     }
 
     [TimedFact]
+    public async Task PollOnceAsync_WarpMetadataOnAQueueMessage_RestoresTheSendersKeys()
+    {
+        var (queueUrl, _) = await SharedFlociContainer.CreateQueueAsync(_sqs, "in", ct: CT);
+        await SendPurchaseAsync(queueUrl, "o-1", extraAttributes: new() { [BridgeAttributeNames.WarpMetadata] = "{\"tenant\":\"t1\",\"priority\":true}" });
+        var listener = CreateListener(queueUrl);
+
+        await listener.PollOnceAsync(CT);
+
+        var metadata = await SingleJobMetadataAsync();
+        metadata["tenant"].GetString().ShouldBe("t1");
+        metadata["priority"].GetBoolean().ShouldBeTrue();
+        metadata.ContainsKey(BridgeMetadataKeys.AttributePrefix + BridgeAttributeNames.WarpMetadata).ShouldBeFalse();
+    }
+
+    [TimedFact]
     public async Task PollOnceAsync_MappedMessage_RecordsTheSourceFactsAsMetadata()
     {
         var (queueUrl, _) = await SharedFlociContainer.CreateQueueAsync(_sqs, "in", ct: CT);
@@ -408,6 +423,7 @@ public abstract class SqsListenerTestsBase : IAsyncLifetime
                 ["Type"] = "PurchaseEvent",
                 [BridgeAttributeNames.WarpMessageId] = sender.JobId.ToString(),
                 [BridgeAttributeNames.TraceParent] = $"00-{sender.TraceId:N}-00f067aa0ba902b7-01",
+                [BridgeAttributeNames.WarpMetadata] = "{\"tenant\":\"t1\"}",
             },
         };
         var first = await broker.SendAsync(topicArn, message, CT);
@@ -443,7 +459,9 @@ public abstract class SqsListenerTestsBase : IAsyncLifetime
         job.TraceId.ShouldBe(sender.TraceId);
         var inbox = await _fixture.CreateContext().Set<ReceivedMessage>().AsNoTracking().SingleAsync(CT);
         inbox.Id.ShouldBe(BridgeInboxId.Create(queueUrl, sender.JobId.ToString()));
-        (await SingleJobMetadataAsync())[BridgeMetadataKeys.SourceSenderJobId].GetString().ShouldBe(sender.JobId.ToString());
+        var metadata = await SingleJobMetadataAsync();
+        metadata[BridgeMetadataKeys.SourceSenderJobId].GetString().ShouldBe(sender.JobId.ToString());
+        metadata["tenant"].GetString().ShouldBe("t1", "the sender's metadata crosses the topic");
     }
 
     private async Task<Dictionary<string, JsonElement>> SingleJobMetadataAsync()

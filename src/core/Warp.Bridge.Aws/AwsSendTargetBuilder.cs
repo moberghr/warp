@@ -13,6 +13,8 @@ public sealed class AwsSendTargetBuilder<T>
 
     internal string? TypeAttributeName { get; private set; }
 
+    internal bool CarryMetadata { get; private set; } = true;
+
     internal string? TypeAttributeValue { get; private set; }
 
     /// <summary>Sends to the SQS queue at <paramref name="queueUrl"/> (any account the client can reach): point to point, the sender names the receiver's queue.</summary>
@@ -41,6 +43,17 @@ public sealed class AwsSendTargetBuilder<T>
 
         TypeAttributeName = name;
         TypeAttributeValue = value;
+
+        return this;
+    }
+
+    /// <summary>
+    /// Leaves the job's metadata out of the message. By default it travels in one <c>warp-metadata</c> attribute (JSON), for a
+    /// receiving Warp to restore; leave it out when the target's readers are other systems that should not see it.
+    /// </summary>
+    public AwsSendTargetBuilder<T> WithoutMetadata()
+    {
+        CarryMetadata = false;
 
         return this;
     }

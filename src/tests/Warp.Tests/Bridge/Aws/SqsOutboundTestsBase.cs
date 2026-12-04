@@ -7,6 +7,7 @@ using Shouldly;
 using Warp.Bridge.Aws;
 using Warp.Core.Bridging;
 using Warp.Core.Enums;
+using Warp.Core.Helper;
 using Warp.Tests.Bridging;
 using Warp.Tests.Fixtures;
 
@@ -34,7 +35,7 @@ public abstract class SqsOutboundTestsBase : IntegrationTestBase
             config => config.UseAwsBridge(x => x.Send<BridgeOutboundCommand>().ToQueue(queueUrl).TypeAttribute("MessageType", "OrderShipped")),
             services => services.AddSingleton<IAmazonSQS>(sqs));
         var publisher = server.CreatePublisher();
-        var jobId = await publisher.Enqueue(new BridgeOutboundCommand { OrderId = "o-42" });
+        var jobId = await publisher.Enqueue(new BridgeOutboundCommand { OrderId = "o-42" }, new JobParameters { Metadata = new() { ["tenant"] = "t1" } });
         await publisher.SaveChangesAsync(CT);
 
         await server.WaitForJobState(jobId, State.Completed);
@@ -47,6 +48,7 @@ public abstract class SqsOutboundTestsBase : IntegrationTestBase
         JsonSerializer.Deserialize<BridgeOutboundCommand>(message.Body)!.OrderId.ShouldBe("o-42");
         message.MessageAttributes["MessageType"].StringValue.ShouldBe("OrderShipped");
         message.MessageAttributes[BridgeAttributeNames.WarpMessageId].StringValue.ShouldBe(jobId.ToString());
+        message.MessageAttributes[BridgeAttributeNames.WarpMetadata].StringValue.ShouldContain("\"tenant\":\"t1\"");
         var job = await server.GetJob(jobId);
         ActivityContext.TryParse(message.MessageAttributes[BridgeAttributeNames.TraceParent].StringValue, null, out var trace).ShouldBeTrue();
         new Guid(trace.TraceId.ToHexString()).ShouldBe(job.TraceId!.Value);
