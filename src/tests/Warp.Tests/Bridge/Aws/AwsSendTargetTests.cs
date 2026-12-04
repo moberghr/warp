@@ -49,6 +49,22 @@ public class AwsSendTargetTests
     }
 
     [TimedFact]
+    public void ToQueue_FifoQueue_Throws()
+    {
+        var ex = Should.Throw<ArgumentException>(() => Provider(opt => opt.UseAwsBridge(x => x.Send<BridgeOutboundCommand>().ToQueue(QueueUrl + ".fifo"))));
+
+        ex.Message.ShouldContain("FIFO");
+    }
+
+    [TimedFact]
+    public void SendAllToQueue_FifoQueue_Throws()
+    {
+        var ex = Should.Throw<ArgumentException>(() => Provider(opt => opt.UseAwsBridge(x => x.SendAll<IBridgeTestEvent>().ToQueue(QueueUrl + ".fifo"))));
+
+        ex.Message.ShouldContain("FIFO");
+    }
+
+    [TimedFact]
     public void ToTopic_QueueUrl_Throws()
     {
         var ex = Should.Throw<ArgumentException>(() => Provider(opt => opt.UseAwsBridge(x => x.Send<BridgeOutboundCommand>().ToTopic(QueueUrl))));

@@ -16,6 +16,13 @@ internal sealed class AwsSendTarget
             throw new ArgumentException($"{queueUrl} is an SNS topic ARN: send to it with ToTopic(arn).", nameof(queueUrl));
         }
 
+        if (queueUrl.TrimEnd('/').EndsWith(".fifo", StringComparison.Ordinal))
+        {
+            throw new ArgumentException(
+                $"{queueUrl} is a FIFO queue, which the bridge does not support (it sets no message group or de-duplication id). Use a standard queue.",
+                nameof(queueUrl));
+        }
+
         Set(SqsBridgeBroker.Kind, queueUrl);
     }
 
