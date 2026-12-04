@@ -228,9 +228,13 @@ export function getDashboardStats(): DashboardStatistics {
     messagesCompleted: 143,
     messagesFailed: 5,
     messages: 156,
-    totalSucceeded: 15692,
-    totalFailed: 47,
-    totalDeleted: 62,
+    // The all-time outcome counters run well ahead of the retained state counts above (completed/deleted rows
+    // expire after JobExpirationTimeout; the counters never go down), as on any deployment older than its
+    // retention period, so the Completed/Deleted sidebar badges (all time) and the lists' "N total" (retained) read
+    // as two different numbers in the demo too. Nine digits on purpose: the screenshots prove the badge still fits.
+    totalSucceeded: 390270688,
+    totalFailed: 1362,
+    totalDeleted: 4817,
     totalCreated: 15847,
     adapterRecordsDropped: 0,
     endpointRecordsDropped: 0,
