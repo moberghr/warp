@@ -6,22 +6,20 @@ import { DASHBOARD_LOCALE } from '@/utils/format';
 //     rows expire after JobExpirationTimeout, so it shrinks as retention removes them.
 //   - the OUTCOME counters (stats:succeeded / stats:deleted, §8.33) count events ever recorded. They only increase,
 //     and a job that ran again after a requeue counts once per run.
-// The Completed and Deleted sidebar badges show the all-time counter; the tooltip gives the exact number, names it
-// for what it counts, and gives the retained count beside it. The retention period itself is not on the status API,
-// so it is named by its setting rather than given a number.
-
-const RETENTION_NOTE = 'Completed and deleted jobs are removed after their retention period (JobExpirationTimeout).';
+// The Completed and Deleted sidebar badges show the all-time counter; the list page's "N total" stays the retained
+// count, with an info hint beside it saying why the two differ. The retention period itself is not on the status
+// API, so it is named by its setting rather than given a number.
 
 export interface SidebarBadge {
   /** Drives the badge colour (muted at zero). */
   count: number;
-  /** What the badge prints: compact for the all-time counters so the badge stays narrow. */
+  /** What the badge prints. */
   display: string;
   title?: string;
 }
 
 /**
- * The Jobs sidebar badge for one state. Completed and Deleted show their all-time outcome counter; every other
+ * The Jobs sidebar badge for one state. Completed and Deleted show their all-time outcome counter, exact; every other
  * state shows its row count unchanged. Failed keeps its row count on purpose: failed jobs never expire (§8.2), so
  * that count is already complete, and stats:failed counts failures (requeued and deleted jobs included), which is a
  * different number.
@@ -37,29 +35,30 @@ export function jobsSidebarBadge(
   }
 
   if (to === '/jobs/completed') {
-    return {
-      count: stats.totalSucceeded,
-      display: compactCount(stats.totalSucceeded),
-      title: `All time: ${formatCount(stats.totalSucceeded)} successful runs (a job that ran again after a requeue counts once per run). Still retained: ${formatCount(retained)} completed jobs. ${RETENTION_NOTE}`,
-    };
+    return { count: stats.totalSucceeded, display: formatCount(stats.totalSucceeded), title: 'All time' };
   }
 
   if (to === '/jobs/deleted') {
-    return {
-      count: stats.totalDeleted,
-      display: compactCount(stats.totalDeleted),
-      title: `All time: ${formatCount(stats.totalDeleted)} deletions. Still retained: ${formatCount(retained)} deleted jobs. ${RETENTION_NOTE}`,
-    };
+    return { count: stats.totalDeleted, display: formatCount(stats.totalDeleted), title: 'All time' };
   }
 
   return plain;
 }
 
-const compact = new Intl.NumberFormat(DASHBOARD_LOCALE, { notation: 'compact', maximumFractionDigits: 1 });
+/**
+ * The info hint beside a list's "N total" where that total is smaller than the sidebar badge: why the two differ.
+ * Null for every other state, which gets no icon.
+ */
+export function retentionHint(state: string): string | null {
+  if (state === 'completed') {
+    return 'This total counts completed jobs still stored. Completed and deleted jobs are removed after their retention period (JobExpirationTimeout). The sidebar shows the all-time count of successful runs, which never goes down.';
+  }
 
-/** 999, 15.7K, 1.2M: short enough for a sidebar badge. The exact number goes in the tooltip. */
-export function compactCount(value: number): string {
-  return compact.format(value);
+  if (state === 'deleted') {
+    return 'This total counts deleted jobs still stored. Completed and deleted jobs are removed after their retention period (JobExpirationTimeout). The sidebar shows the all-time count of deletions, which never goes down.';
+  }
+
+  return null;
 }
 
 export function formatCount(value: number): string {

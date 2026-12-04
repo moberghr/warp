@@ -10,7 +10,7 @@ import type { DashboardStatistics } from '@/types';
 import MainLayout from './MainLayout';
 
 // The Completed and Deleted rows expire after JobExpirationTimeout, so their sidebar badges show the all-time
-// outcome counter instead, with the exact number and the retained count in the tooltip.
+// outcome counter instead, exact, titled "All time".
 const getStatus = vi.hoisted(() => vi.fn());
 vi.mock('@/api', async (importOriginal) => ({ ...(await importOriginal<typeof import('@/api')>()), getStatus: () => getStatus() }));
 
@@ -58,11 +58,10 @@ describe('jobs sidebar badges', () => {
     renderLayout();
     await screen.findAllByRole('link', { name: /^Completed/ });
 
-    expect(sidebarBadge('Completed').textContent).toBe('1.2M');
-    expect(sidebarBadge('Completed').getAttribute('title')).toContain('All time: 1,248,305 successful runs');
-    expect(sidebarBadge('Completed').getAttribute('title')).toContain('Still retained: 15,692 completed jobs.');
-    expect(sidebarBadge('Deleted').textContent).toBe('4.8K');
-    expect(sidebarBadge('Deleted').getAttribute('title')).toContain('All time: 4,817 deletions. Still retained: 62 deleted jobs.');
+    expect(sidebarBadge('Completed').textContent).toBe('390,270,688');
+    expect(sidebarBadge('Completed').getAttribute('title')).toBe('All time');
+    expect(sidebarBadge('Deleted').textContent).toBe('4,817');
+    expect(sidebarBadge('Deleted').getAttribute('title')).toBe('All time');
 
     expect(sidebarBadge('Failed').textContent).toBe('47');
     expect(sidebarBadge('Failed').getAttribute('title')).toBeNull();
@@ -74,7 +73,7 @@ describe('jobs sidebar badges', () => {
     await screen.findAllByRole('link', { name: /^Completed/ });
 
     const banner = screen.getByRole('banner');
-    expect(within(banner).queryByText('1.2M')).toBeNull();
+    expect(within(banner).queryByText('390,270,688')).toBeNull();
     expect(within(banner).getAllByText('23').length).toBeGreaterThan(0);
     expect(within(banner).getAllByText('47').length).toBeGreaterThan(0);
   });
@@ -87,7 +86,7 @@ describe('jobs sidebar badges', () => {
       useDashboardStore.setState({ stats: { ...getDashboardStats(), totalSucceeded: 2_500_000 } });
     });
 
-    expect(sidebarBadge('Completed').textContent).toBe('2.5M');
+    expect(sidebarBadge('Completed').textContent).toBe('2,500,000');
   });
 
   it('follow the /status poll', async () => {
@@ -97,6 +96,6 @@ describe('jobs sidebar badges', () => {
 
     await act(() => useDashboardStore.getState().fetchStats());
 
-    expect(sidebarBadge('Deleted').textContent).toBe('12.3K');
+    expect(sidebarBadge('Deleted').textContent).toBe('12,345');
   });
 });
