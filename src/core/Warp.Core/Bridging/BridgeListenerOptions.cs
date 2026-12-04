@@ -1,3 +1,5 @@
+using Warp.Core.Handlers;
+
 namespace Warp.Core.Bridging;
 
 /// <summary>One inbound listener. A broker package may derive from it to add its own receive settings.</summary>
@@ -19,6 +21,14 @@ public class BridgeListenerOptions
 
     /// <summary>Turns each message into a job. Required.</summary>
     public IBridgeMessageMapper? Mapper { get; set; }
+
+    /// <summary>
+    /// Every message on this queue is a <typeparamref name="T"/>: shorthand for
+    /// <c>Mapper = BridgeMappers.OneType&lt;T&gt;()</c>, for a queue that carries one kind of message.
+    /// </summary>
+    public void Receive<T>()
+        where T : class, IJob =>
+        Mapper = BridgeMappers.OneType<T>();
 
     /// <summary>Background-service name, shown in the dashboard; defaults to <c>{kind}:{endpoint name}</c>.</summary>
     public string? Name { get; set; }

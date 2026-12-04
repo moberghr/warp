@@ -31,6 +31,8 @@ export interface TopologyNode {
   application: string | null;
   /** Adapter nodes: the adapter's name (it may contain dots, so it is never split from the operation). */
   adapter: string | null;
+  /** Broker nodes: the queue's id on the Bridges page; absent from older servers. */
+  queueId?: string | null;
   otherApplications: string[];
   identifiedBy: 'type' | 'handler' | null;
   queues: string[];

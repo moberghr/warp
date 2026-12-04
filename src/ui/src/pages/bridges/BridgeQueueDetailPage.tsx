@@ -10,12 +10,13 @@ import { DASHBOARD_LOCALE } from '@/utils/format';
 import * as api from '@/api';
 import { directionLabel, formatBucketMs } from './bridgeQueueModel';
 import { Count, StateBadge, WindowPicker } from './bridgeQueueParts';
+import { RecentMessagesCard } from './RecentMessagesCard';
 
 const REFRESH_MS = 15_000;
 
 const RATE_SERIES: QueueSeries[] = [
   { label: 'Received / min', color: 'rgba(14, 165, 233, 0.9)', value: (p) => p.received },
-  { label: 'Sent / min', color: 'rgba(139, 92, 246, 0.9)', value: (p) => p.sent },
+  { label: 'Sent / min', color: 'rgba(139, 92, 246, 0.9)', dashed: true, value: (p) => p.sent },
 ];
 
 const FAILURE_SERIES: QueueSeries[] = [
@@ -45,9 +46,12 @@ export default function BridgeQueueDetailPage() {
 
   return (
     <div className="space-y-4">
+      {/* The heading carries no bottom margin here, so the kind and direction sit on the name's baseline. */}
       <div className="flex items-center gap-4">
-        <PageHeading>{bridgeEndpointName(queue.address)}</PageHeading>
-        <span className="text-sm text-muted-foreground">{bridgeKindLabel(queue.kind)} · {directionLabel(queue)}</span>
+        <div data-testid="queue-title" className="flex items-baseline gap-3">
+          <PageHeading className="mb-0">{bridgeEndpointName(queue.address)}</PageHeading>
+          <span className="text-sm text-muted-foreground">{bridgeKindLabel(queue.kind)} · {directionLabel(queue)}</span>
+        </div>
         <div className="flex-1" />
         <WindowPicker hours={hours} onChange={(h) => setParams({ hours: String(h) })} />
       </div>
@@ -71,14 +75,14 @@ export default function BridgeQueueDetailPage() {
       <Card>
         <CardHeader className="pb-2"><CardTitle className="text-sm">Throughput</CardTitle></CardHeader>
         <CardContent>
-          <BridgeQueueChart points={data.points} series={RATE_SERIES} rate yLabel="Messages / min" empty="Nothing received or sent in this window." />
+          <BridgeQueueChart points={data.points} windowEnd={data.to} series={RATE_SERIES} rate yLabel="Messages / min" empty="Nothing received or sent in this window." />
         </CardContent>
       </Card>
 
       <Card>
         <CardHeader className="pb-2"><CardTitle className="text-sm">Failures and duplicates</CardTitle></CardHeader>
         <CardContent>
-          <BridgeQueueChart points={data.points} series={FAILURE_SERIES} rate={false} yLabel="Messages" empty="No failures or duplicates in this window." />
+          <BridgeQueueChart points={data.points} windowEnd={data.to} series={FAILURE_SERIES} rate={false} yLabel="Messages" empty="No failures or duplicates in this window." />
         </CardContent>
       </Card>
 
@@ -118,6 +122,8 @@ export default function BridgeQueueDetailPage() {
           </Card>
         )}
       </div>
+
+      <RecentMessagesCard queue={queue} />
     </div>
   );
 }

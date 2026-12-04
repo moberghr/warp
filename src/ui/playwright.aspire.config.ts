@@ -35,6 +35,10 @@ export default defineConfig({
     viewport: { width: 1920, height: 1080 },
     actionTimeout: 15_000,
     trace: 'retain-on-failure',
+
+    // The dashboard API refuses a non-GET request without this header (CSRF guard, 8.1); the SPA's own client
+    // sets it. Without it every spec's login answers 400 before a single assertion runs.
+    extraHTTPHeaders: { 'X-Warp-Request': '1' },
   },
 
   webServer: {

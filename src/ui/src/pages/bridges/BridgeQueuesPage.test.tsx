@@ -50,6 +50,21 @@ describe('bridge queues page', () => {
     expect(screen.getAllByTestId('queue-depth').map((x) => x.textContent)).toEqual(['1,284', '—', '—']);
   });
 
+  it('is headed Bridges, like its nav entry', async () => {
+    renderAt('/bridges');
+
+    expect((await screen.findByRole('heading', { level: 1 })).textContent).toContain('Bridges');
+  });
+
+  it('sets the queue kind and direction on the name\'s baseline', async () => {
+    renderAt('/bridges/a1b2c3d4e5f60718?hours=1');
+
+    const title = await screen.findByTestId('queue-title');
+    expect(title.className).toContain('items-baseline');
+    expect(title.querySelector('h1')?.className).toContain('mb-0');
+    expect(title.textContent).toContain('SQS · in');
+  });
+
   it('asks the server for the chosen window', async () => {
     renderAt('/bridges');
     await screen.findByText('order-events');
@@ -68,6 +83,33 @@ describe('bridge queues page', () => {
     expect(screen.getByText('sqs:partner-payments')).toBeTruthy();
     expect(screen.getByTestId('warp-queue-wait').textContent).toContain('partner-payments');
     expect(requested.some((x) => x.url === '/bridges/queues/b2c3d4e5f6071829' && x.hours === 6)).toBe(true);
+  });
+
+  it('lists the recent received messages, linked to their jobs, and loads older ones', async () => {
+    renderAt('/bridges/a1b2c3d4e5f60718?hours=1');
+
+    const table = await screen.findByTestId('recent-messages');
+    const rows = () => table.querySelectorAll('tbody tr');
+    expect(rows()).toHaveLength(25);
+    const firstJob = rows()[0].querySelector('a');
+    expect(firstJob?.getAttribute('href')).toBe('/detail/0193a7c2-0000-7000-8000-000000001000');
+    expect(rows()[0].textContent).toContain('Processing');
+    expect(rows()[0].textContent).toContain('OrderPlaced');
+    expect(firstJob?.textContent).toBe('FulfilOrder');
+    expect(screen.getByRole('link', { name: 'Issues' }).getAttribute('href')).toBe('/issues?source=bridge');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Load more' }));
+
+    await waitFor(() => expect(rows()).toHaveLength(50));
+    expect(requested.some((x) => x.url === '/bridges/queues/a1b2c3d4e5f60718/messages')).toBe(true);
+  });
+
+  it('says where a send-only queue\'s messages are instead of an empty list', async () => {
+    renderAt('/bridges/c3d4e5f607182930?hours=1');
+
+    expect(await screen.findByTestId('recent-messages-send-only')).toBeTruthy();
+    expect(screen.queryByTestId('recent-messages')).toBeNull();
+    expect(requested.some((x) => x.url === '/bridges/queues/c3d4e5f607182930/messages')).toBe(false);
   });
 
   it('is gated on the bridges addon flag in the nav', () => {

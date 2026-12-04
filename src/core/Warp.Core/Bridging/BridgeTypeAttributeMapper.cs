@@ -6,8 +6,6 @@ namespace Warp.Core.Bridging;
 /// <summary>Reads the type from a message attribute and the payload from the body (JSON).</summary>
 public sealed class BridgeTypeAttributeMapper : IBridgeMessageMapper
 {
-    private static readonly JsonSerializerOptions DefaultJsonOptions = new(JsonSerializerDefaults.Web);
-
     private readonly string _attributeName;
     private readonly JsonSerializerOptions _jsonOptions;
     private readonly Dictionary<string, Func<BridgeInboundMessage, string, BridgeMapResult>> _types = new(StringComparer.Ordinal);
@@ -16,11 +14,20 @@ public sealed class BridgeTypeAttributeMapper : IBridgeMessageMapper
     internal BridgeTypeAttributeMapper(string attributeName, JsonSerializerOptions? jsonOptions)
     {
         _attributeName = attributeName;
-        _jsonOptions = jsonOptions ?? DefaultJsonOptions;
+        _jsonOptions = jsonOptions ?? BridgeJsonBody.DefaultOptions;
     }
 
     /// <inheritdoc />
     public IReadOnlyList<Type> JobTypes => _jobTypes;
+
+    /// <summary>
+    /// Maps messages whose type attribute is <typeparamref name="T"/>'s default wire name
+    /// (<see cref="BridgeTypeNames.DefaultFor"/>: its simple name), the name a Warp send of the same class writes.
+    /// A generic type has no default: name it with <see cref="Map{T}(string)"/>.
+    /// </summary>
+    public BridgeTypeAttributeMapper Map<T>()
+        where T : class, IJob =>
+        Map<T>(BridgeTypeNames.Require(typeof(T), $"Map<{typeof(T).Name}>()"));
 
     /// <summary>Maps messages whose type attribute is <paramref name="typeName"/> to <typeparamref name="T"/>.</summary>
     public BridgeTypeAttributeMapper Map<T>(string typeName)
@@ -28,7 +35,7 @@ public sealed class BridgeTypeAttributeMapper : IBridgeMessageMapper
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(typeName);
 
-        if (!_types.TryAdd(typeName, (message, name) => Deserialize<T>(message, name)))
+        if (!_types.TryAdd(typeName, (message, name) => BridgeJsonBody.Map<T>(message, name, _jsonOptions)))
         {
             throw new InvalidOperationException($"Type name '{typeName}' is already mapped.");
         }
@@ -54,24 +61,5 @@ public sealed class BridgeTypeAttributeMapper : IBridgeMessageMapper
         return _types.TryGetValue(typeName, out var map)
             ? map(message, typeName)
             : BridgeMapResult.Unmapped($"unknown type '{typeName}'", typeName);
-    }
-
-    private BridgeMapResult Deserialize<T>(BridgeInboundMessage message, string typeName)
-        where T : class, IJob
-    {
-        T? payload;
-        try
-        {
-            payload = JsonSerializer.Deserialize<T>(message.Body, _jsonOptions);
-        }
-        catch (JsonException ex)
-        {
-            // The exception's message can quote the body; only its position is safe to keep (§1.2).
-            return BridgeMapResult.Unmapped($"body is not a valid {typeof(T).Name} (line {ex.LineNumber}, position {ex.BytePositionInLine})");
-        }
-
-        return payload is null
-            ? BridgeMapResult.Unmapped("body is null")
-            : BridgeMapResult.Mapped(message, typeName, (publisher, parameters) => publisher.Enqueue(payload, parameters));
     }
 }

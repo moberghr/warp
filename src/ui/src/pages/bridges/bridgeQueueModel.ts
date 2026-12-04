@@ -1,8 +1,19 @@
-import type { BridgeQueue } from '@/types/bridges';
+import type { BridgeQueue, BridgeQueuePoint } from '@/types/bridges';
 
 /** A bucket's count as a per-minute rate; buckets of different tiers (5 min, hour, day) stay comparable. */
 export function perMinute(count: number, minutes: number): number {
   return minutes > 0 ? count / minutes : 0;
+}
+
+/**
+ * The minutes of a bucket that have happened by `windowEnd`: all of them for a past bucket, the elapsed part (at
+ * least one minute) for the bucket still filling. Dividing the newest bucket's count by its full length drew every
+ * live chart with a false drop at the right edge.
+ */
+export function coveredMinutes(start: string, minutes: number, windowEnd: string): number {
+  const elapsed = (new Date(windowEnd).getTime() - new Date(start).getTime()) / 60_000;
+
+  return Math.min(minutes, Math.max(1, elapsed));
 }
 
 /** The windows the Queues pages offer, in hours (the server caps at 168). */
@@ -40,4 +51,33 @@ export function worstState(queue: Pick<BridgeQueue, 'listeners'>): 'running' | '
 export function failureCount(queue: Pick<BridgeQueue, 'stats'>): number {
   const s = queue.stats;
   return s.unmapped + s.receiveFailures + s.sendFailures;
+}
+
+export interface QueueSeries {
+  label: string;
+  color: string;
+  /** Dashed line, so a series that often equals another (sent vs received on one queue) stays visible. */
+  dashed?: boolean;
+  value: (point: BridgeQueuePoint) => number;
+}
+
+/**
+ * The chart.js datasets of a queue chart: per-minute rates as lines (`rate`), otherwise stacked counts. Chart.js
+ * draws the first dataset on top, so a dashed series is ordered first: drawn under an equal solid line it vanished.
+ */
+export function queueDatasets(points: BridgeQueuePoint[], series: QueueSeries[], rate: boolean, windowEnd: string) {
+  return series.map((s) => ({
+    label: s.label,
+    borderColor: s.color,
+    backgroundColor: s.color,
+    pointRadius: 0,
+    borderWidth: 2,
+    borderDash: s.dashed ? [6, 4] : undefined,
+    order: s.dashed ? -1 : 0,
+    stack: rate ? undefined : 's',
+    data: points.map((p) => ({
+      x: new Date(p.start).getTime(),
+      y: rate ? perMinute(s.value(p), coveredMinutes(p.start, p.minutes, windowEnd)) : s.value(p),
+    })),
+  }));
 }

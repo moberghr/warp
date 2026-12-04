@@ -22,6 +22,7 @@ public class BridgeTopologyTests
         broker.Id.ShouldBe(BridgeTopology.NodeId(TopologyNodeKinds.BrokerTarget, "sqs", Queue));
         broker.Name.ShouldBe("orders");
         broker.Adapter.ShouldBe("sqs");
+        broker.QueueId.ShouldBe(BridgeQueueKeys.QueueId("sqs", Queue));
         broker.Count.ShouldBe(40);
         var edge = result.Edges.ShouldHaveSingleItem();
         (edge.Source, edge.Target, edge.Kind, edge.Count, edge.Errors, edge.Exact).ShouldBe((job.Id, broker.Id, TopologyEdgeKinds.Sent, 40L, 2L, true));
@@ -42,6 +43,44 @@ public class BridgeTopologyTests
         edge.Kind.ShouldBe(TopologyEdgeKinds.Received);
         edge.Exact.ShouldBeFalse();
         result.Nodes.Count.ShouldBe(2);
+    }
+
+    [TimedFact]
+    public void Add_ListenerRecordedByAnotherProcess_DrawsTheReceiveEdge()
+    {
+        var job = JobNode<BridgePurchaseEvent>(count: 3, errors: 0);
+        var graph = new TopologyModel { Nodes = [job] };
+        var recorded = new BridgeListenerJobType("sqs:orders", "sqs", Queue, BridgeListenerJobType.NameOf(typeof(BridgePurchaseEvent)));
+
+        var result = BridgeTopology.Add(graph, [], [], [recorded]);
+
+        var edge = result.Edges.ShouldHaveSingleItem();
+        (edge.Source, edge.Target, edge.Kind, edge.Count).ShouldBe((BridgeTopology.NodeId(TopologyNodeKinds.BrokerSource, "sqs", Queue), job.Id, TopologyEdgeKinds.Received, 3L));
+        result.Nodes.Single(x => string.Equals(x.Kind, TopologyNodeKinds.BrokerSource, StringComparison.Ordinal)).Name.ShouldBe("sqs:orders");
+    }
+
+    [TimedFact]
+    public void Add_ListenerBothRegisteredAndRecorded_DrawsOneEdge()
+    {
+        var job = JobNode<BridgePurchaseEvent>(count: 3, errors: 0);
+        var graph = new TopologyModel { Nodes = [job] };
+        var listener = new BridgeListenerRegistration("sqs:orders", "sqs", Queue, null, [typeof(BridgePurchaseEvent)]);
+
+        var result = BridgeTopology.Add(graph, [], [listener], [.. BridgeListenerJobType.Of(listener)]);
+
+        result.Edges.ShouldHaveSingleItem().Count.ShouldBe(3);
+        result.Nodes.Count.ShouldBe(2);
+    }
+
+    [TimedFact]
+    public void ParseJobType_RoundTripsAddressesAndTypesWithColons()
+    {
+        var listener = new BridgeListenerRegistration("sqs:orders", "sqs", Queue, null, []);
+        var jobType = BridgeListenerJobType.NameOf(typeof(BridgePurchaseEvent));
+
+        var parsed = BridgeListenerStats.ParseJobType(BridgeListenerStats.JobType(listener, jobType));
+
+        parsed.ShouldBe(new BridgeListenerJobType("sqs:orders", "sqs", Queue, jobType));
     }
 
     [TimedFact]

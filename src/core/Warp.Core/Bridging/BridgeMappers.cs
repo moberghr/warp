@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Warp.Core.Handlers;
 
 namespace Warp.Core.Bridging;
 
@@ -13,4 +14,12 @@ public static class BridgeMappers
 
         return new BridgeTypeAttributeMapper(attributeName, jsonOptions);
     }
+
+    /// <summary>
+    /// Every message is a <typeparamref name="T"/>: for a queue that carries one kind of message. No attribute is read;
+    /// the body is JSON (web defaults unless <paramref name="jsonOptions"/> says otherwise).
+    /// </summary>
+    public static BridgeSingleTypeMapper<T> OneType<T>(JsonSerializerOptions? jsonOptions = null)
+        where T : class, IJob =>
+        new(jsonOptions);
 }

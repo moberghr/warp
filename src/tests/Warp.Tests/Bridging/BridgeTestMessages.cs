@@ -15,3 +15,9 @@ public sealed class BridgeOutboundCommand : IJob
 {
     public string OrderId { get; set; } = string.Empty;
 }
+
+// A generic job type: it has no default wire name, so a send or a mapper must name it.
+public sealed class BridgeEnvelope<T> : IJob
+{
+    public T? Item { get; set; }
+}

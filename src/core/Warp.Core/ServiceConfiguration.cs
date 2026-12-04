@@ -1759,9 +1759,17 @@ public static class ServiceConfiguration
 
         received.Property(p => p.Source).HasMaxLength(2048).IsRequired();
         received.Property(p => p.ReceivedAt);
+        received.Property(p => p.QueueId).HasMaxLength(ReceivedMessageLimits.QueueId);
+        received.Property(p => p.JobId);
+        received.Property(p => p.MessageId).HasMaxLength(ReceivedMessageLimits.MessageId);
+        received.Property(p => p.TypeName).HasMaxLength(ReceivedMessageLimits.TypeName);
+        received.Property(p => p.SentAt);
 
-        // The retention sweep.
+        // The retention sweep (all queues, oldest first).
         received.HasIndex(p => p.ReceivedAt);
+
+        // The queue page's recent messages: one queue, newest first, keyset on (ReceivedAt, Id) — a seek, not a scan.
+        received.HasIndex(p => new { p.QueueId, p.ReceivedAt, p.Id });
 
         received.Metadata.SetSchema(schema);
     }

@@ -77,6 +77,10 @@ public sealed class WarpServerContextPrototypeTests
         user.GetTableName().ShouldBe("received_message");
         server.GetTableName().ShouldBe(user.GetTableName());
         ColumnName(server, nameof(ReceivedMessage.ReceivedAt)).ShouldBe("received_at");
+        ColumnName(server, nameof(ReceivedMessage.QueueId)).ShouldBe("queue_id");
+        ColumnName(server, nameof(ReceivedMessage.JobId)).ShouldBe("job_id");
+        server.GetIndexes().Select(x => string.Join(',', x.Properties.Select(y => y.Name)))
+            .ShouldBe(user.GetIndexes().Select(x => string.Join(',', x.Properties.Select(y => y.Name))), ignoreOrder: true);
     }
 
     private static IReadOnlyEntityType UserEntity(ServiceProvider provider)

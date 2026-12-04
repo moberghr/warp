@@ -978,6 +978,10 @@ function routeGet(url: string, params: Record<string, unknown>): unknown {
   if (url === '/bridges/queues') {
     return data.getBridgeQueuesDemo();
   }
+  if (url.startsWith('/bridges/queues/') && url.endsWith('/messages')) {
+    const id = decodeURIComponent(url.slice('/bridges/queues/'.length, -'/messages'.length));
+    return data.getBridgeReceivedMessagesDemo(id, (params.before as string | undefined) ?? null, Number(params.limit ?? 25));
+  }
   if (url.startsWith('/bridges/queues/')) {
     return data.getBridgeQueueDetailDemo(decodeURIComponent(url.slice('/bridges/queues/'.length)));
   }

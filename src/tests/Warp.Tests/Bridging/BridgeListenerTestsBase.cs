@@ -9,6 +9,7 @@ using Warp.Core.Data.Entities;
 using Warp.Core.Entities;
 using Warp.Core.Enums;
 using Warp.Core.Models;
+using Warp.Core.Services;
 using Warp.Provider.PostgreSql;
 using Warp.Provider.SqlServer;
 using Warp.Tests.Fixtures;
@@ -83,6 +84,78 @@ public abstract class BridgeListenerTestsBase : IAsyncLifetime
         metadata[BridgeMetadataKeys.SourceAttempt].GetInt32().ShouldBe(1);
         metadata[BridgeMetadataKeys.SourceSenderJobId].GetString().ShouldBe(senderJobId);
         metadata.ContainsKey(BridgeMetadataKeys.SourceViaKind).ShouldBeFalse();
+    }
+
+    [TimedFact]
+    public async Task PollOnceAsync_MappedMessage_WritesTheInboxRowTheQueuePageLists()
+    {
+        var sentAt = new DateTime(2026, 12, 2, 10, 0, 0, DateTimeKind.Utc);
+        var messageId = AddPurchase("o-1", sentAt: sentAt);
+        var listener = CreateListener();
+
+        await listener.PollOnceAsync(CT);
+
+        var job = await _fixture.CreateContext().Set<Job>().AsNoTracking().SingleAsync(CT);
+        var inbox = await _fixture.CreateContext().Set<ReceivedMessage>().AsNoTracking().SingleAsync(CT);
+        inbox.QueueId.ShouldBe(BridgeQueueKeys.QueueId(InMemoryBridgeBroker.Kind, Address));
+        inbox.JobId.ShouldBe(job.Id);
+        inbox.MessageId.ShouldBe(messageId);
+        inbox.TypeName.ShouldBe("PurchaseEvent");
+        inbox.SentAt.ShouldBe(sentAt);
+    }
+
+    [TimedFact]
+    public async Task RecentMessagesAsync_PagesNewestFirstForOneQueueWithTheJobsState()
+    {
+        AddPurchase("o-1");
+        AddPurchase("o-2");
+        AddPurchase("o-3");
+        var listener = CreateListener();
+        await listener.PollOnceAsync(CT);
+        AddPurchase("o-4");
+        await listener.PollOnceAsync(CT);
+        var queueId = BridgeQueueKeys.QueueId(InMemoryBridgeBroker.Kind, Address);
+        await using (var ctx = _fixture.CreateContext())
+        {
+            // Another queue's row, newer than all of them: never listed here.
+            ctx.Set<ReceivedMessage>().Add(new ReceivedMessage { Id = Guid.NewGuid(), Source = "memory://other", ReceivedAt = DateTime.UtcNow.AddMinutes(5), QueueId = "0000000000000000" });
+            await ctx.SaveChangesAsync(CT);
+        }
+
+        var newest = await _fixture.CreateContext().Set<ReceivedMessage>().AsNoTracking().Where(x => x.QueueId == queueId).OrderByDescending(x => x.ReceivedAt).FirstAsync(CT);
+        await _fixture.CreateContext().Set<Job>().Where(x => x.Id == newest.JobId).ExecuteDeleteAsync(CT);
+        await using var scope = _provider!.CreateAsyncScope();
+        var query = scope.ServiceProvider.GetRequiredService<IBridgeQueueQueryService>();
+
+        var first = await query.RecentMessagesAsync(queueId, before: null, limit: 2, CT);
+        var second = await query.RecentMessagesAsync(queueId, first.Next, limit: 2, CT);
+
+        first.Items.Count.ShouldBe(2);
+        first.Items[0].JobId.ShouldBe(newest.JobId);
+        first.Items[0].JobState.ShouldBeNull();
+        first.Items[1].JobState.ShouldBe(State.Enqueued);
+        first.Items[1].TypeName.ShouldBe("PurchaseEvent");
+        first.Items[1].JobType.ShouldNotBeNull().ShouldStartWith(typeof(BridgePurchaseEvent).FullName!);
+        first.Items[0].JobType.ShouldBeNull();
+        first.Next.ShouldNotBeNull();
+        second.Items.Count.ShouldBe(2);
+        second.Next.ShouldBeNull();
+        var all = first.Items.Concat(second.Items).ToList();
+        all.Select(x => x.JobId).Distinct().Count().ShouldBe(4);
+        all.Select(x => x.ReceivedAt).ShouldBeInOrder(SortDirection.Descending);
+    }
+
+    [TimedFact]
+    public async Task RecentMessagesAsync_UnknownQueue_IsEmpty()
+    {
+        AddPurchase("o-1");
+        await CreateListener().PollOnceAsync(CT);
+        await using var scope = _provider!.CreateAsyncScope();
+
+        var page = await scope.ServiceProvider.GetRequiredService<IBridgeQueueQueryService>().RecentMessagesAsync("ffffffffffffffff", null, 25, CT);
+
+        page.Items.ShouldBeEmpty();
+        page.Next.ShouldBeNull();
     }
 
     [TimedFact]
@@ -334,6 +407,27 @@ public abstract class BridgeListenerTestsBase : IAsyncLifetime
         var row = queues.ShouldHaveSingleItem().Listeners.ShouldHaveSingleItem();
         (row.Name, row.Kind, row.Address, row.Queue).ShouldBe((listener.Name, InMemoryBridgeBroker.Kind, Address, WarpQueue));
         row.LastSeenAt.ShouldNotBeNull();
+    }
+
+    [TimedFact]
+    public async Task GetTopology_DashboardOnlyProcess_DrawsTheQueueAServerListensOn()
+    {
+        AddPurchase("o-1");
+        var listener = CreateListener();
+        await listener.RegisterAsync();
+        await listener.PollOnceAsync(CT);
+        await using var dashboard = CreateServices(addListener: false);
+        await using var scope = dashboard.CreateAsyncScope();
+
+        // An explicit window: a preset ends at "now" rounded down to 30 s, which can leave out a job created just now.
+        var window = new TopologyQuery { From = DateTime.UtcNow.AddMinutes(-5), To = DateTime.UtcNow.AddMinutes(1) };
+        var graph = await scope.ServiceProvider.GetRequiredService<ITopologyQueryService>().GetTopology(window, CT);
+
+        var queue = graph.Nodes.Where(x => string.Equals(x.Kind, TopologyNodeKinds.BrokerSource, StringComparison.Ordinal)).ShouldHaveSingleItem();
+        (queue.Name, queue.FullName).ShouldBe((listener.Name, Address));
+        var edge = graph.Edges.Where(x => string.Equals(x.Kind, TopologyEdgeKinds.Received, StringComparison.Ordinal)).ShouldHaveSingleItem();
+        edge.Source.ShouldBe(queue.Id);
+        edge.Target.ShouldEndWith(BridgeListenerJobType.NameOf(typeof(BridgePurchaseEvent)));
     }
 
     [TimedFact]

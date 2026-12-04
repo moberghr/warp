@@ -101,7 +101,7 @@ export default function BridgeQueuesPage() {
   return (
     <div>
       <div className="flex items-center gap-4 mb-1">
-        <PageHeading>Queues</PageHeading>
+        <PageHeading>Bridges</PageHeading>
         <div className="flex-1" />
         <WindowPicker hours={hours} onChange={setHours} />
       </div>

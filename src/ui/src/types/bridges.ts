@@ -1,3 +1,5 @@
+import type { State } from '@/types';
+
 // Bridge queues (#441). Mirrors Warp.Core/Models/BridgeQueueModels.cs and BridgeListenerModel.cs, serialized camelCase.
 
 export type BridgeListenerState = 'running' | 'failing' | 'stopped';
@@ -75,4 +77,24 @@ export interface BridgeQueueDetail {
   to: string;
   points: BridgeQueuePoint[];
   warpQueues: BridgeWarpQueueWait[];
+}
+
+/** One message a listener received, from the inbox row written with its job. Identity and timing only. */
+export interface BridgeReceivedMessage {
+  receivedAt: string;
+  typeName: string | null;
+  jobId: string | null;
+  /** The job's current state; null once its row is gone. */
+  jobState: State | null;
+  /** The job's type as stored (assembly-qualified); null once its row is gone. */
+  jobType: string | null;
+  /** Received minus the broker's sent time. */
+  waitMs: number | null;
+  messageId: string | null;
+}
+
+/** Newest first; `next` is the cursor for the older page, null at the end. */
+export interface BridgeReceivedPage {
+  items: BridgeReceivedMessage[];
+  next: string | null;
 }
