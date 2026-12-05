@@ -60,6 +60,7 @@ public abstract class BridgeListenerServerTestsBase : IntegrationTestBase
         (await committedAtWake.Task.WaitAsync(TimeSpan.FromSeconds(5), CT)).ShouldBeTrue("the router is woken after the commit");
         var message = await Fixture.CreateContext().Set<Job>().AsNoTracking().SingleAsync(x => x.Kind == JobKind.Message, CT);
         message.Type.ShouldBe(typeof(SingleHandlerMessage).AssemblyQualifiedName);
+        message.Metadata.ShouldNotBeNull().ShouldContain($"\"{BridgeMetadataKeys.SourceKind}\":\"{InMemoryBridgeBroker.Kind}\"", Case.Sensitive, "a published message carries the listener's metadata, like an enqueued job");
         (await Fixture.CreateContext().Set<ReceivedMessage>().AsNoTracking().SingleAsync(CT)).JobId.ShouldBe(message.Id);
 
         await WarpTestServer.WaitUntil(

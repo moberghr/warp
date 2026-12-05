@@ -31,7 +31,7 @@ internal sealed class JobStaging
         _onStaged = onStaged;
     }
 
-    public async Task<Guid> CreateMessage<T>(T message, string? queue = null)
+    public async Task<Guid> CreateMessage<T>(T message, string? queue = null, Dictionary<string, object>? adHocMetadata = null)
         where T : class, IMessage
     {
         var now = _timeProvider.GetUtcNow().UtcDateTime;
@@ -44,7 +44,7 @@ internal sealed class JobStaging
         // fallback chain — same resolution as CreateJob below.
         var resolvedQueue = queue ?? _configuration.DefaultQueue;
 
-        var publishCtx = await RunPublishPipeline(message, seed: null, CancellationToken.None);
+        var publishCtx = await RunPublishPipeline(message, adHocMetadata, CancellationToken.None);
 
         // Snapshot caller's trace context before opening the producer span. While the producer
         // span is open, Activity.Current is the producer; reading these afterwards would parent

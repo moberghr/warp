@@ -10,44 +10,54 @@ namespace Warp.Core.Bridging;
 internal sealed class BridgeStagingPublisher : IPublisher
 {
     private readonly JobStaging _staging;
+    private readonly JobParameters _defaults;
 
-    public BridgeStagingPublisher(DbContext serverContext, WarpConfiguration configuration, TimeProvider time, IServiceProvider scopedServices)
+    // defaults: the queue and metadata the listener prepared for this message (the WarpSource* facts, the restored
+    // warp-metadata entries, the attr.* copies, the Metadata hook's entries). Every overload stages with them, so a mapper
+    // cannot drop them by choosing another one; a queue or metadata the mapper passes itself wins.
+    public BridgeStagingPublisher(DbContext serverContext, WarpConfiguration configuration, TimeProvider time, IServiceProvider scopedServices, JobParameters defaults)
     {
         _staging = new JobStaging(serverContext, configuration, time, scopedServices, static () => { });
+        _defaults = defaults;
     }
 
     public Task<Guid> Publish<T>(T message)
-        where T : class, IMessage => _staging.CreateMessage(message);
+        where T : class, IMessage => _staging.CreateMessage(message, _defaults.Queue, _defaults.Metadata);
 
     public Task<Guid> Publish<T>(T message, string? queue)
-        where T : class, IMessage => _staging.CreateMessage(message, queue);
+        where T : class, IMessage => _staging.CreateMessage(message, queue ?? _defaults.Queue, _defaults.Metadata);
 
     public Task<Guid> Enqueue<T>(T job)
-        where T : class, IJob => _staging.CreateJob(job, null, null, null);
+        where T : class, IJob => _staging.CreateJob(job, null, _defaults.Queue, null, _defaults.Metadata);
 
     public Task<Guid> Enqueue<T>(T job, string? queue)
-        where T : class, IJob => _staging.CreateJob(job, null, queue, null);
+        where T : class, IJob => _staging.CreateJob(job, null, queue ?? _defaults.Queue, null, _defaults.Metadata);
 
     public Task<Guid> Enqueue<T>(T job, Guid parentJobId)
-        where T : class, IJob => _staging.CreateJob(job, null, null, parentJobId);
+        where T : class, IJob => _staging.CreateJob(job, null, _defaults.Queue, parentJobId, _defaults.Metadata);
 
     public Task<Guid> Enqueue<T>(T job, Guid parentJobId, string? queue)
-        where T : class, IJob => _staging.CreateJob(job, null, queue, parentJobId);
+        where T : class, IJob => _staging.CreateJob(job, null, queue ?? _defaults.Queue, parentJobId, _defaults.Metadata);
 
     public Task<Guid> Enqueue<T>(T job, JobParameters jobParameters)
-        where T : class, IJob => _staging.CreateJob(job, jobParameters.ScheduleTime, jobParameters.Queue, jobParameters.ParentId, jobParameters.Metadata);
+        where T : class, IJob => _staging.CreateJob(
+            job,
+            jobParameters.ScheduleTime,
+            jobParameters.Queue ?? _defaults.Queue,
+            jobParameters.ParentId,
+            jobParameters.Metadata ?? _defaults.Metadata);
 
     public Task<Guid> Schedule<T>(T job, DateTime scheduleTime)
-        where T : class, IJob => _staging.CreateJob(job, scheduleTime, null, null);
+        where T : class, IJob => _staging.CreateJob(job, scheduleTime, _defaults.Queue, null, _defaults.Metadata);
 
     public Task<Guid> Schedule<T>(T job, DateTime scheduleTime, string? queue)
-        where T : class, IJob => _staging.CreateJob(job, scheduleTime, queue, null);
+        where T : class, IJob => _staging.CreateJob(job, scheduleTime, queue ?? _defaults.Queue, null, _defaults.Metadata);
 
     public Task<Guid> Schedule<T>(T job, DateTime scheduleTime, Guid parentJobId)
-        where T : class, IJob => _staging.CreateJob(job, scheduleTime, null, parentJobId);
+        where T : class, IJob => _staging.CreateJob(job, scheduleTime, _defaults.Queue, parentJobId, _defaults.Metadata);
 
     public Task<Guid> Schedule<T>(T job, DateTime scheduleTime, Guid parentJobId, string? queue)
-        where T : class, IJob => _staging.CreateJob(job, scheduleTime, queue, parentJobId);
+        where T : class, IJob => _staging.CreateJob(job, scheduleTime, queue ?? _defaults.Queue, parentJobId, _defaults.Metadata);
 
     public Task SaveChangesAsync(CancellationToken cancellationToken = default) =>
         throw new InvalidOperationException("A bridge mapper stages its job only; the listener saves it with the inbox row.");

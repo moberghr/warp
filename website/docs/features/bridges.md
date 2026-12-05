@@ -149,6 +149,8 @@ sqs.Mapper = SqsMappers.Sns(BridgeMappers.OneType<OrderPlaced>());
 sqs.Mapper = SqsMappers.Sns(BridgeMappers.TypeAttribute().Map<OrderPlaced>().Map<OrderCancelled>());
 ```
 
+A custom `IBridgeMessageMapper` returns `BridgeMapResult.Mapped(message, typeName, (publisher, parameters) => ...)`. The `IPublisher` its delegate is handed stages on Warp's server context and only stages (`SaveChangesAsync` throws: the listener saves the job with its inbox row). Whichever overload the delegate calls, `Enqueue`, `Schedule` or `Publish` for an `IMessage`, the row gets the listener's queue and metadata (the source facts, restored `warp-metadata`, `attr.*`, the `Metadata` hook's entries) unless the delegate passes its own.
+
 A custom `IBridgeMessageMapper` can also return the job types it produces from `JobTypes` (optional; empty by default), so the topology draws an edge from its queue to each. The built-in mappers do, and the SNS envelope mapper forwards its inner mapper's.
 
 ### Unmappable messages

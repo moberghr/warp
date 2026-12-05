@@ -357,7 +357,6 @@ internal sealed class BridgeListenerService<TContext> : WarpBackgroundService
         // a publisher that runs the same pipeline as Publisher, and the job, the inbox row and the counters save together.
         await using var scope = _scopes.CreateAsyncScope();
         var context = scope.ServiceProvider.GetRequiredService<IWarpServerContext>().Context;
-        var publisher = new BridgeStagingPublisher(context, _configuration, _time, scope.ServiceProvider);
         var now = _time.GetUtcNow().UtcDateTime;
 
         foreach (var item in items)
@@ -372,11 +371,8 @@ internal sealed class BridgeListenerService<TContext> : WarpBackgroundService
             Guid jobId;
             try
             {
-                jobId = await item.Result.Enqueue!(publisher, new JobParameters
-                {
-                    Queue = _options.Queue,
-                    Metadata = BuildMetadata(item.Message, mapped),
-                });
+                var parameters = new JobParameters { Queue = _options.Queue, Metadata = BuildMetadata(item.Message, mapped) };
+                jobId = await item.Result.Enqueue!(new BridgeStagingPublisher(context, _configuration, _time, scope.ServiceProvider, parameters), parameters);
             }
             catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
             {
