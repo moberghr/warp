@@ -22,6 +22,9 @@ internal static class BridgeListenerStats
     // A running listener re-registers this often, so the page tells one that still runs somewhere from one removed.
     public static readonly TimeSpan RegistrationInterval = TimeSpan.FromHours(1);
 
+    // The last-receive gauge is one shared Statistic row per listener: written at most this often, not on every receive.
+    public static readonly TimeSpan LastReceiveInterval = TimeSpan.FromSeconds(15);
+
     public static string LastReceive(string listener) => $"{GaugePrefix}last-receive:{listener}";
 
     public static string LastError(string listener) => $"{GaugePrefix}last-error:{listener}";

@@ -389,6 +389,27 @@ public abstract class BridgeListenerTestsBase : IAsyncLifetime
     }
 
     [TimedFact]
+    public async Task PollOnceAsync_ReceivesWithinTheMarkInterval_WriteTheLastReceiveGaugeOnce()
+    {
+        // One shared Statistic row per listener: written at most once per interval, not on every receive (§6.2).
+        var time = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        var listener = CreateListener(time: time);
+        AddPurchase("o-1");
+        await listener.PollOnceAsync(CT);
+        var first = await LastReceiveAsync(listener.Name);
+
+        time.Advance(TimeSpan.FromSeconds(1));
+        AddPurchase("o-2");
+        await listener.PollOnceAsync(CT);
+        (await LastReceiveAsync(listener.Name)).ShouldBe(first, "a receive within the interval does not write the gauge");
+
+        time.Advance(BridgeListenerStats.LastReceiveInterval);
+        AddPurchase("o-3");
+        await listener.PollOnceAsync(CT);
+        (await LastReceiveAsync(listener.Name)).ShouldNotBe(first);
+    }
+
+    [TimedFact]
     public async Task PollOnceAsync_DuplicateInBatchAlreadyInInbox_FallsBackAndCreatesOnlyTheNewJob()
     {
         AddPurchase("o-1");
@@ -834,6 +855,12 @@ public abstract class BridgeListenerTestsBase : IAsyncLifetime
         var stored = await _fixture.CreateContext().Set<Statistic>().AsNoTracking().SingleAsync(x => x.Key == key, CT);
         BridgeListenerStats.ToTime(stored.Value).ShouldBe(later);
     }
+
+    private async Task<long?> LastReceiveAsync(string listener) =>
+        await _fixture.CreateContext().Set<Statistic>().AsNoTracking()
+            .Where(x => x.Key == BridgeListenerStats.LastReceive(listener))
+            .Select(x => (long?)x.Value)
+            .SingleOrDefaultAsync(CT);
 
     private static string AllText(ErrorOccurrence occurrence) =>
         string.Join('\n', occurrence.ExceptionType, occurrence.Message, occurrence.Stack, occurrence.Culprit);

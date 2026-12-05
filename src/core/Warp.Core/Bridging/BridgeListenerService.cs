@@ -36,6 +36,8 @@ internal sealed class BridgeListenerService<TContext> : WarpBackgroundService
     private readonly string _queueId;
     private readonly int _fineMinutes;
     private bool _depthSupported = true;
+    private long? _receiveMarkedAt;
+    private bool _errorSinceReceiveMark;
 
     public BridgeListenerService(
         BridgeListenerOptions options,
@@ -480,20 +482,43 @@ internal sealed class BridgeListenerService<TContext> : WarpBackgroundService
     // failed receive and marks the listener as failing rather than as having received.
     private async Task RecordReceiveAsync(int duplicates, int unmapped, int failed)
     {
+        // The last-receive gauge is one shared Statistic row: written at most once per LastReceiveInterval (§6.2), and at
+        // once after a failure was marked, so a listener that recovers stops showing as failing.
+        var markReceive = failed == 0
+            && (_errorSinceReceiveMark || _receiveMarkedAt is not { } markedAt || _time.GetElapsedTime(markedAt) >= BridgeListenerStats.LastReceiveInterval);
+        var tier = BridgeQueueKeys.TierSuffix(_time.GetUtcNow().UtcDateTime, _fineMinutes);
+        var counters = BridgeQueueKeys.Merge(
+        [
+            BridgeQueueKeys.Count(_queueId, BridgeQueueKeys.Duplicate, duplicates, tier),
+            BridgeQueueKeys.Count(_queueId, BridgeQueueKeys.Unmapped, unmapped, tier),
+            BridgeQueueKeys.Count(_queueId, BridgeQueueKeys.ReceiveFailed, failed, tier),
+        ]).ToList();
+        if (counters.Count == 0 && failed == 0 && !markReceive)
+        {
+            return;
+        }
+
         try
         {
             await using var scope = _scopes.CreateAsyncScope();
             var context = scope.ServiceProvider.GetRequiredService<IWarpContext>().Context;
-            var tier = BridgeQueueKeys.TierSuffix(_time.GetUtcNow().UtcDateTime, _fineMinutes);
-            context.Set<Counter>().AddRange(BridgeQueueKeys.Merge(
-            [
-                BridgeQueueKeys.Count(_queueId, BridgeQueueKeys.Duplicate, duplicates, tier),
-                BridgeQueueKeys.Count(_queueId, BridgeQueueKeys.Unmapped, unmapped, tier),
-                BridgeQueueKeys.Count(_queueId, BridgeQueueKeys.ReceiveFailed, failed, tier),
-            ]));
-            await context.SaveChangesAsync(CancellationToken.None);
-            var mark = failed > 0 ? BridgeListenerStats.LastError(Name) : BridgeListenerStats.LastReceive(Name);
-            await BridgeListenerStats.MarkAsync(context, mark, _time.GetUtcNow().UtcDateTime, CancellationToken.None);
+            if (counters.Count > 0)
+            {
+                context.Set<Counter>().AddRange(counters);
+                await context.SaveChangesAsync(CancellationToken.None);
+            }
+
+            if (failed > 0)
+            {
+                await BridgeListenerStats.MarkAsync(context, BridgeListenerStats.LastError(Name), _time.GetUtcNow().UtcDateTime, CancellationToken.None);
+                _errorSinceReceiveMark = true;
+            }
+            else if (markReceive)
+            {
+                await BridgeListenerStats.MarkAsync(context, BridgeListenerStats.LastReceive(Name), _time.GetUtcNow().UtcDateTime, CancellationToken.None);
+                _receiveMarkedAt = _time.GetTimestamp();
+                _errorSinceReceiveMark = false;
+            }
         }
         catch (Exception ex)
         {
@@ -511,6 +536,7 @@ internal sealed class BridgeListenerService<TContext> : WarpBackgroundService
             context.Set<Counter>().Add(BridgeQueueKeys.Count(_queueId, BridgeQueueKeys.ReceiveFailed, 1, BridgeQueueKeys.TierSuffix(now, _fineMinutes)));
             await context.SaveChangesAsync(CancellationToken.None);
             await BridgeListenerStats.MarkAsync(context, BridgeListenerStats.LastError(Name), now, CancellationToken.None);
+            _errorSinceReceiveMark = true;
         }
         catch (Exception ex)
         {
