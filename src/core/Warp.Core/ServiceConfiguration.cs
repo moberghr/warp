@@ -84,6 +84,7 @@ public static class ServiceConfiguration
         }
 
         WebhookConfigurationValidation.Validate(registered?.Value ?? builder);
+        Bridging.BridgeConfigurationValidation.Validate(registered?.Value ?? builder);
 
         var configured = CreateWarpServices<TContext>(services);
 

@@ -40,6 +40,45 @@ public sealed class BridgeRegistrationTests
         ex.Message.ShouldContain("'in'");
     }
 
+    [TimedTheory]
+    [InlineData(0)]
+    [InlineData(-1)]
+    public void AddBridgeListener_ErrorDelayNotPositive_Throws(int milliseconds)
+    {
+        // Zero would retry a failing receive in a tight loop.
+        var ex = Should.Throw<InvalidOperationException>(() => Register(opt => opt.AddBridgeListener(
+            InMemoryBridgeBroker.Kind,
+            new BridgeListenerOptions(Address) { Mapper = BridgeMappers.OneType<BridgePurchaseEvent>(), ErrorDelay = TimeSpan.FromMilliseconds(milliseconds) })));
+
+        ex.Message.ShouldContain("ErrorDelay");
+    }
+
+    [TimedTheory]
+    [InlineData(true, 0)]
+    [InlineData(true, -1)]
+    [InlineData(false, 0)]
+    [InlineData(false, -1)]
+    public void AddWarp_BridgeRetentionNotPositive_Throws(bool received, int hours)
+    {
+        // A zero inbox retention would sweep the rows that recognise a redelivery.
+        var services = new ServiceCollection();
+        services.AddDbContext<RegistrationContext>(x => x.UseInMemoryDatabase("bridge-retention"));
+
+        var ex = Should.Throw<InvalidOperationException>(() => services.AddWarp<RegistrationContext>(opt =>
+        {
+            if (received)
+            {
+                opt.ReceivedMessageRetention = TimeSpan.FromHours(hours);
+            }
+            else
+            {
+                opt.SentMessageRetention = TimeSpan.FromHours(hours);
+            }
+        }));
+
+        ex.Message.ShouldContain(received ? "ReceivedMessageRetention" : "SentMessageRetention");
+    }
+
     [TimedFact]
     public void AddBridgeSend_SameTypeTwice_Throws()
     {

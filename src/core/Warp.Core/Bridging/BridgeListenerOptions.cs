@@ -60,5 +60,10 @@ public class BridgeListenerOptions
         {
             throw new InvalidOperationException($"Bridge listener '{name}': MaxMessages must be at least 1.");
         }
+
+        if (ErrorDelay <= TimeSpan.Zero)
+        {
+            throw new InvalidOperationException($"Bridge listener '{name}': ErrorDelay must be greater than zero (was {ErrorDelay}); zero would retry a failing receive in a tight loop.");
+        }
     }
 }

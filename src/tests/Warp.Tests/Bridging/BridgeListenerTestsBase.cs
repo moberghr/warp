@@ -833,12 +833,20 @@ public abstract class BridgeListenerTestsBase : IAsyncLifetime
         _broker.ReceiveException = new InvalidOperationException("throttled");
         _broker.ReceiveFailuresLeft = 1;
         var time = new FakeTimeProvider(DateTimeOffset.UtcNow);
-        var listener = CreateListener(x => x.ErrorDelay = TimeSpan.Zero, time: time);
+        var listener = CreateListener(x => x.ErrorDelay = TimeSpan.FromSeconds(1), time: time);
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(CT);
 
-        // On its own thread: an in-memory receive completes synchronously, so the loop never yields.
+        // On its own thread: an in-memory receive completes synchronously, so the loop never yields. The error delay runs
+        // on the fake clock, which is moved on until the receive after the failure commits the message.
         var run = Task.Run(() => listener.InvokeExecuteAsync(cts.Token), CT);
-        (await _broker.Acknowledged.WaitAsync(TimeSpan.FromSeconds(5), CT)).ShouldBeTrue("the receive after the failure commits the message");
+        var committed = false;
+        for (var i = 0; i < 500 && !committed; i++)
+        {
+            time.Advance(TimeSpan.FromMilliseconds(10));
+            committed = await _broker.Acknowledged.WaitAsync(TimeSpan.FromMilliseconds(10), CT);
+        }
+
+        committed.ShouldBeTrue("the receive after the failure commits the message");
 
         // Past the depth interval: a broker that reported no depth must still not be asked again.
         time.Advance(BridgeListenerStats.DepthInterval * 2);
