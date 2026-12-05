@@ -88,6 +88,9 @@ export default function DashboardPage() {
     );
   }
 
+  // Every lossy recording pipeline: adapter, endpoint and client records, and the bridge's send samples.
+  const dropped = stats.adapterRecordsDropped + stats.endpointRecordsDropped + stats.clientRecordsDropped + (stats.bridgeRecordsDropped ?? 0);
+
   return (
     <div>
       <h1 className="text-2xl font-bold mb-6">Dashboard</h1>
@@ -101,9 +104,9 @@ export default function DashboardPage() {
         <MetricCard label="Batches" value={stats.batchesProcessing} icon={<Layers className="h-5 w-5" />} href="/batches/processing" />
         <MetricCard
           label="Dropped (24h)"
-          value={stats.adapterRecordsDropped + stats.endpointRecordsDropped + stats.clientRecordsDropped}
+          value={dropped}
           icon={<AlertTriangle className="h-5 w-5" />}
-          color={stats.adapterRecordsDropped + stats.endpointRecordsDropped + stats.clientRecordsDropped > 0 ? "text-red-600" : undefined}
+          color={dropped > 0 ? "text-red-600" : undefined}
         />
       </div>
 

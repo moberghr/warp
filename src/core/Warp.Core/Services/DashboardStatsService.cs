@@ -124,6 +124,7 @@ public class DashboardStatsService<TContext> : IDashboardStatsService
         var adapterDropped = await GetDroppedInWindow(DropPipeline.Adapter, droppedSince);
         var endpointDropped = await GetDroppedInWindow(DropPipeline.Endpoint, droppedSince);
         var clientDropped = await GetDroppedInWindow(DropPipeline.Client, droppedSince);
+        var bridgeDropped = await GetDroppedInWindow(DropPipeline.Bridge, droppedSince);
 
         var model = new DashboardStatistics
         {
@@ -155,6 +156,7 @@ public class DashboardStatsService<TContext> : IDashboardStatsService
             AdapterRecordsDropped = adapterDropped,
             EndpointRecordsDropped = endpointDropped,
             ClientRecordsDropped = clientDropped,
+            BridgeRecordsDropped = bridgeDropped,
             DatabaseConnection = GetSafeDatabaseConnection(),
         };
 

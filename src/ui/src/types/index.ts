@@ -43,6 +43,8 @@ export interface DashboardStatistics {
   adapterRecordsDropped: number;
   endpointRecordsDropped: number;
   clientRecordsDropped: number;
+  /** Bridge send samples dropped by the send-stats recorder; absent from older servers. */
+  bridgeRecordsDropped?: number;
   batches: number;
   databaseConnection: string | null;
 }

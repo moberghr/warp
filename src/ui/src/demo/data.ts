@@ -239,6 +239,7 @@ export function getDashboardStats(): DashboardStatistics {
     adapterRecordsDropped: 0,
     endpointRecordsDropped: 0,
     clientRecordsDropped: 0,
+    bridgeRecordsDropped: 0,
     batches: 34,
     // Mirrors the exact shape DashboardStatsService.GetSafeDatabaseConnection builds
     // ("{provider}: Host: {host}, DB: {db}") rather than a bare provider name, so the
