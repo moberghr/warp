@@ -123,9 +123,9 @@ public sealed class RuntimeEvents : EventListener
             2 => "optimized",
             3 => "tier0",
             4 => "tier1",
-            5 => "r2r",
-            6 => "tier1-osr",
-            7 => "tier0-instrumented",
+            5 => "tier1-osr",
+            6 => "tier0-instrumented",
+            7 => "tier1-instrumented",
             _ => "unknown",
         };
 

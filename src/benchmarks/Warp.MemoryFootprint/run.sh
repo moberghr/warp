@@ -4,7 +4,9 @@
 # container (--cpus $CPUS --memory $MEMORY) against one PostgreSQL container, both on network memfoot-net.
 #
 #   src/benchmarks/Warp.MemoryFootprint/run.sh [phase ...]      (from the repo root)
-#   phases: attr levers jit conserve r2r composite timing sweep cpus1 (default: all)
+#   phases: attr levers jit conserve r2r composite timing sweep cpus1 hf long (default: all)
+#     hf      Warp (B, D, E) next to Hangfire (H, HD) with the same method
+#     long    one idle point after 25 minutes (no load): the steady state that a forced GC hides
 #     attr    B, C, D with the full breakdown (smaps classes, malloc, JIT, connections) at every point
 #     levers  one runtime/allocator/Warp setting at a time on D (and C), to confirm each attribution
 #   env: PARALLEL (5) RUNS (3) IDLE (300) CPUS (2) MEMORY (1g) OUT (artifacts/mf-results/<host>-<date>, git-ignored)
@@ -21,7 +23,7 @@ HERE=src/benchmarks/Warp.MemoryFootprint
 ARCH=$(uname -m); case "$ARCH" in x86_64|amd64) RID=linux-x64 ;; aarch64|arm64) RID=linux-arm64 ;; *) echo "arch $ARCH?"; exit 1 ;; esac
 PARALLEL=${PARALLEL:-5}; RUNS=${RUNS:-3}; IDLE=${IDLE:-300}; CPUS=${CPUS:-2}; MEMORY=${MEMORY:-1g}
 OUT=${OUT:-artifacts/mf-results/$(hostname -s)-$(date +%Y%m%d-%H%M)}
-PHASES=${*:-attr levers jit conserve r2r composite timing sweep cpus1}
+PHASES=${*:-attr levers jit conserve r2r composite timing sweep cpus1 hf long}
 mkdir -p "$OUT/logs"
 
 JIT=${JIT:-artifacts/mf-jit}; R2R=${R2R:-artifacts/mf-r2r-$RID}; R2RC=${R2RC:-artifacts/mf-r2rc-$RID}
@@ -76,7 +78,7 @@ for phase in $PHASES; do
     r2r)       drive --pub "$R2R" --build r2r --tag r2r --variants B,D --gc wks,svr --runs "$RUNS" --port-base 20200 ;;
     composite) drive --pub "$R2RC" --build r2r-composite --apphost --tag r2rc --variants B,D --gc svr --runs "$RUNS" --port-base 20300 ;;
     timing)
-      drive --pub "$JIT" --build jit --tag tjit --variants B,C,D,E --gc svr --runs 5 --timing --parallel 1 --port-base 20400
+      drive --pub "$JIT" --build jit --tag tjit --variants B,C,D,E,H,HD --gc svr --runs 5 --timing --parallel 1 --port-base 20400
       drive --pub "$R2R" --build r2r --tag tr2r --variants B,C,D,E --gc svr --runs 5 --timing --parallel 1 --port-base 20500
       drive --pub "$R2RC" --build r2r-composite --apphost --tag tr2rc --variants B,D --gc svr --runs 5 --timing --parallel 1 --port-base 20600 ;;
     sweep)
@@ -84,6 +86,8 @@ for phase in $PHASES; do
       for s in MF_WORKERS=1 MF_WORKERS=4 MF_WORKERS=20 MF_WORKERS=100 MF_PREFETCH=100 MF_DISPATCHER=0; do
         drive --pub "$JIT" --build jit --tag "sw-${s//[^A-Za-z0-9]/}" --variants D --gc wks,svr --runs 2 --idle 60 --env "$s" --port-base 20700
       done ;;
+    hf)        drive --pub "$JIT" --build jit --tag hf --variants B,D,E,H,HD --gc svr --runs "$RUNS" --threads --port-base 20900 ;;
+    long)      drive --pub "$JIT" --build jit --tag long --variants B,D,H --gc svr --runs 2 --idle 1500 --load 0 --port-base 21000 ;;
     cpus1)     CPUS=1 drive --pub "$JIT" --build jit --tag cpu1 --variants B,D --gc default --runs 2 --idle 60 --port-base 20800 ;;
   esac
 done

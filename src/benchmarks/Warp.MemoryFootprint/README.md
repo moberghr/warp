@@ -14,11 +14,17 @@ Same `Program.cs` for all; only the registrations differ.
 | C | B + `AddWarp` (publish only) |
 | D | B + `AddWarpServer`, worker on, defaults (dispatcher, default `WorkerCount`, default server tasks) |
 | E | D + `AddWarpDashboard` / `MapWarpDashboard` |
+| H | B + Hangfire server in the process (`AddHangfire` + `AddHangfireServer`, Hangfire.PostgreSql storage, defaults), compared with D |
+| HD | H + `MapHangfireDashboard`, compared with E |
 
 `/work` is the load endpoint. In B it runs one EF query. In C–E it runs the same query and also publishes
 one job through the outbox, and in D–E the worker runs that job. Knobs for D/E: `MF_WORKERS`, `MF_PREFETCH`,
 `MF_DISPATCHER=0`, `MF_MAXPOOL` (Npgsql `Maximum Pool Size`). These are unset unless a run sets them.
-Knock-out knobs for D/E: `MF_NOWORKER=1` (`DisableWorker()`), `MF_TASKS_OFF=all` or a list of interval property
+In H/HD `/work` enqueues a trivial Hangfire job (`HangfireNoopJob`) instead of publishing a Warp one; Hangfire code
+lives only in `HangfireVariant.cs`, so the other variants never load its assemblies. `workerCount` in `/__mem` is the
+job server's actual worker count (Warp's `WorkerCount`, Hangfire's `BackgroundJobServerOptions.WorkerCount`).
+`MF_IDLEALLOC=<KB/s>` allocates garbage at that rate (does the allocation rate or the GC budget decide the idle
+footprint?). Knock-out knobs for D/E: `MF_NOWORKER=1` (`DisableWorker()`), `MF_TASKS_OFF=all` or a list of interval property
 names (`OrchestrationInterval,...`): a null interval keeps the server task registered but never runs it.
 
 Caveat: B's process still loads (and partly touches) `Warp.Core`, `Warp.Worker` and `Warp.Dashboard`, because
@@ -42,7 +48,8 @@ already in B.
 `run.sh` runs the whole matrix on a Linux host. It needs Docker and python3, plus the .NET SDK and Node if
 the builds under `artifacts/` are missing. Every app runs in its own container (`--cpus 2 --memory 1g` by
 default) against a `postgres:18` container. Phases: `attr levers jit conserve r2r composite timing sweep
-cpus1`.
+cpus1 hf long` (`hf`: B, D, E, H, HD side by side; `long`: a 25-minute idle point, the steady state that a forced GC
+hides).
 
 ```
 src/benchmarks/Warp.MemoryFootprint/run.sh                 # everything

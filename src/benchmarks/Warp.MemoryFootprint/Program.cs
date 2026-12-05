@@ -16,6 +16,8 @@ using Warp.Worker;
 //   C  B + AddWarp (publish only, no server)
 //   D  B + AddWarpServer, worker enabled, defaults
 //   E  D + AddWarpDashboard / MapWarpDashboard
+//   H  B + Hangfire server in the process (AddHangfire + AddHangfireServer, PostgreSQL storage, defaults)
+//   HD H + the Hangfire dashboard (MapHangfireDashboard)
 // `--migrate` recreates the database for the variant's model (run as its own process, before measuring).
 // Optional knobs for D/E only (unset = Warp's defaults): MF_WORKERS, MF_PREFETCH, MF_DISPATCHER=0.
 if (string.Equals(Environment.GetEnvironmentVariable("MF_EVENTS"), "1", StringComparison.Ordinal))
@@ -38,6 +40,7 @@ var hasDb = variant is not "A";
 var hasWarp = variant is "C" or "D" or "E";
 var hasServer = variant is "D" or "E";
 var hasDashboard = variant is "E";
+var hasHangfire = variant is "H" or "HD";
 
 // The default template's builder (not the slim one): what an "empty ASP.NET app" is in practice.
 var builder = WebApplication.CreateBuilder(args);
@@ -73,6 +76,8 @@ if (hasServer)
             x.UseDispatcher = false;
         }
 
+        MemorySnapshot.WorkerCount = x.WorkerCount;
+
         if (string.Equals(Environment.GetEnvironmentVariable("MF_NOWORKER"), "1", StringComparison.Ordinal))
         {
             x.DisableWorker();
@@ -92,6 +97,11 @@ if (hasDashboard)
     builder.Services.AddWarpDashboard();
 }
 
+if (hasHangfire)
+{
+    HangfireVariant.Register(builder.Services, connectionString);
+}
+
 var app = builder.Build();
 
 if (migrate)
@@ -106,6 +116,11 @@ if (migrate)
         await db.SaveChangesAsync();
     }
 
+    if (hasHangfire)
+    {
+        HangfireVariant.Migrate(app.Services);
+    }
+
     Console.WriteLine($"migrated variant {variant}");
 
     return;
@@ -117,6 +132,13 @@ if (hasDb)
     await using var scope = app.Services.CreateAsyncScope();
     var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
     await db.Items.AsNoTracking().CountAsync();
+}
+
+// MF_IDLEALLOC=<KB per second>: allocates short-lived garbage at that rate (a stand-in for a server's idle
+// allocation), to see whether the rate or the GC's budget decides the idle footprint.
+if (int.TryParse(Environment.GetEnvironmentVariable("MF_IDLEALLOC"), CultureInfo.InvariantCulture, out var idleAllocKb) && idleAllocKb > 0)
+{
+    _ = IdleAllocator.RunAsync(idleAllocKb, app.Lifetime.ApplicationStopping);
 }
 
 // Startup timing (ms since the OS started the process): first request served, first job completed.
@@ -140,6 +162,11 @@ app.MapGet("/work", async (HttpContext http) =>
 
     var db = http.RequestServices.GetRequiredService<AppDbContext>();
     var count = await db.Items.AsNoTracking().CountAsync();
+    if (hasHangfire)
+    {
+        HangfireVariant.Enqueue(http.RequestServices);
+    }
+
     if (hasWarp)
     {
         var publisher = http.RequestServices.GetRequiredService<IPublisher>();
@@ -153,6 +180,11 @@ app.MapGet("/work", async (HttpContext http) =>
 // Jobs not yet finished (D/E: the driver waits for 0 after the load).
 app.MapGet("/__pending", async (HttpContext http) =>
 {
+    if (hasHangfire)
+    {
+        return Results.Text(HangfireVariant.Pending(http.RequestServices).ToString(CultureInfo.InvariantCulture));
+    }
+
     if (!hasWarp)
     {
         return Results.Text("0");
@@ -193,6 +225,11 @@ app.MapPost("/__gc", () =>
 if (hasDashboard)
 {
     app.MapWarpDashboard();
+}
+
+if (variant is "HD")
+{
+    HangfireVariant.MapDashboard(app);
 }
 
 await app.RunAsync();
@@ -252,6 +289,9 @@ namespace Warp.MemoryFootprint
 
     public static class MemorySnapshot
     {
+        // The worker count the job server ends up with (Warp's WorkerCount, Hangfire's BackgroundJobServerOptions).
+        public static int WorkerCount { get; set; } = -1;
+
         public static Dictionary<string, object?> Take(string variant)
         {
             using var process = Process.GetCurrentProcess();
@@ -285,6 +325,7 @@ namespace Warp.MemoryFootprint
                 ["firstRequestMs"] = StartupTiming.FirstRequestMs,
                 ["firstJobMs"] = StartupTiming.FirstJobMs,
                 ["r2rBuild"] = Environment.GetEnvironmentVariable("MF_BUILD"),
+                ["workerCount"] = WorkerCount,
             };
 
             if (OperatingSystem.IsLinux())

@@ -244,7 +244,7 @@ class Cell:
                 # (the handler records it; C has no worker, so only the publish is timed there).
                 get(self.port, "/work")
                 deadline = time.time() + 120
-                while self.variant in ("D", "E") and time.time() < deadline:
+                while self.variant in ("D", "E", "H", "HD") and time.time() < deadline:
                     if json.loads(get(self.port, "/__mem"))["firstJobMs"] >= 0:
                         break
                     time.sleep(0.02)
@@ -261,7 +261,7 @@ class Cell:
                 started = time.time()
                 run_load(self.port, self.a.load)
                 drained = None
-                if self.variant in ("D", "E"):
+                if self.variant in ("D", "E", "H", "HD"):
                     deadline = time.time() + 600
                     while time.time() < deadline:
                         if get(self.port, "/__pending").strip() == "0":
