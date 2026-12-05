@@ -18,6 +18,8 @@ Same `Program.cs` for all; only the registrations differ.
 `/work` is the load endpoint. In B it runs one EF query. In C–E it runs the same query and also publishes
 one job through the outbox, and in D–E the worker runs that job. Knobs for D/E: `MF_WORKERS`, `MF_PREFETCH`,
 `MF_DISPATCHER=0`, `MF_MAXPOOL` (Npgsql `Maximum Pool Size`). These are unset unless a run sets them.
+Knock-out knobs for D/E: `MF_NOWORKER=1` (`DisableWorker()`), `MF_TASKS_OFF=all` or a list of interval property
+names (`OrchestrationInterval,...`): a null interval keeps the server task registered but never runs it.
 
 Caveat: B's process still loads (and partly touches) `Warp.Core`, `Warp.Worker` and `Warp.Dashboard`, because
 `Main` references them and the source-generated module initializer runs. About 2 MB of mapped image is
@@ -30,6 +32,9 @@ already in B.
 - `POST /__gc`: a full blocking, compacting GC (LOH included), then a snapshot.
 - `POST /__trim`: glibc `malloc_trim(0)`, then a snapshot. The drop it causes is free memory that malloc was
   holding.
+- `GET /__events?reset=true` (with `MF_EVENTS=1`, or `driver.py --events`): the runtime's method loads (by namespace,
+  tier, dynamic method name, code bytes) and GC allocation ticks (by type) since the last reset, from an in-process
+  `EventListener` (`RuntimeEvents.cs`).
 - `GET /__pending`, `GET /__threads`.
 
 ## Running

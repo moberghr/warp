@@ -18,6 +18,12 @@ using Warp.Worker;
 //   E  D + AddWarpDashboard / MapWarpDashboard
 // `--migrate` recreates the database for the variant's model (run as its own process, before measuring).
 // Optional knobs for D/E only (unset = Warp's defaults): MF_WORKERS, MF_PREFETCH, MF_DISPATCHER=0.
+if (string.Equals(Environment.GetEnvironmentVariable("MF_EVENTS"), "1", StringComparison.Ordinal))
+{
+    // JIT method loads and GC allocation ticks, aggregated in process (GET /__events).
+    RuntimeEvents.Start();
+}
+
 var variant = (Environment.GetEnvironmentVariable("MF_VARIANT") ?? "A").ToUpperInvariant();
 var connectionString = Environment.GetEnvironmentVariable("MF_CS")
     ?? "Host=localhost;Port=55432;Username=postgres;Password=postgres;Database=memfoot";
@@ -65,6 +71,18 @@ if (hasServer)
         if (string.Equals(Environment.GetEnvironmentVariable("MF_DISPATCHER"), "0", StringComparison.Ordinal))
         {
             x.UseDispatcher = false;
+        }
+
+        if (string.Equals(Environment.GetEnvironmentVariable("MF_NOWORKER"), "1", StringComparison.Ordinal))
+        {
+            x.DisableWorker();
+        }
+
+        // Knock-out runs: a null interval keeps a server task registered but never runs it. "all" or a list of
+        // interval property names (HealthCheckInterval,OrchestrationInterval,...).
+        if (Environment.GetEnvironmentVariable("MF_TASKS_OFF") is { Length: > 0 } tasksOff)
+        {
+            KnockOut.Apply(x, tasksOff);
         }
     });
 }
@@ -149,6 +167,7 @@ app.MapGet("/__pending", async (HttpContext http) =>
 });
 
 app.MapGet("/__mem", () => Results.Json(MemorySnapshot.Take(variant)));
+app.MapGet("/__events", (bool? reset, int? top) => Results.Json(RuntimeEvents.Snapshot(reset ?? false, top ?? 60)));
 app.MapGet("/__threads", () => Results.Json(MemorySnapshot.ThreadNames()));
 
 // glibc malloc_trim(0): returns free allocator memory to the OS. The RSS drop it causes is memory malloc held
