@@ -21,9 +21,14 @@ internal sealed class JobStaging
     private readonly TimeProvider _timeProvider;
     private readonly IServiceProvider _serviceProvider;
     private readonly Action _onStaged;
+    private readonly bool _emitEnqueueTelemetry;
 
-    public JobStaging(DbContext context, WarpConfiguration configuration, TimeProvider timeProvider, IServiceProvider serviceProvider, Action onStaged)
+    // emitEnqueueTelemetry: the enqueued meter and the producer span at stage time, as Publisher always has. The bridge
+    // listener turns it off, because it may stage a message more than once before one commit, and records the meter
+    // after its commit instead (§8.25).
+    public JobStaging(DbContext context, WarpConfiguration configuration, TimeProvider timeProvider, IServiceProvider serviceProvider, Action onStaged, bool emitEnqueueTelemetry = true)
     {
+        _emitEnqueueTelemetry = emitEnqueueTelemetry;
         _context = context;
         _configuration = configuration;
         _timeProvider = timeProvider;
@@ -52,7 +57,7 @@ internal sealed class JobStaging
         var callerTraceId = Activity.Current?.TraceId;
         var callerSpanId = Activity.Current?.SpanId;
 
-        using var producerSpan = WarpTelemetry.StartProducerActivity(resolvedQueue, WarpTelemetryAttributes.OperationSend);
+        using var producerSpan = _emitEnqueueTelemetry ? WarpTelemetry.StartProducerActivity(resolvedQueue, WarpTelemetryAttributes.OperationSend) : null;
 
         // ITimeoutMessage auto-schedules itself: a delay > 0 parks the row in Scheduled until
         // ScheduledJobActivation flips it to Enqueued. Delay <= 0 falls through to immediate
@@ -102,7 +107,10 @@ internal sealed class JobStaging
             producerSpan.SetTag(WarpTelemetryAttributes.WarpJobType, WarpTelemetry.GetShortTypeName(msg.Type));
         }
 
-        WarpTelemetry.JobsEnqueued.Add(1, new KeyValuePair<string, object?>("queue", msg.Queue), new KeyValuePair<string, object?>("kind", "message"));
+        if (_emitEnqueueTelemetry)
+        {
+            WarpTelemetry.JobsEnqueued.Add(1, new KeyValuePair<string, object?>("queue", msg.Queue), new KeyValuePair<string, object?>("kind", "message"));
+        }
 
         await _context.Set<Job>().AddAsync(msg);
         _onStaged();
@@ -138,7 +146,7 @@ internal sealed class JobStaging
         var callerTraceId = Activity.Current?.TraceId;
         var callerSpanId = Activity.Current?.SpanId;
 
-        using var producerSpan = WarpTelemetry.StartProducerActivity(newJob.Queue, WarpTelemetryAttributes.OperationSend);
+        using var producerSpan = _emitEnqueueTelemetry ? WarpTelemetry.StartProducerActivity(newJob.Queue, WarpTelemetryAttributes.OperationSend) : null;
 
         // Automatic trace propagation: execution context > parent's trace > self
         var executionContext = JobExecutionContext.Current;
@@ -182,7 +190,10 @@ internal sealed class JobStaging
             producerSpan.SetTag(WarpTelemetryAttributes.WarpJobScheduled, scheduleTime != null);
         }
 
-        WarpTelemetry.JobsEnqueued.Add(1, new KeyValuePair<string, object?>("queue", newJob.Queue), new KeyValuePair<string, object?>("kind", "job"));
+        if (_emitEnqueueTelemetry)
+        {
+            WarpTelemetry.JobsEnqueued.Add(1, new KeyValuePair<string, object?>("queue", newJob.Queue), new KeyValuePair<string, object?>("kind", "job"));
+        }
 
         await _context.Set<Job>().AddAsync(newJob);
         await _context.Set<JobLog>().AddAsync(new JobLog

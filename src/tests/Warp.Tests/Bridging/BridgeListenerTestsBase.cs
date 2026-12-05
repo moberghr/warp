@@ -1,3 +1,4 @@
+using System.Diagnostics.Metrics;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
@@ -407,6 +408,46 @@ public abstract class BridgeListenerTestsBase : IAsyncLifetime
         AddPurchase("o-3");
         await listener.PollOnceAsync(CT);
         (await LastReceiveAsync(listener.Name)).ShouldNotBe(first);
+    }
+
+    [TimedFact]
+    public async Task PollOnceAsync_BatchRetriedOneAtATime_CountsEachCommittedJobOnceOnTheEnqueuedMeter()
+    {
+        // The batch fails on the duplicate and is staged again one at a time: only the committed job counts.
+        var queue = $"bridge-meter-{Guid.NewGuid():N}";
+        var enqueued = 0;
+        using var meters = new MeterListener();
+        meters.InstrumentPublished = (instrument, listener) =>
+        {
+            if (string.Equals(instrument.Meter.Name, "Warp", StringComparison.Ordinal) && string.Equals(instrument.Name, "warp.job.enqueued", StringComparison.Ordinal))
+            {
+                listener.EnableMeasurementEvents(instrument);
+            }
+        };
+        meters.SetMeasurementEventCallback<long>((_, value, tags, _) =>
+        {
+            foreach (var tag in tags)
+            {
+                if (string.Equals(tag.Key, "queue", StringComparison.Ordinal) && string.Equals(tag.Value as string, queue, StringComparison.Ordinal))
+                {
+                    Interlocked.Add(ref enqueued, (int)value);
+                }
+            }
+        });
+        meters.Start();
+        AddPurchase("o-1");
+        var listener = CreateListener(x => x.Queue = queue);
+        _broker.DropAcknowledgements = true;
+        _broker.RedeliverUnacknowledged = true;
+        (await listener.PollOnceAsync(CT)).Created.ShouldBe(1);
+        _broker.DropAcknowledgements = false;
+        AddPurchase("o-2");
+        Volatile.Write(ref enqueued, 0);
+
+        var outcome = await listener.PollOnceAsync(CT);
+
+        outcome.Created.ShouldBe(1);
+        Volatile.Read(ref enqueued).ShouldBe(1);
     }
 
     [TimedFact]

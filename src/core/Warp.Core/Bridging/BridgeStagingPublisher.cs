@@ -17,7 +17,7 @@ internal sealed class BridgeStagingPublisher : IPublisher
     // cannot drop them by choosing another one; a queue or metadata the mapper passes itself wins.
     public BridgeStagingPublisher(DbContext serverContext, WarpConfiguration configuration, TimeProvider time, IServiceProvider scopedServices, JobParameters defaults)
     {
-        _staging = new JobStaging(serverContext, configuration, time, scopedServices, static () => { });
+        _staging = new JobStaging(serverContext, configuration, time, scopedServices, static () => { }, emitEnqueueTelemetry: false);
         _defaults = defaults;
     }
 

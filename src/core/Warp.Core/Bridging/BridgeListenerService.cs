@@ -4,10 +4,12 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Warp.Core.BackgroundServices;
 using Warp.Core.Data.Entities;
+using Warp.Core.Entities;
 using Warp.Core.Enums;
 using Warp.Core.ErrorGrouping;
 using Warp.Core.Events;
 using Warp.Core.Helper;
+using Warp.Core.Logging;
 using Warp.Core.Notifications;
 
 namespace Warp.Core.Bridging;
@@ -415,6 +417,13 @@ internal sealed class BridgeListenerService<TContext> : WarpBackgroundService
             _logger.LogDebug(ex, "Bridge listener {Listener} could not insert {Count} message(s) together", Name, items.Count);
 
             return CommitAttempt.NotSaved(ex);
+        }
+
+        // The enqueued meter for what this save committed: staging may have run more than once for a message (a batch
+        // retried one at a time), so it is recorded here rather than at stage time.
+        foreach (var job in context.ChangeTracker.Entries<Job>().Select(x => x.Entity))
+        {
+            WarpTelemetry.JobsEnqueued.Add(1, new KeyValuePair<string, object?>("queue", job.Queue), new KeyValuePair<string, object?>("kind", job.Kind == JobKind.Message ? "message" : "job"));
         }
 
         await NotificationDispatch.DispatchAsync(wake, _signals, _transport, CancellationToken.None);
