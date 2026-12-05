@@ -224,8 +224,9 @@ internal sealed class BridgeListenerService<TContext> : WarpBackgroundService
 
             // The sender's warp-message-id first: a Warp send retried through an SNS topic is a new publish with a
             // new SNS MessageId, but the same warp-message-id. Then the envelope's key, then the broker's id.
-            var key = mapped.Attributes.GetValueOrDefault(BridgeAttributeNames.WarpMessageId)
-                ?? mapped.DeduplicationKey
+            // A blank value is no key: every message carrying one would share a single inbox id.
+            var key = NonBlank(mapped.Attributes.GetValueOrDefault(BridgeAttributeNames.WarpMessageId))
+                ?? NonBlank(mapped.DeduplicationKey)
                 ?? message.MessageId;
             var inboxId = BridgeInboxId.Create(_options.Address, key);
 
@@ -279,7 +280,18 @@ internal sealed class BridgeListenerService<TContext> : WarpBackgroundService
                 foreach (var item in toCommit)
                 {
                     var single = toCommit.Count > 1 ? await TryCommitAsync([item], ct) : attempt;
-                    if (single.Saved)
+                    if (single.Poisoned is { } retryPoisoned)
+                    {
+                        // Staging succeeded in the batch but threw now: the same unmappable path as above, not a failed save.
+                        unmapped++;
+                        _logger.LogWarning(
+                            "Bridge listener {Listener} left message {MessageId} at the broker for redrive: staging its job threw {ExceptionType}",
+                            Name,
+                            item.Message.MessageId,
+                            retryPoisoned.Error.GetType().FullName);
+                        await RecordUnmappableAsync(item.Message, BridgeMapResult.Unmapped($"staging the job threw {retryPoisoned.Error.GetType().Name}", item.Result.TypeName), retryPoisoned.Error, ct);
+                    }
+                    else if (single.Saved)
                     {
                         created++;
                         toAcknowledge.Add(item.Message);
@@ -561,6 +573,8 @@ internal sealed class BridgeListenerService<TContext> : WarpBackgroundService
 
         public static CommitAttempt Poison(Received item, Exception error) => new(Saved: false, SaveError: null, (item, error));
     }
+
+    private static string? NonBlank(string? value) => string.IsNullOrWhiteSpace(value) ? null : value;
 
     private static string? Truncate(string? value, int max) => value is { Length: > 0 } && value.Length > max ? value[..max] : value;
 }

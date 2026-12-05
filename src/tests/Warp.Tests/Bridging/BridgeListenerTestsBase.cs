@@ -351,6 +351,44 @@ public abstract class BridgeListenerTestsBase : IAsyncLifetime
     }
 
     [TimedFact]
+    public async Task PollOnceAsync_StagingThrowsOnlyInTheOneAtATimeFallback_IsAnUnmappableIssueNotAFailedSave()
+    {
+        // The batch fails on the duplicate, and the fallback stages o-2 a second time, when the hook throws.
+        var o2Calls = 0;
+        AddPurchase("o-1");
+        var listener = CreateListener(x => x.Metadata((message, _) =>
+        {
+            if (message.Body.Contains("o-2", StringComparison.Ordinal) && ++o2Calls == 2)
+            {
+                throw new InvalidOperationException("hook broke on retry");
+            }
+        }));
+        _broker.DropAcknowledgements = true;
+        _broker.RedeliverUnacknowledged = true;
+        (await listener.PollOnceAsync(CT)).Created.ShouldBe(1);
+        _broker.DropAcknowledgements = false;
+        AddPurchase("o-2");
+
+        var outcome = await listener.PollOnceAsync(CT);
+
+        outcome.ShouldBe(new BridgePollOutcome(Received: 2, Created: 0, Duplicates: 1, Unmapped: 1, Failed: 0, AcknowledgeFailures: 0));
+        (await _fixture.CreateContext().Set<ErrorOccurrence>().AsNoTracking().SingleAsync(CT)).ExceptionType.ShouldBe(typeof(InvalidOperationException).FullName);
+    }
+
+    [TimedFact]
+    public async Task PollOnceAsync_EmptyWarpMessageId_DeduplicatesOnTheBrokerIdInstead()
+    {
+        AddPurchase("o-1", new() { [BridgeAttributeNames.WarpMessageId] = string.Empty });
+        AddPurchase("o-2", new() { [BridgeAttributeNames.WarpMessageId] = string.Empty });
+        var listener = CreateListener();
+
+        var outcome = await listener.PollOnceAsync(CT);
+
+        outcome.Created.ShouldBe(2);
+        (await _fixture.CreateContext().Set<Job>().CountAsync(CT)).ShouldBe(2);
+    }
+
+    [TimedFact]
     public async Task PollOnceAsync_DuplicateInBatchAlreadyInInbox_FallsBackAndCreatesOnlyTheNewJob()
     {
         AddPurchase("o-1");
