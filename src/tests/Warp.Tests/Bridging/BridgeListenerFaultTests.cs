@@ -75,6 +75,24 @@ public sealed class BridgeListenerFaultTests : IAsyncLifetime
     }
 
     [TimedFact]
+    public async Task PollOnceAsync_AcknowledgeFails_CountsAFailedReceiveAndMarksTheListenerFailing()
+    {
+        // A listener whose deletes keep failing (no sqs:DeleteMessage) must not look healthy on the Bridges page.
+        var id = AddPurchase();
+        _broker.FailAcknowledge = x => new BridgeAcknowledgeFailure(x.MessageId, "AccessDenied", "not allowed");
+        var listener = Listener();
+
+        (await listener.PollOnceAsync(CT)).AcknowledgeFailures.ShouldBe(1);
+
+        await using var scope = _provider.CreateAsyncScope();
+        var ctx = scope.ServiceProvider.GetRequiredService<HarnessContext>();
+        (await ctx.Set<Counter>().Select(x => x.Key).ToListAsync(CT)).ShouldContain(x => x.Contains(BridgeQueueKeys.ReceiveFailed, StringComparison.Ordinal));
+        (await ctx.Set<Statistic>().AnyAsync(x => x.Key == BridgeListenerStats.LastError(listener.Name), CT)).ShouldBeTrue();
+        (await ctx.Set<Statistic>().AnyAsync(x => x.Key == BridgeListenerStats.LastReceive(listener.Name), CT)).ShouldBeFalse();
+        id.ShouldNotBeNull();
+    }
+
+    [TimedFact]
     public async Task PollOnceAsync_AcknowledgeThrowsAfterCommit_KeepsTheJobs()
     {
         AddPurchase();
@@ -134,6 +152,10 @@ public sealed class BridgeListenerFaultTests : IAsyncLifetime
         await using var scope = _provider.CreateAsyncScope();
         var counters = await scope.ServiceProvider.GetRequiredService<HarnessContext>().Set<Counter>().Select(x => x.Key).ToListAsync(CT);
         counters.ShouldContain(x => x.Contains(BridgeQueueKeys.ReceiveFailed, StringComparison.Ordinal), "the Bridges page reads failed saves as failed receives");
+        var listenerName = Listener().Name;
+        var gauges = scope.ServiceProvider.GetRequiredService<HarnessContext>().Set<Statistic>();
+        (await gauges.AnyAsync(x => x.Key == BridgeListenerStats.LastError(listenerName), CT)).ShouldBeTrue("a failed save marks the listener failing");
+        (await gauges.AnyAsync(x => x.Key == BridgeListenerStats.LastReceive(listenerName), CT)).ShouldBeFalse();
     }
 
     private BridgeListenerService<HarnessContext> Listener() =>

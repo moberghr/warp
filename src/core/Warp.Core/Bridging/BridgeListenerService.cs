@@ -315,7 +315,7 @@ internal sealed class BridgeListenerService<TContext> : WarpBackgroundService
         }
 
         var acknowledgeFailures = await AcknowledgeAsync(toAcknowledge);
-        await RecordReceiveAsync(duplicates, unmapped, failed);
+        await RecordReceiveAsync(duplicates, unmapped, failed + acknowledgeFailures);
 
         return new BridgePollOutcome(messages.Count, created, duplicates, unmapped, failed, acknowledgeFailures);
     }
@@ -476,7 +476,8 @@ internal sealed class BridgeListenerService<TContext> : WarpBackgroundService
 
     // The Bridges page's facts for a receive that returned messages, after the batch was acknowledged. Best
     // effort and never cancelled with the loop: a lost count must not cost a message. A message that could not be
-    // saved counts as a failed receive, and marks the listener as failing rather than as having received.
+    // saved, or whose acknowledge failed (it comes back, and past the inbox retention becomes a second job), counts as a
+    // failed receive and marks the listener as failing rather than as having received.
     private async Task RecordReceiveAsync(int duplicates, int unmapped, int failed)
     {
         try
