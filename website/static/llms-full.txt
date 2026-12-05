@@ -4,7 +4,7 @@
 
 Warp provides four patterns — Messages (pub/sub), Jobs (orchestrated background work), Requests (in-memory mediator), and Streams (in-memory IAsyncEnumerable) — through a unified pipeline. It uses the transactional outbox pattern: jobs are committed atomically with business data in the same DbContext. No separate message broker required.
 
-Ships as NuGet packages: Moberg.Warp.Core (also includes always-on durable outbound webhook delivery), Moberg.Warp.Worker, Moberg.Warp.Dashboard, and Moberg.Warp.Http (optional). Observability add-ons: Moberg.Warp.Adapters.Http and Moberg.Warp.Adapters.Refit (observe outbound calls the app makes to other services). A provider package — Moberg.Warp.Provider.PostgreSql or Moberg.Warp.Provider.SqlServer — is required: it supplies `opt.UsePostgreSql()` / `opt.UseSqlServer()` and the row-locking / DB-push SQL specific to that engine.
+Ships as NuGet packages: Moberg.Warp.Core (also includes always-on durable outbound webhook delivery), Moberg.Warp.Worker, Moberg.Warp.Dashboard, and Moberg.Warp.Http (optional). Observability add-ons: Moberg.Warp.Adapters.Http and Moberg.Warp.Adapters.Refit (observe outbound calls the app makes to other services). Message broker bridge: Moberg.Warp.Bridge.Aws (send jobs to SQS queues or SNS topics, turn SQS messages into jobs). A provider package — Moberg.Warp.Provider.PostgreSql or Moberg.Warp.Provider.SqlServer — is required: it supplies `opt.UsePostgreSql()` / `opt.UseSqlServer()` and the row-locking / DB-push SQL specific to that engine.
 
 Requirements: .NET 10 with EF Core 10, or .NET 11 with EF Core 11 (each package ships a build for both). PostgreSQL 17 and 18 or SQL Server 2022 and 2025 are the tested versions. A server refuses to start on PostgreSQL older than 13 or on a SQL Server database with compatibility level below 130. On PostgreSQL, Warp's time columns must be `timestamp with time zone`: Npgsql's legacy timestamp mode (`Npgsql.EnableLegacyTimestampBehavior`) is not supported.
 
@@ -22,6 +22,7 @@ dotnet add package Moberg.Warp.Dashboard                # Dashboard (optional)
 dotnet add package Moberg.Warp.Http              # HTTP exposure for IRequest<T> / IStreamRequest<T> + inbound observability (optional)
 dotnet add package Moberg.Warp.Adapters.Http     # Observe outbound HttpClient calls (optional)
 dotnet add package Moberg.Warp.Adapters.Refit    # Refit operation-name sugar for adapters (optional)
+dotnet add package Moberg.Warp.Bridge.Aws        # SQS / SNS message broker bridge (optional)
 ```
 
 ---

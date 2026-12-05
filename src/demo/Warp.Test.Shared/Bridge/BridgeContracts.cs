@@ -8,7 +8,7 @@ namespace Warp.Test.Shared.Bridge;
 // a test (or a person) can find the job a given message turned into.
 
 /// <summary>
-/// An order was placed: sent to the orders SQS queue (type attribute OrderPlaced) by the bridge, which is its
+/// An order was placed: sent to the orders SQS queue (type attribute OrderPlacedEvent) by the bridge, which is its
 /// handler, so no local handler may exist. (Not the saga's OrderPlaced message, hence the suffix.)
 /// </summary>
 public class OrderPlacedEvent : IJob

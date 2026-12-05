@@ -38,7 +38,8 @@ The migration is additive. Rows are removed by `ExpirationCleanup` once they are
 ## Sending
 
 ```csharp
-builder.Services.AddWarp<AppDbContext>(opt =>
+// On every process that runs jobs (AddWarpServer): the bridge is the type's handler there.
+builder.Services.AddWarpServer<AppDbContext>(opt =>
 {
     opt.UsePostgreSql();
     opt.UseAwsBridge(sqs =>
@@ -52,7 +53,7 @@ await publisher.Enqueue(new CardPurchased(orderId, amount));
 await db.SaveChangesAsync();
 ```
 
-`Send<T>()` makes the bridge the type's job handler. Consequences:
+`Send<T>()` makes the bridge the type's job handler, in the process that registers it. Register it on **every process that runs jobs** (`AddWarpServer`): a worker without it has no handler for the type, and the job fails there. A publish-only host needs it only to list the queue as a send target on its dashboard. Consequences:
 
 - **A sent type cannot also have a local handler.** The host fails at startup if it does. The source generator knows the type is handled (no WARP003).
 - **Each message is one Warp job.** It runs as soon as a worker claims it. A failed send is a job failure: retry, `Decide`, `Failed` in the dashboard, an issue.
@@ -60,9 +61,9 @@ await db.SaveChangesAsync();
 - Use Warp's `Schedule` for delays, not SQS `DelaySeconds`.
 - **Standard queues and topics only.** A FIFO target (`.fifo`) is refused at registration: the bridge sets no message group or de-duplication id. Listening on a FIFO queue works.
 
-The message body is the serialized job. Warp adds up to four message attributes (strings): the type attribute (`Type: CardPurchased`, the class's simple name; `.TypeAttribute("Kind", "card-purchased")` names it otherwise), `warp-message-id` (the send job's id) and `traceparent`, so a receiving Warp joins the sender's trace and de-duplicates a retried send, and `warp-metadata`, below. A generic type has no default name (`Envelope`1` is a .NET detail a non-.NET peer should not have to match): give it one with `TypeAttribute`.
+The message body is the serialized job. Warp adds up to four message attributes (strings): the type attribute (`Type: CardPurchased`, the class's simple name; `.TypeAttribute("Kind", "card-purchased")` names it otherwise), `warp-message-id` (the send job's id) and `traceparent`, so a receiving Warp joins the sender's trace and de-duplicates a retried send, and `warp-metadata`, below. A generic type has no default name (``Envelope`1`` is a .NET detail a non-.NET peer should not have to match): give it one with `TypeAttribute`.
 
-**The job's metadata travels with it.** A tenant or correlation id you set as job metadata (`JobParameters.Metadata`, a publish behaviour) goes in one `warp-metadata` attribute, a JSON object, and a receiving Warp restores each entry as a metadata key of the job it creates, under the same name and type (string, number, bool, date). Only your keys travel: Warp's own are left out, which are keys starting with `Warp` (the bridge's source and target facts), keys starting with `attr.` (a received message's attributes) and Warp's policy stamps and deadlines (retry, timeout, rate limit, concurrency, NoRestart). On the receiving side the restored keys are written before the source facts, so a sender cannot overwrite those, and before the listener's `Metadata` hook, so you still can. The attribute counts toward the message's size. When the target's readers are other systems that should not see it, leave it out with `.WithoutMetadata()` (Core: `BridgeSendOptions.CarryMetadata = false`). A message from a non-Warp sender is unchanged: its attributes are copied as `attr.<name>`.
+**The job's metadata travels with it.** A tenant or correlation id you set as job metadata (`JobParameters.Metadata`, a publish behaviour) goes in one `warp-metadata` attribute, a JSON object, and a receiving Warp restores each entry as a metadata key of the job it creates, under the same name and type (string, number, bool, date). Only your keys travel: Warp's own are left out, which are keys starting with `Warp` (the bridge's source and target facts), keys starting with `attr.` (a received message's attributes) and Warp's policy stamps and deadlines (retry, timeout, rate limit, concurrency, NoRestart). On the receiving side the restored keys are written before the source facts, so a sender cannot overwrite those, and before the listener's `Metadata` hook, so you still can. The attribute counts toward the message's size. When the target's readers are other systems that should not see it, leave it out with `.WithoutMetadata()` (Core: `BridgeSendOptions.CarryMetadata = false`). A message from a non-Warp sender is unchanged: its attributes are copied as `attr.<name>`. **The restored keys are whatever the message carried:** a listener restores the `warp-metadata` attribute of any message, not only one a Warp sender wrote, so whoever can write to the queue can set them (as they can set the body). Do not base authorisation on them; a host that must can strip or check them in the listener's `Metadata` hook, which runs after the restore.
 
 **Message size.** The body and Warp's attributes count toward the broker's limit: 1 MiB per SQS message (10 attributes at most), and on SNS the topic's `MaximumMessageSize`, 256 KiB by default and up to 1 MiB, attributes included. A larger message fails the send job like any other send error; Warp does not check the size first.
 

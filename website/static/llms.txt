@@ -5,7 +5,7 @@
 Facts an agent should get right:
 
 - NuGet package ids are `Moberg.Warp.*`; namespaces are `Warp.*`. Use the same version for every package.
-- Packages: `Moberg.Warp.Core` (always), `Moberg.Warp.Worker` (the server), one provider (`Moberg.Warp.Provider.PostgreSql` or `Moberg.Warp.Provider.SqlServer`), `Moberg.Warp.Dashboard`. Optional: `Moberg.Warp.Http`, `Moberg.Warp.Adapters.Http`, `Moberg.Warp.Adapters.Refit`.
+- Packages: `Moberg.Warp.Core` (always), `Moberg.Warp.Worker` (the server), one provider (`Moberg.Warp.Provider.PostgreSql` or `Moberg.Warp.Provider.SqlServer`), `Moberg.Warp.Dashboard`. Optional: `Moberg.Warp.Http`, `Moberg.Warp.Adapters.Http`, `Moberg.Warp.Adapters.Refit`, `Moberg.Warp.Bridge.Aws` (SQS / SNS message broker bridge).
 - Register with `AddWarpServer<TContext>(opt => { opt.UsePostgreSql(); })` in a process that runs jobs, `AddWarp<TContext>` in one that only publishes. `AddWarpWorker` no longer exists.
 - Contracts and handlers: `IJob` / `IJobHandler<T>`, `IMessage` / `IMessageHandler<T>`, `IRequest<TResponse>` / `IRequestHandler<T, TResponse>`, `IStreamRequest<TResponse>` / `IStreamRequestHandler<T, TResponse>`. A source generator registers handlers; there is nothing to register by hand.
 - Publish with `IPublisher` (`Enqueue`, `Schedule`, `Publish`), then call `SaveChangesAsync` on the same DbContext: the job commits with your data.
