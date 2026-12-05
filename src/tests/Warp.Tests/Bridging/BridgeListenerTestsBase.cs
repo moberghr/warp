@@ -724,6 +724,27 @@ public abstract class BridgeListenerTestsBase : IAsyncLifetime
     }
 
     [TimedFact]
+    public async Task GetTopology_DashboardOnlyProcess_ForgetsAListenerJobTypeNotSeenForTheForgetWindow()
+    {
+        // A listener re-marks its job types hourly; one gone longer than the Bridges page's forget window draws no edge.
+        AddPurchase("o-1");
+        var listener = CreateListener();
+        await listener.RegisterAsync();
+        await listener.PollOnceAsync(CT);
+        var stale = new DateTimeOffset(DateTime.UtcNow - BridgeListenerStates.ForgetAfter - TimeSpan.FromHours(1)).ToUnixTimeMilliseconds();
+        await _fixture.CreateContext().Set<Statistic>()
+            .Where(x => x.Key.StartsWith(BridgeListenerStats.JobTypePrefix))
+            .ExecuteUpdateAsync(x => x.SetProperty(y => y.Value, stale), CT);
+        await using var dashboard = CreateServices(addListener: false);
+        await using var scope = dashboard.CreateAsyncScope();
+
+        var window = new TopologyQuery { From = DateTime.UtcNow.AddMinutes(-5), To = DateTime.UtcNow.AddMinutes(1) };
+        var graph = await scope.ServiceProvider.GetRequiredService<ITopologyQueryService>().GetTopology(window, CT);
+
+        graph.Edges.ShouldNotContain(x => string.Equals(x.Kind, TopologyEdgeKinds.Received, StringComparison.Ordinal));
+    }
+
+    [TimedFact]
     public async Task PollDepthAsync_BrokerReportsDepth_TheQueueShowsIt()
     {
         _broker.Depth = new BridgeQueueDepth(42, InFlight: 3, OldestMessageAge: TimeSpan.FromSeconds(90));

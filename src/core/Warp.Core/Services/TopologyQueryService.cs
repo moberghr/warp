@@ -79,9 +79,13 @@ public sealed partial class TopologyQueryService<TContext> : ITopologyQueryServi
     // Statistic keys under one prefix, read on the primary key per request, like the Bridges page reads identities.
     private async Task<List<BridgeListenerJobType>> RecordedListenerJobTypes(CancellationToken ct)
     {
+        // The value is a last-seen time (a running listener re-marks hourly); one unseen for the Bridges page's forget window
+        // is a removed listener or job type, not an edge.
+        var since = new DateTimeOffset(_timeProvider.GetUtcNow().UtcDateTime - BridgeListenerStates.ForgetAfter).ToUnixTimeMilliseconds();
         var keys = await _context.Set<Statistic>()
             .AsNoTracking()
             .Where(x => x.Key.StartsWith(BridgeListenerStats.JobTypePrefix))
+            .Where(x => x.Value >= since)
             .Select(x => x.Key)
             .ToListAsync(ct);
 
