@@ -141,7 +141,23 @@ public sealed class BridgeListenerFaultTests : IAsyncLifetime
             .OfType<BridgeListenerService<HarnessContext>>()
             .Single();
 
-    private BridgeListenerService<HarnessContext> CreateListenerWithMapper(IBridgeMessageMapper mapper) =>
+    [TimedFact]
+    public async Task PollOnceAsync_StagingThrowsWithTheBodyInItsMessage_LogsNoneOfTheMessage()
+    {
+        // The exception a host's Enqueue delegate throws may quote the body; the service log shows what is logged (§1.2).
+        AddPurchase("secret-4111");
+        var logger = new CapturingLogger();
+        var listener = CreateListenerWithMapper(new BodyQuotingEnqueueMapper(), logger);
+
+        var outcome = await listener.PollOnceAsync(CT);
+
+        outcome.Unmapped.ShouldBe(1);
+        logger.Lines.ShouldNotBeEmpty();
+        logger.Lines.ShouldAllBe(x => !x.Contains("secret-4111", StringComparison.Ordinal));
+        logger.Lines.ShouldContain(x => x.Contains(nameof(FormatException), StringComparison.Ordinal));
+    }
+
+    private BridgeListenerService<HarnessContext> CreateListenerWithMapper(IBridgeMessageMapper mapper, Microsoft.Extensions.Logging.ILogger<BridgeListenerService<HarnessContext>>? logger = null) =>
         new(
             new BridgeListenerOptions(Address) { Mapper = mapper },
             _broker,
@@ -151,7 +167,7 @@ public sealed class BridgeListenerFaultTests : IAsyncLifetime
             new Warp.Core.WarpConfiguration(),
             _provider.GetRequiredService<Warp.Core.Events.ServerTaskSignals<HarnessContext>>(),
             _provider.GetRequiredService<Warp.Core.Notifications.IWarpNotificationTransport>(),
-            Microsoft.Extensions.Logging.Abstractions.NullLogger<BridgeListenerService<HarnessContext>>.Instance);
+            logger ?? Microsoft.Extensions.Logging.Abstractions.NullLogger<BridgeListenerService<HarnessContext>>.Instance);
 
     private string AddPurchase(string orderId = "o-1") =>
         _broker.Add(Address, $"{{\"orderId\":\"{orderId}\"}}", new() { ["Type"] = "PurchaseEvent" });
@@ -165,6 +181,27 @@ public sealed class BridgeListenerFaultTests : IAsyncLifetime
     }
 
     public sealed class HarnessContext(DbContextOptions<HarnessContext> options) : DbContext(options);
+
+    // Maps, but staging the job throws an exception whose message quotes the body.
+    private sealed class BodyQuotingEnqueueMapper : IBridgeMessageMapper
+    {
+        public BridgeMapResult Map(BridgeInboundMessage message) =>
+            BridgeMapResult.Mapped(message, "PurchaseEvent", (_, _) => throw new FormatException($"cannot read {message.Body}"));
+    }
+
+    // Records what a log provider would print: the formatted line and the exception's full text, as the service log does.
+    private sealed class CapturingLogger : Microsoft.Extensions.Logging.ILogger<BridgeListenerService<HarnessContext>>
+    {
+        public List<string> Lines { get; } = [];
+
+        public IDisposable? BeginScope<TState>(TState state)
+            where TState : notnull => null;
+
+        public bool IsEnabled(Microsoft.Extensions.Logging.LogLevel logLevel) => true;
+
+        public void Log<TState>(Microsoft.Extensions.Logging.LogLevel logLevel, Microsoft.Extensions.Logging.EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter) =>
+            Lines.Add($"{formatter(state, exception)} {exception}");
+    }
 
     private sealed class ThrowingMapper : IBridgeMessageMapper
     {

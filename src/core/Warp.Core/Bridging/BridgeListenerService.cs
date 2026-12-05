@@ -253,11 +253,14 @@ internal sealed class BridgeListenerService<TContext> : WarpBackgroundService
 
             toCommit.Remove(poisoned.Item);
             unmapped++;
+
+            // The exception's type only (§1.2): it comes from host code that may quote the body. Its stack frames are on the
+            // issue recorded next, never its message.
             _logger.LogWarning(
-                poisoned.Error,
-                "Bridge listener {Listener} left message {MessageId} at the broker for redrive: staging its job threw",
+                "Bridge listener {Listener} left message {MessageId} at the broker for redrive: staging its job threw {ExceptionType}",
                 Name,
-                poisoned.Item.Message.MessageId);
+                poisoned.Item.Message.MessageId,
+                poisoned.Error.GetType().FullName);
             await RecordUnmappableAsync(poisoned.Item.Message, BridgeMapResult.Unmapped($"staging the job threw {poisoned.Error.GetType().Name}", poisoned.Item.Result.TypeName), poisoned.Error, ct);
         }
 
