@@ -8,7 +8,7 @@ namespace Warp.Core.ErrorGrouping;
 /// <c>ErrorOccurrence</c> inbox row; <c>ErrorGroupAggregator</c> fingerprints and groups it off this path.
 /// Registered by <c>AddWarp</c>. Does nothing while error grouping is off (<c>ErrorGroupingInterval = null</c>).
 /// </summary>
-public interface IErrorOccurrenceRecorder
+internal interface IErrorOccurrenceRecorder
 {
     /// <summary>
     /// Saves one occurrence in its own transaction. Best effort: a failed write is logged at Warning and not
@@ -28,7 +28,7 @@ public interface IErrorOccurrenceRecorder
 /// <see cref="Stack"/> or else <see cref="Culprit"/>); <see cref="Message"/> becomes the PII-safe title once
 /// normalized. Never put payloads, bodies or personal data in any field (§1.2).
 /// </summary>
-public sealed class ErrorOccurrenceReport
+internal sealed class ErrorOccurrenceReport
 {
     /// <summary>Where the error came from: <see cref="ErrorSource.Bridge"/>, the only source not recorded by Warp's own pipelines.</summary>
     public required ErrorSource Source { get; init; }

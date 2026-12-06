@@ -19,7 +19,7 @@ sidebar_position: 6
 
 **WARP003 knows bridge sends.** A job type sent through a bridge has no handler class, yet it is handled. The generator counts the concrete type argument of a direct call to a generic method marked with the new `[RegistersJobHandler]` attribute as handled, and with `[RegistersJobHandler(ByMarker = true)]` (on `SendAll<TMarker>()`) every contract assignable to the marker. A call through a helper generic over the type still warns.
 
-**New API: `IErrorOccurrenceRecorder`.** Records an error that no job, request or call carries, so it is grouped into an issue like the others. It accepts `ErrorSource.Bridge` only (the other sources are recorded by Warp's own pipelines) and throws `ArgumentException` for the rest. Registered by `AddWarp`; does nothing while error grouping is off. `IBridgeBroker` (Core) is the seam a broker package implements, with a `CanReceive` default member for send-only brokers.
+**New API: `IBridgeBroker`.** The seam in Core that a broker package implements, with a `CanReceive` default member for send-only brokers.
 
 **Fix: logs of a generic or nested background service.** Log capture matched a service's `Type.FullName`, which for a generic or nested class is not the category `ILogger<T>` asks for, so none of its logs reached the dashboard. The host now derives the category the way `ILogger<T>` does.
 
