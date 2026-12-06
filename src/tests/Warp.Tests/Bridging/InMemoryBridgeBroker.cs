@@ -12,8 +12,13 @@ internal sealed class InMemoryBridgeBroker : IBridgeBroker
     private readonly Dictionary<string, List<Entry>> _queues = new(StringComparer.Ordinal);
     private int _sequence;
     private int _receiveCalls;
+    private TaskCompletionSource _added = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     public bool RedeliverUnacknowledged { get; set; }
+
+    // A long poll, as SQS's: an empty receive waits until a message is added or the token is cancelled, instead of
+    // returning at once (which lets a hosted listener loop without spinning).
+    public bool LongPoll { get; set; }
 
     public bool DropAcknowledgements { get; set; }
 
@@ -50,6 +55,8 @@ internal sealed class InMemoryBridgeBroker : IBridgeBroker
         {
             var id = $"m-{++_sequence}";
             Queue(address).Add(new Entry(id, body, attributes ?? [], traceParent, sentAt));
+            _added.TrySetResult();
+            _added = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
             return id;
         }
@@ -63,7 +70,27 @@ internal sealed class InMemoryBridgeBroker : IBridgeBroker
         }
     }
 
-    public Task<IReadOnlyList<BridgeReceivedMessage>> ReceiveAsync(string address, int maxMessages, CancellationToken ct)
+    public async Task<IReadOnlyList<BridgeReceivedMessage>> ReceiveAsync(string address, int maxMessages, CancellationToken ct)
+    {
+        while (true)
+        {
+            Task added;
+            lock (_gate)
+            {
+                added = _added.Task;
+            }
+
+            var received = TakeAvailable(address, maxMessages);
+            if (received.Count > 0 || !LongPoll)
+            {
+                return received;
+            }
+
+            await added.WaitAsync(ct);
+        }
+    }
+
+    private IReadOnlyList<BridgeReceivedMessage> TakeAvailable(string address, int maxMessages)
     {
         Interlocked.Increment(ref _receiveCalls);
         if (ReceiveException is { } exception && ReceiveFailuresLeft is not 0)
@@ -88,9 +115,7 @@ internal sealed class InMemoryBridgeBroker : IBridgeBroker
                 entry.Attempts++;
             }
 
-            IReadOnlyList<BridgeReceivedMessage> messages = [.. received.Select(x => x.ToMessage())];
-
-            return Task.FromResult(messages);
+            return [.. received.Select(x => x.ToMessage())];
         }
     }
 

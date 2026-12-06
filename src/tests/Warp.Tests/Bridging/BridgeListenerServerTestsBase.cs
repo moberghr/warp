@@ -97,6 +97,27 @@ public abstract class BridgeListenerServerTestsBase : IntegrationTestBase
         (await committedAtWake.Task.WaitAsync(TimeSpan.FromSeconds(5), CT)).ShouldBeTrue("the queue's workers are woken after the commit");
     }
 
+    [TimedFact]
+    public async Task HostedListener_MessageOnTheBroker_BecomesAJobTheServerRuns()
+    {
+        // The listener as a server hosts it (background-service host, lease, its own loop), not driven by hand.
+        var broker = new InMemoryBridgeBroker { LongPoll = true };
+        await using var server = await WarpTestServer.StartAsync(
+            Fixture,
+            configure: cfg => cfg.AddBridgeListener(InMemoryBridgeBroker.Kind, new BridgeListenerOptions(Address) { Name = "memory:hosted", Mapper = new MessageMapper() }),
+            configureServices: services => services.AddKeyedSingleton<IBridgeBroker>(InMemoryBridgeBroker.Kind, broker));
+
+        broker.Add(Address, "{}", new() { ["Type"] = nameof(SingleHandlerMessage) });
+
+        await WarpTestServer.WaitUntil(
+            "the received message's routed job to complete",
+            async () => await Fixture.CreateContext().Set<Job>().AnyAsync(x => x.ParentJobId != null && x.CurrentState == State.Completed, CT),
+            TimeSpan.FromSeconds(8),
+            CT);
+        server.GetService<MultiHandlerCounter>().CountA.ShouldBe(1);
+        (await Fixture.CreateContext().Set<ReceivedMessage>().CountAsync(CT)).ShouldBe(1);
+    }
+
     // A mapper whose job is a message: its Enqueue delegate publishes it, as a host's custom mapper may.
     private sealed class MessageMapper : IBridgeMessageMapper
     {

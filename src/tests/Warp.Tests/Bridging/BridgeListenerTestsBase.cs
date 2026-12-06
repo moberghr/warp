@@ -919,6 +919,26 @@ public abstract class BridgeListenerTestsBase : IAsyncLifetime
     }
 
     [TimedFact]
+    public async Task ExecuteAsync_CancelledDuringAReceive_StopsWithoutRecordingAFailure()
+    {
+        // A shutdown in the middle of a long poll is not a failed receive: no last-error mark, no failure count.
+        _broker.LongPoll = true;
+        var listener = CreateListener();
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(CT);
+        var run = Task.Run(() => listener.InvokeExecuteAsync(cts.Token), CT);
+        while (_broker.ReceiveCalls < 1)
+        {
+            await Task.Yield();
+        }
+
+        await cts.CancelAsync();
+
+        await run.WaitAsync(TimeSpan.FromSeconds(5), CT);
+        (await _fixture.CreateContext().Set<Statistic>().AnyAsync(x => x.Key == BridgeListenerStats.LastError(listener.Name), CT)).ShouldBeFalse();
+        (await _fixture.CreateContext().Set<Counter>().AnyAsync(x => x.Key.Contains(BridgeQueueKeys.ReceiveFailed), CT)).ShouldBeFalse();
+    }
+
+    [TimedFact]
     public async Task ExecuteAsync_CancelledWhileWaitingOutAFailure_Stops()
     {
         _broker.ReceiveException = new InvalidOperationException("throttled");
