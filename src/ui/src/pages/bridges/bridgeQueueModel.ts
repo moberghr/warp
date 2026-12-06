@@ -1,3 +1,4 @@
+import { formatBrokerWait } from '@/lib/bridge';
 import type { BridgeQueue, BridgeQueuePoint } from '@/types/bridges';
 
 /** A bucket's count as a per-minute rate; buckets of different tiers (5 min, hour, day) stay comparable. */
@@ -38,13 +39,12 @@ export function isSendOnly(queue: Pick<BridgeQueue, 'listeners' | 'sentTo' | 'st
   return queue.sentTo && queue.listeners.length === 0 && queue.stats.received === 0;
 }
 
-/** A bucket-resolution duration: "250 ms", "2.5 s", "15 min", "6 h"; a dash when there is no sample. */
+/** A bucket-resolution duration: "250ms", "2.5s", "15m", "6h"; a dash when there is no sample. */
 export function formatBucketMs(ms: number | null | undefined): string {
   if (ms == null) return '—';
-  if (ms < 1000) return `${ms} ms`;
-  if (ms < 60_000) return `${ms / 1000} s`;
-  if (ms < 3_600_000) return `${Math.round(ms / 60_000)} min`;
-  return `${Math.round(ms / 3_600_000)} h`;
+  // The broker-wait formatter, so a wait reads the same on every bridge page; a bucket bound is round, so a zero
+  // smaller unit or tenth is left off ("15m", not "15m 0s"; "1s", not "1.0s").
+  return formatBrokerWait(ms).replace(/ 0[sm]$/, '').replace(/\.0s$/, 's');
 }
 
 /** The worst of the queue's listener states, for one badge on the overview row. */

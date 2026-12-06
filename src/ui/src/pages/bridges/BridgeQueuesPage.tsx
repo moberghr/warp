@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { useQuery } from '@tanstack/react-query';
+import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import type { ColumnDef } from '@tanstack/react-table';
 import { LoadingState, ErrorState } from '@/components/PageState';
 import { DataTable } from '@/components/DataTable';
@@ -26,6 +26,8 @@ export default function BridgeQueuesPage() {
     queryKey: ['bridges', 'queues', hours] as const,
     queryFn: () => api.listBridgeQueues(hours),
     refetchInterval: REFRESH_MS,
+    // A new window keeps the table and picker on screen while it loads, instead of a page-wide spinner.
+    placeholderData: keepPreviousData,
   });
 
   const columns = useMemo<ColumnDef<BridgeQueue>[]>(

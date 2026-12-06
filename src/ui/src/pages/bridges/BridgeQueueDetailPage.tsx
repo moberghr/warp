@@ -36,6 +36,9 @@ export default function BridgeQueueDetailPage() {
     queryKey: ['bridges', 'queue', id, hours] as const,
     queryFn: () => api.getBridgeQueue(id, hours),
     refetchInterval: REFRESH_MS,
+    // A new window keeps the page (picker, charts, the messages card and its loaded pages) while it loads; another
+    // queue does not show this one's numbers meanwhile.
+    placeholderData: (previous, previousQuery) => (previousQuery?.queryKey[2] === id ? previous : undefined),
   });
 
   if (isError) return <ErrorState message="Unable to load the queue" />;

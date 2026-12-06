@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { coveredMinutes, queueDatasets, seriesWithData, directionLabel, failureCount, formatBucketMs, isSendOnly, perMinute, worstState } from './bridgeQueueModel';
+import { coveredMinutes, queueDatasets, seriesWithData, directionLabel, failureCount, formatBucketMs, isSendOnly, perMinute, withQuietBuckets, worstState } from './bridgeQueueModel';
 import type { BridgeListener, BridgeQueueStats } from '@/types/bridges';
 
 const listener = (state: BridgeListener['state']): BridgeListener => ({
@@ -26,10 +26,12 @@ describe('bridge queue model', () => {
 
   it('formats bucket-resolution durations', () => {
     expect(formatBucketMs(null)).toBe('—');
-    expect(formatBucketMs(250)).toBe('250 ms');
-    expect(formatBucketMs(2500)).toBe('2.5 s');
-    expect(formatBucketMs(900_000)).toBe('15 min');
-    expect(formatBucketMs(21_600_000)).toBe('6 h');
+    expect(formatBucketMs(250)).toBe('250ms');
+    expect(formatBucketMs(2500)).toBe('2.5s');
+    expect(formatBucketMs(900_000)).toBe('15m');
+    expect(formatBucketMs(21_600_000)).toBe('6h');
+    expect(formatBucketMs(5400_000)).toBe('1h 30m');
+    expect(formatBucketMs(1000)).toBe('1s');
   });
 
   it('shows the worst listener state, none for a send-only queue', () => {
@@ -123,5 +125,24 @@ describe('seriesWithData', () => {
     ];
 
     expect(seriesWithData(points, series).map((x) => x.label)).toEqual(['Sent / min']);
+  });
+});
+
+describe('withQuietBuckets', () => {
+  const bucket = (start: string, received = 5) => ({ start, minutes: 5, received, sent: 0, duplicates: 0, unmapped: 0, receiveFailures: 0, sendFailures: 0 });
+  const starts = (points: { start: string; received: number }[]) => points.map((x) => [new Date(x.start).toISOString().slice(11, 16), x.received]);
+
+  it('drops to zero after the last bucket when the window runs on past it', () => {
+    expect(starts(withQuietBuckets([bucket('2026-12-03T12:00:00Z')], '2026-12-03T12:30:00Z'))).toEqual([['12:00', 5], ['12:05', 0]]);
+  });
+
+  it('adds one zero point for a one-bucket gap', () => {
+    expect(starts(withQuietBuckets([bucket('2026-12-03T12:00:00Z'), bucket('2026-12-03T12:10:00Z')], '2026-12-03T12:15:00Z')))
+      .toEqual([['12:00', 5], ['12:05', 0], ['12:10', 5]]);
+  });
+
+  it('sorts its input first', () => {
+    expect(starts(withQuietBuckets([bucket('2026-12-03T12:05:00Z', 2), bucket('2026-12-03T12:00:00Z', 1)], '2026-12-03T12:10:00Z')))
+      .toEqual([['12:00', 1], ['12:05', 2]]);
   });
 });
