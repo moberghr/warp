@@ -25,7 +25,9 @@ lives only in `HangfireVariant.cs`, so the other variants never load its assembl
 job server's actual worker count (Warp's `WorkerCount`, Hangfire's `BackgroundJobServerOptions.WorkerCount`).
 `MF_IDLEALLOC=<KB/s>` allocates garbage at that rate (does the allocation rate or the GC budget decide the idle
 footprint?), `MF_STARTALLOC=<MB>` a garbage burst at startup, `MF_RETAIN=<MB>` that much live heap in small
-objects. Knock-out knobs for D/E: `MF_NOWORKER=1` (`DisableWorker()`), `MF_TASKS_OFF=all` or a list of interval property
+objects, `MF_IDLEALLOC_THREADS=<n>` spreads `MF_IDLEALLOC` over n allocators. `MF_EVENTS=gc` (`driver.py --gc-events`)
+records only the GC's history: per collection, the generation, the gen0 budget set for the next cycle and the heap
+count. Knock-out knobs for D/E: `MF_NOWORKER=1` (`DisableWorker()`), `MF_TASKS_OFF=all` or a list of interval property
 names (`OrchestrationInterval,...`): a null interval keeps the server task registered but never runs it.
 
 Caveat: B's process still loads (and partly touches) `Warp.Core`, `Warp.Worker` and `Warp.Dashboard`, because

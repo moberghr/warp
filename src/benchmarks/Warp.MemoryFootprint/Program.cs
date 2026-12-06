@@ -20,10 +20,10 @@ using Warp.Worker;
 //   HD H + the Hangfire dashboard (MapHangfireDashboard)
 // `--migrate` recreates the database for the variant's model (run as its own process, before measuring).
 // Optional knobs for D/E only (unset = Warp's defaults): MF_WORKERS, MF_PREFETCH, MF_DISPATCHER=0.
-if (string.Equals(Environment.GetEnvironmentVariable("MF_EVENTS"), "1", StringComparison.Ordinal))
+if (Environment.GetEnvironmentVariable("MF_EVENTS") is "1" or "gc")
 {
-    // JIT method loads and GC allocation ticks, aggregated in process (GET /__events).
-    RuntimeEvents.Start();
+    // JIT method loads and GC allocation ticks, aggregated in process (GET /__events); "gc": GC history only.
+    RuntimeEvents.Start(Environment.GetEnvironmentVariable("MF_EVENTS")!);
 }
 
 var variant = (Environment.GetEnvironmentVariable("MF_VARIANT") ?? "A").ToUpperInvariant();
@@ -152,7 +152,13 @@ if (int.TryParse(Environment.GetEnvironmentVariable("MF_RETAIN"), CultureInfo.In
 // allocation), to see whether the rate or the GC's budget decides the idle footprint.
 if (int.TryParse(Environment.GetEnvironmentVariable("MF_IDLEALLOC"), CultureInfo.InvariantCulture, out var idleAllocKb) && idleAllocKb > 0)
 {
-    _ = IdleAllocator.RunAsync(idleAllocKb, app.Lifetime.ApplicationStopping);
+    // MF_IDLEALLOC_THREADS: spread the same rate over that many concurrent allocators (thread pool), as a server's
+    // tasks and workers allocate from many threads.
+    var allocThreads = int.TryParse(Environment.GetEnvironmentVariable("MF_IDLEALLOC_THREADS"), CultureInfo.InvariantCulture, out var n) && n > 1 ? n : 1;
+    for (var i = 0; i < allocThreads; i++)
+    {
+        _ = Task.Run(() => IdleAllocator.RunAsync(Math.Max(10, idleAllocKb / allocThreads), app.Lifetime.ApplicationStopping));
+    }
 }
 
 // Startup timing (ms since the OS started the process): first request served, first job completed.

@@ -14,6 +14,10 @@ public sealed class RuntimeEvents : EventListener
     private const int AllocationTickId = 10;
     private const long JitKeyword = 0x10;
     private const long GcKeyword = 0x1;
+    private const int GcGlobalHeapHistoryId = 205;
+
+    // Static: the base constructor enables the sources (OnEventSourceCreated) before instance fields are set.
+    private static bool gcOnly;
 
     private static RuntimeEvents? instance;
 
@@ -23,11 +27,14 @@ public sealed class RuntimeEvents : EventListener
     private readonly Dictionary<string, Bucket> dynamicByName = new(StringComparer.Ordinal);
     private readonly Dictionary<string, Bucket> tiers = new(StringComparer.Ordinal);
     private readonly Dictionary<string, Bucket> allocByType = new(StringComparer.Ordinal);
+    private readonly Queue<object> gcHistory = new();
 
     public static bool Enabled => instance is not null;
 
-    public static void Start()
+    // "gc": only the GC's per-collection history (gen0 budget, heap count), cheap enough for long runs.
+    public static void Start(string mode)
     {
+        gcOnly = string.Equals(mode, "gc", StringComparison.Ordinal);
         instance ??= new RuntimeEvents();
     }
 
@@ -45,6 +52,12 @@ public sealed class RuntimeEvents : EventListener
     {
         if (eventSource.Name == "Microsoft-Windows-DotNETRuntime")
         {
+            if (gcOnly)
+            {
+                EnableEvents(eventSource, EventLevel.Informational, (EventKeywords)GcKeyword);
+                return;
+            }
+
             EnableEvents(eventSource, EventLevel.Verbose, (EventKeywords)(JitKeyword | GcKeyword));
         }
     }
@@ -58,6 +71,10 @@ public sealed class RuntimeEvents : EventListener
         else if (eventData.EventId == AllocationTickId)
         {
             OnAllocationTick(eventData);
+        }
+        else if (eventData.EventId == GcGlobalHeapHistoryId)
+        {
+            OnGlobalHeapHistory(eventData);
         }
     }
 
@@ -159,6 +176,28 @@ public sealed class RuntimeEvents : EventListener
         }
     }
 
+    // One entry per GC (kept: the last 40, never reset): the generation collected, the gen0 budget the GC set for
+    // the next cycle (FinalYoungestDesired, all heaps) and the number of heaps.
+    private void OnGlobalHeapHistory(EventWrittenEventArgs e)
+    {
+        var entry = new
+        {
+            gen = Field(e, "CondemnedGeneration"),
+            gen0BudgetBytes = Field(e, "FinalYoungestDesired"),
+            heaps = Field(e, "NumHeaps"),
+            reason = Field(e, "Reason"),
+            atMs = Environment.TickCount64,
+        };
+        lock (gate)
+        {
+            gcHistory.Enqueue(entry);
+            while (gcHistory.Count > 40)
+            {
+                gcHistory.Dequeue();
+            }
+        }
+    }
+
     private Dictionary<string, object?> Take(bool reset, int top)
     {
         lock (gate)
@@ -174,6 +213,7 @@ public sealed class RuntimeEvents : EventListener
                 ["dynamic"] = Top(dynamicByName, top),
                 ["allocBytes"] = allocByType.Values.Sum(x => x.Bytes),
                 ["alloc"] = Top(allocByType, top),
+                ["gcHistory"] = gcHistory.ToList(),
             };
 
             if (reset)

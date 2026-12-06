@@ -7,9 +7,11 @@
 #   phases: attr levers jit conserve r2r composite timing sweep cpus1 hf long (default: all)
 #     hf      Warp (B, D, E) next to Hangfire (H, HD) with the same method
 #     long    one idle point after 25 minutes (no load): the steady state that a forced GC hides
+#     gcidle  D (and a B control) at 25 minutes idle under GC settings, with the GC's history recorded
 #     attr    B, C, D with the full breakdown (smaps classes, malloc, JIT, connections) at every point
 #     levers  one runtime/allocator/Warp setting at a time on D (and C), to confirm each attribution
 #   env: PARALLEL (5) RUNS (3) IDLE (300) CPUS (2) MEMORY (1g) OUT (artifacts/mf-results/<host>-<date>, git-ignored)
+#        NO_R2R=1: the JIT build only (no ReadyToRun builds; timing measures the JIT build only)
 #
 # Builds (artifacts/, built if missing — that needs the .NET 10 SDK and Node for the dashboard UI):
 #   mf-jit                  framework-dependent, portable, JIT (tiered)            -> "jit"
@@ -23,7 +25,7 @@ HERE=src/benchmarks/Warp.MemoryFootprint
 ARCH=$(uname -m); case "$ARCH" in x86_64|amd64) RID=linux-x64 ;; aarch64|arm64) RID=linux-arm64 ;; *) echo "arch $ARCH?"; exit 1 ;; esac
 PARALLEL=${PARALLEL:-5}; RUNS=${RUNS:-3}; IDLE=${IDLE:-300}; CPUS=${CPUS:-2}; MEMORY=${MEMORY:-1g}
 OUT=${OUT:-artifacts/mf-results/$(hostname -s)-$(date +%Y%m%d-%H%M)}
-PHASES=${*:-attr levers jit conserve r2r composite timing sweep cpus1 hf long}
+PHASES=${*:-attr levers jit conserve r2r composite timing sweep cpus1 hf long gcidle}
 mkdir -p "$OUT/logs"
 
 JIT=${JIT:-artifacts/mf-jit}; R2R=${R2R:-artifacts/mf-r2r-$RID}; R2RC=${R2RC:-artifacts/mf-r2rc-$RID}
@@ -35,9 +37,11 @@ build() {
   dotnet publish "$HERE/Warp.MemoryFootprint.csproj" -c Release -o "$dir" -p:IntermediateOutputPath="obj/$(basename "$dir")/" "$@"
 }
 build "$JIT"
-build "$R2R" -r "$RID" --self-contained false -p:PublishReadyToRun=true
-build "$R2RC" -r "$RID" --self-contained true -p:PublishReadyToRun=true -p:PublishReadyToRunComposite=true
-du -sk "$JIT" "$R2R" "$R2RC" > "$OUT/published-size-kb.txt"
+if [ "${NO_R2R:-0}" != 1 ]; then
+  build "$R2R" -r "$RID" --self-contained false -p:PublishReadyToRun=true
+  build "$R2RC" -r "$RID" --self-contained true -p:PublishReadyToRun=true -p:PublishReadyToRunComposite=true
+  du -sk "$JIT" "$R2R" "$R2RC" > "$OUT/published-size-kb.txt"
+fi
 
 docker network inspect memfoot-net >/dev/null 2>&1 || docker network create memfoot-net >/dev/null
 if ! docker inspect memfoot-pg >/dev/null 2>&1; then
@@ -79,6 +83,7 @@ for phase in $PHASES; do
     composite) drive --pub "$R2RC" --build r2r-composite --apphost --tag r2rc --variants B,D --gc svr --runs "$RUNS" --port-base 20300 ;;
     timing)
       drive --pub "$JIT" --build jit --tag tjit --variants B,C,D,E,H,HD --gc svr --runs 5 --timing --parallel 1 --port-base 20400
+      [ "${NO_R2R:-0}" = 1 ] && continue
       drive --pub "$R2R" --build r2r --tag tr2r --variants B,C,D,E --gc svr --runs 5 --timing --parallel 1 --port-base 20500
       drive --pub "$R2RC" --build r2r-composite --apphost --tag tr2rc --variants B,D --gc svr --runs 5 --timing --parallel 1 --port-base 20600 ;;
     sweep)
@@ -86,8 +91,21 @@ for phase in $PHASES; do
       for s in MF_WORKERS=1 MF_WORKERS=4 MF_WORKERS=20 MF_WORKERS=100 MF_PREFETCH=100 MF_DISPATCHER=0; do
         drive --pub "$JIT" --build jit --tag "sw-${s//[^A-Za-z0-9]/}" --variants D --gc wks,svr --runs 2 --idle 60 --env "$s" --port-base 20700
       done ;;
-    hf)        drive --pub "$JIT" --build jit --tag hf --variants B,D,E,H,HD --gc svr --runs "$RUNS" --threads --port-base 20900 ;;
-    long)      drive --pub "$JIT" --build jit --tag long --variants B,D,H --gc svr --runs 2 --idle 1500 --load 0 --port-base 21000 ;;
+    hf)        drive --pub "$JIT" --build jit --tag hf --variants B,C,D,E,H,HD --gc svr --runs "$RUNS" --threads --port-base 20900 ;;
+    long)      drive --pub "$JIT" --build jit --tag long --variants B,C,D,E,H,HD --gc svr --runs 2 --idle 1500 --load 0 --parallel 12 --gc-events --port-base 21000 ;;
+    gcidle)
+      # Why an idle D keeps its gen0 committed: one setting at a time, 25 minutes idle, all at once (they idle).
+      port=21300
+      gi() { local tag=$1; shift; drive --pub "$JIT" --build jit --tag "gi-$tag" --gc svr --runs 1 --idle 1500 --load 0 --parallel 2 --gc-events --port-base $port "$@" & port=$((port + 10)); }
+      gi datas0   --variants D --env DOTNET_GCDynamicAdaptationMode=0
+      gi wks      --variants B,D --env DOTNET_gcServer=0
+      gi gen0     --variants D --env DOTNET_GCgen0size=0x400000
+      gi region1m --variants D --env DOTNET_GCRegionSize=0x100000
+      gi conserve --variants D --env DOTNET_GCConserveMemory=5
+      gi alloc1   --variants B --env MF_IDLEALLOC=40
+      gi alloc8   --variants B --env MF_IDLEALLOC=40 --env MF_IDLEALLOC_THREADS=8
+      gi retain10 --variants B --env MF_RETAIN=10 --env MF_IDLEALLOC=40
+      wait ;;
     cpus1)     CPUS=1 drive --pub "$JIT" --build jit --tag cpu1 --variants B,D --gc default --runs 2 --idle 60 --port-base 20800 ;;
   esac
 done

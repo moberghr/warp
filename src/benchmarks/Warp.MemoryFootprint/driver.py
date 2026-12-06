@@ -293,6 +293,7 @@ def main():
     p.add_argument("--env", action="append", help="extra KEY=VALUE for the app (e.g. MF_WORKERS=4)")
     p.add_argument("--threads", action="store_true", help="linux: record thread names")
     p.add_argument("--events", action="store_true", help="run with MF_EVENTS=1 and record JIT/allocation events per point")
+    p.add_argument("--gc-events", action="store_true", help="run with MF_EVENTS=gc: the GC's history (gen0 budget, heaps) per point")
     p.add_argument("--tag", default="r")
     p.add_argument("--build", default="jit", help="label for the published build (jit, r2r, r2r-composite)")
     p.add_argument("--apphost", action="store_true", help="run the apphost (self-contained publish) instead of `dotnet x.dll`")
@@ -305,6 +306,10 @@ def main():
     a = p.parse_args()
     if a.events:
         a.env = (a.env or []) + ["MF_EVENTS=1"]
+    elif a.gc_events:
+        # GC history only (gen0 budget and heap count per GC), recorded at every point.
+        a.env = (a.env or []) + ["MF_EVENTS=gc"]
+        a.events = True
 
     cells = []
     port = a.port_base
