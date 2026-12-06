@@ -134,6 +134,20 @@ if (hasDb)
     await db.Items.AsNoTracking().CountAsync();
 }
 
+// MF_STARTALLOC=<MB>: a burst of short-lived garbage at startup (a stand-in for a server's startup allocation),
+// to see whether the burst changes how the GC sizes itself for the rest of the process's life.
+if (int.TryParse(Environment.GetEnvironmentVariable("MF_STARTALLOC"), CultureInfo.InvariantCulture, out var startAllocMb) && startAllocMb > 0)
+{
+    IdleAllocator.Burst(startAllocMb);
+}
+
+// MF_RETAIN=<MB>: that much live heap in small long-lived objects (a stand-in for a server's live metadata), to
+// see whether the live heap's size changes how much the GC keeps committed between collections.
+if (int.TryParse(Environment.GetEnvironmentVariable("MF_RETAIN"), CultureInfo.InvariantCulture, out var retainMb) && retainMb > 0)
+{
+    IdleAllocator.Retain(retainMb);
+}
+
 // MF_IDLEALLOC=<KB per second>: allocates short-lived garbage at that rate (a stand-in for a server's idle
 // allocation), to see whether the rate or the GC's budget decides the idle footprint.
 if (int.TryParse(Environment.GetEnvironmentVariable("MF_IDLEALLOC"), CultureInfo.InvariantCulture, out var idleAllocKb) && idleAllocKb > 0)

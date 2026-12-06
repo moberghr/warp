@@ -24,7 +24,8 @@ In H/HD `/work` enqueues a trivial Hangfire job (`HangfireNoopJob`) instead of p
 lives only in `HangfireVariant.cs`, so the other variants never load its assemblies. `workerCount` in `/__mem` is the
 job server's actual worker count (Warp's `WorkerCount`, Hangfire's `BackgroundJobServerOptions.WorkerCount`).
 `MF_IDLEALLOC=<KB/s>` allocates garbage at that rate (does the allocation rate or the GC budget decide the idle
-footprint?). Knock-out knobs for D/E: `MF_NOWORKER=1` (`DisableWorker()`), `MF_TASKS_OFF=all` or a list of interval property
+footprint?), `MF_STARTALLOC=<MB>` a garbage burst at startup, `MF_RETAIN=<MB>` that much live heap in small
+objects. Knock-out knobs for D/E: `MF_NOWORKER=1` (`DisableWorker()`), `MF_TASKS_OFF=all` or a list of interval property
 names (`OrchestrationInterval,...`): a null interval keeps the server task registered but never runs it.
 
 Caveat: B's process still loads (and partly touches) `Warp.Core`, `Warp.Worker` and `Warp.Dashboard`, because
