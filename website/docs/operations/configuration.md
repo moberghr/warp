@@ -65,7 +65,7 @@ Set on `AddWarp` (or `AddWarpServer`, which inherits them). The `received_messag
 
 | Option | Type | Default | Description |
 |--------|------|---------|-------------|
-| `ReceivedMessageRetention` | `TimeSpan` | `1 day` | How long an inbox row is kept, by receive time. `ExpirationCleanup` deletes older rows in batches of `ExpirationBatchSize`. A redelivery older than this is no longer recognised as a duplicate, so keep it at least as long as the source can redeliver a message. New in the next release. |
+| `ReceivedMessageRetention` | `TimeSpan` | `4 days` | How long an inbox row is kept, by receive time; the default is SQS's default message retention. `ExpirationCleanup` deletes older rows in batches of `ExpirationBatchSize`. A redelivery older than this is no longer recognised as a duplicate, so keep it at least as long as the source can redeliver a message (SQS: the queue's retention period). The inbox holds one row per message received in this window. New in the next release. |
 | `SentMessageRetention` | `TimeSpan` | `1 day` | How long a sent-message row is kept, by send time. `ExpirationCleanup` deletes older rows in batches of `ExpirationBatchSize`. Only the queue page's sent list reads them; the sends themselves are the jobs. New in the next release. |
 
 ### Webhooks

@@ -318,14 +318,14 @@ public class WarpConfiguration
     /// How long <c>ReceivedMessage</c> rows (the inbox a bridge writes to de-duplicate redelivered messages) are
     /// kept, by <c>ReceivedAt</c>. A redelivery older than this is no longer recognised as a duplicate, so keep it
     /// longer than the source can redeliver (SQS: the queue's retention period at most). <c>ExpirationCleanup</c>
-    /// removes older rows in bounded batches. Default 1 day.
+    /// removes older rows in bounded batches. Default 4 days, SQS's default message retention.
     /// </summary>
-    public TimeSpan ReceivedMessageRetention { get; set; } = TimeSpan.FromDays(1);
+    public TimeSpan ReceivedMessageRetention { get; set; } = TimeSpan.FromDays(4);
 
     /// <summary>
     /// How long a bridge's sent-message rows (<c>SentMessage</c>, the queue page's sent list) are kept, by <c>SentAt</c>.
     /// Only the list reads them (nothing de-duplicates on them), so this is a display window. <c>ExpirationCleanup</c>
-    /// removes older rows in bounded batches. Default 1 day, like <see cref="ReceivedMessageRetention"/>.
+    /// removes older rows in bounded batches. Default 1 day.
     /// </summary>
     public TimeSpan SentMessageRetention { get; set; } = TimeSpan.FromDays(1);
 

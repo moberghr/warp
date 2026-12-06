@@ -42,6 +42,25 @@ public abstract class ReceivedMessageTestsBase : IAsyncLifetime
         stored.ReceivedAt.ShouldBe(Now);
     }
 
+    // The default matches SQS's default message retention (4 days), so a redelivery the queue can still make is
+    // recognised as a duplicate without configuring anything.
+    [TimedFact]
+    public async Task CleanupExpiredReceivedMessages_DefaultRetention_KeepsFourDays()
+    {
+        var old = Guid.NewGuid();
+        var recent = Guid.NewGuid();
+        await SeedAsync(old, Now.AddDays(-4).AddMinutes(-1));
+        await SeedAsync(recent, Now.AddDays(-4).AddMinutes(1));
+        var configuration = new WarpServerConfiguration { ExpirationBatchSize = 1000 };
+
+        var deleted = await CreateCleanup(configuration).CleanupExpiredReceivedMessagesAsync(Ct);
+
+        configuration.ReceivedMessageRetention.ShouldBe(TimeSpan.FromDays(4));
+        deleted.ShouldBe(1);
+        var remaining = await _fixture.CreateContext().Set<ReceivedMessage>().Select(x => x.Id).ToListAsync(Ct);
+        remaining.ShouldBe([recent]);
+    }
+
     [TimedFact]
     public async Task CleanupExpiredReceivedMessages_PastRetention_DeletesOnlyTheOldRows()
     {
@@ -206,6 +225,11 @@ public abstract class ReceivedMessageTestsBase : IAsyncLifetime
             ExpirationBatchSize = batchSize,
         };
 
+        return CreateCleanup(configuration, maxBatchesPerTick);
+    }
+
+    private ExpirationCleanup<TestContext> CreateCleanup(WarpServerConfiguration configuration, int maxBatchesPerTick = 100)
+    {
         return new ExpirationCleanup<TestContext>(
             new TestServerContext(_fixture.CreateContext()),
             new FakeTimeProvider(new DateTimeOffset(Now)),

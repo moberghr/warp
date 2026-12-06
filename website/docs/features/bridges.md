@@ -33,7 +33,7 @@ Inbound de-duplication uses Core's inbox table, `ReceivedMessage` (`id`, `source
 dotnet ef migrations add WarpBridgeMessages
 ```
 
-The migration is additive. Rows are removed by `ExpirationCleanup` once they are older than `ReceivedMessageRetention` and `SentMessageRetention` (default 1 day each). Keep that at least as long as SQS can redeliver a message: a redelivery older than the retention is no longer recognised as a duplicate.
+The migration is additive. Rows are removed by `ExpirationCleanup` once they are older than `ReceivedMessageRetention` (default 4 days, SQS's default message retention) and `SentMessageRetention` (default 1 day). Keep `ReceivedMessageRetention` at least as long as the queue's retention period, so as long as SQS can redeliver a message: a redelivery older than it is no longer recognised as a duplicate. The inbox holds one row per message received in that window, so at the default it holds about four days of received messages: four times as many rows as a 1-day retention for the same traffic.
 
 ## Sending
 
