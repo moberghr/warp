@@ -756,6 +756,29 @@ public abstract class BridgeListenerTestsBase : IAsyncLifetime
         (queue.Stats.Sent, queue.Stats.SendFailures, queue.Stats.SendP50Ms).ShouldBe((3L, 1L, (double?)50));
     }
 
+    [TimedTheory]
+    [InlineData(-1, true)]
+    [InlineData(1, false)]
+    public async Task ListAsync_DashboardOnlyProcess_ForgetsAListenerNotSeenForTheForgetWindow(int hoursPastTheWindow, bool listed)
+    {
+        // An identity a server re-marks hourly; one unseen for longer than ForgetAfter is a listener that was removed.
+        var listener = CreateListener();
+        await listener.RegisterAsync();
+        var seen = new DateTimeOffset(DateTime.UtcNow - BridgeListenerStates.ForgetAfter - TimeSpan.FromHours(hoursPastTheWindow)).ToUnixTimeMilliseconds();
+        await _fixture.CreateContext().Set<Statistic>()
+            .Where(x => x.Key.StartsWith(BridgeListenerStats.IdentityPrefix))
+            .ExecuteUpdateAsync(x => x.SetProperty(y => y.Value, seen), CT);
+        await using var dashboard = CreateServices(addListener: false);
+        await using var scope = dashboard.CreateAsyncScope();
+        var query = scope.ServiceProvider.GetRequiredService<IBridgeQueueQueryService>();
+
+        var has = await query.HasQueuesAsync(CT);
+        var queues = await query.ListAsync(24, CT);
+
+        has.ShouldBe(listed);
+        queues.Count.ShouldBe(listed ? 1 : 0);
+    }
+
     [TimedFact]
     public async Task ListAsync_DashboardOnlyProcess_ListsTheListenerAServerRegistered()
     {
