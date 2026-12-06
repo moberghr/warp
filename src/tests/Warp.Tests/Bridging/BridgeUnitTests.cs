@@ -284,8 +284,85 @@ public class BridgeSendHandlerTests
         Should.NotThrow(() => BridgeStartupCheck.Check(services));
     }
 
+    [TimedFact]
+    public async Task StartupCheck_SeveralSends_IsRegisteredOnceAndRefusesALocalHandlerWhenTheHostStarts()
+    {
+        var services = new ServiceCollection();
+        services.AddDbContext<BridgeCheckContext>(x => x.UseInMemoryDatabase("bridge-check-hosted"));
+        services.AddWarp<BridgeCheckContext>(opt => opt
+            .AddBridgeSend<BridgeOutboundCommand>(InMemoryBridgeBroker.Kind, "memory://q1")
+            .AddBridgeSend<BridgePurchaseEvent>(InMemoryBridgeBroker.Kind, "memory://q2"));
+        services.AddTransient<IJobHandler<BridgeOutboundCommand>>(_ => throw new InvalidOperationException("never resolved"));
+        await using var provider = services.BuildServiceProvider();
+
+        var checks = provider.GetServices<Microsoft.Extensions.Hosting.IHostedService>().OfType<BridgeStartupCheck>().ToList();
+
+        checks.ShouldHaveSingleItem();
+        var ex = await Should.ThrowAsync<InvalidOperationException>(() => checks[0].StartAsync(CancellationToken.None));
+        ex.Message.ShouldContain(nameof(BridgeOutboundCommand));
+    }
+
+    [TimedFact]
+    public async Task Mappers_JsonOptions_AreUsedForTheBody()
+    {
+        var options = new System.Text.Json.JsonSerializerOptions { PropertyNamingPolicy = System.Text.Json.JsonNamingPolicy.SnakeCaseLower, PropertyNameCaseInsensitive = false };
+        var message = new BridgeInboundMessage("m-1", "{\"order_id\":\"o-1\",\"amount\":2.5}", new Dictionary<string, string> { ["Type"] = "PurchaseEvent" });
+        BridgePurchaseEvent? one = null;
+        BridgePurchaseEvent? typed = null;
+
+        await BridgeMappers.OneType<BridgePurchaseEvent>(options).Map(message).Enqueue!(new CapturingPublisher(x => one = (BridgePurchaseEvent)x), new Warp.Core.Helper.JobParameters());
+        await BridgeMappers.TypeAttribute(jsonOptions: options).Map<BridgePurchaseEvent>("PurchaseEvent").Map(message).Enqueue!(new CapturingPublisher(x => typed = (BridgePurchaseEvent)x), new Warp.Core.Helper.JobParameters());
+
+        one.ShouldNotBeNull().OrderId.ShouldBe("o-1");
+        typed.ShouldNotBeNull().OrderId.ShouldBe("o-1");
+    }
+
     private static BridgeSendRegistration Registration() =>
         new(typeof(BridgeOutboundCommand), InMemoryBridgeBroker.Kind, "memory://q", new BridgeSendOptions(typeof(BridgeOutboundCommand)));
 
     public sealed class BridgeCheckContext(DbContextOptions<BridgeCheckContext> options) : DbContext(options);
+
+    // Hands the staged job to a callback instead of staging it.
+    private sealed class CapturingPublisher(Action<object> staged) : IPublisher
+    {
+        public Task<Guid> Publish<T>(T message)
+            where T : class, IMessage => throw new NotSupportedException();
+
+        public Task<Guid> Publish<T>(T message, string? queue)
+            where T : class, IMessage => throw new NotSupportedException();
+
+        public Task<Guid> Enqueue<T>(T job)
+            where T : class, IJob => throw new NotSupportedException();
+
+        public Task<Guid> Enqueue<T>(T job, string? queue)
+            where T : class, IJob => throw new NotSupportedException();
+
+        public Task<Guid> Enqueue<T>(T job, Guid parentJobId)
+            where T : class, IJob => throw new NotSupportedException();
+
+        public Task<Guid> Enqueue<T>(T job, Guid parentJobId, string? queue)
+            where T : class, IJob => throw new NotSupportedException();
+
+        public Task<Guid> Enqueue<T>(T job, Warp.Core.Helper.JobParameters jobParameters)
+            where T : class, IJob
+        {
+            staged(job);
+
+            return Task.FromResult(Guid.NewGuid());
+        }
+
+        public Task<Guid> Schedule<T>(T job, DateTime scheduleTime)
+            where T : class, IJob => throw new NotSupportedException();
+
+        public Task<Guid> Schedule<T>(T job, DateTime scheduleTime, string? queue)
+            where T : class, IJob => throw new NotSupportedException();
+
+        public Task<Guid> Schedule<T>(T job, DateTime scheduleTime, Guid parentJobId)
+            where T : class, IJob => throw new NotSupportedException();
+
+        public Task<Guid> Schedule<T>(T job, DateTime scheduleTime, Guid parentJobId, string? queue)
+            where T : class, IJob => throw new NotSupportedException();
+
+        public Task SaveChangesAsync(CancellationToken cancellationToken = default) => throw new NotSupportedException();
+    }
 }

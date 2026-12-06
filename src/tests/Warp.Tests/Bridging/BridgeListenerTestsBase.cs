@@ -321,6 +321,37 @@ public abstract class BridgeListenerTestsBase : IAsyncLifetime
         job.TraceId.ShouldBe(new Guid("4bf92f3577b34da6a3ce929d0e0e4736"));
     }
 
+    [TimedTheory]
+    [InlineData("garbage")]
+    [InlineData("00-00000000000000000000000000000000-0000000000000000-01")]
+    [InlineData("00-4bf92f3577b34da6a3ce929d0e0e4736")]
+    public async Task PollOnceAsync_MalformedTraceParent_CommitsAndRootsItsOwnTrace(string traceParent)
+    {
+        AddPurchase("o-1", new() { [BridgeAttributeNames.TraceParent] = traceParent });
+        var listener = CreateListener();
+
+        (await listener.PollOnceAsync(CT)).Created.ShouldBe(1);
+
+        var job = await _fixture.CreateContext().Set<Job>().AsNoTracking().SingleAsync(CT);
+        job.TraceId.ShouldBe(job.Id);
+    }
+
+    [TimedFact]
+    public async Task PollOnceAsync_MapperSavesItself_IsRefusedAndLeftAtTheBrokerWithNoJob()
+    {
+        // The staging publisher only stages: a job saved without its inbox row could not be de-duplicated.
+        AddPurchase("o-1");
+        var listener = CreateListener(x => x.Mapper = new SavingMapper());
+
+        var outcome = await listener.PollOnceAsync(CT);
+
+        outcome.Unmapped.ShouldBe(1);
+        (await _fixture.CreateContext().Set<Job>().CountAsync(CT)).ShouldBe(0);
+        (await _fixture.CreateContext().Set<ReceivedMessage>().CountAsync(CT)).ShouldBe(0);
+        (await _fixture.CreateContext().Set<ErrorOccurrence>().AsNoTracking().SingleAsync(CT)).ExceptionType.ShouldBe(typeof(InvalidOperationException).FullName);
+        _broker.Count(Address).ShouldBe(1);
+    }
+
     [TimedFact]
     public async Task PollOnceAsync_NoTraceParent_JobStartsItsOwnTrace()
     {
@@ -868,6 +899,26 @@ public abstract class BridgeListenerTestsBase : IAsyncLifetime
     }
 
     [TimedFact]
+    public async Task ExecuteAsync_PastTheDepthAndRegistrationIntervals_ReadsTheDepthAgainAndRegistersAgain()
+    {
+        _broker.Depth = new BridgeQueueDepth(4, null, null);
+        var time = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        var listener = CreateListener(time: time);
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(CT);
+        var run = Task.Run(() => listener.InvokeExecuteAsync(cts.Token), CT);
+        await WarpTestServer.WaitUntil("the first depth read and registration", async () => _broker.DepthReads == 1 && await IdentityRowsAsync() > 0, TimeSpan.FromSeconds(5), CT);
+        await _fixture.CreateContext().Set<Statistic>().Where(x => x.Key.StartsWith(BridgeListenerStats.IdentityPrefix)).ExecuteDeleteAsync(CT);
+
+        time.Advance(BridgeListenerStats.RegistrationInterval);
+
+        await WarpTestServer.WaitUntil("a second depth read and a new registration", async () => _broker.DepthReads >= 2 && await IdentityRowsAsync() > 0, TimeSpan.FromSeconds(5), CT);
+        await cts.CancelAsync();
+        await run.WaitAsync(TimeSpan.FromSeconds(5), CT);
+        _broker.DepthReads.ShouldBeGreaterThanOrEqualTo(2);
+        (await IdentityRowsAsync()).ShouldBeGreaterThan(0);
+    }
+
+    [TimedFact]
     public async Task ExecuteAsync_CancelledWhileWaitingOutAFailure_Stops()
     {
         _broker.ReceiveException = new InvalidOperationException("throttled");
@@ -925,6 +976,9 @@ public abstract class BridgeListenerTestsBase : IAsyncLifetime
         var stored = await _fixture.CreateContext().Set<Statistic>().AsNoTracking().SingleAsync(x => x.Key == key, CT);
         BridgeListenerStats.ToTime(stored.Value).ShouldBe(later);
     }
+
+    private async Task<int> IdentityRowsAsync() =>
+        await _fixture.CreateContext().Set<Statistic>().CountAsync(x => x.Key.StartsWith(BridgeListenerStats.IdentityPrefix), CT);
 
     private async Task<long?> LastReceiveAsync(string listener) =>
         await _fixture.CreateContext().Set<Statistic>().AsNoTracking()
@@ -1035,6 +1089,19 @@ public abstract class BridgeListenerTestsBase : IAsyncLifetime
     private sealed class ThrowingMapper : IBridgeMessageMapper
     {
         public BridgeMapResult Map(BridgeInboundMessage message) => throw new FormatException($"cannot read {message.Body}");
+    }
+
+    // Saves through the publisher it is handed, which a bridge mapper must not do.
+    private sealed class SavingMapper : IBridgeMessageMapper
+    {
+        public BridgeMapResult Map(BridgeInboundMessage message) =>
+            BridgeMapResult.Mapped(message, "PurchaseEvent", async (publisher, parameters) =>
+            {
+                var id = await publisher.Enqueue(new BridgePurchaseEvent { OrderId = "o-1" }, parameters);
+                await publisher.SaveChangesAsync();
+
+                return id;
+            });
     }
 
     // Maps as inner does, but the job of an "o-bad" message throws when it is staged.

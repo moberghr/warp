@@ -71,6 +71,25 @@ public class AddonsEndpointTests
     }
 
     [TimedFact]
+    public async Task GetAddons_BridgeServiceRegisteredButNoQueueKnown_BridgesIsFalse()
+    {
+        // AddWarp always registers the query service; the flag (and the nav entry) follows whether a bridge is known.
+        var (app, client) = await CreateApp(services =>
+            services.AddScoped(_ => Mock.Of<Warp.Core.Bridging.IBridgeQueueQueryService>(x => x.HasQueuesAsync(It.IsAny<CancellationToken>()) == Task.FromResult(false))));
+        try
+        {
+            var info = await (await client.GetAsync("/warp/api/addons", CancellationToken.None)).Content.ReadFromJsonAsync<WarpAddonsInfo>();
+
+            info.ShouldNotBeNull().Bridges.ShouldBeFalse();
+        }
+        finally
+        {
+            client.Dispose();
+            await app.DisposeAsync();
+        }
+    }
+
+    [TimedFact]
     public async Task GetAddons_AllAddonsRegistered_AllTrue()
     {
         var (app, client) = await CreateApp(services =>

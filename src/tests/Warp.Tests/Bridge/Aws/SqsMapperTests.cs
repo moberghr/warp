@@ -56,6 +56,35 @@ public class SqsMapperTests
         result.Failure.ShouldBe("body is not an SNS notification envelope");
     }
 
+    [TimedTheory]
+    [InlineData("not json", "body is not an SNS envelope (not JSON)")]
+    [InlineData("{\"Type\":\"SubscriptionConfirmation\",\"MessageId\":\"sns-1\",\"Message\":\"{}\"}", "body is not an SNS notification envelope")]
+    [InlineData("{\"Type\":\"Notification\",\"MessageId\":\"sns-1\"}", "body is not an SNS notification envelope")]
+    [InlineData("{\"Type\":\"Notification\",\"Message\":\"{}\"}", "body is not an SNS notification envelope")]
+    public void Sns_NotANotificationEnvelope_IsUnmappedWithItsReason(string body, string reason)
+    {
+        var inner = BridgeMappers.TypeAttribute().Map<BridgePurchaseEvent>("PurchaseEvent");
+
+        SqsMappers.Sns(inner).Map(Message(body)).Failure.ShouldBe(reason);
+    }
+
+    [TimedFact]
+    public void Sns_AttributeOnBothTheQueueMessageAndTheEnvelope_TheEnvelopesWins()
+    {
+        var envelope = JsonSerializer.Serialize(new
+        {
+            Type = "Notification",
+            MessageId = "sns-1",
+            Message = "{}",
+            MessageAttributes = new { Type = new { Type = "String", Value = "FromTheEnvelope" } },
+        });
+        BridgeInboundMessage? seen = null;
+
+        SqsMappers.Sns(new CapturingMapper(x => seen = x)).Map(Message(envelope, ("Type", "FromTheQueue")));
+
+        seen.ShouldNotBeNull().Attributes["Type"].ShouldBe("FromTheEnvelope");
+    }
+
     private static BridgeInboundMessage Message(string body, params (string Name, string Value)[] attributes) =>
         new("m-1", body, attributes.ToDictionary(x => x.Name, x => x.Value, StringComparer.Ordinal));
 

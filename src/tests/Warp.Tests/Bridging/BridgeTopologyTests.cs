@@ -73,6 +73,20 @@ public class BridgeTopologyTests
     }
 
     [TimedFact]
+    public void Add_TwoListenersOnOneQueueAndType_DrawOneQueueAndOneEdge()
+    {
+        var job = JobNode<BridgePurchaseEvent>(count: 3, errors: 0);
+        var graph = new TopologyModel { Nodes = [job] };
+        var first = new BridgeListenerRegistration("sqs:orders-a", "sqs", Queue, null, [typeof(BridgePurchaseEvent)]);
+        var second = new BridgeListenerRegistration("sqs:orders-b", "sqs", Queue, null, [typeof(BridgePurchaseEvent)]);
+
+        var result = BridgeTopology.Add(graph, [], [first, second], []);
+
+        result.Edges.ShouldHaveSingleItem().Count.ShouldBe(job.Count);
+        result.Nodes.Count(x => string.Equals(x.Kind, TopologyNodeKinds.BrokerSource, StringComparison.Ordinal)).ShouldBe(1);
+    }
+
+    [TimedFact]
     public void ParseJobType_RoundTripsAddressesAndTypesWithColons()
     {
         var listener = new BridgeListenerRegistration("sqs:orders", "sqs", Queue, null, []);

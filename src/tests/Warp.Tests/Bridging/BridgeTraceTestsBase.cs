@@ -73,6 +73,23 @@ public abstract class BridgeTraceTestsBase : IAsyncLifetime
     }
 
     [TimedFact]
+    public async Task GetTrace_SendWithAMessageIdAndNoReceiverInTheTrace_EndsInASentLeafAfterTheJob()
+    {
+        var trace = Guid.NewGuid();
+        var sender = NewJob(trace, Basis, Target(Queue, "m-1"));
+        await SaveAsync(sender);
+
+        var result = await new TraceQueryService<TestContext>(_fixture.CreateContext()).GetTrace(trace, Ct);
+
+        result.ShouldNotBeNull();
+        var broker = result.Spans.Single(x => string.Equals(x.Source, "broker", StringComparison.Ordinal));
+        broker.Status.ShouldBe("Sent");
+        broker.Name.ShouldBe(Queue);
+        broker.ParentId.ShouldBe(sender.Id);
+        broker.StartTime.ShouldBe(Basis);
+    }
+
+    [TimedFact]
     public async Task GetTrace_ForeignProducer_TheQueueIsTheOrigin()
     {
         var trace = Guid.NewGuid();

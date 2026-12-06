@@ -69,6 +69,34 @@ public abstract class BridgeListenerServerTestsBase : IntegrationTestBase
         server.GetService<MultiHandlerCounter>().CountA.ShouldBe(1);
     }
 
+    [TimedFact]
+    public async Task PollOnceAsync_MappedJob_WakesTheWorkersOfItsQueueAfterTheCommit()
+    {
+        var broker = new InMemoryBridgeBroker();
+        broker.Add(Address, "{\"orderId\":\"o-1\"}", new() { ["Type"] = "PurchaseEvent" });
+        await using var server = await WarpTestServer.StartAsync(Fixture, configure: null, configureServices: null);
+        var listener = new BridgeListenerService<TestContext>(
+            new BridgeListenerOptions(Address) { Queue = "bridge-wake", Mapper = BridgeMappers.TypeAttribute().Map<BridgePurchaseEvent>("PurchaseEvent") },
+            broker,
+            server.GetService<IServiceScopeFactory>(),
+            server.GetService<IErrorOccurrenceRecorder>(),
+            TimeProvider.System,
+            new WarpConfiguration(),
+            server.GetService<ServerTaskSignals<TestContext>>(),
+            server.GetService<IWarpNotificationTransport>(),
+            NullLogger<BridgeListenerService<TestContext>>.Instance);
+        var committedAtWake = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var subscription = server.GetService<ServerTaskSignals<TestContext>>().SubscribeJobEnqueued(["bridge-wake"], () =>
+        {
+            using var ctx = Fixture.CreateContext();
+            committedAtWake.TrySetResult(ctx.Set<Job>().Any(x => x.Queue == "bridge-wake"));
+        });
+
+        (await listener.PollOnceAsync(CT)).Created.ShouldBe(1);
+
+        (await committedAtWake.Task.WaitAsync(TimeSpan.FromSeconds(5), CT)).ShouldBeTrue("the queue's workers are woken after the commit");
+    }
+
     // A mapper whose job is a message: its Enqueue delegate publishes it, as a host's custom mapper may.
     private sealed class MessageMapper : IBridgeMessageMapper
     {

@@ -171,6 +171,63 @@ public class AwsSendTargetTests
         provider.GetServices<BridgeListenerRegistration>().Select(x => x.Name).ShouldBe(["sqs:orders-eu", "sqs:orders"], ignoreOrder: true);
     }
 
+    [TimedFact]
+    public void WithoutMetadata_SendAndSendAll_TurnTheMetadataAttributeOff()
+    {
+        using var provider = Provider(opt => opt.UseAwsBridge(x =>
+        {
+            x.Send<BridgeOutboundCommand>().ToQueue(QueueUrl).WithoutMetadata();
+            x.SendAll<IBridgeTestEvent>().ToTopic(TopicArn).WithoutMetadata();
+        }));
+
+        var registrations = provider.GetServices<BridgeSendRegistration>().ToList();
+
+        registrations.Count.ShouldBe(3);
+        registrations.ShouldAllBe(x => !x.Options.CarryMetadata);
+    }
+
+    [TimedFact]
+    public void SendAll_TypeAttribute_NamesTheAttributeEveryMatchedTypeIsSentUnder()
+    {
+        using var provider = Provider(opt => opt.UseAwsBridge(x => x.SendAll<IBridgeTestEvent>().ToQueue(QueueUrl).TypeAttribute("MessageType")));
+
+        var registrations = provider.GetServices<BridgeSendRegistration>().ToList();
+
+        registrations.ShouldNotBeEmpty();
+        registrations.ShouldAllBe(x => x.Options.TypeAttributeName == "MessageType" && x.Options.CarryMetadata);
+    }
+
+    [TimedFact]
+    public async Task AddSqsListener_TwoQueues_EachReceivesWithItsOwnWaitTime()
+    {
+        const string other = "https://sqs.eu-west-1.amazonaws.com/000000000000/payments";
+        var sqs = new Mock<IAmazonSQS>();
+        sqs.Setup(x => x.ReceiveMessageAsync(It.IsAny<Amazon.SQS.Model.ReceiveMessageRequest>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new Amazon.SQS.Model.ReceiveMessageResponse());
+        var services = new ServiceCollection();
+        services.AddDbContext<AwsTargetContext>(x => x.UseInMemoryDatabase("aws-waits"));
+        services.AddSingleton(sqs.Object);
+        services.AddWarp<AwsTargetContext>(opt => opt
+            .AddSqsListener(QueueUrl, x =>
+            {
+                x.Mapper = BridgeMappers.OneType<BridgePurchaseEvent>();
+                x.WaitTimeSeconds = 3;
+            })
+            .AddSqsListener(other, x =>
+            {
+                x.Mapper = BridgeMappers.OneType<BridgePurchaseEvent>();
+                x.WaitTimeSeconds = 17;
+            }));
+        await using var provider = services.BuildServiceProvider();
+        var broker = provider.GetRequiredKeyedService<IBridgeBroker>("sqs");
+
+        await broker.ReceiveAsync(QueueUrl, 10, CancellationToken.None);
+        await broker.ReceiveAsync(other, 10, CancellationToken.None);
+
+        sqs.Verify(x => x.ReceiveMessageAsync(It.Is<Amazon.SQS.Model.ReceiveMessageRequest>(y => y.QueueUrl == QueueUrl && y.WaitTimeSeconds == 3), It.IsAny<CancellationToken>()));
+        sqs.Verify(x => x.ReceiveMessageAsync(It.Is<Amazon.SQS.Model.ReceiveMessageRequest>(y => y.QueueUrl == other && y.WaitTimeSeconds == 17), It.IsAny<CancellationToken>()));
+    }
+
     private static ServiceProvider Provider(Action<IWarpBuilder<AwsTargetContext>> configure)
     {
         var services = new ServiceCollection();

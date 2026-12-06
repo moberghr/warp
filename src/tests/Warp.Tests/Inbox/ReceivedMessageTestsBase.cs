@@ -146,6 +146,24 @@ public abstract class ReceivedMessageTestsBase : IAsyncLifetime
     }
 
     [TimedFact]
+    public async Task CleanupExpiredSentMessages_RowExactlyAtTheCutoff_IsKept()
+    {
+        var atCutoff = Guid.CreateVersion7();
+        await using (var ctx = _fixture.CreateContext())
+        {
+            ctx.Set<SentMessage>().AddRange(
+                new SentMessage { Id = atCutoff, QueueId = "0123456789abcdef", SentAt = Now.AddDays(-1), JobId = Guid.NewGuid() },
+                new SentMessage { Id = Guid.CreateVersion7(), QueueId = "0123456789abcdef", SentAt = Now.AddDays(-1).AddMilliseconds(-10), JobId = Guid.NewGuid() });
+            await ctx.SaveChangesAsync(Ct);
+        }
+
+        var deleted = await CreateCleanup(TimeSpan.FromDays(1), batchSize: 1000).CleanupExpiredSentMessagesAsync(Ct);
+
+        deleted.ShouldBe(1);
+        (await _fixture.CreateContext().Set<SentMessage>().Select(x => x.Id).ToListAsync(Ct)).ShouldBe([atCutoff]);
+    }
+
+    [TimedFact]
     public async Task ExecuteAsync_SweepsBothBridgeTables()
     {
         await SeedAsync(Guid.NewGuid(), Now.AddDays(-2));
