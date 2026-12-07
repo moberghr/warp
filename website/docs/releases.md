@@ -27,6 +27,8 @@ sidebar_position: 6
 
 **Fix: errors and warnings logged by background services at every shutdown.** A `WarpBackgroundService` whose `ExecuteAsync` returned once its token was cancelled (the documented `while (!ct.IsCancellationRequested)` loop) was recorded as a fault at each host stop: an error "returned without cancellation", a `warp.background_services.faulted` count, and a `Faulted` status with a restart count for a singleton that lost its lease. Only a return while the token is not cancelled is a fault now; a return after cancellation is a normal stop, or for a singleton a lease loss that waits and re-acquires. Separately, each service logged a "flush failed" warning at shutdown: the log lines it wrote while stopping cannot be saved once the host has removed its instance row (which it does first, for fast singleton failover). Those lines are still dropped, now at Debug level; a flush that fails for any other reason still warns.
 
+**Less allocation on an idle server.** The heartbeat reads the process's working set and CPU time without building a `Process` object on every beat, its statement is prepared once instead of on every beat, and on PostgreSQL the server-task lease statements and the heartbeat bind their parameters by position, so Npgsql no longer rewrites their text on each run. Same statements and results; no migration and no configuration change. A new page, [Memory Footprint](./operations/memory.md), covers what a server adds to a process and the runtime settings that reduce it.
+
 ## 8.5.1
 
 *2026-12-03*
