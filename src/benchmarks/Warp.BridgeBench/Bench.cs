@@ -34,6 +34,7 @@ public sealed record RunSettings(
     string Target,
     int Run,
     int WaitSeconds,
+    bool Capture,
     string PostgreSql,
     string SqlServer,
     string FlociUrl);
@@ -56,6 +57,7 @@ public static class Bench
     {
         var observer = new EfObserver();
         observer.Start();
+        observer.Capture = s.Capture;
         var database = $"bb_{s.Mode}_{s.Db}_{Guid.NewGuid():N}"[..40];
         var connectionString = string.Equals(s.Db, "pg", StringComparison.Ordinal)
             ? $"{s.PostgreSql};Database={database};Maximum Pool Size=200"
@@ -302,7 +304,9 @@ public static class Bench
             (cpuAtStaged ?? cpu) / s.N,
             cpu / s.N,
             Environment.ProcessorCount,
-            ReadLoad());
+            ReadLoad(),
+            observer.Capture ? new Dictionary<string, long>(observer.CommandShapes, StringComparer.Ordinal) : null,
+            observer.Capture ? new Dictionary<string, long>(observer.CommitShapes, StringComparer.Ordinal) : null);
     }
 
     // Plain Warp's publish of the same messages, batched like the listener (MaxMessages per save, Listeners loops
@@ -375,7 +379,9 @@ public static class Bench
             cpu / s.N,
             cpu / s.N,
             Environment.ProcessorCount,
-            ReadLoad());
+            ReadLoad(),
+            observer.Capture ? new Dictionary<string, long>(observer.CommandShapes, StringComparer.Ordinal) : null,
+            observer.Capture ? new Dictionary<string, long>(observer.CommitShapes, StringComparer.Ordinal) : null);
     }
 
     // Receive: the messages at the broker. Send and drain: the jobs, one save per thousand (a host publishing a

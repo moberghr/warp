@@ -6,7 +6,7 @@ using Warp.BridgeBench;
 // what each mode measures.
 //
 //   run --mode=receive|send|drain|enqueue --db=pg|mssql --broker=floci|mem --n=N
-//       [--listeners=1] [--max=10] [--exec=false] [--workers=20] [--target=queue|topic] [--run=1] [--wait=20] [--out=result.json]
+//       [--listeners=1] [--max=10] [--exec=false] [--workers=20] [--target=queue|topic] [--run=1] [--wait=20] [--capture=false] [--out=result.json]
 //   map --n=N                         the mapper alone, in process
 //   summarize --results=<folder> [--out=summary.md]
 var options = args
@@ -51,6 +51,7 @@ var settings = new RunSettings(
     Option("target", "queue"),
     Number("run", 1),
     Number("wait", 20),
+    bool.Parse(Option("capture", "false")),
     Option("pg", Environment.GetEnvironmentVariable("BRIDGEBENCH_PG") ?? string.Empty),
     Option("mssql", Environment.GetEnvironmentVariable("BRIDGEBENCH_MSSQL") ?? string.Empty),
     Option("floci", Environment.GetEnvironmentVariable("BRIDGEBENCH_FLOCI") ?? "http://localhost:4566"));

@@ -36,7 +36,9 @@ public sealed record RunResult(
     double StagedCpuMsPerMessage,
     double CpuMsPerMessage,
     int Cpus,
-    double LoadAverage)
+    double LoadAverage,
+    Dictionary<string, long>? CommandShapes = null,
+    Dictionary<string, long>? CommitShapes = null)
 {
     public string Key => Mode switch
     {

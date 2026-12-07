@@ -38,6 +38,8 @@ for the visibility timeout), the warm-up's rows deleted, the backlog written wit
   to its acknowledge starting (map + stage + save + wake); with one listener, the time from an acknowledge to the next
   receive (the listener's bookkeeping between batches).
 - Process CPU per message and the machine's load average.
+- With `--capture=true`, commands by shape (verb and table) and commits by what they committed, to attribute extra
+  writes on a path.
 
 `map --n=N` times the mapper (`BridgeMappers.OneType<T>()`) alone, in process.
 
