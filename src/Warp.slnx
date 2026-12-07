@@ -9,6 +9,7 @@
     <Project Path="benchmarks/Warp.PerfTest/Warp.PerfTest.csproj" />
     <Project Path="benchmarks/Warp.Comparison/Warp.Comparison.csproj" />
     <Project Path="benchmarks/Warp.ServerBenchmarks/Warp.ServerBenchmarks.csproj" />
+    <Project Path="benchmarks/Warp.BridgeBench/Warp.BridgeBench.csproj" />
   </Folder>
   <Folder Name="/core/">
     <Project Path="core/Warp.Adapters.Http/Warp.Adapters.Http.csproj" />
