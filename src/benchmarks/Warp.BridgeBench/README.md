@@ -55,3 +55,7 @@ $bin summarize --results=results --out=summary.md
 
 Run each configuration several times and read the median with its spread; on a shared machine the spread is the
 first thing to look at.
+
+`matrix.py` runs the whole matrix (receive, enqueue, drain, send on both databases): one short calibration run per
+configuration sizes N for a window of about 35 s, then `RUNS` measured runs (default 3), interleaved round by round.
+It needs `BIN` (the published executable) and the three `BRIDGEBENCH_*` variables; it resumes where it stopped.
