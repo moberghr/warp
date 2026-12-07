@@ -85,6 +85,12 @@ if (hasServer)
 
         // Knock-out runs: a null interval keeps a server task registered but never runs it. "all" or a list of
         // interval property names (HealthCheckInterval,OrchestrationInterval,...).
+        // Tick-rate experiments: MF_SCALE multiplies every idle cadence (or only MF_SCALE_PROPS) by that factor.
+        if (double.TryParse(Environment.GetEnvironmentVariable("MF_SCALE"), CultureInfo.InvariantCulture, out var scale) && scale > 0)
+        {
+            KnockOut.Scale(x, scale, Environment.GetEnvironmentVariable("MF_SCALE_PROPS"));
+        }
+
         if (Environment.GetEnvironmentVariable("MF_TASKS_OFF") is { Length: > 0 } tasksOff)
         {
             KnockOut.Apply(x, tasksOff);

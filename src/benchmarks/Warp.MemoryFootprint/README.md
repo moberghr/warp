@@ -28,7 +28,10 @@ footprint?), `MF_STARTALLOC=<MB>` a garbage burst at startup, `MF_RETAIN=<MB>` t
 objects, `MF_IDLEALLOC_THREADS=<n>` spreads `MF_IDLEALLOC` over n allocators. `MF_EVENTS=gc` (`driver.py --gc-events`)
 records only the GC's history: per collection, the generation, the gen0 budget set for the next cycle and the heap
 count. Knock-out knobs for D/E: `MF_NOWORKER=1` (`DisableWorker()`), `MF_TASKS_OFF=all` or a list of interval property
-names (`OrchestrationInterval,...`): a null interval keeps the server task registered but never runs it.
+names (`OrchestrationInterval,...`): a null interval keeps the server task registered but never runs it (the
+non-nullable `ScheduledActivationInterval` is set to a day instead). `MF_SCALE=<factor>` multiplies every idle
+cadence (task intervals, worker polling, buffer flushes, application heartbeat; or only `MF_SCALE_PROPS`) by the
+factor, for tick-rate experiments.
 
 Caveat: B's process still loads (and partly touches) `Warp.Core`, `Warp.Worker` and `Warp.Dashboard`, because
 `Main` references them and the source-generated module initializer runs. About 2 MB of mapped image is
