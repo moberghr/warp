@@ -499,6 +499,12 @@ public static class Bench
     {
         try
         {
+            // Linux has it as a file; macOS only through sysctl.
+            if (File.Exists("/proc/loadavg"))
+            {
+                return double.Parse(File.ReadAllText("/proc/loadavg").Split(' ')[0], CultureInfo.InvariantCulture);
+            }
+
             using var uptime = Process.Start(new ProcessStartInfo("sysctl", "-n vm.loadavg") { RedirectStandardOutput = true, UseShellExecute = false })!;
             var text = uptime.StandardOutput.ReadToEnd().Trim('{', '}', ' ', '\n');
             uptime.WaitForExit();
