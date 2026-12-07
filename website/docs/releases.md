@@ -4,6 +4,10 @@ sidebar_position: 6
 
 # Releases
 
+## Unreleased
+
+**Fix: errors and warnings logged by background services at every shutdown.** A `WarpBackgroundService` whose `ExecuteAsync` returned once its token was cancelled (the documented `while (!ct.IsCancellationRequested)` loop) was recorded as a fault at each host stop: an error "returned without cancellation", a `warp.background_services.faulted` count, and a `Faulted` status with a restart count for a singleton that lost its lease. Only a return while the token is not cancelled is a fault now; a return after cancellation is a normal stop, or for a singleton a lease loss that waits and re-acquires. Separately, each service logged a "flush failed" warning at shutdown: the log lines it wrote while stopping cannot be saved once the host has removed its instance row (which it does first, for fast singleton failover). Those lines are still dropped, now at Debug level; a flush that fails for any other reason still warns.
+
 ## 8.5.1
 
 *2026-12-03*
