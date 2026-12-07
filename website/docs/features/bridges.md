@@ -141,6 +141,8 @@ A listener is a `WarpBackgroundService` that runs on every server, named `sqs:<q
 3. **Inserts** the job and an inbox row in one transaction, on Warp's own server context, not your `DbContext`: the job goes through the same publish pipeline as `IPublisher` (publish behaviours, a `Total` timeout's deadline, trace, the worker wake), but **interceptors and `SaveChanges` overrides on your `DbContext` do not see bridge-received jobs**. The inbox id is derived from the queue URL and the message's key: the sender's `warp-message-id`, else the SNS `MessageId` (an enveloped message from another sender), else the SQS `MessageId`. A Warp send retried through a topic is a new publish with a new SNS `MessageId` but the same `warp-message-id`, so it is still one job. A duplicate id means "already received": no second job. If a batch hits a duplicate, the listener falls back to one message at a time.
 4. **Deletes** the messages from SQS after the commit, duplicates included. A failed delete means a redelivery, which the inbox drops.
 
+**Throughput.** A listener saves and commits once per received batch, and its loop is sequential, so `MaxMessages = 1` means one commit per message and a much lower receive rate. Keep the default 10 unless you need fewer in flight, and add listeners on the same queue (each with its own `Name`) to receive faster.
+
 The job continues the sender's trace from `traceparent` (an SNS envelope's included), else from `AWSTraceHeader`.
 
 **What de-duplication covers:** SQS delivering the same message again, and a Warp sender retrying a send (to a queue or a topic). A sender that sends the same thing twice produces two messages, so handlers must still be idempotent.
