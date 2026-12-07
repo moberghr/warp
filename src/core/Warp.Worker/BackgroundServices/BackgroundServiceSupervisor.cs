@@ -170,10 +170,20 @@ internal sealed class BackgroundServiceSupervisor<TContext>
                 {
                     await _service.InvokeExecuteAsync(executionScope.Token);
 
-                    // User code returned without cancellation — treat as fault.
-                    faultException = new InvalidOperationException(
-                        $"{_service.Name}.ExecuteAsync returned without cancellation. " +
-                        "WarpBackgroundService must run until its CancellationToken is cancelled.");
+                    // Returning once the token is cancelled is the documented way to stop (the docs' own
+                    // `while (!ct.IsCancellationRequested)` loop does it): host shutdown and a lost lease take the
+                    // same paths as a thrown OperationCanceledException. Only a return without cancellation is a fault.
+                    hostStoppingToken.ThrowIfCancellationRequested();
+                    if (executionScope.Token.IsCancellationRequested)
+                    {
+                        leaseLost = true;
+                    }
+                    else
+                    {
+                        faultException = new InvalidOperationException(
+                            $"{_service.Name}.ExecuteAsync returned without cancellation. " +
+                            "WarpBackgroundService must run until its CancellationToken is cancelled.");
+                    }
                 }
                 catch (OperationCanceledException) when (hostStoppingToken.IsCancellationRequested)
                 {

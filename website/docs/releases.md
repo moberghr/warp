@@ -4,6 +4,10 @@ sidebar_position: 6
 
 # Releases
 
+## Unreleased
+
+**Fix: a background service that returns when cancelled is not a fault.** The documented contract faults only an `ExecuteAsync` that returns while its token is not cancelled, but the supervisor recorded every return as a fault. A service that ended its `while (!ct.IsCancellationRequested)` loop at a host stop (the docs' own example, and every bridge listener) therefore logged "returned without cancellation" as an error and counted a fault on each shutdown. A return after cancellation now ends the service like a thrown `OperationCanceledException`: a stop at host shutdown, a lease loss for a singleton.
+
 ## 8.5.1
 
 *2026-12-03*
