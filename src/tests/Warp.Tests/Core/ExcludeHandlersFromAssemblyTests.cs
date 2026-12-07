@@ -160,6 +160,7 @@ public sealed class AlwaysOnAddonEntitiesTests
         entityTypes.ShouldContain(typeof(RateLimitOverride), "RateLimitOverride must be in the model regardless of opt.AddRateLimit()");
         entityTypes.ShouldContain(typeof(SagaState), "SagaState must be in the model regardless of opt.AddSagas()");
         entityTypes.ShouldContain(typeof(SagaJobLink), "SagaJobLink must be in the model regardless of opt.AddSagas()");
+        entityTypes.ShouldContain(typeof(ReceivedMessage), "ReceivedMessage (the inbox) must be in the model without any bridge registered");
 
         // Schema is part of the always-on contract — entities must land in `warp` (the
         // default) so a `dotnet ef migrations` run produces the same DDL regardless of
@@ -173,6 +174,7 @@ public sealed class AlwaysOnAddonEntitiesTests
             typeof(RateLimitOverride),
             typeof(SagaState),
             typeof(SagaJobLink),
+            typeof(ReceivedMessage),
         };
         foreach (var entity in addonEntities)
         {

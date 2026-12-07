@@ -11,17 +11,15 @@ namespace Warp.Core.BackgroundServices;
 /// </summary>
 internal sealed class BackgroundServiceLogger : ILogger
 {
-    private readonly LogLevel _minLogLevel;
-    private readonly IBackgroundServiceLogCollector _collector;
+    private readonly BackgroundServiceLoggerProvider _provider;
 
-    internal BackgroundServiceLogger(LogLevel minLogLevel, IBackgroundServiceLogCollector collector)
+    internal BackgroundServiceLogger(BackgroundServiceLoggerProvider provider)
     {
-        _minLogLevel = minLogLevel;
-        _collector = collector;
+        _provider = provider;
     }
 
     /// <inheritdoc/>
-    public bool IsEnabled(LogLevel logLevel) => logLevel >= _minLogLevel;
+    public bool IsEnabled(LogLevel logLevel) => _provider.Resolve() is { } route && logLevel >= route.MinLogLevel;
 
     /// <inheritdoc/>
     public IDisposable? BeginScope<TState>(TState state)
@@ -36,12 +34,12 @@ internal sealed class BackgroundServiceLogger : ILogger
         Exception? exception,
         Func<TState, Exception?, string> formatter)
     {
-        if (!IsEnabled(logLevel))
+        if (_provider.Resolve() is not { } route || logLevel < route.MinLogLevel)
         {
             return;
         }
 
         var message = formatter(state, exception);
-        _collector.Enqueue(BackgroundServiceLogSource.User, logLevel, message, exception);
+        route.Collector.Enqueue(BackgroundServiceLogSource.User, logLevel, message, exception);
     }
 }

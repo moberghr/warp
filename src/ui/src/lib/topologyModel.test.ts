@@ -51,6 +51,8 @@ describe('layout input', () => {
     expect(columnOf('message')).toBe('middle');
     expect(columnOf('adapter')).toBe('outside');
     expect(columnOf('webhook')).toBe('outside');
+    expect(columnOf('broker-source')).toBe('entry');
+    expect(columnOf('broker-target')).toBe('outside');
   });
 
   it('groups nodes into alphabetical lanes with the unattributed lane last, and splits cross-lane edges out', () => {
@@ -144,6 +146,11 @@ describe('links', () => {
     const endpointUrl = nodeLink(g.nodes[3], g)!;
     expect(decodeUrlSafeId(endpointUrl.split('/')[2])).toBe('POST api/orders');
     expect(nodeLink(g.nodes[4], g)).toBe('/adapters/stripe');
+  });
+
+  it('opens a broker node on its queue page, and on the Bridges list without an id', () => {
+    expect(nodeLink(node('broker-source:sqs:q', 'broker-source', { queueId: 'a1b2' }), g)).toBe('/bridges/a1b2');
+    expect(nodeLink(node('broker-target:sqs:q', 'broker-target'), g)).toBe('/bridges');
   });
 
   it('opens a published edge from a handler as the job list filtered to that publisher and the window', () => {

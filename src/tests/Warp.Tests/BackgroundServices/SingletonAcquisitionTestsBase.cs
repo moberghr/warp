@@ -8,7 +8,9 @@ using Warp.Worker;
 
 namespace Warp.Tests.BackgroundServices;
 
-[GenerateDatabaseTests]
+// Every test boots two full WarpTestServers (§4.7.1): serialized with the other heavy classes, so a neighbour
+// cannot starve the waiter's acquire loop past the 10 s budget.
+[GenerateDatabaseTests(SerializeInCollection = "HeavyIntegration")]
 public abstract class SingletonAcquisitionTestsBase : IntegrationTestBase
 {
     protected SingletonAcquisitionTestsBase(IDatabaseFixture fixture)

@@ -11,12 +11,15 @@
 		<PackageReference Include="Microsoft.Extensions.Hosting.Abstractions" Version="10.0.9" />
 		<PackageReference Include="Npgsql.EntityFrameworkCore.PostgreSQL" Version="10.0.1" />
 		<PackageReference Include="EFCore.NamingConventions" Version="10.0.1" />
+		<!-- The SQS bridge demo publishes through an SNS topic; SQS itself comes with Warp.Bridge.Aws. -->
+		<PackageReference Include="AWSSDK.SimpleNotificationService" Version="4.1.0.1" />
 		<!-- Transitive via Microsoft.Data.SqlClient 6.1.1 (from EF SqlServer; no DistributedLock here, unlike the provider), which resolves 9.0.4 — vulnerable to CVE-2026-84008 / CVE-2026-70162. -->
 		<PackageReference Include="System.Security.Cryptography.Pkcs" Version="10.0.13" />
 	</ItemGroup>
 
 	<ItemGroup>
 	  <ProjectReference Include="..\..\core\Warp.Core\Warp.Core.csproj" />
+	  <ProjectReference Include="..\..\core\Warp.Bridge.Aws\Warp.Bridge.Aws.csproj" />
 	  <ProjectReference Include="..\..\core\Warp.Http\Warp.Http.csproj" />
 	  <ProjectReference Include="..\..\core\Warp.Adapters.Http\Warp.Adapters.Http.csproj" />
 	  <ProjectReference Include="..\..\core\Warp.Adapters.Refit\Warp.Adapters.Refit.csproj" />

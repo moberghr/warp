@@ -23,6 +23,7 @@ using Warp.Http.ClientObservability;
 using Warp.Http.Observability;
 using Warp.Provider.PostgreSql;
 using Warp.Test.Shared;
+using Warp.Test.Shared.Bridge;
 using Warp.Test.Shared.Entities;
 using Warp.Test.Shared.Handlers.Sagas;
 using Warp.Test.Shared.Shop;
@@ -79,10 +80,26 @@ builder.Services.AddCors(options =>
         policy.AllowAnyOrigin().AllowAnyMethod().AllowAnyHeader());
 });
 
+// SQS bridge demo (only when the AppHost runs Floci): the migrator created the queues, so look them up here.
+var bridgeServiceUrl = DemoBridge.ServiceUrl(builder.Configuration);
+DemoBridgeEndpoints? bridge = null;
+if (bridgeServiceUrl is not null)
+{
+    builder.Services.AddDemoAwsClients(bridgeServiceUrl);
+    bridge = await DemoBridge.ResolveAsync(bridgeServiceUrl, CancellationToken.None);
+}
+
 builder.Services.AddSingleton<IWarpDashboardExtension, RetryDashboardExtension>();
 builder.Services.AddWarp<TestContext>(options =>
 {
     options.UsePostgreSql();
+
+    // AWS bridge: OrderPlacedEvent jobs staged here go to the orders queue (warp-worker executes the send).
+    // Registering it here too lists the queue as a send target on this dashboard's Bridges page and topology.
+    if (bridge is not null)
+    {
+        options.AddDemoBridgeSend(bridge);
+    }
 
     // The demo sends webhooks to its subscriber on localhost (Warp.Demo.PartnerApi); with the 8.1 default
     // (PublicAddressesOnly on) SendAsync would refuse that URL. Leave it on in production.
@@ -951,6 +968,11 @@ app.MapGet("/perf-continuation-latency", async (TestContext context) =>
         p99Ms = Math.Round(latencies[(int)(latencies.Count * 0.99)], 1),
     });
 });
+
+if (bridge is not null)
+{
+    app.MapBridgeSeeds(bridge);
+}
 
 app.MapPost("/perf-trace/enable", () =>
 {

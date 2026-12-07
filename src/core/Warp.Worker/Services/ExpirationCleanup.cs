@@ -71,6 +71,8 @@ public sealed class ExpirationCleanup<TContext> : IServerTask
         await CleanupExpiredApplicationInstanceLogsAsync(ct);
         await CleanupApplicationInstanceLogsByCountAsync(ct);
         await CleanupExpiredApplicationDeploysAsync(ct);
+        await CleanupExpiredReceivedMessagesAsync(ct);
+        await CleanupExpiredSentMessagesAsync(ct);
         await CleanupExpiredErrorGroupsAsync(ct);
         await CleanupErrorGroupsByCountAsync(ct);
         await CleanupOrphanErrorOccurrencesAsync(ct);
@@ -392,7 +394,11 @@ public sealed class ExpirationCleanup<TContext> : IServerTask
     // requalify against the snapshotted now, so the loop naturally terminates. A pathological zero or
     // negative retention would let the flusher's live INSERTs requalify mid-loop — the cap converts that
     // into bounded work per tick instead of an endless chase.
-    private const int MaxSweepBatchesPerTick = 100;
+    private const int DefaultMaxSweepBatchesPerTick = 100;
+
+    // The batches each sweep runs per tick. A seam for tests only, so a handful of rows reaches the cap; never set in
+    // production.
+    internal int MaxSweepBatchesPerTick { get; init; } = DefaultMaxSweepBatchesPerTick;
 
     private static TimeSpan StaleRateLimitBucketAge => TimeSpan.FromSeconds(RateLimitAttribute.MaxWindowSeconds) + TimeSpan.FromDays(1);
 
@@ -1055,6 +1061,79 @@ public sealed class ExpirationCleanup<TContext> : IServerTask
             }
 
             total += await _context.Set<ApplicationDeploy>()
+                .Where(x => ids.Contains(x.Id))
+                .ExecuteDeleteAsync(ct);
+
+            if (ids.Count < batchSize)
+            {
+                break;
+            }
+        }
+
+        return total;
+    }
+
+    // The inbox (ReceivedMessage) past ReceivedMessageRetention, by ReceivedAt (indexed). Batched and capped by
+    // MaxSweepBatchesPerTick like the other sweeps: this runs inside the host's lock transaction (§6.2.1).
+    internal async Task<int> CleanupExpiredReceivedMessagesAsync(CancellationToken ct)
+    {
+        var cutoff = _time.GetUtcNow().UtcDateTime - _configuration.ReceivedMessageRetention;
+        var batchSize = _configuration.ExpirationBatchSize;
+        var batches = 0;
+        var total = 0;
+
+        while (!ct.IsCancellationRequested && batches < MaxSweepBatchesPerTick)
+        {
+            batches++;
+            var ids = await _context.Set<ReceivedMessage>()
+                .Where(x => x.ReceivedAt < cutoff)
+                .OrderBy(x => x.ReceivedAt)
+                .Select(x => x.Id)
+                .Take(batchSize)
+                .ToListAsync(ct);
+
+            if (ids.Count == 0)
+            {
+                break;
+            }
+
+            total += await _context.Set<ReceivedMessage>()
+                .Where(x => ids.Contains(x.Id))
+                .ExecuteDeleteAsync(ct);
+
+            if (ids.Count < batchSize)
+            {
+                break;
+            }
+        }
+
+        return total;
+    }
+
+    // The bridge's sent list (SentMessage) past SentMessageRetention, by SentAt (indexed), in the same bounded slices.
+    internal async Task<int> CleanupExpiredSentMessagesAsync(CancellationToken ct)
+    {
+        var cutoff = _time.GetUtcNow().UtcDateTime - _configuration.SentMessageRetention;
+        var batchSize = _configuration.ExpirationBatchSize;
+        var batches = 0;
+        var total = 0;
+
+        while (!ct.IsCancellationRequested && batches < MaxSweepBatchesPerTick)
+        {
+            batches++;
+            var ids = await _context.Set<SentMessage>()
+                .Where(x => x.SentAt < cutoff)
+                .OrderBy(x => x.SentAt)
+                .Select(x => x.Id)
+                .Take(batchSize)
+                .ToListAsync(ct);
+
+            if (ids.Count == 0)
+            {
+                break;
+            }
+
+            total += await _context.Set<SentMessage>()
                 .Where(x => ids.Contains(x.Id))
                 .ExecuteDeleteAsync(ct);
 

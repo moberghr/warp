@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using Warp.Core.Bridging;
 using Warp.Core.Data.Entities;
 using Warp.Core.Entities;
 using Warp.Core.Enums;
@@ -110,12 +111,17 @@ public sealed class TraceQueryService<TContext> : ITraceQueryService
             .GroupBy(x => x.JobId)
             .ToDictionary(x => x.Key, x => x.MaxBy(y => y.Timestamp)!);
 
+        // Bridge facts (#441): a received job waited in an external queue, a send job ended in one. Both are drawn
+        // as broker spans read from the job's own metadata, still no span store (§8.28).
+        var bridgeFacts = await BridgeTraceFacts.ReadAsync(_context, traceId, MaxSpansPerSource + 1, ct);
+        var jobSpans = new List<TraceSpanModel>(jobs.Count);
         foreach (var j in jobs)
         {
             var execution = latestExecutionByJob.GetValueOrDefault(j.Id);
             var duration = execution?.DurationMs;
+            var source = bridgeFacts.GetValueOrDefault(j.Id)?.Source;
 
-            spans.Add(new TraceSpanModel
+            jobSpans.Add(new TraceSpanModel
             {
                 Source = "job",
                 Id = j.Id,
@@ -124,9 +130,13 @@ public sealed class TraceQueryService<TContext> : ITraceQueryService
                 DurationMs = duration,
                 Status = j.CurrentState.ToString(),
                 IsError = j.CurrentState == State.Failed,
-                ParentId = j.SpawnedByJobId,
+                ParentId = j.SpawnedByJobId ?? (source is null ? null : BridgeTraceFacts.BrokerSpanId(j.Id)),
             });
         }
+
+        var brokerSpans = BrokerSpans(jobs.ConvertAll(x => (x.Id, x.CreateTime)), jobSpans, bridgeFacts);
+        spans.AddRange(jobSpans);
+        spans.AddRange(brokerSpans);
 
         // AdapterCallLog stores the trace id as the 32-hex string, not a Guid.
         var traceHex = traceId.ToString("N");
@@ -165,9 +175,73 @@ public sealed class TraceQueryService<TContext> : ITraceQueryService
             EndpointCount = endpoints.Count,
             JobCount = jobs.Count,
             AdapterCount = adapters.Count,
+            BrokerCount = brokerSpans.Count,
             ErrorCount = spans.Count(x => x.IsError),
             IsTruncated = truncated,
         };
+    }
+
+    // A received job's queue span runs from the broker's sent time to the job's creation (the wait in the queue)
+    // and hangs under the sender's job when that job is in this trace; without one (a foreign producer) the queue
+    // is the trace's origin. A send job whose message no job in this trace received gets its target as a leaf.
+    private static List<TraceSpanModel> BrokerSpans(
+        List<(Guid Id, DateTime CreateTime)> jobs,
+        List<TraceSpanModel> jobSpans,
+        Dictionary<Guid, BridgeJobFacts.Facts> facts)
+    {
+        var inTrace = jobSpans.ToDictionary(x => x.Id);
+        var received = new HashSet<Guid>();
+        var brokerSpans = new List<TraceSpanModel>();
+
+        foreach (var (id, createTime) in jobs)
+        {
+            if (facts.GetValueOrDefault(id)?.Source is not { } source)
+            {
+                continue;
+            }
+
+            var sender = source.SenderJobId is { } senderId && inTrace.ContainsKey(senderId) ? senderId : (Guid?)null;
+            if (sender is { } s)
+            {
+                received.Add(s);
+            }
+
+            brokerSpans.Add(new TraceSpanModel
+            {
+                Source = "broker",
+                Id = BridgeTraceFacts.BrokerSpanId(id),
+                Name = source.Address,
+                BrokerKind = source.Kind,
+                BrokerViaKind = source.ViaKind,
+                BrokerViaAddress = source.ViaAddress,
+                StartTime = source.SentAt ?? createTime,
+                DurationMs = source.WaitMs,
+                Status = "Received",
+                ParentId = sender,
+            });
+        }
+
+        foreach (var (id, _) in jobs)
+        {
+            if (received.Contains(id) || facts.GetValueOrDefault(id)?.Target is not { } target)
+            {
+                continue;
+            }
+
+            var job = inTrace[id];
+            brokerSpans.Add(new TraceSpanModel
+            {
+                Source = "broker",
+                Id = BridgeTraceFacts.BrokerSpanId(id),
+                Name = target.Address,
+                BrokerKind = target.Kind,
+                StartTime = job.StartTime.AddMilliseconds(job.DurationMs ?? 0),
+                Status = target.MessageId is null ? "NotSent" : "Sent",
+                ParentId = id,
+            });
+        }
+
+        return brokerSpans;
     }
 
     private static bool Trim<T>(List<T> rows)

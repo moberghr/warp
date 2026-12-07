@@ -54,7 +54,7 @@ const sidebars: SidebarsConfig = {
     {
       type: "category",
       label: "HTTP & integrations",
-      items: ["features/http", "features/adapters", "features/webhooks"],
+      items: ["features/http", "features/adapters", "features/webhooks", "features/bridges"],
     },
     {
       type: "category",

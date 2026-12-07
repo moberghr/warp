@@ -5,6 +5,7 @@ using Microsoft.Extensions.Logging;
 using Warp.Core;
 using Warp.Provider.PostgreSql;
 using Warp.Test.Shared;
+using Warp.Test.Shared.Bridge;
 using Warp.Test.Shared.Entities;
 
 // One-shot schema provisioner for the Aspire demo. Runs to COMPLETION before the web + worker start
@@ -47,6 +48,14 @@ try
     }
 
     logger.LogInformation("[migrator] schema provisioned + catalog seeded");
+
+    // The SQS bridge demo's queues and topic, on the Floci emulator the AppHost runs. The bridge never creates
+    // broker topology, so it is provisioned here, before warp-app and warp-worker look the queues up.
+    if (DemoBridge.ServiceUrl(builder.Configuration) is { } bridgeServiceUrl)
+    {
+        var endpoints = await DemoBridge.ProvisionAsync(bridgeServiceUrl, CancellationToken.None);
+        logger.LogInformation("[migrator] bridge queues provisioned: {Orders}, {Payments}, {Partner}", endpoints.OrdersQueueUrl, endpoints.OrderEventsQueueUrl, endpoints.SupplierQueueUrl);
+    }
 }
 catch (Exception ex)
 {

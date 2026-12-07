@@ -168,6 +168,9 @@ internal sealed class BackgroundServiceSupervisor<TContext>
 
                 try
                 {
+                    // Log capture routes this flow's ILogger calls to this service's collector (two instances of one
+                    // class share a logger category).
+                    BackgroundServiceLogContext.CurrentServiceName = _service.Name;
                     await _service.InvokeExecuteAsync(executionScope.Token);
 
                     // Returning once the token is cancelled is the documented way to stop (the docs' own

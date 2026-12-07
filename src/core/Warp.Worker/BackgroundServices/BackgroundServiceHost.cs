@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -34,7 +35,7 @@ public sealed class BackgroundServiceHost<TContext> : BackgroundService
     // Guards against duplicate provider registration when the host is recreated in tests.
     // ILoggerFactory.AddProvider is cumulative — calling it twice for the same category
     // results in duplicate log rows in the BackgroundServiceLog table.
-    private readonly HashSet<string> _registeredLogCategories = [];
+    private readonly Dictionary<string, BackgroundServiceLoggerProvider> _registeredLogCategories = new(StringComparer.Ordinal);
 
     // The 8.0 constructor, kept so code built against it still binds. Without a startup gate the host behaves as
     // if registration had completed in StartAsync (RequireDatabaseAtStartup on).
@@ -76,7 +77,7 @@ public sealed class BackgroundServiceHost<TContext> : BackgroundService
         foreach (var service in services)
         {
             var serviceType = service.GetType();
-            var categoryName = serviceType.FullName ?? serviceType.Name;
+            var categoryName = LoggerCategory(serviceType);
 
             var collector = new BackgroundServiceLogCollector(
                 service.Name,
@@ -90,14 +91,17 @@ public sealed class BackgroundServiceHost<TContext> : BackgroundService
             // user service's DI-resolved ILogger<T> logs, those entries flow into the collector.
             // The provider's CreateLogger(category) returns NullLogger for everything that doesn't
             // exactly match this service's category name, bounding the pollution.
-            // Guard against duplicate registration: ILoggerFactory.AddProvider is cumulative and
-            // does not deduplicate, so re-creating the host (e.g. in tests) would accumulate
-            // providers for the same category and produce duplicate log rows.
-            var loggerProvider = new BackgroundServiceLoggerProvider(categoryName, service.MinLogLevel, collector);
-            if (_registeredLogCategories.Add(categoryName))
+            // One provider per category (class): ILoggerFactory.AddProvider is cumulative, so a second provider
+            // for the same category would duplicate rows. Two services of one class each register their own
+            // collector on it, keyed by service name (the supervisor marks which one is running).
+            if (!_registeredLogCategories.TryGetValue(categoryName, out var loggerProvider))
             {
+                loggerProvider = new BackgroundServiceLoggerProvider(categoryName);
+                _registeredLogCategories.Add(categoryName, loggerProvider);
                 loggerFactory.AddProvider(loggerProvider);
             }
+
+            loggerProvider.AddService(service.Name, service.MinLogLevel, collector);
 
             IBackgroundServiceStrategy strategy = service.Scope switch
             {
@@ -208,5 +212,16 @@ public sealed class BackgroundServiceHost<TContext> : BackgroundService
                 "BackgroundServiceHost: best-effort cleanup of lease/instance rows for server {ServerId} failed",
                 serverId);
         }
+    }
+
+    // The category ILogger<T> asks a provider for: the type's full name without generic arity or arguments, nested
+    // types joined with '.' (Microsoft.Extensions.Logging's TypeNameHelper). Type.FullName differs for a generic or
+    // nested service, whose logs would otherwise never be captured.
+    internal static string LoggerCategory(Type type)
+    {
+        var definition = type.IsGenericType ? type.GetGenericTypeDefinition() : type;
+        var name = definition.FullName ?? definition.Name;
+
+        return Regex.Replace(name, "`[0-9]+", string.Empty, RegexOptions.None, TimeSpan.FromSeconds(1)).Replace('+', '.');
     }
 }
