@@ -9,8 +9,8 @@ keyed `IBridgeBroker` registration.
 
 - **`floci`**: the AWS package's own `SqsBridgeBroker` / `SnsBridgeBroker` against [Floci](https://hub.docker.com/r/floci/floci)
   (`floci/floci:2.5.0`, the tag the tests and the demo use), a local emulator. **Its latency is not SQS's**: a local
-  container answers in a millisecond or two, real SQS in tens of milliseconds, so every emulator number is an upper
-  bound on what a listener gets from AWS.
+  container answers far faster than SQS over the network, so every emulator number is an upper bound on what a
+  listener gets from AWS.
 - **`mem`**: `MemoryBroker`, an in-process `IBridgeBroker` with no network: receive takes from a prefilled queue,
   acknowledge and send do nothing. It is the control, Warp's own ceiling.
 
