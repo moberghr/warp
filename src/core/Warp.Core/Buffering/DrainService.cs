@@ -33,6 +33,17 @@ public abstract class DrainService<TItem> : BackgroundService
     /// <summary>How long the shutdown drain may take in total, flushes included.</summary>
     protected abstract TimeSpan ShutdownDrainBudget { get; }
 
+    /// <summary>
+    /// How long the loop waits, once items are present, before taking a batch, so items arriving close
+    /// together share one flush instead of each flush taking only what arrived during the previous one.
+    /// Zero (the default) takes the batch as soon as items are present. The wait is skipped when a full
+    /// batch is already queued, and never happens while the queue is empty.
+    /// </summary>
+    protected virtual TimeSpan BatchWindow => TimeSpan.Zero;
+
+    /// <summary>The clock the <see cref="BatchWindow"/> wait runs on.</summary>
+    protected virtual TimeProvider Clock => TimeProvider.System;
+
     public override async Task StopAsync(CancellationToken cancellationToken)
     {
         CompleteWriting();
@@ -98,11 +109,39 @@ public abstract class DrainService<TItem> : BackgroundService
                 return;
             }
 
+            if (!await WaitForBatchWindowAsync(stoppingToken))
+            {
+                // Stopped mid-window: the shutdown drain in StopAsync flushes what is queued, with its
+                // budget token rather than the already-cancelled stopping token.
+                return;
+            }
+
             var batch = TakeBatch(Reader, BatchSize);
             if (batch.Count > 0)
             {
                 await FlushAsync(batch, stoppingToken);
             }
+        }
+    }
+
+    // Returns false when the host stopped during the window.
+    private async Task<bool> WaitForBatchWindowAsync(CancellationToken stoppingToken)
+    {
+        var window = BatchWindow;
+        if (window <= TimeSpan.Zero || (Reader.CanCount && Reader.Count >= BatchSize))
+        {
+            return true;
+        }
+
+        try
+        {
+            await Task.Delay(window, Clock, stoppingToken);
+
+            return true;
+        }
+        catch (OperationCanceledException)
+        {
+            return false;
         }
     }
 

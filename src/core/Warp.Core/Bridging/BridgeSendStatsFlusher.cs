@@ -34,6 +34,13 @@ internal sealed class BridgeSendStatsFlusher : DrainService<BridgeSendSample>
 
     protected override TimeSpan ShutdownDrainBudget => TimeSpan.FromSeconds(5);
 
+    // Under a steady send rate each flush would otherwise hold only the samples that arrived during the
+    // previous save; a short window lets one save (one command, one commit) carry many sends. The Queues
+    // page's sent counts lag by at most this much.
+    protected override TimeSpan BatchWindow => TimeSpan.FromMilliseconds(250);
+
+    protected override TimeProvider Clock => _time;
+
     protected override void CompleteWriting() => _recorder.Complete();
 
     protected override async Task FlushAsync(List<BridgeSendSample> batch, CancellationToken cancellationToken)
