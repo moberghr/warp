@@ -472,10 +472,10 @@ public sealed class PostgresWarpSqlQueries<TContext> : IWarpSqlQueries<TContext>
 
             cmd.Transaction = context.Database.CurrentTransaction?.GetDbTransaction();
             cmd.CommandText = writeLocalTime ? _heartbeatLocalTimeSql : _heartbeatSql;
-            AddParameter(cmd, "@p0", serverId);
-            AddParameter(cmd, "@p1", now);
-            AddParameter(cmd, "@p2", (object?)memoryBytes ?? DBNull.Value);
-            AddParameter(cmd, "@p3", (object?)cpuPercent ?? DBNull.Value);
+            AddParameter(cmd, serverId);
+            AddParameter(cmd, now);
+            AddParameter(cmd, (object?)memoryBytes ?? DBNull.Value);
+            AddParameter(cmd, (object?)cpuPercent ?? DBNull.Value);
 
             await using var reader = await cmd.ExecuteReaderAsync(ct);
             DateTime? serverPausedAt = null;
@@ -523,16 +523,17 @@ public sealed class PostgresWarpSqlQueries<TContext> : IWarpSqlQueries<TContext>
         }
     }
 
+    // Positional ($n): with named parameters Npgsql rewrites the statement's text on every beat (rule 6.13).
     private static string HeartbeatParameterNames(string sql) =>
-        sql.Replace("{0}", "@p0", StringComparison.Ordinal)
-            .Replace("{1}", "@p1", StringComparison.Ordinal)
-            .Replace("{2}", "@p2", StringComparison.Ordinal)
-            .Replace("{3}", "@p3", StringComparison.Ordinal);
+        sql.Replace("{0}", "$1", StringComparison.Ordinal)
+            .Replace("{1}", "$2", StringComparison.Ordinal)
+            .Replace("{2}", "$3", StringComparison.Ordinal)
+            .Replace("{3}", "$4", StringComparison.Ordinal);
 
-    private static void AddParameter(System.Data.Common.DbCommand cmd, string name, object value)
+    // No name: bound by its place in the command's parameter list.
+    private static void AddParameter(System.Data.Common.DbCommand cmd, object value)
     {
         var p = cmd.CreateParameter();
-        p.ParameterName = name;
         p.Value = value;
         cmd.Parameters.Add(p);
     }
@@ -700,9 +701,9 @@ public sealed class PostgresWarpSqlQueries<TContext> : IWarpSqlQueries<TContext>
             context,
             ClusterTaskSql(context).Claim,
             [
-                new NpgsqlParameter<string[]>("names", [.. names]),
-                new NpgsqlParameter<Guid>("server", serverId),
-                new NpgsqlParameter<double>("liveWindow", liveWindow.TotalSeconds),
+                Positional<string[]>([.. names]),
+                Positional(serverId),
+                Positional(liveWindow.TotalSeconds),
             ],
             x =>
             {
@@ -722,8 +723,8 @@ public sealed class PostgresWarpSqlQueries<TContext> : IWarpSqlQueries<TContext>
             context,
             ClusterTaskSql(context).Request,
             [
-                new NpgsqlParameter<string>("name", name),
-                new NpgsqlParameter<Guid>("server", serverId),
+                Positional(name),
+                Positional(serverId),
             ],
             x => claimed = x.GetInt32(0) > 0,
             ct);
@@ -738,8 +739,8 @@ public sealed class PostgresWarpSqlQueries<TContext> : IWarpSqlQueries<TContext>
             context,
             ClusterTaskSql(context).Renew,
             [
-                new NpgsqlParameter<string>("name", name),
-                new NpgsqlParameter<Guid>("server", serverId),
+                Positional(name),
+                Positional(serverId),
             ],
             _ => renewed = true,
             ct);
@@ -754,14 +755,14 @@ public sealed class PostgresWarpSqlQueries<TContext> : IWarpSqlQueries<TContext>
             context,
             ClusterTaskSql(context).Complete,
             [
-                new NpgsqlParameter<string>("name", completion.Name),
-                new NpgsqlParameter<Guid>("server", completion.ServerId),
-                new NpgsqlParameter<bool>("didWork", completion.DidWork),
-                new NpgsqlParameter<bool>("rerun", completion.Rerun),
-                new NpgsqlParameter<bool>("record", completion.Record),
-                new NpgsqlParameter("status", (object?)completion.Status ?? DBNull.Value) { DataTypeName = "text" },
-                new NpgsqlParameter("message", (object?)completion.Message ?? DBNull.Value) { DataTypeName = "text" },
-                new NpgsqlParameter<double>("durationMs", completion.DurationMs),
+                Positional(completion.Name),
+                Positional(completion.ServerId),
+                Positional(completion.DidWork),
+                Positional(completion.Rerun),
+                Positional(completion.Record),
+                new NpgsqlParameter { Value = (object?)completion.Status ?? DBNull.Value, DataTypeName = "text" },
+                new NpgsqlParameter { Value = (object?)completion.Message ?? DBNull.Value, DataTypeName = "text" },
+                Positional(completion.DurationMs),
             ],
             x => dueNow = x.GetBoolean(0),
             ct);
@@ -780,8 +781,8 @@ public sealed class PostgresWarpSqlQueries<TContext> : IWarpSqlQueries<TContext>
             context,
             ClusterTaskSql(context).Register,
             [
-                new NpgsqlParameter<string[]>("names", [.. tasks.Select(x => x.Name)]),
-                new NpgsqlParameter<double[]>("intervals", [.. tasks.Select(x => x.IntervalSeconds)]),
+                Positional<string[]>([.. tasks.Select(x => x.Name)]),
+                Positional<double[]>([.. tasks.Select(x => x.IntervalSeconds)]),
             ],
             _ => { },
             ct);
