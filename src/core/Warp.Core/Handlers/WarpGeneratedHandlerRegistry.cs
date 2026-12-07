@@ -14,6 +14,7 @@ public static class WarpGeneratedHandlerRegistry
     private static readonly Lock _gate = new();
     private static readonly List<Action<IServiceCollection>> _registrations = [];
     private static readonly ConcurrentDictionary<Type, GeneratedJobDispatch> _jobDispatches = new();
+    private static readonly ConcurrentDictionary<Type, byte> _jobContracts = new();
 
     public static void Add(Action<IServiceCollection> register)
     {
@@ -36,6 +37,23 @@ public static class WarpGeneratedHandlerRegistry
 
         _jobDispatches.TryAdd(messageType, dispatch);
     }
+
+    /// <summary>
+    /// Records the job contracts (<c>IJob</c> types, handled or not; a generic one as its definition) one assembly
+    /// declares. Called by the generated module initializer; read at registration time by registrations that select
+    /// job types by a host's marker type (a bridge's <c>AddBridgeSendAll&lt;TMarker&gt;</c>).
+    /// </summary>
+    public static void AddJobContracts(IEnumerable<Type> jobTypes)
+    {
+        ArgumentNullException.ThrowIfNull(jobTypes);
+
+        foreach (var jobType in jobTypes)
+        {
+            _jobContracts.TryAdd(jobType, 0);
+        }
+    }
+
+    internal static IReadOnlyCollection<Type> JobContracts => [.. _jobContracts.Keys];
 
     internal static bool TryGetJobDispatch(Type messageType, out GeneratedJobDispatch dispatch) =>
         _jobDispatches.TryGetValue(messageType, out dispatch!);

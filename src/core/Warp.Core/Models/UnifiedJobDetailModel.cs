@@ -75,6 +75,12 @@ public class UnifiedJobDetailModel
     // Origin: the inbound HTTP request that started this trace (reverse drill-down)
     public JobOriginModel? Origin { get; set; }
 
+    /// <summary>The broker queue this job was received from (a bridge listener, #441); null for other jobs.</summary>
+    public JobBridgeSourceModel? BridgeSource { get; set; }
+
+    /// <summary>The broker queue or topic this send job sent to (a bridge send, #441); null for other jobs.</summary>
+    public JobBridgeTargetModel? BridgeTarget { get; set; }
+
     // Metadata
     [JsonIgnore]
     public string? MetadataJson { get; set; }

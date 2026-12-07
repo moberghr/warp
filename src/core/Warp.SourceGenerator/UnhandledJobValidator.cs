@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.Linq;
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
 
 namespace Warp.SourceGenerator;
 
@@ -21,6 +22,7 @@ namespace Warp.SourceGenerator;
 internal static class UnhandledJobValidator
 {
     private const string ISagaHandlerMetadataName = "Warp.Core.Sagas.ISagaHandler`2";
+    private const string RegistersJobHandlerAttributeMetadataName = "Warp.Core.Handlers.RegistersJobHandlerAttribute";
 
     public static void Validate(
         SourceProductionContext context,
@@ -89,10 +91,11 @@ internal static class UnhandledJobValidator
         // Only walked once something would otherwise be reported — it is a full scan of the compilation
         // and every reference, and the clean case must not pay for it.
         var sagaHandled = CollectSagaHandledMessages(compilation, iSagaHandlerSymbol);
+        var (registered, markers) = CollectRegisteredByCall(compilation);
 
         foreach (var entry in unhandled)
         {
-            if (sagaHandled.Contains(entry.FullName))
+            if (sagaHandled.Contains(entry.FullName) || registered.Contains(entry.FullName) || MatchesAny(entry.Contract, markers))
             {
                 continue;
             }
@@ -194,8 +197,103 @@ internal static class UnhandledJobValidator
         return handled;
     }
 
-    private static bool Matches(INamedTypeSymbol definition, INamedTypeSymbol? handlerInterface) =>
-        handlerInterface is not null && definition.Equals(handlerInterface, SymbolEqualityComparer.Default);
+    /// <summary>
+    /// Types made handled at run time by a registration call rather than a handler class: a bridge send
+    /// (<c>AddBridgeSend&lt;T&gt;</c>, <c>Send&lt;T&gt;()</c>) registers the bridge's own handler. The generator
+    /// cannot see the registration, only the call, so it looks for direct calls to generic methods marked
+    /// <c>[RegistersJobHandler]</c> and counts each concrete type argument. A type argument that is itself a
+    /// type parameter (a helper generic over T) is not resolvable here and is skipped: WARP003 stays for it.
+    /// </summary>
+    private static (HashSet<string> Registered, List<ITypeSymbol> Markers) CollectRegisteredByCall(Compilation compilation)
+    {
+        var registered = new HashSet<string>(StringComparer.Ordinal);
+        var markers = new List<ITypeSymbol>();
+        var marker = compilation.GetTypeByMetadataName(RegistersJobHandlerAttributeMetadataName);
+        if (marker is null)
+        {
+            return (registered, markers);
+        }
+
+        foreach (var tree in compilation.SyntaxTrees)
+        {
+            SemanticModel? model = null;
+            foreach (var invocation in tree.GetRoot().DescendantNodes().OfType<InvocationExpressionSyntax>())
+            {
+                // Only a call that names its type arguments can be one; skips the semantic model for the rest.
+                if (!NamesTypeArguments(invocation.Expression))
+                {
+                    continue;
+                }
+
+                model ??= compilation.GetSemanticModel(tree);
+                if (model.GetSymbolInfo(invocation).Symbol is not IMethodSymbol method || !method.IsGenericMethod)
+                {
+                    continue;
+                }
+
+                var definition = method.ReducedFrom ?? method;
+                var attribute = definition.OriginalDefinition.GetAttributes().FirstOrDefault(x => Matches(x.AttributeClass, marker));
+                if (attribute is null)
+                {
+                    continue;
+                }
+
+                // ByMarker: the type argument is the host's marker; every contract assignable to it is handled.
+                var byMarker = attribute.NamedArguments.Any(x => string.Equals(x.Key, "ByMarker", StringComparison.Ordinal) && x.Value.Value is true);
+                foreach (var argument in method.TypeArguments)
+                {
+                    if (argument.TypeKind == TypeKind.TypeParameter)
+                    {
+                        continue;
+                    }
+
+                    if (byMarker)
+                    {
+                        markers.Add(argument);
+                    }
+                    else
+                    {
+                        registered.Add(argument.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat));
+                    }
+                }
+            }
+        }
+
+        return (registered, markers);
+    }
+
+    private static bool MatchesAny(INamedTypeSymbol contract, List<ITypeSymbol> markers)
+    {
+        foreach (var marker in markers)
+        {
+            if (contract.AllInterfaces.Any(x => SymbolEqualityComparer.Default.Equals(x, marker)))
+            {
+                return true;
+            }
+
+            for (var type = (INamedTypeSymbol?)contract; type is not null; type = type.BaseType)
+            {
+                if (SymbolEqualityComparer.Default.Equals(type, marker))
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    private static bool NamesTypeArguments(ExpressionSyntax expression) =>
+        expression switch
+        {
+            GenericNameSyntax => true,
+            MemberAccessExpressionSyntax { Name: GenericNameSyntax } => true,
+            MemberBindingExpressionSyntax { Name: GenericNameSyntax } => true,
+            _ => false,
+        };
+
+    private static bool Matches(INamedTypeSymbol? definition, INamedTypeSymbol? handlerInterface) =>
+        handlerInterface is not null && SymbolEqualityComparer.Default.Equals(definition, handlerInterface);
 
     private sealed class ContractKind
     {

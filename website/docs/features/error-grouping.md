@@ -14,7 +14,7 @@ It's an **always-on Core feature** — no addon to enable, like [queue metrics](
 
 ## What it groups
 
-Four sources feed one issue list. Each contributes an occurrence when it sees a real error signal:
+Five sources feed one issue list. Each contributes an occurrence when it sees a real error signal:
 
 | Source | Counts as an occurrence | Grouped by | Sample / trace |
 |---|---|---|---|
@@ -22,12 +22,13 @@ Four sources feed one issue list. Each contributes an occurrence when it sees a 
 | **Endpoint** | `Failed` (5xx / unhandled) **and** any **4xx** | 5xx: type + route · 4xx: **status + route** | `TraceId` |
 | **Adapter** | `Failed` only (Throttled / CircuitOpen are expected backpressure, excluded) | exception type + `adapter.operation` | `TraceId` |
 | **Client** | browser `Error` events only | type + **top stack frame** | `TraceId` |
+| **Bridge** | a message a [bridge listener](./bridges.md) could not map (unknown type, a body that won't parse, a mapper or staging that threw); it stays at the broker for its redrive | the queue (and the unknown type name, when the mapper read one) + error type; never the body | the message's `traceparent` |
 
 **Endpoint 4xx** become `status + route` groups (no exception). They're **default-filtered** in the UI (the list shows real errors first; toggle to include them) and **kept off the reliability SLI** — [endpoint observability](./endpoint-observability.md) stays 5xx-only, because "is a member of an issue" is not the same as "counts against the error rate". A `404 /orders/{id}` group is a diagnostic, not an outage.
 
 The endpoint source covers **every observed endpoint** — Warp HTTP endpoints, and your own MVC controllers and minimal APIs once you opt them in with `WithWarpObservability()` or `[WarpObserved]` (see [Observing your own endpoints](./endpoint-observability.md#observing-your-own-endpoints)). An unhandled exception in an opted-in controller action groups exactly like one in a Warp handler: exception type + `METHOD /route/template`. Endpoints you did not opt in produce no issues. Like every endpoint issue, they need the `Database` or `Both` sink — an `Otel`-only sink writes no rows and therefore no issues.
 
-Because the four sources share one list, an issue's **source badge** is part of its identity: a browser `TypeError` and a server-side exception are never the same issue, and you can slice the list by source.
+Because the five sources share one list, an issue's **source badge** is part of its identity: a browser `TypeError` and a server-side exception are never the same issue, and you can slice the list by source.
 
 ## How it works
 

@@ -55,6 +55,7 @@ beforeEach(() => {
       adapterRecordsDropped: 0,
       endpointRecordsDropped: 0,
       clientRecordsDropped: 0,
+      bridgeRecordsDropped: 0,
     } as unknown as DashboardStatistics,
   });
 });
@@ -79,5 +80,18 @@ describe('dashboard count cards', () => {
 
   it('an unknown path matches no route', () => {
     expect(matchRoutes(appRoutes, '/messages')).toBeNull();
+  });
+});
+
+describe('dropped records card', () => {
+  it('sums every lossy pipeline, the bridge send stats included', () => {
+    useDashboardStore.setState({
+      stats: { ...useDashboardStore.getState().stats, adapterRecordsDropped: 1, endpointRecordsDropped: 2, clientRecordsDropped: 3, bridgeRecordsDropped: 4 } as DashboardStatistics,
+    });
+
+    renderDashboard();
+
+    const card = screen.getByText('Dropped (24h)').closest('a, div')!.parentElement!;
+    expect(card.textContent).toContain('10');
   });
 });

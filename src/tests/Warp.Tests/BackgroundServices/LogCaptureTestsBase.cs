@@ -68,6 +68,65 @@ public abstract class LogCaptureTestsBase : IntegrationTestBase
     }
 
     [TimedFact]
+    public async Task TwoServicesOfOneClass_EachCapturesOnlyItsOwnLogs()
+    {
+        var signal = new LoggingServiceSignal();
+        var ct = Xunit.TestContext.Current.CancellationToken;
+
+        await using var server = await WarpTestServer.StartAsync(
+            Fixture,
+            configure: null,
+            configureServices: services =>
+            {
+                services.AddSingleton(signal);
+                services.AddSingleton<WarpBackgroundService>(sp => new NamedLoggingService("named-a", sp.GetRequiredService<ILogger<NamedLoggingService>>(), signal));
+                services.AddSingleton<WarpBackgroundService>(sp => new NamedLoggingService("named-b", sp.GetRequiredService<ILogger<NamedLoggingService>>(), signal));
+            });
+        (await signal.Logged.WaitAsync(TimeSpan.FromSeconds(5), ct)).ShouldBeTrue();
+        (await signal.Logged.WaitAsync(TimeSpan.FromSeconds(5), ct)).ShouldBeTrue();
+
+        var logsA = await WaitForLogs("named-a", x => x.Source == BackgroundServiceLogSource.User, minCount: 1);
+        var logsB = await WaitForLogs("named-b", x => x.Source == BackgroundServiceLogSource.User, minCount: 1);
+
+        logsA.Where(x => x.Source == BackgroundServiceLogSource.User).Select(x => x.Message).ShouldBe(["from named-a"]);
+        logsB.Where(x => x.Source == BackgroundServiceLogSource.User).Select(x => x.Message).ShouldBe(["from named-b"]);
+    }
+
+    [TimedFact]
+    public async Task GenericService_UserLog_CapturedToDb()
+    {
+        var signal = new LoggingServiceSignal();
+
+        await using var server = await WarpTestServer.StartAsync(
+            Fixture,
+            configure: cfg => cfg.AddBackgroundService<GenericLoggingService<LoggingServiceSignal>>(),
+            configureServices: services => services.AddSingleton(signal));
+        (await signal.Logged.WaitAsync(TimeSpan.FromSeconds(5), Xunit.TestContext.Current.CancellationToken)).ShouldBeTrue();
+
+        var logs = await WaitForLogs("generic-logging", x => x.Source == BackgroundServiceLogSource.User, minCount: 1);
+
+        logs.Where(x => x.Source == BackgroundServiceLogSource.User).Select(x => x.Message).ShouldBe(["from the generic service"]);
+        signal.CanFinish.Release();
+    }
+
+    [TimedFact]
+    public async Task NestedService_UserLog_CapturedToDb()
+    {
+        var signal = new LoggingServiceSignal();
+
+        await using var server = await WarpTestServer.StartAsync(
+            Fixture,
+            configure: cfg => cfg.AddBackgroundService<NestedLoggingServices.Nested>(),
+            configureServices: services => services.AddSingleton(signal));
+        (await signal.Logged.WaitAsync(TimeSpan.FromSeconds(5), Xunit.TestContext.Current.CancellationToken)).ShouldBeTrue();
+
+        var logs = await WaitForLogs("nested-logging", x => x.Source == BackgroundServiceLogSource.User, minCount: 1);
+
+        logs.Where(x => x.Source == BackgroundServiceLogSource.User).Select(x => x.Message).ShouldBe(["from the nested service"]);
+        signal.CanFinish.Release();
+    }
+
+    [TimedFact]
     public async Task UserLogAtInformation_CapturedToDb()
     {
         var signal = new LoggingServiceSignal();

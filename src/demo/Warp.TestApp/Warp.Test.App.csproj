@@ -6,6 +6,9 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <UserSecretsId>07874f0e-e5e8-4140-96f4-3d6c3e389cf9</UserSecretsId>
     <DockerDefaultTargetOS>Linux</DockerDefaultTargetOS>
+    <!-- No native apphost: on current macOS an executable whose name ends in ".App" is killed at exec (SIGKILL,
+         no output), so `dotnet run` (and the Aspire AppHost) never started this app. It runs as `dotnet Warp.Test.App.dll`. -->
+    <UseAppHost>false</UseAppHost>
   </PropertyGroup>
 
   <ItemGroup>

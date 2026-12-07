@@ -1,0 +1,74 @@
+using Warp.Core;
+using Warp.Core.Bridging;
+using Warp.Core.Handlers;
+
+namespace Warp.Bridge.Aws;
+
+/// <summary>Configures the job types sent to SQS queues and SNS topics. Passed to <c>UseAwsBridge</c>.</summary>
+public sealed class AwsBridgeBuilder
+{
+    private readonly List<Action<IWarpBuilder>> _registrations = [];
+
+    internal AwsBridgeBuilder()
+    {
+    }
+
+    /// <summary>
+    /// Sends every enqueued <typeparamref name="T"/> to an SQS queue or SNS topic through Warp's bridge send: the job row is the outbox
+    /// row and a failed send is an ordinary job failure. A type sent this way cannot also have a local handler.
+    /// </summary>
+    [RegistersJobHandler]
+    public AwsSendTargetBuilder<T> Send<T>()
+        where T : class, IJob
+    {
+        var target = new AwsSendTargetBuilder<T>();
+        _registrations.Add(builder =>
+        {
+            var (kind, address) = target.Target.Require($"Send<{typeof(T).Name}>()");
+            builder.AddBridgeSend<T>(kind, address, x =>
+            {
+                x.CarryMetadata = target.CarryMetadata;
+
+                if (target.TypeAttributeName is { } name)
+                {
+                    x.TypeAttributeName = name;
+                }
+
+                if (target.TypeAttributeValue is { } value)
+                {
+                    x.TypeAttributeValue = value;
+                }
+            });
+        });
+
+        return target;
+    }
+
+    /// <summary>
+    /// Sends every job type assignable to <typeparamref name="TMarker"/> (an interface or base class of your own) to
+    /// one queue or topic, each with its default type attribute (its simple name). An explicit <see cref="Send{T}"/> of a
+    /// matched type wins, so "all of them to one target, except these" works in either order. A matched type cannot
+    /// also have a local handler; the host fails at startup if it does.
+    /// </summary>
+    [RegistersJobHandler(ByMarker = true)]
+    public AwsSendAllTargetBuilder<TMarker> SendAll<TMarker>()
+        where TMarker : class
+    {
+        var target = new AwsSendAllTargetBuilder<TMarker>();
+        _registrations.Add(builder =>
+        {
+            var (kind, address) = target.Target.Require($"SendAll<{typeof(TMarker).Name}>()");
+            builder.AddBridgeSendAll<TMarker>(kind, address, target.TypeAttributeName, target.CarryMetadata);
+        });
+
+        return target;
+    }
+
+    internal void Apply(IWarpBuilder builder)
+    {
+        foreach (var registration in _registrations)
+        {
+            registration(builder);
+        }
+    }
+}

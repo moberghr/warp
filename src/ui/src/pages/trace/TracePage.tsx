@@ -18,7 +18,9 @@ import { StateBadge } from '@/components/StateBadge';
 import { cappedChildSlots } from '@/lib/traceLayout';
 import { shortType, shortId } from '@/utils/format';
 import { LoadingState, ErrorState } from '@/components/PageState';
-import { Briefcase, Mail, Layers } from 'lucide-react';
+import { Briefcase, Mail, Layers, Inbox } from 'lucide-react';
+import { brokerNodes, type BrokerNode } from '@/lib/traceBridge';
+import { bridgeEndpointLabel, bridgeEndpointName, bridgeKindLabel, formatBrokerWait } from '@/lib/bridge';
 import type { State } from '@/types';
 import type { TraceJobModel, TraceGraph } from '@/types';
 import * as api from '@/api';
@@ -95,7 +97,31 @@ function GroupNode({ data }: NodeProps) {
   );
 }
 
-const nodeTypes: NodeTypes = { traceNode: TraceNode, group: GroupNode };
+// A bridge's external queue or topic (#441): between the send job and the job it became, or a leaf after a send.
+function BrokerGraphNode({ data }: NodeProps) {
+  const d = data as unknown as BrokerNode;
+  return (
+    <div
+      className="border border-dashed border-amber-400 rounded-lg px-3 py-2 bg-amber-50 dark:bg-amber-950/30"
+      style={{ width: NODE_WIDTH, minHeight: NODE_HEIGHT }}
+      title={d.viaAddress ? `${d.viaAddress} → ${d.address}` : d.address}
+    >
+      <Handle type="target" position={Position.Left} className="!bg-transparent !border-0 !w-0 !h-0" />
+      <div className="flex items-center gap-2 mb-1">
+        <Inbox className="h-4 w-4 text-amber-600 dark:text-amber-400" />
+        <span className="text-xs text-muted-foreground">{bridgeKindLabel(d.kind)} queue</span>
+      </div>
+      <div className="text-sm font-medium truncate">{bridgeEndpointName(d.address)}</div>
+      {d.viaKind && d.viaAddress && (
+        <div data-testid="broker-node-via" className="text-xs text-muted-foreground truncate">via {bridgeEndpointLabel(d.viaKind, d.viaAddress)}</div>
+      )}
+      {d.waitMs != null && <div className="text-xs text-muted-foreground mt-1">waited {formatBrokerWait(d.waitMs)}</div>}
+      <Handle type="source" position={Position.Right} className="!bg-transparent !border-0 !w-0 !h-0" />
+    </div>
+  );
+}
+
+const nodeTypes: NodeTypes = { traceNode: TraceNode, group: GroupNode, brokerNode: BrokerGraphNode };
 
 function buildGraph(jobs: TraceJobModel[], highlightId?: string): { nodes: Node[]; edges: Edge[] } {
   const jobMap = new Map(jobs.map(j => [j.id, j]));
@@ -250,6 +276,24 @@ function buildGraph(jobs: TraceJobModel[], highlightId?: string): { nodes: Node[
       if (g.hasNode(source) && g.hasNode(job.id)) {
         g.setEdge(source, job.id);
       }
+    }
+  }
+
+  // Bridge queues (#441): a node per external queue, wired send job → queue → received job. A job drawn inside a
+  // container box has no dagre node of its own, so a queue next to one is skipped.
+  for (const broker of brokerNodes(jobs)) {
+    const ends = [broker.from, broker.to].filter((x): x is string => x !== null);
+    if (ends.some((x) => childrenInContainer.has(x) || !g.hasNode(x))) continue;
+    g.setNode(broker.id, { width: NODE_WIDTH, height: NODE_HEIGHT });
+    nodes.push({ id: broker.id, type: 'brokerNode', data: broker as unknown as Record<string, unknown>, position: { x: 0, y: 0 } });
+    const bridgeEdge = { type: 'smoothstep', style: { strokeDasharray: '2,4', stroke: '#f59e0b', strokeWidth: 2 } };
+    if (broker.from) {
+      g.setEdge(broker.from, broker.id);
+      edges.push({ id: `b-${broker.id}-from`, source: resolveId(broker.from), target: broker.id, ...bridgeEdge });
+    }
+    if (broker.to) {
+      g.setEdge(broker.id, broker.to);
+      edges.push({ id: `b-${broker.id}-to`, source: broker.id, target: resolveId(broker.to), ...bridgeEdge });
     }
   }
 
@@ -448,6 +492,12 @@ export default function TracePage() {
               <div className="w-8 h-0 border-t border-dashed border-muted-foreground" />
               <span>Spawned by</span>
             </div>
+            {nodes.some((n) => n.type === 'brokerNode') && (
+              <div className="flex items-center gap-2">
+                <div className="w-8 h-0 border-t-2 border-dotted border-amber-500" />
+                <span>Through an external queue</span>
+              </div>
+            )}
             <div className="flex items-center gap-2">
               <div className="w-8 h-4 border-2 border-dashed border-muted-foreground/30 rounded" />
               <span>Batch or Message</span>

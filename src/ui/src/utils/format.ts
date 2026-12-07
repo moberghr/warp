@@ -129,8 +129,39 @@ export function absoluteLabel(dateString: string, precision: TimePrecision = 'se
 
 export function shortType(fullType: string | null | undefined): string {
   if (!fullType) return '—';
-  const parts = fullType.split(',')[0].split('.');
-  return parts[parts.length - 1];
+  return shortClrName(fullType.trim());
+}
+
+// A CLR type name without namespaces and assemblies; a generic one keeps its arguments, so
+// `Ns.Handler`1[[Ns.Order, App]], Lib` reads `Handler<Order>` (it read `Order`, the handler's argument).
+function shortClrName(name: string): string {
+  const tick = name.indexOf('`');
+  const comma = name.indexOf(',');
+  if (tick < 0 || (comma >= 0 && comma < tick)) {
+    const parts = name.split(',')[0].split('.');
+    return parts[parts.length - 1];
+  }
+
+  const base = name.slice(0, tick).split('.').pop() ?? name;
+  const open = name.indexOf('[', tick);
+  if (open < 0) return base;
+
+  const args: string[] = [];
+  let depth = 0;
+  let start = -1;
+  for (let i = open + 1; i < name.length; i++) {
+    const c = name[i];
+    if (c === '[') {
+      if (depth === 0) start = i + 1;
+      depth++;
+    } else if (c === ']') {
+      if (depth === 0) break;
+      depth--;
+      if (depth === 0) args.push(name.slice(start, i));
+    }
+  }
+
+  return args.length > 0 ? `${base}<${args.map(shortClrName).join(', ')}>` : base;
 }
 
 const stateNames: Record<number, string> = {

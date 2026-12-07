@@ -18,4 +18,7 @@ public enum ErrorSource
 
     /// <summary>A browser error reported through the client ingest endpoint.</summary>
     Client = 4,
+
+    /// <summary>A broker bridge: a received message the listener could not map to a job (#441). No job exists for it.</summary>
+    Bridge = 5,
 }

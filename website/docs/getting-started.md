@@ -178,7 +178,10 @@ public class SettleInvoice : IJob { public int InvoiceId { get; set; } }
 ```
 
 Messages handled through a saga (`ISagaHandler<TSaga, TMessage>`) count as handled, as do self-handling
-jobs. Unhandled `IRequest<T>` and `IStreamRequest<T>` are not reported — those fail on the calling thread
+jobs, and so does a job sent through a bridge: a direct call such as `sqs.Send<CardPurchased>()` or
+`opt.AddBridgeSend<CardPurchased>(...)` with a concrete type (any generic method marked
+`[RegistersJobHandler]`). A send made through a helper that is itself generic over the type is not seen and
+still warns. Unhandled `IRequest<T>` and `IStreamRequest<T>` are not reported — those fail on the calling thread
 at `Send` / `CreateStream`, where they are already obvious.
 
 ### 7. Define a request (optional)

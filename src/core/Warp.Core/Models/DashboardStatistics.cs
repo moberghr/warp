@@ -41,6 +41,9 @@ public class DashboardStatistics
     /// <summary>Client (browser) events dropped by the ingest pipeline in the last 24h (§8.27).</summary>
     public long ClientRecordsDropped { get; set; }
 
+    /// <summary>Bridge send samples dropped by the send-stats recorder in the last 24h (#441); the Bridges page loses a count, never a send.</summary>
+    public long BridgeRecordsDropped { get; set; }
+
     public int Batches { get; set; }
 
     public int BatchesProcessing { get; set; }
