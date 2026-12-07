@@ -51,6 +51,12 @@ public static class KnockOut
                 property.SetValue(builder, value * factor);
             }
         }
+
+        // The lease TTL must cover three heartbeats (validated at startup); raise it with a slower heartbeat.
+        if (Property(builder, "HealthCheckInterval").GetValue(builder) is TimeSpan beat && beat * 3 > TimeSpan.FromSeconds(30))
+        {
+            Property(builder, "BackgroundServiceLeaseTtl").SetValue(builder, beat * 3);
+        }
     }
 
     private static System.Reflection.PropertyInfo Property(object builder, string name) =>
