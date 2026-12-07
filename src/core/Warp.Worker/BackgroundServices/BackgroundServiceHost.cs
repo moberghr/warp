@@ -26,6 +26,7 @@ public sealed class BackgroundServiceHost<TContext> : BackgroundService
     where TContext : DbContext
 {
     private readonly List<BackgroundServiceSupervisor<TContext>> _supervisors = [];
+    private readonly List<BackgroundServiceLogCollector> _collectors = [];
     private readonly IServiceScopeFactory _scopes;
     private readonly ILogger<BackgroundServiceHost<TContext>> _logger;
     private readonly WarpStartupGate? _startupGate;
@@ -127,6 +128,7 @@ public sealed class BackgroundServiceHost<TContext> : BackgroundService
                 statusObserver);
 
             _supervisors.Add(supervisor);
+            _collectors.Add(collector);
         }
     }
 
@@ -166,6 +168,12 @@ public sealed class BackgroundServiceHost<TContext> : BackgroundService
             // for @me immediately, before waiting on user code. This is the graceful-shutdown
             // failover lever — a hung ExecuteAsync must not strand the lease.
             // Use a short-budget CTS independent of both the host and the passed CT.
+            // Collectors first: log lines written while stopping now fail their FK, which is expected.
+            foreach (var collector in _collectors)
+            {
+                collector.MarkStopping();
+            }
+
             _ = DeleteLeaseAndInstanceRowsAsync();
         }
 

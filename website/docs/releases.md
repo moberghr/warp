@@ -6,7 +6,7 @@ sidebar_position: 6
 
 ## Unreleased
 
-**Fix: a background service that returns when cancelled is not a fault.** The documented contract faults only an `ExecuteAsync` that returns while its token is not cancelled, but the supervisor recorded every return as a fault. A service that ended its `while (!ct.IsCancellationRequested)` loop at a host stop (the docs' own example, and every bridge listener) therefore logged "returned without cancellation" as an error and counted a fault on each shutdown. A return after cancellation now ends the service like a thrown `OperationCanceledException`: a stop at host shutdown, a lease loss for a singleton.
+**Fix: errors and warnings logged by background services at every shutdown.** A `WarpBackgroundService` whose `ExecuteAsync` returned once its token was cancelled (the documented `while (!ct.IsCancellationRequested)` loop) was recorded as a fault at each host stop: an error "returned without cancellation", a `warp.background_services.faulted` count, and a `Faulted` status with a restart count for a singleton that lost its lease. Only a return while the token is not cancelled is a fault now; a return after cancellation is a normal stop, or for a singleton a lease loss that waits and re-acquires. Separately, each service logged a "flush failed" warning at shutdown: the log lines it wrote while stopping cannot be saved once the host has removed its instance row (which it does first, for fast singleton failover). Those lines are still dropped, now at Debug level; a flush that fails for any other reason still warns.
 
 ## 8.5.1
 

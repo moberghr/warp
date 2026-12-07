@@ -83,10 +83,10 @@ internal sealed class BackgroundServiceSupervisor<TContext>
             // NOTE: during host graceful shutdown, BackgroundServiceHost.StopAsync issues a
             // fire-and-forget DELETE of @me's Instance + Lease rows BEFORE awaiting supervisor
             // completion (the failover-speed lever). Final log entries enqueued during shutdown
-            // may hit FK-violation noise in the collector's flush; the violations are caught and
-            // don't propagate, but a small number of shutdown-time log entries may be silently
-            // dropped. This is the accepted trade-off — fast failover beats capturing the last
-            // few shutdown lines.
+            // fail the collector's final flush with an FK violation; the collector confirms the
+            // instance row is gone and drops them at Debug (any other flush failure still warns).
+            // This is the accepted trade-off — fast failover beats capturing the last few
+            // shutdown lines.
             await _collector.StopAsync(CancellationToken.None);
             await _collector.DisposeAsync();
             await TryDeleteAsync(serviceName);

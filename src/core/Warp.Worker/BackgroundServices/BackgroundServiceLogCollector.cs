@@ -1,6 +1,8 @@
 using System.Collections.Concurrent;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Warp.Core;
 using Warp.Core.BackgroundServices;
 using Warp.Core.Data.Entities;
 
@@ -38,6 +40,7 @@ public sealed class BackgroundServiceLogCollector : IBackgroundServiceLogCollect
     // Flush loop
     private CancellationTokenSource? _loopCts;
     private Task? _loopTask;
+    private volatile bool _stopping;
 
     public BackgroundServiceLogCollector(
         string serviceName,
@@ -130,8 +133,9 @@ public sealed class BackgroundServiceLogCollector : IBackgroundServiceLogCollect
     /// <summary>
     /// Drains the in-memory queue and inserts all pending entries in a single batched write.
     /// Opens a scope per flush to avoid DbContext lifetime issues. Never throws: a failed write is
-    /// logged and its entries dropped (at shutdown the instance row may already be gone, an FK
-    /// violation the supervisor accepts).
+    /// logged and its entries dropped. At stop the host has already deleted the instance row (the
+    /// failover lever), so the final flush of entries produced while stopping fails its FK: that is
+    /// expected and logged at Debug; any other failure is a Warning.
     /// </summary>
     public async Task FlushAsync(CancellationToken ct)
     {
@@ -161,9 +165,24 @@ public sealed class BackgroundServiceLogCollector : IBackgroundServiceLogCollect
         }
         catch (Exception ex)
         {
+            if (_stopping && !await InstanceExistsAsync())
+            {
+                _collectorLogger.LogDebug(
+                    ex,
+                    "BackgroundServiceLogCollector: instance row of service {ServiceName} already removed at stop; dropped {Count} entries",
+                    _serviceName,
+                    entries.Count);
+
+                return;
+            }
+
             _collectorLogger.LogWarning(ex, "BackgroundServiceLogCollector: flush failed for service {ServiceName}", _serviceName);
         }
     }
+
+    // The host calls this before it deletes the instance rows at stop, so a flush that fails from then on (the
+    // periodic one while the service is still stopping, or the final one) may be the expected FK violation.
+    internal void MarkStopping() => _stopping = true;
 
     /// <summary>
     /// Starts the background flush loop. Must be called exactly once before log entries are
@@ -201,6 +220,7 @@ public sealed class BackgroundServiceLogCollector : IBackgroundServiceLogCollect
         }
 
         // Final drain — best effort; ignore ct here so the last entries get saved.
+        _stopping = true;
         await FlushAsync(CancellationToken.None);
     }
 
@@ -232,6 +252,32 @@ public sealed class BackgroundServiceLogCollector : IBackgroundServiceLogCollect
             }
 
             await FlushAsync(ct);
+        }
+    }
+
+    // Only asked after a failed flush at stop. When the answer is unknown (the check fails too), the instance is
+    // assumed present so the original failure is still reported as a Warning.
+    private async Task<bool> InstanceExistsAsync()
+    {
+        try
+        {
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            using var scope = _scopeFactory.CreateScope();
+            var serverContext = scope.ServiceProvider.GetService<IWarpServerContext>();
+            if (serverContext == null)
+            {
+                return true;
+            }
+
+            return await serverContext.Context.Set<BackgroundServiceInstance>()
+                .AsNoTracking()
+                .Where(x => x.ServerId == _serverId)
+                .Where(x => x.ServiceName == _serviceName)
+                .AnyAsync(cts.Token);
+        }
+        catch (Exception)
+        {
+            return true;
         }
     }
 
