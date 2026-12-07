@@ -308,8 +308,10 @@ public sealed class PostgresWarpSqlQueries<TContext> : IWarpSqlQueries<TContext>
             FROM heartbeat h
             LEFT JOIN {QualifiedWorkerGroupTable()} w ON w.""{_n.WorkerGroupServerId}"" = h.id";
 
-        _heartbeatSql = HeartbeatSql("statement_timestamp()");
-        _heartbeatLocalTimeSql = HeartbeatSql("{1}");
+        // Parameter names substituted once here, not on every beat (the statement is long and the heartbeat
+        // runs every few seconds on every server).
+        _heartbeatSql = HeartbeatParameterNames(HeartbeatSql("statement_timestamp()"));
+        _heartbeatLocalTimeSql = HeartbeatParameterNames(HeartbeatSql("{1}"));
 
         // Atomic activation: UPDATE ... RETURNING queue flips due rows AND streams back the
         // queue names so the caller can fire one JobEnqueued notification per distinct queue.
@@ -469,11 +471,7 @@ public sealed class PostgresWarpSqlQueries<TContext> : IWarpSqlQueries<TContext>
             await using var cmd = conn.CreateCommand();
 
             cmd.Transaction = context.Database.CurrentTransaction?.GetDbTransaction();
-            cmd.CommandText = (writeLocalTime ? _heartbeatLocalTimeSql : _heartbeatSql)
-                .Replace("{0}", "@p0", StringComparison.Ordinal)
-                .Replace("{1}", "@p1", StringComparison.Ordinal)
-                .Replace("{2}", "@p2", StringComparison.Ordinal)
-                .Replace("{3}", "@p3", StringComparison.Ordinal);
+            cmd.CommandText = writeLocalTime ? _heartbeatLocalTimeSql : _heartbeatSql;
             AddParameter(cmd, "@p0", serverId);
             AddParameter(cmd, "@p1", now);
             AddParameter(cmd, "@p2", (object?)memoryBytes ?? DBNull.Value);
@@ -524,6 +522,12 @@ public sealed class PostgresWarpSqlQueries<TContext> : IWarpSqlQueries<TContext>
             }
         }
     }
+
+    private static string HeartbeatParameterNames(string sql) =>
+        sql.Replace("{0}", "@p0", StringComparison.Ordinal)
+            .Replace("{1}", "@p1", StringComparison.Ordinal)
+            .Replace("{2}", "@p2", StringComparison.Ordinal)
+            .Replace("{3}", "@p3", StringComparison.Ordinal);
 
     private static void AddParameter(System.Data.Common.DbCommand cmd, string name, object value)
     {
