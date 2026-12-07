@@ -77,7 +77,7 @@ jobs:
           databases = {
               "PostgreSQL 17": {"filter": pg, "postgres_image": "postgres:17.12"},
               "PostgreSQL 18": {"filter": pg, "postgres_image": "postgres:18.7"},
-              "SQL Server 2022": {"filter": sql, "sqlserver_image": "mcr.microsoft.com/mssql/server:2022-CU28-ubuntu-22.04"},
+              "SQL Server 2022": {"filter": sql, "sqlserver_image": "mcr.microsoft.com/mssql/server:2022-CU27-GDR2-ubuntu-22.04"},
               "SQL Server 2025": {"filter": sql, "sqlserver_image": "mcr.microsoft.com/mssql/server:2025-CU11-ubuntu-22.04"},
               "NoDb": {"filter": '--filter-trait "Category=NoDb"'},
           }
