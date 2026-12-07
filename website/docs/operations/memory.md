@@ -36,15 +36,17 @@ The number of workers, the prefetch size and the connection-pool size have no me
 
 ## A server that stays idle
 
-The table above is taken right after a forced garbage collection. A server left idle for a long time holds more.
-Its server tasks allocate a little on every tick, and the GC lets that garbage build up until it reaches the
-generation-0 budget. The GC then collects it, but keeps the memory committed while the machine has memory to spare.
+The table above is taken right after a forced garbage collection. A server left idle holds more, and how much
+changes over the first hours. Its server tasks allocate a little on every tick. The GC lets that garbage build up
+to its generation-0 budget, which it sizes from the live heap and from the memory the process may use, and keeps
+the memory committed after collecting it. As idle collections repeat, the GC shrinks the budget again.
 
-How large that budget is depends on the live heap and on the memory the process may use. Measured after 25 minutes
-of idle in a container with a 1 GB limit, a server held about 175 MB of private memory, about 120 MB more than the
-same app without Warp. About 70 MB of that was this retained generation 0.
+Measured in a container with a 1 GB limit, a server held about 170 MB of private memory after 25 minutes of idle,
+about 110 MB more than the same app without Warp. Most of that peak was the generation-0 budget. After 3 hours of
+idle it held about 135 MB, about 75 MB more than the app without Warp. Freed native memory kept by glibc grows over
+the same hours; `MALLOC_ARENA_MAX=2` (below) reduces it.
 
-A memory limit bounds the budget:
+A memory limit bounds the early peak:
 
 | Memory limit | Server, private memory after 25 minutes idle |
 |---|---|
@@ -53,7 +55,8 @@ A memory limit bounds the budget:
 | Container limit 256 MB | about 135 MB |
 | `DOTNET_GCHeapHardLimit=0x8000000` (128 MB heap) | about 135 MB |
 
-Give the container a realistic memory limit, or set `DOTNET_GCHeapHardLimit`. Under a tighter limit the GC
+Give the container a realistic memory limit, or set `DOTNET_GCHeapHardLimit`, when the first hour's peak
+matters. Under a tighter limit the GC
 collects more often. That costs a little CPU on an idle server and changes nothing about how jobs run. Keep the
 heap limit well above the live heap plus your app's working set: allocations past a hard limit throw
 `OutOfMemoryException`.
