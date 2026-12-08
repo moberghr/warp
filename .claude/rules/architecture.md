@@ -52,7 +52,7 @@
 
 ## Lossy In-Process Pipelines
 
-- **§2.19** Every "record now, persist/publish later" pipeline uses ONE model in `Warp.Core.Buffering`: **`DrainQueue<T>`** (bounded; `TryAdd` never waits, returns `false` when full so the producer counts the drop) + **`DrainService<T>`** (wait, take up to `BatchSize`, `FlushAsync`; at shutdown drain within `ShutdownDrainBudget`). Users: the adapter, endpoint and client-event flushers, `EnqueueNotificationRelay` and the bridge's `BridgeSendStatsFlusher` (drained from `BridgeSendRecorder`). **`FlushAsync` must not throw.** NOT for the worker-path `WarpCounterBuffer` (§6.2) or `JobLogCollector`. Guard: `DrainServiceTests`.
+- **§2.19** Every "record now, persist/publish later" pipeline uses ONE model in `Warp.Core.Buffering`: **`DrainQueue<T>`** (bounded; `TryAdd` never waits, returns `false` when full so the producer counts the drop) + **`DrainService<T>`** (wait, take up to `BatchSize`, `FlushAsync`; at shutdown drain within `ShutdownDrainBudget`). Users: the adapter, endpoint and client-event flushers, `EnqueueNotificationRelay` and the bridge's `BridgeSendStatsFlusher` (drained from `BridgeSendRecorder`). An opt-in `BatchWindow` (default zero; the bridge send-stats flusher sets one) waits on `Clock` once items are present so close arrivals share one flush; stopping mid-window leaves the items to the shutdown drain. **`FlushAsync` must not throw.** NOT for the worker-path `WarpCounterBuffer` (§6.2) or `JobLogCollector`. Guard: `DrainServiceTests`.
 
 ## Path-scoped sections
 

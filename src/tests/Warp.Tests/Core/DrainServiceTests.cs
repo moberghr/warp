@@ -1,3 +1,5 @@
+using System.Threading.Channels;
+using Microsoft.Extensions.Time.Testing;
 using Shouldly;
 using Warp.Core.Buffering;
 
@@ -68,5 +70,144 @@ public class DrainServiceTests
         queue.Complete();
 
         queue.TryAdd(1).ShouldBeFalse();
+    }
+
+    [TimedFact]
+    public async Task Loop_ZeroWindow_FlushesWithoutWaitingForTheClock()
+    {
+        await using var drain = new TestDrain(TimeSpan.Zero, batchSize: 10);
+        await drain.StartAsync(CancellationToken.None);
+
+        drain.Queue.TryAdd(1).ShouldBeTrue();
+
+        (await drain.NextFlushAsync()).ShouldBe([1]);
+        drain.FakeClock.TimerCreated.Task.IsCompleted.ShouldBeFalse();
+    }
+
+    [TimedFact]
+    public async Task Loop_ItemsArriveWithinWindow_FlushesThemTogether()
+    {
+        await using var drain = new TestDrain(TimeSpan.FromMilliseconds(250), batchSize: 10);
+        await drain.StartAsync(CancellationToken.None);
+        drain.Queue.TryAdd(1).ShouldBeTrue();
+        await drain.FakeClock.TimerCreated.Task.WaitAsync(Xunit.TestContext.Current.CancellationToken);
+        drain.Queue.TryAdd(2).ShouldBeTrue();
+
+        drain.FakeClock.Advance(TimeSpan.FromMilliseconds(250));
+
+        (await drain.NextFlushAsync()).ShouldBe([1, 2]);
+    }
+
+    [TimedFact]
+    public async Task Loop_FullBatchQueued_SkipsTheWindow()
+    {
+        await using var drain = new TestDrain(TimeSpan.FromMilliseconds(250), batchSize: 2);
+        drain.Queue.TryAdd(1).ShouldBeTrue();
+        drain.Queue.TryAdd(2).ShouldBeTrue();
+
+        await drain.StartAsync(CancellationToken.None);
+
+        (await drain.NextFlushAsync()).ShouldBe([1, 2]);
+        drain.FakeClock.TimerCreated.Task.IsCompleted.ShouldBeFalse();
+    }
+
+    [TimedFact]
+    public async Task Stop_DuringWindow_StillFlushesQueuedItems()
+    {
+        await using var drain = new TestDrain(TimeSpan.FromMilliseconds(250), batchSize: 10);
+        await drain.StartAsync(CancellationToken.None);
+        drain.Queue.TryAdd(1).ShouldBeTrue();
+        await drain.FakeClock.TimerCreated.Task.WaitAsync(Xunit.TestContext.Current.CancellationToken);
+
+        await drain.StopAsync(CancellationToken.None);
+
+        drain.Flushed.ShouldHaveSingleItem().ShouldBe([1]);
+    }
+
+    [TimedFact]
+    public async Task Stop_Idle_NeitherWaitsNorFlushes()
+    {
+        await using var drain = new TestDrain(TimeSpan.FromMilliseconds(250), batchSize: 10);
+        await drain.StartAsync(CancellationToken.None);
+
+        await drain.StopAsync(CancellationToken.None);
+
+        drain.Flushed.ShouldBeEmpty();
+        drain.FakeClock.TimerCreated.Task.IsCompleted.ShouldBeFalse();
+    }
+
+    // Signals when the loop starts its window wait, so a test advances the clock only once the timer exists.
+    private sealed class SignallingTimeProvider : FakeTimeProvider
+    {
+        public TaskCompletionSource TimerCreated { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            var timer = base.CreateTimer(callback, state, dueTime, period);
+            TimerCreated.TrySetResult();
+
+            return timer;
+        }
+    }
+
+    private sealed class TestDrain : DrainService<int>, IAsyncDisposable
+    {
+        private readonly TimeSpan _window;
+        private readonly int _batchSize;
+        private readonly Channel<List<int>> _flushes = Channel.CreateUnbounded<List<int>>();
+        private readonly List<List<int>> _flushed = [];
+
+        public TestDrain(TimeSpan window, int batchSize)
+        {
+            _window = window;
+            _batchSize = batchSize;
+        }
+
+        public DrainQueue<int> Queue { get; } = new(16);
+
+        public SignallingTimeProvider FakeClock { get; } = new();
+
+        public IReadOnlyList<List<int>> Flushed
+        {
+            get
+            {
+                lock (_flushed)
+                {
+                    return [.. _flushed];
+                }
+            }
+        }
+
+        protected override ChannelReader<int> Reader => Queue.Reader;
+
+        protected override int BatchSize => _batchSize;
+
+        protected override TimeSpan ShutdownDrainBudget => TimeSpan.FromSeconds(5);
+
+        protected override TimeSpan BatchWindow => _window;
+
+        protected override TimeProvider Clock => FakeClock;
+
+        public async Task<List<int>> NextFlushAsync() => await _flushes.Reader.ReadAsync(Xunit.TestContext.Current.CancellationToken);
+
+        public async ValueTask DisposeAsync()
+        {
+            await StopAsync(CancellationToken.None);
+            Dispose();
+        }
+
+        protected override void CompleteWriting() => Queue.Complete();
+
+        protected override Task FlushAsync(List<int> batch, CancellationToken cancellationToken)
+        {
+            lock (_flushed)
+            {
+                _flushed.Add(batch);
+            }
+
+            _flushes.Writer.TryWrite(batch);
+
+            return Task.CompletedTask;
+        }
     }
 }
