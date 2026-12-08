@@ -4,6 +4,10 @@ sidebar_position: 6
 
 # Releases
 
+## Unreleased
+
+**Fix: two Warp hosts in one process on the same `DbContext` type shared one model.** EF Core caches a model per context type, so the second host in a process (a second `AddWarp` service provider, as in a multi-tenant process or a test run) with another `Schema`, other entity configurators or other resolved table and column names got the first host's model, and Warp's own contexts (the server context and the Warp context) read and wrote the first host's tables. Warp's contexts now key their model by the schema, the entity configurators and the resolved names, so hosts that agree still share one model. The application's context is keyed the same way when Warp completes its model (it does not call `ApplyWarpModel` itself), unless the application replaces `IModelCacheKeyFactory` itself, in which case its key is left as it is. A single host per process sees no change. No migration, no API change.
+
 ## 9.0.0
 
 *2026-12-08*

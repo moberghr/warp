@@ -559,9 +559,25 @@ public static class ServiceConfiguration
                 builder.AddWarpInterceptors();
                 AddEnqueueNotificationInterceptor(builder, sp);
                 builder.ReplaceService<IModelCustomizer, WarpModelCustomizer>();
+                KeyModelByWarpConfiguration(builder);
                 return builder.Options;
             },
             descriptor.Lifetime));
+    }
+
+    // WarpModelCustomizer completes TContext's model from the host's schema and entity configurators, so two hosts
+    // in one process on the same TContext with another schema must not share it: key the model by them. An
+    // application that keys its model itself (its own IModelCacheKeyFactory, the schema-per-tenant pattern) owns
+    // the key, and is left alone.
+    private static void KeyModelByWarpConfiguration(DbContextOptionsBuilder builder)
+    {
+        var replaced = builder.Options.FindExtension<CoreOptionsExtension>()?.ReplacedServices;
+        if (replaced != null && replaced.Keys.Any(x => x.Item1 == typeof(IModelCacheKeyFactory)))
+        {
+            return;
+        }
+
+        builder.ReplaceService<IModelCacheKeyFactory, WarpModelCacheKeyFactory>();
     }
 
     // TContext only: the server context (AddWarpInterceptors in Warp.Worker) must not get it — server
