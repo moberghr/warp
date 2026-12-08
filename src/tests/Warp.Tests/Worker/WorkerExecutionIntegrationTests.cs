@@ -138,6 +138,44 @@ public abstract class WorkerExecutionIntegrationTestsBase : IntegrationTestBase
         processing.Timestamp.ShouldBeLessThanOrEqualTo(completed.Timestamp);
     }
 
+    // Rule 2.20: every heartbeat measures the database clock's offset again, each time off by up to half its
+    // round trip. A measurement that came out smaller while a job ran stepped the clock back, and the job's
+    // "Processing" row (stamped at the claim) landed after its "Completed" row (CI SQL Server, 6.5 ms).
+    // The periodic heartbeat is off, so the only measurement is the one this test makes, mid-handler.
+    [TimedTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task GivenTheClockIsMeasuredSmallerWhileAJobRuns_WhenItCompletes_ThenItsProcessingLogStillPrecedesItsCompletion(bool useDispatcher)
+    {
+        var ct = Xunit.TestContext.Current.CancellationToken;
+        var barrier = new BarrierSignal();
+        await using var server = await StartAsync(useDispatcher, barrier, configure: cfg => cfg.HealthCheckInterval = null);
+        var publisher = server.CreatePublisher();
+        var jobId = await publisher.Enqueue(new BarrierRequest());
+        await publisher.SaveChangesAsync(ct);
+
+        try
+        {
+            (await barrier.Running.WaitAsync(TimeSpan.FromSeconds(5), ct)).ShouldBeTrue("the handler never started");
+
+            // Half a second smaller: within what a measurement's error can explain (DatabaseClock.MaxSampleRoundTrip).
+            var clock = server.DatabaseClock;
+            var measuredAt = clock.Local.GetUtcNow();
+            clock.Record(measuredAt, measuredAt, (measuredAt + clock.Offset - TimeSpan.FromMilliseconds(500)).UtcDateTime);
+        }
+        finally
+        {
+            barrier.CanFinish.Release();
+        }
+
+        await server.WaitForJobState(jobId, State.Completed, TimeSpan.FromSeconds(5));
+
+        var logs = await server.GetJobLogs(jobId);
+        var processing = logs.Single(x => string.Equals(x.EventType, "Processing", StringComparison.Ordinal));
+        var completed = logs.Single(x => string.Equals(x.EventType, "Completed", StringComparison.Ordinal));
+        processing.Timestamp.ShouldBeLessThanOrEqualTo(completed.Timestamp);
+    }
+
     [TimedTheory]
     [InlineData(false)]
     [InlineData(true)]

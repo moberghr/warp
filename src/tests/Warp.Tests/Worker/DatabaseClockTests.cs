@@ -87,6 +87,85 @@ public class DatabaseClockTests
         timestamp.ShouldBe(local.GetTimestamp());
     }
 
+    [TimedFact]
+    public void GetUtcNow_WhenTheNextMeasurementIsALittleSmaller_NeverGoesBack()
+    {
+        // Arrange — every heartbeat measures the offset again, each time off by up to half its round trip.
+        // A job claimed just before a measurement that came out 15 ms smaller and completed 1 ms after it
+        // got a "Processing" row 14 ms after its "Completed" row (CI SQL Server, 6.5 ms).
+        var local = new FakeTimeProvider(LocalNow);
+        var clock = new DatabaseClock(local);
+        clock.Record(LocalNow, LocalNow, LocalNow.AddMilliseconds(20).UtcDateTime);
+        var before = clock.GetUtcNow();
+        local.Advance(TimeSpan.FromMilliseconds(1));
+        var measuredAt = local.GetUtcNow();
+
+        // Act
+        var offset = clock.Record(measuredAt, measuredAt, measuredAt.AddMilliseconds(5).UtcDateTime);
+        var after = clock.GetUtcNow();
+
+        // Assert
+        offset.ShouldBe(TimeSpan.FromMilliseconds(5));
+        clock.Offset.ShouldBe(TimeSpan.FromMilliseconds(5));
+        after.ShouldBeGreaterThanOrEqualTo(before);
+    }
+
+    [TimedFact]
+    public void GetUtcNow_AfterASmallerMeasurement_MovesForwardWhileItCatchesUpAndThenAppliesIt()
+    {
+        // Arrange — 15 ms smaller: the clock runs at half speed for 30 ms, then is the new offset exactly.
+        var local = new FakeTimeProvider(LocalNow);
+        var clock = new DatabaseClock(local);
+        clock.Record(LocalNow, LocalNow, LocalNow.AddMilliseconds(20).UtcDateTime);
+        clock.Record(LocalNow, LocalNow, LocalNow.AddMilliseconds(5).UtcDateTime);
+        var readings = new List<DateTimeOffset>();
+
+        // Act
+        for (var i = 0; i < 40; i++)
+        {
+            readings.Add(clock.GetUtcNow());
+            local.Advance(TimeSpan.FromMilliseconds(1));
+        }
+
+        // Assert
+        readings[0].ShouldBe(LocalNow.AddMilliseconds(20));
+        readings[10].ShouldBe(LocalNow.AddMilliseconds(25));
+        readings.Zip(readings.Skip(1)).ShouldAllBe(x => x.Second > x.First);
+        readings[30].ShouldBe(LocalNow.AddMilliseconds(35));
+        readings[39].ShouldBe(LocalNow.AddMilliseconds(44));
+    }
+
+    [TimedFact]
+    public void GetUtcNow_WhenTheNextMeasurementIsALargerOffset_AppliesItAtOnce()
+    {
+        // Arrange — a forward step cannot put a later stamp before an earlier one.
+        var local = new FakeTimeProvider(LocalNow);
+        var clock = new DatabaseClock(local);
+        clock.Record(LocalNow, LocalNow, LocalNow.AddMilliseconds(5).UtcDateTime);
+
+        // Act
+        clock.Record(LocalNow, LocalNow, LocalNow.AddMilliseconds(20).UtcDateTime);
+
+        // Assert
+        clock.GetUtcNow().ShouldBe(LocalNow.AddMilliseconds(20));
+    }
+
+    [TimedFact]
+    public void GetUtcNow_WhenTheNextMeasurementIsSmallerThanAnyMeasurementErrorExplains_AppliesItAtOnce()
+    {
+        // Arrange — a host clock found an hour fast is a real skew, not noise: catching up at half speed
+        // would keep it wrong for two hours, so it is corrected at once (rule 2.20).
+        var local = new FakeTimeProvider(LocalNow);
+        var clock = new DatabaseClock(local);
+        clock.Record(LocalNow, LocalNow, LocalNow.UtcDateTime);
+
+        // Act
+        clock.Record(LocalNow, LocalNow, LocalNow.AddHours(-1).UtcDateTime);
+
+        // Assert
+        clock.GetUtcNow().ShouldBe(LocalNow.AddHours(-1));
+    }
+
     // Every server component DI builds must read the database's clock (#350): a constructor that takes a plain
     // TimeProvider gets the host's local clock and silently compares another server's times on it. The types
     // listed are built by their host, which passes its own (keyed) clock down.
