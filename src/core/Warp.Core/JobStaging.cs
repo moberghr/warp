@@ -22,6 +22,7 @@ internal sealed class JobStaging
     private readonly IServiceProvider _serviceProvider;
     private readonly Action _onStaged;
     private readonly bool _emitEnqueueTelemetry;
+    private readonly CreatedLogMessage _createdLogMessage = new();
 
     // emitEnqueueTelemetry: the enqueued meter and the producer span at stage time, as Publisher always has. The bridge
     // listener turns it off, because it may stage a message more than once before one commit, and records the meter
@@ -202,7 +203,7 @@ internal sealed class JobStaging
             EventType = "Created",
             Level = "Information",
             Timestamp = now,
-            Message = $"Job created in queue \"{newJob.Queue}\"",
+            Message = _createdLogMessage.For(newJob.Queue),
         });
         _onStaged();
 

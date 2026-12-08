@@ -4,6 +4,12 @@ sidebar_position: 6
 
 # Releases
 
+## Unreleased
+
+**Less memory per staged job.** `IPublisher` and `IBatchPublisher` built the "Job created in queue …" log text anew for every job they staged; jobs staged in a row on the same queue now share one copy. The stored text is unchanged. Measured: 88 bytes less live heap per staged job (1,749 → 1,661 bytes with a small payload).
+
+**Docs: [Staging Many Jobs in One Save](./features/outbox-pattern.md#staging-many-jobs-in-one-save).** What a large outbox save costs in memory (a peak of about 8 KB per job while `SaveChangesAsync` runs, so tens of thousands of jobs in one save cost hundreds of megabytes) and how to bound it: save in chunks inside one explicit transaction, optionally with `ChangeTracker.Clear()`, and what `Clear()` does to your own tracked entities.
+
 ## 9.0.0
 
 *2026-12-08*

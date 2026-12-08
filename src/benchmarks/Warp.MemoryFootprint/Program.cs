@@ -34,6 +34,14 @@ if (Environment.GetEnvironmentVariable("MF_MAXPOOL") is { Length: > 0 } maxPool)
     connectionString += ";Maximum Pool Size=" + maxPool;
 }
 
+// `--staged`: memory cost of jobs staged through IPublisher before and during the save (StagedJobs.cs), not a variant.
+if (args.Contains("--staged"))
+{
+    await StagedJobs.RunAsync(connectionString);
+
+    return;
+}
+
 var migrate = args.Contains("--migrate");
 
 var hasDb = variant is not "A";

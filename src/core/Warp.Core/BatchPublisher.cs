@@ -165,6 +165,7 @@ public sealed class BatchPublisher<TContext> : IBatchPublisher, IDisposable
         }
 
         var logs = new List<JobLog>();
+        var createdLogMessage = new CreatedLogMessage();
         foreach (var job in batchChildJobs)
         {
             logs.Add(new JobLog
@@ -173,7 +174,7 @@ public sealed class BatchPublisher<TContext> : IBatchPublisher, IDisposable
                 EventType = "Created",
                 Level = "Information",
                 Timestamp = now,
-                Message = $"Job created in queue \"{job.Queue}\"",
+                Message = createdLogMessage.For(job.Queue),
             });
         }
 
