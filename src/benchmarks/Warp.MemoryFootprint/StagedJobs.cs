@@ -90,6 +90,9 @@ public static class StagedJobs
     //   floor       FloorRow (Guid + string) added to the same context
     //   objects     the Job + JobLog objects Warp builds, held in a list, never tracked (Warp's own part, no EF)
     //   attach      the same objects built first, then added to the context (EF's part for Warp's rows)
+    //   jobs-chunked(-clear) IPublisher.Enqueue, saved every MF_CHUNK jobs (5000) inside one explicit transaction,
+    //               committed once; -clear also calls ChangeTracker.Clear() after each chunk's save. Peak covers the
+    //               whole loop; afterSave is after the last save, before the commit.
     private static async Task RunOnceAsync(IServiceProvider services, string mode, int n, int sampleMs, CommandCounter commands, string? pauseDir, bool quiet)
     {
         var m = await MeasureScopeAsync(services, mode, n, sampleMs, commands, pauseDir);
@@ -134,6 +137,12 @@ public static class StagedJobs
         var db = scope.ServiceProvider.GetRequiredService<StagedDbContext>();
         var publisher = scope.ServiceProvider.GetService<IPublisher>()!;
         var m = new Measurement { Before = LiveBytes(), Probe = new WeakReference(db) };
+        if (mode.StartsWith("jobs-chunked", StringComparison.Ordinal))
+        {
+            await StageInChunksAsync(db, publisher, n, sampleMs, clear: mode.EndsWith("-clear", StringComparison.Ordinal), m);
+
+            return m;
+        }
 
         var alloc0 = GC.GetTotalAllocatedBytes(precise: true);
         var sw = Stopwatch.StartNew();
@@ -182,6 +191,35 @@ public static class StagedJobs
         GC.KeepAlive(built);
 
         return m;
+    }
+
+    private static async Task StageInChunksAsync(StagedDbContext db, IPublisher publisher, int n, int sampleMs, bool clear, Measurement m)
+    {
+        var chunk = int.TryParse(Environment.GetEnvironmentVariable("MF_CHUNK"), CultureInfo.InvariantCulture, out var c) ? c : 5000;
+        var sampler = new PeakSampler(sampleMs);
+        var alloc0 = GC.GetTotalAllocatedBytes(precise: true);
+        var sw = Stopwatch.StartNew();
+        await using var transaction = await db.Database.BeginTransactionAsync();
+        for (var i = 0; i < n; i++)
+        {
+            await publisher.Enqueue(new StagedJob(i, "note-" + i.ToString(CultureInfo.InvariantCulture)));
+            if ((i + 1) % chunk != 0 && i != n - 1)
+            {
+                continue;
+            }
+
+            await publisher.SaveChangesAsync();
+            if (clear)
+            {
+                db.ChangeTracker.Clear();
+            }
+        }
+
+        m.SaveTime = sw.Elapsed;
+        m.AllocSave = GC.GetTotalAllocatedBytes(precise: true) - alloc0;
+        m.Peak = sampler.Stop();
+        m.AfterSave = LiveBytes();
+        await transaction.CommitAsync();
     }
 
     // The objects JobStaging.CreateJob builds for one Enqueue with no publish behaviors, no Activity and no parent.
