@@ -86,6 +86,7 @@ const sidebars: SidebarsConfig = {
         "operations/configuration",
         "operations/ef-core-integration",
         "operations/connection-pooling",
+        "operations/memory",
         "operations/crash-recovery",
         "operations/dashboard-auth",
         "operations/multi-project-source-gen",

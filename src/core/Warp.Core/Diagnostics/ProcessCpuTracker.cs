@@ -7,6 +7,9 @@ namespace Warp.Core.Diagnostics;
 /// can't hold this themselves because they are disposed between iterations — the <c>_previousCpuTime</c>
 /// delta would reset every few seconds and produce near-zero CPU % readings. Registered as a singleton
 /// and shared by the server <c>Heartbeat</c> task and the non-server application heartbeat host.
+/// Reads <see cref="Environment.WorkingSet"/> and <see cref="Environment.CpuUsage"/>: the same numbers as
+/// <c>Process.WorkingSet64</c> / <c>TotalProcessorTime</c>, without building a <c>Process</c> on every beat (on
+/// Linux that also read every thread's <c>/proc</c> stat file).
 /// </summary>
 public sealed class ProcessCpuTracker
 {
@@ -17,8 +20,7 @@ public sealed class ProcessCpuTracker
     {
         try
         {
-            using var process = System.Diagnostics.Process.GetCurrentProcess();
-            _previousCpuTime = process.TotalProcessorTime;
+            _previousCpuTime = Environment.CpuUsage.TotalTime;
         }
         catch
         {
@@ -32,13 +34,12 @@ public sealed class ProcessCpuTracker
     {
         try
         {
-            using var process = System.Diagnostics.Process.GetCurrentProcess();
-            var workingSet = process.WorkingSet64;
+            var workingSet = Environment.WorkingSet;
             double? cpuPercent = null;
 
             if (_previousCpuTime.HasValue)
             {
-                var currentCpuTime = process.TotalProcessorTime;
+                var currentCpuTime = Environment.CpuUsage.TotalTime;
                 var wallElapsed = (now - _previousWallTime).TotalMilliseconds;
                 if (wallElapsed > 0)
                 {
