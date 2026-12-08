@@ -79,6 +79,12 @@ public abstract class BridgeListenerTestsBase : IAsyncLifetime
         AddPurchase("o-1");
         _broker.Add(Address, "{}", new() { ["Type"] = "NobodyKnowsMe" });
         var listener = CreateListener();
+
+        // The one sanctioned read of TContext (§2.14): the Warp contexts' table and column names, read once per host
+        // when EF first builds a Warp context's model. EF caches that model per process, so left lazy it lands on
+        // whichever test builds it first, this one included when it runs first. Taken up front, it counts here.
+        _provider!.GetRequiredService<IWarpServerModelNames>().GetNames(typeof(Job)).ShouldNotBeNull();
+        Volatile.Read(ref _hostContextResolutions).ShouldBe(1, "the model names are read from the host's context, once");
         Volatile.Write(ref _hostContextResolutions, 0);
 
         var outcome = await listener.PollOnceAsync(CT);
