@@ -315,6 +315,50 @@ public sealed class PublisherContractTests
     }
 
     [TimedFact]
+    public async Task StartNew_TwoItemsInAQueue_ItemsShareOneCreatedLogMessageInstance()
+    {
+        await using var ctx = NewContext();
+        var publisher = NewBatchPublisher(ctx);
+
+        var id = await publisher.StartNew([new UnitRequest(), new UnitRequest()], queue: "critical");
+
+        var itemLogs = Staged<JobLog>(ctx).Where(x => x.JobId != id).ToList();
+        itemLogs.Count.ShouldBe(2);
+        ReferenceEquals(itemLogs[0].Message, itemLogs[1].Message).ShouldBeTrue();
+    }
+
+    [TimedFact]
+    public async Task Enqueue_TwoJobsInOneQueue_ShareOneCreatedLogMessageInstance()
+    {
+        await using var ctx = NewContext();
+        var publisher = NewPublisher(ctx);
+
+        await publisher.Enqueue(new UnitRequest(), "critical");
+        await publisher.Enqueue(new UnitRequest(), "critical");
+
+        var logs = Staged<JobLog>(ctx);
+        logs.Count.ShouldBe(2);
+        logs[0].Message.ShouldBe("Job created in queue \"critical\"");
+        ReferenceEquals(logs[0].Message, logs[1].Message).ShouldBeTrue();
+    }
+
+    [TimedFact]
+    public async Task Enqueue_QueuesInTurn_EachCreatedLogNamesItsOwnJobsQueue()
+    {
+        await using var ctx = NewContext();
+        var publisher = NewPublisher(ctx);
+
+        var first = await publisher.Enqueue(new UnitRequest(), "alpha");
+        var second = await publisher.Enqueue(new UnitRequest(), "beta");
+        var third = await publisher.Enqueue(new UnitRequest(), "alpha");
+
+        var logs = Staged<JobLog>(ctx).ToDictionary(x => x.JobId, x => x.Message);
+        logs[first].ShouldBe("Job created in queue \"alpha\"");
+        logs[second].ShouldBe("Job created in queue \"beta\"");
+        logs[third].ShouldBe("Job created in queue \"alpha\"");
+    }
+
+    [TimedFact]
     public async Task SaveChangesAsync_AfterStartNew_PersistsTheBatchAndItems()
     {
         await using var ctx = NewContext();
