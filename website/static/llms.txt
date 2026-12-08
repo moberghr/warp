@@ -79,6 +79,7 @@ Facts an agent should get right:
 - [Configuration](https://moberghr.github.io/warp/docs/operations/configuration.md): Workers, polling, retention, dispatcher mode, worker groups, schema, naming conventions
 - [EF Core Integration](https://moberghr.github.io/warp/docs/operations/ef-core-integration.md): DbContext setup, the server-internal context, migrations, naming conventions
 - [Connection Pooling](https://moberghr.github.io/warp/docs/operations/connection-pooling.md): Which lock shapes need a session-mode connection; transaction-mode poolers (Neon -pooler, Supabase 6543, Azure 6432); Warp's own `:warp-server` pool
+- [Memory Footprint](https://moberghr.github.io/warp/docs/operations/memory.md): What a Warp server adds to an ASP.NET Core process (GC heap, JIT, native), how an idle server peaks then settles, and the .NET, C library and container settings that reduce it
 - [Crash Recovery](https://moberghr.github.io/warp/docs/operations/crash-recovery.md): Sliding invisibility timeout, keep-alive, stale job recovery
 - [Dashboard Auth](https://moberghr.github.io/warp/docs/operations/dashboard-auth.md): MapWarpDashboard + RequireAuthorization, built-in cookie login, localhost-only, the X-Warp-Request header and login throttling
 - [Testing Apps That Use Warp](https://moberghr.github.io/warp/docs/operations/testing-apps.md): RemoveWarpHostedServices() for WebApplicationFactory tests, RequireDatabaseAtStartup, tests that need a real database
