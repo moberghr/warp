@@ -33,6 +33,7 @@ A new package, `Moberg.Warp.Bridge.Aws`, connects Warp to Amazon SQS and SNS at 
 - **Logs of a generic or nested background service reach the dashboard.** Log capture matched a service's `Type.FullName`, which for a generic or nested class is not the category `ILogger<T>` asks for, so none of its logs reached the dashboard. The host now derives the category the way `ILogger<T>` does.
 - **Logs of two background services of one class reach the dashboard.** Log capture was keyed by the class, so when one `WarpBackgroundService` class was registered twice (under two names) only the first one's logs reached the dashboard. Capture is now keyed by the service name.
 - **A job's log rows are no longer stamped out of order.** Warp stamps its rows with the database's clock, which each server measures again on every heartbeat, and each measurement is off by a little. A new measurement slightly smaller than the last stepped the clock back, so a job that finished in that moment could get its "Processing" row stamped after its "Completed" row, and the job page showed them reversed. The clock now catches up to a slightly smaller measurement gradually instead of stepping back; a real correction (a host clock found to be off) still applies at once.
+
 ### Dashboard
 
 - **Short ids are the random tail of the id.** Job ids are UUID v7, so their first 8 hex digits are the creation time and jobs created close together showed the same short id. The short form is now the last 8 characters, still a literal substring of the full id for searching.
