@@ -242,19 +242,31 @@ public abstract class BatchedCompletionIntegrationTestsBase : IntegrationTestBas
         var logs = await server.GetJobLogs(jobId);
         logs.ShouldContain(l => l.EventType == "Cancelled");
 
-        await server.FlushCountersAsync(Xunit.TestContext.Current.CancellationToken);
-
-        // Both the aggregate and hourly counters must be written, matching non-dispatcher mode.
-        var ctx = Fixture.CreateContext();
+        // Both the aggregate and hourly counters must be written, matching non-dispatcher mode. The batch hands
+        // its increments to the counter buffer only after its commit (rule 6.2), so the row can read Deleted
+        // while the buffer is still empty: flush until they arrive, then assert each was counted exactly once.
         var hourSuffix = DateTime.UtcNow.ToString("yyyy-MM-dd-HH", System.Globalization.CultureInfo.InvariantCulture);
-        var aggregateSum = await ctx.Set<Counter>()
-            .Where(c => c.Key == "stats:deleted")
-            .SumAsync(c => c.Value, Xunit.TestContext.Current.CancellationToken);
-        aggregateSum.ShouldBe(1);
+        long aggregateSum = 0;
+        long hourlySum = 0;
+        await WarpTestServer.WaitUntil(
+            "stats:deleted reaching Counter rows",
+            async () =>
+            {
+                await server.FlushCountersAsync(Xunit.TestContext.Current.CancellationToken);
+                var ctx = Fixture.CreateContext();
+                aggregateSum = await ctx.Set<Counter>()
+                    .Where(c => c.Key == "stats:deleted")
+                    .SumAsync(c => (long)c.Value, Xunit.TestContext.Current.CancellationToken);
+                hourlySum = await ctx.Set<Counter>()
+                    .Where(c => c.Key == $"stats:deleted:{hourSuffix}")
+                    .SumAsync(c => (long)c.Value, Xunit.TestContext.Current.CancellationToken);
 
-        var hourlySum = await ctx.Set<Counter>()
-            .Where(c => c.Key == $"stats:deleted:{hourSuffix}")
-            .SumAsync(c => c.Value, Xunit.TestContext.Current.CancellationToken);
+                return aggregateSum > 0 && hourlySum > 0;
+            },
+            TimeSpan.FromSeconds(5),
+            Xunit.TestContext.Current.CancellationToken);
+
+        aggregateSum.ShouldBe(1);
         hourlySum.ShouldBe(1);
     }
 
