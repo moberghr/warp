@@ -72,3 +72,84 @@ public sealed class DebugLoggingService : WarpBackgroundService
         await _signal.CanFinish.WaitAsync(ct);
     }
 }
+
+/// <summary>
+/// One class registered twice under different names: both share the <c>ILogger&lt;NamedLoggingService&gt;</c>
+/// category, so the test proves log capture is keyed by service name, not type.
+/// </summary>
+public sealed class NamedLoggingService : WarpBackgroundService
+{
+    private readonly string _name;
+    private readonly ILogger<NamedLoggingService> _logger;
+    private readonly LoggingServiceSignal _signal;
+
+    public NamedLoggingService(string name, ILogger<NamedLoggingService> logger, LoggingServiceSignal signal)
+    {
+        _name = name;
+        _logger = logger;
+        _signal = signal;
+    }
+
+    public override string Name => _name;
+
+    protected override async Task ExecuteAsync(CancellationToken ct)
+    {
+        _logger.LogInformation("from {Service}", _name);
+
+        _signal.Logged.Release();
+        await _signal.CanFinish.WaitAsync(ct);
+    }
+}
+
+/// <summary>
+/// A generic service: its <c>ILogger&lt;T&gt;</c> category is the type name without arity or arguments, unlike
+/// <see cref="Type.FullName"/>, so the test proves the host captures logs of a generic service.
+/// </summary>
+/// <typeparam name="TMarker">Any type; closes the generic.</typeparam>
+public sealed class GenericLoggingService<TMarker> : WarpBackgroundService
+{
+    private readonly ILogger<GenericLoggingService<TMarker>> _logger;
+    private readonly LoggingServiceSignal _signal;
+
+    public GenericLoggingService(ILogger<GenericLoggingService<TMarker>> logger, LoggingServiceSignal signal)
+    {
+        _logger = logger;
+        _signal = signal;
+    }
+
+    public override string Name => "generic-logging";
+
+    protected override async Task ExecuteAsync(CancellationToken ct)
+    {
+        _logger.LogWarning("from the generic service");
+
+        _signal.Logged.Release();
+        await _signal.CanFinish.WaitAsync(ct);
+    }
+}
+
+/// <summary>Holds a nested service: its <c>ILogger&lt;T&gt;</c> category joins the declaring types with '.', not '+'.</summary>
+public static class NestedLoggingServices
+{
+    public sealed class Nested : WarpBackgroundService
+    {
+        private readonly ILogger<Nested> _logger;
+        private readonly LoggingServiceSignal _signal;
+
+        public Nested(ILogger<Nested> logger, LoggingServiceSignal signal)
+        {
+            _logger = logger;
+            _signal = signal;
+        }
+
+        public override string Name => "nested-logging";
+
+        protected override async Task ExecuteAsync(CancellationToken ct)
+        {
+            _logger.LogWarning("from the nested service");
+
+            _signal.Logged.Release();
+            await _signal.CanFinish.WaitAsync(ct);
+        }
+    }
+}

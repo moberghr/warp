@@ -9,6 +9,8 @@ const SOURCE_STYLES: Record<ErrorSource, { label: string; badge: string }> = {
   [ErrorSource.Endpoint]: { label: 'server', badge: 'bg-slate-200 text-slate-700 dark:bg-slate-700 dark:text-slate-200' },
   [ErrorSource.Adapter]: { label: 'outbound', badge: 'bg-purple-100 text-purple-700 dark:bg-purple-900 dark:text-purple-300' },
   [ErrorSource.Client]: { label: 'client', badge: 'bg-green-100 text-green-700 dark:bg-green-900 dark:text-green-300' },
+  // amber, as the external queue in the trace waterfall
+  [ErrorSource.Bridge]: { label: 'bridge', badge: 'bg-amber-100 text-amber-800 dark:bg-amber-900 dark:text-amber-300' },
 };
 
 export function SourceBadge({ source }: { source: ErrorSource }) {

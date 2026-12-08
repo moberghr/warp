@@ -13,7 +13,8 @@ namespace Warp.Tests.BackgroundServices;
 /// when the current holder dies (TTL expiry path) or shuts down gracefully (immediate
 /// lease deletion), a waiting server must take over the singleton.
 /// </summary>
-[GenerateDatabaseTests]
+// Every test boots two full WarpTestServers (§4.7.1): serialized with the other heavy classes.
+[GenerateDatabaseTests(SerializeInCollection = "HeavyIntegration")]
 public abstract class SingletonFailoverTestsBase : IntegrationTestBase
 {
     protected SingletonFailoverTestsBase(IDatabaseFixture fixture)

@@ -18,6 +18,7 @@ public static class DroppedRecordKeys
         DropPipeline.Adapter => "adapter",
         DropPipeline.Endpoint => "endpoint",
         DropPipeline.Client => "client",
+        DropPipeline.Bridge => "bridge",
         _ => "unknown",
     };
 

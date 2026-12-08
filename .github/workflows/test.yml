@@ -138,6 +138,13 @@ jobs:
         working-directory: src
         run: dotnet build tests/Warp.Tests/Warp.Tests.csproj --no-restore --configuration Debug --framework ${{ matrix.framework }}
 
+      # The SQS/SNS bridge tests (Category=Sqs, also PostgreSql / SqlServer) start Floci from the first test that needs
+      # it, inside that test's 10 s budget; pulling the image here keeps a cold pull out of it. Keep the tag in step with
+      # SharedFlociContainer.DefaultImage.
+      - name: Pull the Floci image
+        if: matrix.database != 'NoDb'
+        run: docker pull floci/floci:2.5.0
+
       - name: Test (${{ matrix.label }})
         working-directory: src
         env:

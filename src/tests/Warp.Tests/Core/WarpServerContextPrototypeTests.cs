@@ -5,6 +5,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 using Shouldly;
 using Warp.Core;
+using Warp.Core.Data.Entities;
 using Warp.Core.Entities;
 
 namespace Warp.Tests.Core;
@@ -62,6 +63,40 @@ public sealed class WarpServerContextPrototypeTests
             .Model;
 
         designModel.FindEntityType(typeof(Job))!.IsTableExcludedFromMigrations().ShouldBeTrue();
+    }
+
+    [TimedFact]
+    public void ServerContext_MirrorsTheReceivedMessageInbox()
+    {
+        using var provider = BuildProvider();
+
+        var user = provider.GetRequiredService<SnakeContext>().Model.FindEntityType(typeof(ReceivedMessage))!;
+        var server = provider.GetRequiredService<WarpServerContext<SnakeContext>>().Model.FindEntityType(typeof(ReceivedMessage));
+
+        server.ShouldNotBeNull();
+        user.GetTableName().ShouldBe("received_message");
+        server.GetTableName().ShouldBe(user.GetTableName());
+        ColumnName(server, nameof(ReceivedMessage.ReceivedAt)).ShouldBe("received_at");
+        ColumnName(server, nameof(ReceivedMessage.QueueId)).ShouldBe("queue_id");
+        ColumnName(server, nameof(ReceivedMessage.JobId)).ShouldBe("job_id");
+        server.GetIndexes().Select(x => string.Join(',', x.Properties.Select(y => y.Name)))
+            .ShouldBe(user.GetIndexes().Select(x => string.Join(',', x.Properties.Select(y => y.Name))), ignoreOrder: true);
+    }
+
+    [TimedFact]
+    public void ServerContext_MirrorsTheSentMessageLog()
+    {
+        using var provider = BuildProvider();
+
+        var user = provider.GetRequiredService<SnakeContext>().Model.FindEntityType(typeof(SentMessage))!;
+        var server = provider.GetRequiredService<WarpServerContext<SnakeContext>>().Model.FindEntityType(typeof(SentMessage));
+
+        server.ShouldNotBeNull();
+        user.GetTableName().ShouldBe("sent_message");
+        server.GetTableName().ShouldBe(user.GetTableName());
+        ColumnName(server, nameof(SentMessage.SentAt)).ShouldBe("sent_at");
+        server.GetIndexes().Select(x => string.Join(',', x.Properties.Select(y => y.Name)))
+            .ShouldBe(user.GetIndexes().Select(x => string.Join(',', x.Properties.Select(y => y.Name))), ignoreOrder: true);
     }
 
     private static IReadOnlyEntityType UserEntity(ServiceProvider provider)

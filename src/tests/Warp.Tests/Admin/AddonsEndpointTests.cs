@@ -60,6 +60,27 @@ public class AddonsEndpointTests
             info.RateLimits.ShouldBeFalse();
             info.Push.ShouldBeFalse();
             info.Sagas.ShouldBeFalse();
+            info.Bridges.ShouldBeFalse();
+            (await client.GetAsync("/warp/api/bridges/queues", CancellationToken.None)).StatusCode.ShouldBe(HttpStatusCode.NotFound);
+        }
+        finally
+        {
+            client.Dispose();
+            await app.DisposeAsync();
+        }
+    }
+
+    [TimedFact]
+    public async Task GetAddons_BridgeServiceRegisteredButNoQueueKnown_BridgesIsFalse()
+    {
+        // AddWarp always registers the query service; the flag (and the nav entry) follows whether a bridge is known.
+        var (app, client) = await CreateApp(services =>
+            services.AddScoped(_ => Mock.Of<Warp.Core.Bridging.IBridgeQueueQueryService>(x => x.HasQueuesAsync(It.IsAny<CancellationToken>()) == Task.FromResult(false))));
+        try
+        {
+            var info = await (await client.GetAsync("/warp/api/addons", CancellationToken.None)).Content.ReadFromJsonAsync<WarpAddonsInfo>();
+
+            info.ShouldNotBeNull().Bridges.ShouldBeFalse();
         }
         finally
         {
@@ -77,6 +98,7 @@ public class AddonsEndpointTests
             services.AddScoped(_ => Mock.Of<IRateLimitManager>());
             services.AddSingleton<IDashboardPushMarker>(new DashboardPushMarker());
             services.AddScoped(_ => Mock.Of<ISagaQueryService>());
+            services.AddScoped(_ => Mock.Of<Warp.Core.Bridging.IBridgeQueueQueryService>(x => x.HasQueuesAsync(It.IsAny<CancellationToken>()) == Task.FromResult(true)));
         });
         try
         {
@@ -89,6 +111,7 @@ public class AddonsEndpointTests
             info.RateLimits.ShouldBeTrue();
             info.Push.ShouldBeTrue();
             info.Sagas.ShouldBeTrue();
+            info.Bridges.ShouldBeTrue();
         }
         finally
         {

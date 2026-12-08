@@ -360,6 +360,120 @@ public sealed class UnhandledJobDiagnosticTests
         diagnostics[0].GetMessage().ShouldContain("SplitOrphanJob");
     }
 
+    // A bridge send registers its own handler at run time; the generator sees the call to the marked method.
+    private const string BridgeSource = """
+        public sealed class SentJob : IJob;
+
+        public sealed class HandledJob : IJob;
+
+        public sealed class HandledJobHandler : IJobHandler<HandledJob>
+        {
+            public Task HandleAsync(HandledJob message, CancellationToken cancellationToken) => Task.CompletedTask;
+        }
+
+        """;
+
+    [TimedFact]
+    public void TypeSentThroughCoresBridgeSend_IsNotReported()
+    {
+        var diagnostics = Run(BridgeSource + """
+            public static class Setup
+            {
+                public static void Configure(Warp.Core.IWarpBuilder builder) =>
+                    Warp.Core.Bridging.BridgeServiceConfiguration.AddBridgeSend<SentJob>(builder, "sqs", "https://queue");
+            }
+            """);
+
+        diagnostics.ShouldBeEmpty();
+    }
+
+    [TimedFact]
+    public void TypeSentThroughAMarkedInstanceMethod_IsNotReported()
+    {
+        // The shape of a broker package's builder (AwsBridgeBuilder.Send<T>()), called as an extension or member.
+        var diagnostics = Run(BridgeSource + """
+            public sealed class SendBuilder
+            {
+                [RegistersJobHandler]
+                public SendBuilder Send<T>()
+                    where T : class, IJob => this;
+            }
+
+            public static class Setup
+            {
+                public static void Configure(SendBuilder sends) => sends.Send<SentJob>();
+            }
+            """);
+
+        diagnostics.ShouldBeEmpty();
+    }
+
+    [TimedFact]
+    public void TypeNeitherHandledNorSent_IsStillReported()
+    {
+        var diagnostics = Run(BridgeSource + """
+            public sealed class OrphanJob : IJob;
+
+            public static class Setup
+            {
+                public static void Configure(Warp.Core.IWarpBuilder builder) =>
+                    Warp.Core.Bridging.BridgeServiceConfiguration.AddBridgeSend<SentJob>(builder, "sqs", "https://queue");
+            }
+            """);
+
+        diagnostics.Select(x => x.Id).ShouldBe(["WARP003"]);
+        diagnostics[0].GetMessage().ShouldContain("OrphanJob");
+    }
+
+    [TimedFact]
+    public void TypeSentThroughAHelperGenericOverT_IsStillReported()
+    {
+        // The call inside the helper names a type parameter, not SentJob, and the generator does not follow the
+        // helper's callers: the warning stays, suppressible, as for any registration it cannot see.
+        var diagnostics = Run(BridgeSource + """
+            public static class Setup
+            {
+                public static void Configure(Warp.Core.IWarpBuilder builder) => SendTo<SentJob>(builder);
+
+                private static void SendTo<T>(Warp.Core.IWarpBuilder builder)
+                    where T : class, IJob =>
+                    Warp.Core.Bridging.BridgeServiceConfiguration.AddBridgeSend<T>(builder, "sqs", "https://queue");
+            }
+            """);
+
+        diagnostics.Select(x => x.Id).ShouldBe(["WARP003"]);
+        diagnostics[0].GetMessage().ShouldContain("SentJob");
+    }
+
+    [TimedFact]
+    public void TypeMatchingASendAllMarker_IsNotReported_AndOneThatDoesNot_IsStillReported()
+    {
+        var diagnostics = Run(BridgeSource + """
+            public interface IIntegrationEvent;
+
+            public sealed class OrderPlaced : IJob, IIntegrationEvent;
+
+            public abstract class AuditEvent : IJob;
+
+            public sealed class RefundIssued : AuditEvent;
+
+            public sealed class OrphanJob : IJob;
+
+            public static class Setup
+            {
+                public static void Configure(Warp.Core.IWarpBuilder builder)
+                {
+                    Warp.Core.Bridging.BridgeServiceConfiguration.AddBridgeSendAll<IIntegrationEvent>(builder, "sqs", "https://queue");
+                    Warp.Core.Bridging.BridgeServiceConfiguration.AddBridgeSendAll<AuditEvent>(builder, "sqs", "https://audit");
+                }
+            }
+            """);
+
+        diagnostics.Select(x => x.Id).ShouldBe(["WARP003", "WARP003"], ignoreOrder: true);
+        diagnostics.Select(x => x.GetMessage()).ShouldAllBe(x => x.Contains("OrphanJob") || x.Contains("SentJob"));
+        diagnostics.Select(x => x.GetMessage()).ShouldNotContain(x => x.Contains("OrderPlaced") || x.Contains("RefundIssued"));
+    }
+
     private static IReadOnlyList<Diagnostic> Run(string source, string? referencedSource = null) =>
         MediatorGeneratorTestHarness.RunAndGetGeneratorDiagnostics(Preamble + source, referencedSource);
 }

@@ -122,6 +122,7 @@ export default function IssuesPage() {
           <FilterButton active={source === ErrorSource.Endpoint} onClick={() => setSource(ErrorSource.Endpoint)}>Endpoint</FilterButton>
           <FilterButton active={source === ErrorSource.Adapter} onClick={() => setSource(ErrorSource.Adapter)}>Adapter</FilterButton>
           <FilterButton active={source === ErrorSource.Client} onClick={() => setSource(ErrorSource.Client)}>Client</FilterButton>
+          <FilterButton active={source === ErrorSource.Bridge} onClick={() => setSource(ErrorSource.Bridge)}>Bridge</FilterButton>
         </div>
 
         <div className="inline-flex rounded-md border p-0.5 text-xs">

@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using Warp.Core.Bridging;
 using Warp.Core.Data.Entities;
 using Warp.Core.Entities;
 using Warp.Core.Enums;
@@ -123,6 +124,7 @@ public class DashboardStatsService<TContext> : IDashboardStatsService
         var adapterDropped = await GetDroppedInWindow(DropPipeline.Adapter, droppedSince);
         var endpointDropped = await GetDroppedInWindow(DropPipeline.Endpoint, droppedSince);
         var clientDropped = await GetDroppedInWindow(DropPipeline.Client, droppedSince);
+        var bridgeDropped = await GetDroppedInWindow(DropPipeline.Bridge, droppedSince);
 
         var model = new DashboardStatistics
         {
@@ -154,6 +156,7 @@ public class DashboardStatsService<TContext> : IDashboardStatsService
             AdapterRecordsDropped = adapterDropped,
             EndpointRecordsDropped = endpointDropped,
             ClientRecordsDropped = clientDropped,
+            BridgeRecordsDropped = bridgeDropped,
             DatabaseConnection = GetSafeDatabaseConnection(),
         };
 
@@ -452,7 +455,12 @@ public class DashboardStatsService<TContext> : IDashboardStatsService
         // same view as the dashboard's metric cards (which use GetCombinedStatValue per key).
         // Time-bucket keys are most of both tables and none of them are shown here, so they are
         // dropped in SQL; IsHourlyKey below still has the exact word.
+        // The bridge's identity and gauge rows hold timestamps and readings, not counts; the Bridges page shows them.
         var aggregated = await BucketKeyFilters.WithoutBucketKeys(_context.Set<Statistic>(), x => x.Key)
+            .Where(x => !x.Key.StartsWith(BridgeListenerStats.IdentityPrefix))
+            .Where(x => !x.Key.StartsWith(BridgeListenerStats.JobTypePrefix))
+            .Where(x => !x.Key.StartsWith(BridgeListenerStats.SendIdentityPrefix))
+            .Where(x => !x.Key.StartsWith(BridgeListenerStats.GaugePrefix))
             .Select(x => new { x.Key, x.Value })
             .ToListAsync();
 

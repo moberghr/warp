@@ -4,7 +4,7 @@
 
 Warp provides four patterns — Messages (pub/sub), Jobs (orchestrated background work), Requests (in-memory mediator), and Streams (in-memory IAsyncEnumerable) — through a unified pipeline. It uses the transactional outbox pattern: jobs are committed atomically with business data in the same DbContext. No separate message broker required.
 
-Ships as NuGet packages: Moberg.Warp.Core (also includes always-on durable outbound webhook delivery), Moberg.Warp.Worker, Moberg.Warp.Dashboard, and Moberg.Warp.Http (optional). Observability add-ons: Moberg.Warp.Adapters.Http and Moberg.Warp.Adapters.Refit (observe outbound calls the app makes to other services). A provider package — Moberg.Warp.Provider.PostgreSql or Moberg.Warp.Provider.SqlServer — is required: it supplies `opt.UsePostgreSql()` / `opt.UseSqlServer()` and the row-locking / DB-push SQL specific to that engine.
+Ships as NuGet packages: Moberg.Warp.Core (also includes always-on durable outbound webhook delivery), Moberg.Warp.Worker, Moberg.Warp.Dashboard, and Moberg.Warp.Http (optional). Observability add-ons: Moberg.Warp.Adapters.Http and Moberg.Warp.Adapters.Refit (observe outbound calls the app makes to other services). Message broker bridge: Moberg.Warp.Bridge.Aws (send jobs to SQS queues or SNS topics, turn SQS messages into jobs). A provider package — Moberg.Warp.Provider.PostgreSql or Moberg.Warp.Provider.SqlServer — is required: it supplies `opt.UsePostgreSql()` / `opt.UseSqlServer()` and the row-locking / DB-push SQL specific to that engine.
 
 Requirements: .NET 10 with EF Core 10, or .NET 11 with EF Core 11 (each package ships a build for both). PostgreSQL 17 and 18 or SQL Server 2022 and 2025 are the tested versions. A server refuses to start on PostgreSQL older than 13 or on a SQL Server database with compatibility level below 130. On PostgreSQL, Warp's time columns must be `timestamp with time zone`: Npgsql's legacy timestamp mode (`Npgsql.EnableLegacyTimestampBehavior`) is not supported.
 
@@ -22,6 +22,7 @@ dotnet add package Moberg.Warp.Dashboard                # Dashboard (optional)
 dotnet add package Moberg.Warp.Http              # HTTP exposure for IRequest<T> / IStreamRequest<T> + inbound observability (optional)
 dotnet add package Moberg.Warp.Adapters.Http     # Observe outbound HttpClient calls (optional)
 dotnet add package Moberg.Warp.Adapters.Refit    # Refit operation-name sugar for adapters (optional)
+dotnet add package Moberg.Warp.Bridge.Aws        # SQS / SNS message broker bridge (optional)
 ```
 
 ---
@@ -1481,6 +1482,18 @@ var id = await dispatcher.SendAsync(new WebhookSend
     RetrySchedule = null,   // built-in backoff
 });
 ```
+
+---
+
+## Message Broker Bridges (Moberg.Warp.Bridge.Aws)
+
+A bridge works at the edges: SQS is not Warp's transport. **Outbound:** `opt.UseAwsBridge(x => x.Send<T>().ToQueue(url))` (or `.ToTopic(snsTopicArn)`: publish to an SNS topic, which fans out to its subscriptions; send-only, FIFO queues and topics refused; attributes go as SNS message attributes) makes the bridge `T`'s job handler, so the job row is the outbox row and a failed send is a job failure (retry, `Decide`, Failed); a sent type cannot also have a local handler (startup fails). Attributes added: the type attribute (default `Type`), `warp-message-id` (the send job id), `traceparent`, and `warp-metadata` (the job's host metadata as one JSON object, Warp's own keys excluded; a receiving Warp restores each entry as a typed metadata key; opt out with `.WithoutMetadata()`). Size limits: SQS 1 MiB; SNS the topic's MaximumMessageSize, 256 KiB default, up to 1 MiB; an oversized message fails the send job. **Inbound:** `opt.AddSqsListener(url, sqs => { sqs.Queue = "..."; sqs.Mapper = BridgeMappers.TypeAttribute("Type").Map<T>("T"); })` on `AddWarpServer` runs a `WarpBackgroundService` per listener on every server: receive (long poll), map, insert job + `ReceivedMessage` inbox row in one transaction (id = UUIDv5 of queue URL + `warp-message-id` / SNS MessageId / SQS MessageId, first present; a duplicate is dropped), delete after commit. `SqsMappers.Sns(inner)` unwraps an SNS envelope.
+
+- **Migration:** two tables are always in the schema, the inbox `ReceivedMessage` and the queue page's sent list `SentMessage`; add one migration (e.g. `WarpBridgeMessages`). `ReceivedMessageRetention` (default 4 days, SQS's default message retention; keep it at least the queue's retention) and `SentMessageRetention` (default 1 day) bound them.
+- **Unmappable messages** stay at the broker (its redrive → DLQ) and become issues with `ErrorSource.Bridge`, grouped per queue and unknown type, never with the body.
+- **Dashboard:** Sent to / Received from badges and a Bridge card on the job detail (wait at the broker, sender job link); the queue and the wait in it on the trace; a Bridges page (every queue in/out over a window: throughput, wait p50/p95, duplicates, failures; a chart page per queue), shown in dashboard-only hosts too; broker nodes on the topology.
+- Core holds everything broker-neutral (`Warp.Core.Bridging`, `IBridgeBroker`); the SQS package holds only AWS calls. Core takes no AWS dependency.
+- Detail: https://moberghr.github.io/warp/docs/features/bridges.md
 
 ---
 

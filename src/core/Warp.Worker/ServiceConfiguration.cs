@@ -67,6 +67,7 @@ public static class ServiceConfiguration
         }
 
         WebhookConfigurationValidation.Validate(builder);
+        Warp.Core.Bridging.BridgeConfigurationValidation.Validate(builder);
 
         // Fail fast on the contradictory "run the worker, but with zero workers" shape. Without
         // this, such a server registers the worker hosts and all job-orchestration tasks (taking

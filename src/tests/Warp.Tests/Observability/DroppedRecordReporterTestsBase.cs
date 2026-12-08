@@ -61,6 +61,18 @@ public abstract class DroppedRecordReporterTestsBase : IAsyncLifetime
     }
 
     [TimedFact]
+    public async Task ReportOnce_BridgeDrops_PersistsTheBridgeSeriesAndFires()
+    {
+        DroppedRecordCounters.Track(DropPipeline.Bridge, 7);
+        var spy = new SpyNotifier();
+
+        await CreateReporter(spy).ReportOnceAsync(Ct);
+
+        (await SumDropped(DropPipeline.Bridge)).ShouldBe(7);
+        spy.Received.OfType<RecordsDroppedEvent>().ShouldContain(e => string.Equals(e.Pipeline, "bridge", StringComparison.Ordinal) && e.Count == 7);
+    }
+
+    [TimedFact]
     public async Task ReportOnce_NoDrops_WritesNothingAndDoesNotFire()
     {
         var spy = new SpyNotifier();

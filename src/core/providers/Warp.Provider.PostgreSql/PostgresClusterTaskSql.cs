@@ -6,7 +6,9 @@ namespace Warp.Provider.PostgreSql;
 
 /// <summary>
 /// The cluster-wide task statements (rule 6.23), built once from the model's resolved names, as the
-/// host's naming convention and schema left them.
+/// host's naming convention and schema left them. Parameters are bound by position ($n, in the order the
+/// statement's caller passes them): with named ones Npgsql rewrites the statement's text on every execution,
+/// and these run on every server many times a minute (as the job completion, rule 6.13).
 /// </summary>
 internal sealed class PostgresClusterTaskSql
 {
@@ -77,12 +79,12 @@ internal sealed class PostgresClusterTaskSql
 
         // Whether any other server is alive: only another server can claim a task this one leaves leased, so a
         // lone server keeps the lease an idle run of a signal task would otherwise release (rule 6.23).
-        var others = $"EXISTS (SELECT 1 FROM {serverTable} s WHERE s.{serverId} <> @server AND s.{heartbeat} >= now() - make_interval(secs => @liveWindow))";
+        var others = $"EXISTS (SELECT 1 FROM {serverTable} s WHERE s.{serverId} <> $2 AND s.{heartbeat} >= now() - make_interval(secs => $3))";
 
         var claim = $@"
             WITH due AS (
                 SELECT t.{name} AS task, t.{next} <= now() AS scheduled FROM {table} t
-                WHERE t.{name} = ANY(@names)
+                WHERE t.{name} = ANY($1)
                   AND t.{interval} IS NOT NULL
                   AND (t.{next} <= now() OR t.{requested} IS NOT NULL)
                   AND (t.{lease} IS NULL OR t.{lease} <= now())
@@ -91,7 +93,7 @@ internal sealed class PostgresClusterTaskSql
             claimed AS (
                 UPDATE {table} t
                 SET {lease} = {leaseUntil},
-                    {claimedBy} = @server,
+                    {claimedBy} = $2,
                     {claimedAt} = now(),
                     {next} = {nextRun},
                     {requested} = NULL
@@ -104,7 +106,7 @@ internal sealed class PostgresClusterTaskSql
             UNION ALL
             SELECT t.{name}, FALSE, EXTRACT(EPOCH FROM GREATEST(t.{next}, COALESCE(t.{lease}, t.{next})) - now())::float8, {legacy}, {others}, FALSE
             FROM {table} t
-            WHERE t.{name} = ANY(@names)
+            WHERE t.{name} = ANY($1)
               AND t.{interval} IS NOT NULL
               AND t.{name} NOT IN (SELECT task FROM claimed)";
 
@@ -112,19 +114,19 @@ internal sealed class PostgresClusterTaskSql
             WITH claimed AS (
                 UPDATE {table} t
                 SET {lease} = {leaseUntil},
-                    {claimedBy} = @server,
+                    {claimedBy} = $2,
                     {claimedAt} = now(),
                     {next} = {nextRun},
                     {requested} = NULL
-                WHERE t.{name} = @name
+                WHERE t.{name} = $1
                   AND t.{interval} IS NOT NULL
-                  AND (t.{lease} IS NULL OR t.{lease} <= now() OR t.{claimedBy} = @server)
+                  AND (t.{lease} IS NULL OR t.{lease} <= now() OR t.{claimedBy} = $2)
                 RETURNING t.{name}
             ),
             asked AS (
                 UPDATE {table} t
                 SET {requested} = now()
-                WHERE t.{name} = @name
+                WHERE t.{name} = $1
                   AND NOT EXISTS (SELECT 1 FROM claimed)
                 RETURNING t.{name}
             )
@@ -133,8 +135,8 @@ internal sealed class PostgresClusterTaskSql
         var renew = $@"
             UPDATE {table} t
             SET {lease} = GREATEST(t.{lease}, now() + {leaseFor})
-            WHERE t.{name} = @name
-              AND t.{claimedBy} = @server
+            WHERE t.{name} = $1
+              AND t.{claimedBy} = $2
             RETURNING 1";
 
         var complete = $@"
@@ -143,17 +145,17 @@ internal sealed class PostgresClusterTaskSql
                 {claimedBy} = NULL,
                 {claimedAt} = NULL,
                 {next} = CASE
-                    WHEN @rerun OR t.{requested} IS NOT NULL THEN now()
-                    WHEN @didWork AND t.{interval} IS NOT NULL THEN {nextRun}
+                    WHEN $4 OR t.{requested} IS NOT NULL THEN now()
+                    WHEN $3 AND t.{interval} IS NOT NULL THEN {nextRun}
                     ELSE t.{next} END,
                 {requested} = NULL,
-                {lastRun} = CASE WHEN @record THEN now() ELSE t.{lastRun} END,
-                {lastServer} = CASE WHEN @record THEN @server ELSE t.{lastServer} END,
-                {lastStatus} = CASE WHEN @record THEN @status ELSE t.{lastStatus} END,
-                {lastMessage} = CASE WHEN @record THEN @message ELSE t.{lastMessage} END,
-                {lastDuration} = CASE WHEN @record THEN @durationMs ELSE t.{lastDuration} END
-            WHERE t.{name} = @name
-              AND t.{claimedBy} = @server
+                {lastRun} = CASE WHEN $5 THEN now() ELSE t.{lastRun} END,
+                {lastServer} = CASE WHEN $5 THEN $2 ELSE t.{lastServer} END,
+                {lastStatus} = CASE WHEN $5 THEN $6 ELSE t.{lastStatus} END,
+                {lastMessage} = CASE WHEN $5 THEN $7 ELSE t.{lastMessage} END,
+                {lastDuration} = CASE WHEN $5 THEN $8 ELSE t.{lastDuration} END
+            WHERE t.{name} = $1
+              AND t.{claimedBy} = $2
             RETURNING t.{next} <= now()";
 
         // Insert-if-absent: a row another server inserted first becomes an update of its interval, never a
@@ -162,7 +164,7 @@ internal sealed class PostgresClusterTaskSql
         var register = $@"
             INSERT INTO {table} ({name}, {interval}, {next})
             SELECT x.task, x.secs, to_timestamp(0)
-            FROM unnest(@names, @intervals) AS x(task, secs)
+            FROM unnest($1, $2) AS x(task, secs)
             ORDER BY x.task
             ON CONFLICT ({name}) DO UPDATE SET {interval} = EXCLUDED.{interval}";
 

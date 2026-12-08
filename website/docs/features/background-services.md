@@ -127,14 +127,14 @@ Every `WarpBackgroundService` is **always-on** — there is no stop button in v1
 2. For `Singleton` scope: polls until it acquires the cluster lease, then sets status `Running`.
 3. For `PerServer` scope: immediately sets status `Running`.
 4. Invokes `ExecuteAsync(ct)`.
-5. On fault (exception OR graceful return — see below): sets status `Faulted`, records the exception, waits the backoff interval, then sets status `Restarting` and loops.
-6. On graceful host shutdown: cancels the `CancellationToken` passed to `ExecuteAsync`, waits up to `BackgroundServiceShutdownTimeout` (default 30s) for the method to return, deletes the instance row.
+5. On fault (an exception, or a return while the token is not cancelled — see below): sets status `Faulted`, records the exception, waits the backoff interval, then sets status `Restarting` and loops.
+6. On graceful host shutdown: deletes this server's lease and instance rows first (so a waiting server takes a singleton over at once, even if `ExecuteAsync` hangs), cancels the `CancellationToken` passed to `ExecuteAsync`, and waits up to `BackgroundServiceShutdownTimeout` (default 30s) for the method to return. Returning or throwing `OperationCanceledException` are both a normal stop. Log lines written while stopping are not kept: the instance row they belong to is already gone.
 
 **Restart backoff:** exponential 1s → 2s → 4s → 8s → 16s → 30s (capped). The backoff index advances on each fault.
 
 **Healthy-reset:** if `ExecuteAsync` ran continuously for ≥5 minutes before this fault, the backoff index resets to 0 and the restart count resets to 0. A transient blip on an otherwise healthy service doesn't accumulate backoff debt.
 
-**Graceful return treated as fault.** If your `ExecuteAsync` returns without its `CancellationToken` being cancelled, the supervisor treats it as a fault — the service stopped running when it shouldn't have. This surfaces as a `Faulted` status in the dashboard. A `BackgroundService` must run until cancelled.
+**Graceful return treated as fault.** If your `ExecuteAsync` returns without its `CancellationToken` being cancelled, the supervisor treats it as a fault — the service stopped running when it shouldn't have. This surfaces as a `Faulted` status in the dashboard. A `BackgroundService` must run until cancelled; returning once the token is cancelled (as the `while (!ct.IsCancellationRequested)` loop does) is a normal stop, at host shutdown and when a singleton loses its lease.
 
 ## Lease coordination (Singleton)
 

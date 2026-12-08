@@ -21,6 +21,9 @@ public class TraceOverviewModel
 
     public int ClientCount { get; init; }
 
+    /// <summary>Broker spans: the external queues a received job waited in, and the targets of send jobs (#441).</summary>
+    public int BrokerCount { get; init; }
+
     public int ErrorCount { get; init; }
 
     /// <summary>True when any source hit the per-source span cap and the trace is only partially shown.</summary>
@@ -51,4 +54,19 @@ public class TraceSpanModel
     public bool IsError { get; init; }
 
     public Guid? ParentId { get; init; }
+
+    /// <summary>
+    /// For a <c>broker</c> span (a bridge's external queue or topic, #441): the broker's kind (<c>sqs</c>);
+    /// <see cref="Name"/> is then its address. Null on every other source.
+    /// </summary>
+    public string? BrokerKind { get; init; }
+
+    /// <summary>
+    /// For a received job's <c>broker</c> span: the envelope the message came through before the queue (an SNS topic),
+    /// its kind (<c>sns</c>). Null when it came straight to the queue.
+    /// </summary>
+    public string? BrokerViaKind { get; init; }
+
+    /// <summary>For a received job's <c>broker</c> span: the envelope's address (the topic ARN), with <see cref="BrokerViaKind"/>.</summary>
+    public string? BrokerViaAddress { get; init; }
 }

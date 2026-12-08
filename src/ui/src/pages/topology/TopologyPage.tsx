@@ -23,9 +23,11 @@ import {
   Cable,
   Gauge,
   Globe,
+  Inbox,
   Layers,
   Mail,
   RefreshCw,
+  Send,
   Webhook,
   Zap,
 } from 'lucide-react';
@@ -77,6 +79,10 @@ function kindIcon(kind: TopologyNodeKind) {
       return <Cable className={className} />;
     case 'webhook':
       return <Webhook className={className} />;
+    case 'broker-source':
+      return <Inbox className={className} />;
+    case 'broker-target':
+      return <Send className={className} />;
     default:
       return <Briefcase className={className} />;
   }

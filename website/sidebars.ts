@@ -54,7 +54,7 @@ const sidebars: SidebarsConfig = {
     {
       type: "category",
       label: "HTTP & integrations",
-      items: ["features/http", "features/adapters", "features/webhooks"],
+      items: ["features/http", "features/adapters", "features/webhooks", "features/bridges"],
     },
     {
       type: "category",
@@ -86,6 +86,7 @@ const sidebars: SidebarsConfig = {
         "operations/configuration",
         "operations/ef-core-integration",
         "operations/connection-pooling",
+        "operations/memory",
         "operations/crash-recovery",
         "operations/dashboard-auth",
         "operations/multi-project-source-gen",

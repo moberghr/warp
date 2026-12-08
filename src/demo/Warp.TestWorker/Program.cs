@@ -5,6 +5,7 @@ using Warp.Core;
 using Warp.Core.BackgroundServices;
 using Warp.Core.Concurrency;
 using Warp.Core.Enums;
+using Warp.Core.Handlers;
 using Warp.Core.RateLimit;
 using Warp.Core.Retry;
 using Warp.Core.Sagas;
@@ -14,6 +15,7 @@ using Warp.Core.Webhooks;
 using Warp.Demo.ServiceDefaults;
 using Warp.Provider.PostgreSql;
 using Warp.Test.Shared;
+using Warp.Test.Shared.Bridge;
 using Warp.Test.Shared.Handlers.BackgroundServices;
 using Warp.Test.Shared.Handlers.Sagas;
 using Warp.Test.Shared.Shop;
@@ -28,11 +30,25 @@ builder.AddServiceDefaults();
 
 builder.Services.AddServices(builder.Configuration);
 
+// Warp.Test.Shared's BenchWorkCommand (a benchmark job) needs a BenchWorkDatabase, which the bench host registers.
+// The source generator registers that handler here too, and in Development the host validates every registration
+// at build, so without this the worker refused to start under the AppHost. Nothing here enqueues BenchWorkRequest.
+builder.Services.AddSingleton(new BenchWorkDatabase(builder.Configuration.GetConnectionString(nameof(TestContext))!));
+
 // The external shop-providers service base URL, injected by the Aspire AppHost (PartnerApi:BaseUrl).
 // The outbound adapters (payment gateways + shipping carriers) all point at it; the shop webhooks
 // this worker delivers target its subscriber. The adapters run HERE (not in the web app) — this is
 // the demo's only server, so all job execution and every outbound service call happens on it.
 var providersBaseUrl = new Uri(ShopWebhooks.SubscriberBaseUrl(builder.Configuration));
+
+// SQS bridge demo (only when the AppHost runs Floci): the migrator created the queues, so look them up here.
+var bridgeServiceUrl = DemoBridge.ServiceUrl(builder.Configuration);
+DemoBridgeEndpoints? bridge = null;
+if (bridgeServiceUrl is not null)
+{
+    builder.Services.AddDemoAwsClients(bridgeServiceUrl);
+    bridge = await DemoBridge.ResolveAsync(bridgeServiceUrl, CancellationToken.None);
+}
 
 builder.Services.AddWarpServer<TestContext>(options =>
 {
@@ -57,11 +73,16 @@ builder.Services.AddWarpServer<TestContext>(options =>
     //   high                            — ScheduleCustomerSignup's handler enqueues here
     //   fulfillment                     — shop order jobs that drive the adapters + webhooks
     // The reports/analytics group below rounds out the set.
-    options.Queues = ["a-critical", "b-default", "c-low", "default", "high", ShopQueues.Fulfillment];
+    //   bridge-in                       — jobs the SQS bridge listeners create from received messages
+    options.Queues = ["a-critical", "b-default", "c-low", "default", "high", ShopQueues.Fulfillment, DemoBridge.WarpQueue];
 
     // Dispatcher batch-fetches and distributes jobs to workers, and (combined with UseDatabasePush
     // below) wakes instantly on JobEnqueued notifications instead of waiting for the next poll.
     options.UseDispatcher = true;
+
+    // Issues are folded from their occurrences every ErrorGroupingInterval (60 s by default). The demo folds every
+    // 10 s so a seeded failure (a job, or an unmappable bridge message) shows on the Issues page within seconds.
+    options.ErrorGroupingInterval = TimeSpan.FromSeconds(10);
 
     // Execution-side addons — these apply where handlers actually run, which is here.
     options.AddRetry(o => o.MaxRetries = 3);
@@ -159,6 +180,15 @@ builder.Services.AddWarpServer<TestContext>(options =>
         w.OnDeliveryExhausted<OrderWebhookExhaustedHandler>();
         w.PublicAddressesOnly = false;
     });
+
+    // === SQS bridge — receives from three queues, and EXECUTES the sends warp-app enqueues ===
+    // warp-app only stages OrderPlacedEvent jobs; this server runs them, so the bridge must be the type's handler
+    // here too. The listeners run here because a listener is a background service of a server.
+    if (bridge is not null)
+    {
+        options.AddDemoBridgeSend(bridge);
+        options.AddDemoBridgeListeners(bridge);
+    }
 });
 builder.Services.AddSagaHandler<OrderSagaWorkflow>();
 

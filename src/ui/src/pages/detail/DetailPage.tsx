@@ -5,6 +5,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { StateBadge } from '@/components/StateBadge';
 import { FlowCard } from '@/components/FlowCard';
+import { BridgeBadges, BridgeCard } from '@/components/BridgeCard';
 import { FilteredJobsTable } from '@/components/FilteredJobsTable';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { RelativeTime } from '@/components/RelativeTime';
@@ -342,6 +343,7 @@ export default function DetailPage() {
         </h1>
         <StateBadge state={job.currentState} cancellationMode={job.cancellationMode} />
         {job.queue && <span className="text-sm text-muted-foreground">Queue: {job.queue}</span>}
+        <BridgeBadges source={job.bridgeSource} target={job.bridgeTarget} />
         <div className="flex-1" />
         {isJob && job.currentState === State.Processing ? (
           <Button variant="destructive" size="sm" onClick={() => setPending('cancel')}>Cancel</Button>
@@ -433,6 +435,13 @@ export default function DetailPage() {
                   {job.origin.user && <div><span className="text-muted-foreground">User:</span> {job.origin.user}</div>}
                 </CardContent>
               </Card>
+            </div>
+          )}
+
+          {/* Bridge: the broker queue or topic this job was received from or sent to (#441) */}
+          {(job.bridgeSource || job.bridgeTarget) && (
+            <div data-warp-slot="detail.bridge" data-warp-context={jobContext} key={`bridge-${job.id}`}>
+              <BridgeCard source={job.bridgeSource} target={job.bridgeTarget} />
             </div>
           )}
 
