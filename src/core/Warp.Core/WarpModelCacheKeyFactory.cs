@@ -1,6 +1,5 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
-using Microsoft.Extensions.Options;
 
 namespace Warp.Core;
 
@@ -13,20 +12,24 @@ internal sealed class WarpModelCacheKeyFactory : IModelCacheKeyFactory
 {
     public object Create(DbContext context, bool designTime)
     {
-        // Warp's own contexts: the inputs travel on the options (UseWarpServerModel), the key is computed once.
-        var model = context.GetService<IDbContextOptions>().FindExtension<WarpServerModelExtension>();
+        var options = context.GetService<IDbContextOptions>();
+
+        // Warp's own contexts: the inputs travel on the options (UseWarpServerModel), computed once per host.
+        var model = options.FindExtension<WarpServerModelExtension>();
         if (model != null)
         {
             return new WarpModelCacheKey(context.GetType(), designTime, model.ModelKey);
         }
 
-        // The application's context, whose model WarpModelCustomizer completes from the host's configuration.
-        var configuration = context.GetService<IOptions<WarpConfiguration>>()?.Value;
+        // The application's context, whose model WarpModelCustomizer completes from the host's configuration: the
+        // host's inputs, computed once by AddWarp. Looked up directly on the application provider rather than through
+        // context.GetService, which throws for an absent service. Absent (options carrying this factory built outside
+        // an AddWarp provider), the key is EF's default one: the context type alone.
+        var key = options.FindExtension<CoreOptionsExtension>()
+            ?.ApplicationServiceProvider
+            ?.GetService(typeof(WarpApplicationModelKey)) as WarpApplicationModelKey;
 
-        return new WarpModelCacheKey(
-            context.GetType(),
-            designTime,
-            configuration == null ? null : new WarpModelInputs(configuration.Schema, [.. configuration.EntityConfigurators], null));
+        return new WarpModelCacheKey(context.GetType(), designTime, key?.Inputs);
     }
 
     private sealed record WarpModelCacheKey(Type ContextType, bool DesignTime, WarpModelInputs? Inputs);

@@ -43,6 +43,20 @@ public sealed class WarpModelCachePerHostTests
         Schemas(second).ShouldBe(("plain_b", "plain_b", "plain_b"));
     }
 
+    // Options carrying Warp's key factory but built outside an AddWarp provider (a design-time factory, a context
+    // constructed by hand): no host inputs to key by, so the key is the context type alone, and the model builds.
+    [TimedFact]
+    public void ApplicationContext_OptionsBuiltOutsideAWarpHost_BuildsItsModelUnderTheContextTypeAlone()
+    {
+        var options = new DbContextOptionsBuilder<DesignTimeContext>()
+            .UseNpgsql(Unreachable)
+            .ReplaceService<IModelCacheKeyFactory, WarpModelCacheKeyFactory>()
+            .Options;
+        using var context = new DesignTimeContext(options);
+
+        JobSchema(context).ShouldBe("design_time");
+    }
+
     private static ServiceProvider Host<TContext>(string schema, bool keysItsOwnModel)
         where TContext : DbContext
     {
@@ -102,6 +116,20 @@ public sealed class WarpModelCachePerHostTests
         {
             base.OnModelCreating(modelBuilder);
             modelBuilder.ApplyWarpModel(Schema);
+        }
+    }
+
+    internal sealed class DesignTimeContext : DbContext
+    {
+        public DesignTimeContext(DbContextOptions<DesignTimeContext> options)
+            : base(options)
+        {
+        }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            base.OnModelCreating(modelBuilder);
+            modelBuilder.ApplyWarpModel("design_time");
         }
     }
 

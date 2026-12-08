@@ -124,6 +124,7 @@ public static class ServiceConfiguration
         where TContext : DbContext
     {
         ConfigureDbContextOptions<TContext>(services);
+        services.TryAddSingleton(sp => new WarpApplicationModelKey(sp.GetRequiredService<IOptions<WarpConfiguration>>().Value));
 
         services.TryAddSingleton(TimeProvider.System);
 
