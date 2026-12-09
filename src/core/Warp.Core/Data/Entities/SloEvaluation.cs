@@ -7,7 +7,7 @@ namespace Warp.Core.Data.Entities;
 /// <see cref="SloDefinitionId"/>). Upserted every tick by the <c>SloEvaluator</c> off already-folded
 /// <c>Statistic</c>/<c>Counter</c> aggregates — zero hot-path cost. The dashboard reads this directly; because
 /// it is a single bounded row per objective there is no retention sweep. Always-in-schema (§2.11), mirrored by
-/// <c>WarpServerContext</c> (§2.14).
+/// <c>WarpContext</c> (§2.14).
 /// </summary>
 public class SloEvaluation
 {

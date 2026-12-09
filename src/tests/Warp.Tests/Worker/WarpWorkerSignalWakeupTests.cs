@@ -19,10 +19,10 @@ public class WarpWorkerSignalWakeupTests
         // wait up to MaxPollingInterval (often 30s+ with push enabled) between the job becoming
         // available and the worker noticing.
         //
-        // Test shape: configure a long polling interval (10s) so a passing test cannot be
-        // explained by the wall-clock catching up. Fire the signal mid-wait, assert the next
-        // fetch attempt lands within a small fraction of that interval.
-        var fetchCalls = new List<DateTime>();
+        // Test shape: the polling interval is an hour, so a second fetch inside the test can only
+        // come from the signal; nothing is timed (an earlier version compared a wall-clock gap with
+        // a 10s wait and so measured the runner's scheduler).
+        var fetchCount = 0;
         var firstWaitStarted = new TaskCompletionSource();
         using var secondFetchSeen = new SemaphoreSlim(0, 1);
         var signals = new ServerTaskSignals<TestContext>();
@@ -31,12 +31,7 @@ public class WarpWorkerSignalWakeupTests
         mockService.Setup(x => x.GetAndProcessJob(It.IsAny<CancellationToken>()))
             .Returns((CancellationToken _) =>
             {
-                lock (fetchCalls)
-                {
-                    fetchCalls.Add(DateTime.UtcNow);
-                }
-
-                if (fetchCalls.Count == 1)
+                if (Interlocked.Increment(ref fetchCount) == 1)
                 {
                     // Signal that the worker has entered the post-fetch wait phase.
                     firstWaitStarted.TrySetResult();
@@ -51,9 +46,9 @@ public class WarpWorkerSignalWakeupTests
 
         var groupConfig = new WorkerGroupConfiguration
         {
-            // Long enough that wall-clock cannot explain a sub-second wake-up.
-            PollingInterval = TimeSpan.FromSeconds(10),
-            MaxPollingInterval = TimeSpan.FromSeconds(30),
+            // Long enough that the wall clock cannot explain a second fetch within the test.
+            PollingInterval = TimeSpan.FromHours(1),
+            MaxPollingInterval = TimeSpan.FromHours(1),
             PollingIntervalFactor = 2.0,
         };
 
@@ -73,16 +68,10 @@ public class WarpWorkerSignalWakeupTests
             // could fire before the subscription is wired and we'd be testing a different path.
             await firstWaitStarted.Task.WaitAsync(TimeSpan.FromSeconds(2), Xunit.TestContext.Current.CancellationToken);
 
-            var signalAt = DateTime.UtcNow;
             signals.SignalJobEnqueued();
 
-            var observed = await secondFetchSeen.WaitAsync(TimeSpan.FromSeconds(2), Xunit.TestContext.Current.CancellationToken);
-            observed.ShouldBeTrue("worker should wake within 2s of SignalJobEnqueued; configured wait is 10s");
-
-            var elapsed = DateTime.UtcNow - signalAt;
-            elapsed.ShouldBeLessThan(
-                TimeSpan.FromSeconds(2),
-                "wake-up latency must be sub-second; observing a full polling interval would mean the signal subscription is not wired");
+            var observed = await secondFetchSeen.WaitAsync(TimeSpan.FromSeconds(5), Xunit.TestContext.Current.CancellationToken);
+            observed.ShouldBeTrue("SignalJobEnqueued must wake the worker; without it the next fetch is an hour away, so the signal subscription is not wired");
         }
         finally
         {

@@ -6,7 +6,7 @@ paths:
   - "src/core/Warp.Core/Data/WarpPartialIndexes.cs"
   - "src/core/Warp.Core/Data/*{Index,SqlQueries}*.cs"
   - "src/core/Warp.Core/Services/*{ServerTask,ClusterTask,Signal,Orchestrat,Finalized}*.cs"
-  - "src/core/Warp.Core/WarpServerContext.cs"
+  - "src/core/Warp.Core/WarpContext.cs"
   - "src/core/Warp.Core/Concurrency/**"
   - "src/core/Warp.Core/RateLimit/**"
   - "src/core/Warp.Core/CircuitBreaker/**"
@@ -38,7 +38,7 @@ paths:
   - **Workers never write the flush**; they add and return to their channel. The flusher's final flush has its own budget (`FinalFlushBudgetSeconds`, 5 s), not the host's shutdown token. At most `4 × CompletionBatchSize` jobs per statement.
   - **Backpressure (#348):** at `BackpressureThreshold` (4 × batch size, never below `MinBackpressureThreshold` = 200) `AddAsync` makes the adding worker wait for the write in flight; the wait ends on the worker's stopping token.
   - **Every completion is guarded by its run** (`JobRunOwner`): still `Processing` AND (stamped by the run's worker OR exactly as the claim left it) AND `RunId` equal (null-safe). Every claim stamps a fresh `Job.RunId`; **every exit from `Processing` must clear `RunId`**. Keep the worker/keep-alive pair (rolling deploys). A skipped completion counts nothing and writes no logs.
-  - **`RunId` is an EF concurrency token on `WarpServerContext` only — never on the application's `TContext` model.** A single-worker conflict discards the attempt (`CommitFinalizationAsync`), it is not re-finalized as a handler failure.
+  - **`RunId` is an EF concurrency token on Warp's own `WarpContext` (the one context type, §2.14; the dashboard's tracked job saves carry it under a row lock) — never on the application's `TContext` model.** A single-worker conflict discards the attempt (`CommitFinalizationAsync`), it is not re-finalized as a handler failure.
   - **SQL Server: `INNER LOOP JOIN` with the JSON rows outermost and `ROWLOCK` are load-bearing**, in the update AND the log-row insert (`FROM OPENJSON(@logs) ... INNER LOOP JOIN @done`, not `IN (SELECT ...)`).
   - `SaveChanges` inside the worker's finalizing transactions runs with `AutoSavepointsEnabled = false`. A transient `DbException` gets the deadlock retry then the split.
   - **A flush opens a transaction only when an `ErrorOccurrence` commits with it.** `CompleteJobsAsync` is atomic by itself: one statement on PostgreSQL; on SQL Server (two statements) the provider takes its own transaction when the caller has none. Do not put back an unconditional BEGIN/COMMIT (two statements per flush on PostgreSQL), and keep the SQL Server self-transaction. **The PostgreSQL completion binds its parameters by position (`$n`)**: named ones make Npgsql re-parse the statement on every flush.

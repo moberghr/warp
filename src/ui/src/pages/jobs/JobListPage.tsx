@@ -23,6 +23,9 @@ import {
 } from '@/api/hooks/useJobs';
 import { State } from '@/types';
 import type { JobModel } from '@/types';
+import { Info } from 'lucide-react';
+import { Hint } from '@/components/ui/tooltip';
+import { retentionHint } from '@/lib/allTimeTotals';
 
 type PendingAction =
   | { kind: 'requeue-one'; id: string }
@@ -239,6 +242,8 @@ export default function JobListPage() {
   if (active.isLoading || !data) return <LoadingState />;
 
   const title = activeState.charAt(0).toUpperCase() + activeState.slice(1);
+  // Completed and Deleted rows expire, so this total runs below the sidebar's all-time badge; the hint says why.
+  const hint = retentionHint(activeState);
   const handlePageSizeChange = (size: number) => {
     setPageSize(size);
     setPage(0);
@@ -249,7 +254,17 @@ export default function JobListPage() {
     <div>
       <div className="flex items-center justify-between mb-4">
         <h1 className="text-2xl font-bold">{title} Jobs</h1>
-        <span className="text-sm text-muted-foreground">{data.totalCount} total</span>
+        <span className="flex items-center gap-1 text-sm text-muted-foreground">
+          {data.totalCount} total
+          {hint && (
+            <Hint text={hint}>
+              {/* Icon-only trigger: the tooltip sets aria-describedby only, so the button names itself. */}
+              <button type="button" aria-label="Why this total is smaller than the sidebar count" className="inline-flex hover:text-foreground">
+                <Info className="h-3.5 w-3.5" />
+              </button>
+            </Hint>
+          )}
+        </span>
       </div>
 
       {/* Failed type filter bar */}

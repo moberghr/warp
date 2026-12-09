@@ -17,7 +17,7 @@ namespace Warp.ServerBenchmarks.Lab;
 /// open, shipped default intervals.
 /// <para>
 /// Measured with <c>pg_stat_statements</c> rather than an EF interceptor. The worker and the server
-/// tasks run on <c>WarpServerContext</c>, not on the user's <c>TContext</c> (§2.14), so a
+/// tasks run on <c>WarpContext</c>, not on the user's <c>TContext</c> (§2.14), so a
 /// TContext-scoped interceptor sees none of their traffic - it reports a flat zero. Counting inside
 /// the database captures every statement whichever context issued it, and is ground truth besides.
 /// </para>

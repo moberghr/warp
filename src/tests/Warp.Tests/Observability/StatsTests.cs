@@ -226,6 +226,7 @@ public abstract class StatsTestsBase : IAsyncLifetime
         // Arrange — the window starts exactly on the 11-29 12:00 bucket, which is inside it.
         var adapter = DroppedRecordKeys.Base(DropPipeline.Adapter);
         var endpoint = DroppedRecordKeys.Base(DropPipeline.Endpoint);
+        var bridge = DroppedRecordKeys.Base(DropPipeline.Bridge);
         var windowStart = Noon.AddHours(-24);
         var ctx = _fixture.CreateContext();
         ctx.Set<Statistic>().AddRange(
@@ -239,7 +240,8 @@ public abstract class StatsTestsBase : IAsyncLifetime
             new Counter { Key = endpoint + MetricTiers.Suffix(MetricTier.Hourly, Noon.AddHours(-1), 5), Value = 6 },
             new Counter { Key = endpoint + MetricTiers.Suffix(MetricTier.Hourly, windowStart, 5), Value = 7 },
             new Counter { Key = endpoint + MetricTiers.Suffix(MetricTier.Hourly, windowStart.AddHours(-1), 5), Value = 100 },
-            new Counter { Key = endpoint + ":total", Value = 1_000 });
+            new Counter { Key = endpoint + ":total", Value = 1_000 },
+            new Counter { Key = bridge + MetricTiers.Suffix(MetricTier.Fine, Noon.AddMinutes(-10), 5), Value = 8 });
         await ctx.SaveChangesAsync(Ct);
 
         // Act
@@ -250,6 +252,7 @@ public abstract class StatsTestsBase : IAsyncLifetime
         status.AdapterRecordsDropped.ShouldBe(5);
         status.EndpointRecordsDropped.ShouldBe(17);
         status.ClientRecordsDropped.ShouldBe(0);
+        status.BridgeRecordsDropped.ShouldBe(8);
     }
 
     [TimedFact]

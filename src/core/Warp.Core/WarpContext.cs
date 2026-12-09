@@ -1,20 +1,22 @@
 using Microsoft.EntityFrameworkCore;
+using Warp.Core.Entities;
 
 namespace Warp.Core;
 
-// The Warp context (#344): the runtime-only mirror of the Warp model that the dashboard query, command and
-// admin services use, registered by AddWarp so it exists in every process (a dashboard-only or publisher-only
-// host included). Same model build and connection as the server context, but a separate type: the server
-// context makes Job.RunId a concurrency token for single-worker finalization (#347), which must not apply to
-// the dashboard's tracked job saves (two concurrent bulk requeues deadlocked on SQL Server with it).
-// Never resolves TContext; excluded from migrations (TContext stays the schema owner).
-internal sealed class WarpContext<TContext> : DbContext
+// Warp's own context (rule 2.14): the runtime-only mirror of the Warp model that all of Warp's own DB work runs
+// on — the worker fetch/execute path, the server tasks and the background-service host (as IWarpServerContext),
+// and the dashboard query, command and admin services and the AddWarp background writers (as IWarpContext, #344).
+// Registered by AddWarp in every process and pooled: a scope leases one per abstraction it resolves. Maps to the
+// same physical tables as TContext by pinning resolved names from IWarpServerModelNames, so a naming convention on
+// TContext is honoured without replaying it, and the context never resolves TContext itself. Excluded from
+// migrations: TContext remains the schema owner.
+internal sealed class WarpContext<TContext> : DbContext, IWarpServerContext
     where TContext : DbContext
 {
     private readonly WarpServerModelExtension _model;
 
-    // Options alone, like the server context: the model inputs travel on the options (UseWarpServerModel), so
-    // the two contexts keep ONE options shape and share EF's cached internal service provider.
+    // The only constructor, taking the options alone: the context is pooled, and EF pools only that shape. What
+    // the model needs travels on the options (UseWarpServerModel).
     public WarpContext(DbContextOptions<WarpContext<TContext>> options)
         : base(options)
     {
@@ -23,10 +25,24 @@ internal sealed class WarpContext<TContext> : DbContext
                 "The Warp context's options carry no model configuration; register it with UseWarpServerModel.");
     }
 
+    public DbContext Context => this;
+
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         base.OnModelCreating(modelBuilder);
 
+        // Mirror TContext's full model build, then pin the resolved physical names so this context maps to the same
+        // tables.
         WarpMirrorModel.Apply(modelBuilder, _model.Configuration, _model.ModelNames);
+
+        // The run id guards single-worker finalization, which saves the claimed row through this context (#347): a
+        // job taken back and claimed again carries another run id, so the save updates nothing. It adds no
+        // statement, only a predicate on the update. The dashboard's tracked job saves carry it too, and there it
+        // is always true: each of them (DeleteJob, RequeueJob and its parent, BulkRequeueJobs' parent) saves a row
+        // its own transaction row-locked before reading it, so the run id cannot move in between, and the
+        // predicate changes neither the rows the update locks nor their order (guard: JobSaveUnderRowLockTests).
+        // Never on the application's TContext model, where it would apply to every EF update of a job the host
+        // makes (RunIdConcurrencyTokenTests).
+        modelBuilder.Entity<Job>().Property(x => x.RunId).IsConcurrencyToken();
     }
 }

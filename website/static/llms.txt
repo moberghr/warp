@@ -5,7 +5,7 @@
 Facts an agent should get right:
 
 - NuGet package ids are `Moberg.Warp.*`; namespaces are `Warp.*`. Use the same version for every package.
-- Packages: `Moberg.Warp.Core` (always), `Moberg.Warp.Worker` (the server), one provider (`Moberg.Warp.Provider.PostgreSql` or `Moberg.Warp.Provider.SqlServer`), `Moberg.Warp.Dashboard`. Optional: `Moberg.Warp.Http`, `Moberg.Warp.Adapters.Http`, `Moberg.Warp.Adapters.Refit`.
+- Packages: `Moberg.Warp.Core` (always), `Moberg.Warp.Worker` (the server), one provider (`Moberg.Warp.Provider.PostgreSql` or `Moberg.Warp.Provider.SqlServer`), `Moberg.Warp.Dashboard`. Optional: `Moberg.Warp.Http`, `Moberg.Warp.Adapters.Http`, `Moberg.Warp.Adapters.Refit`, `Moberg.Warp.Bridge.Aws` (SQS / SNS message broker bridge).
 - Register with `AddWarpServer<TContext>(opt => { opt.UsePostgreSql(); })` in a process that runs jobs, `AddWarp<TContext>` in one that only publishes. `AddWarpWorker` no longer exists.
 - Contracts and handlers: `IJob` / `IJobHandler<T>`, `IMessage` / `IMessageHandler<T>`, `IRequest<TResponse>` / `IRequestHandler<T, TResponse>`, `IStreamRequest<TResponse>` / `IStreamRequestHandler<T, TResponse>`. A source generator registers handlers; there is nothing to register by hand.
 - Publish with `IPublisher` (`Enqueue`, `Schedule`, `Publish`), then call `SaveChangesAsync` on the same DbContext: the job commits with your data.
@@ -25,7 +25,7 @@ Facts an agent should get right:
 
 ## Jobs and workflows
 
-- [Outbox Pattern](https://moberghr.github.io/warp/docs/features/outbox-pattern.md): Transactional outbox: a job is saved in the same transaction as your business data
+- [Outbox Pattern](https://moberghr.github.io/warp/docs/features/outbox-pattern.md): Transactional outbox: a job is saved in the same transaction as your business data; staging many jobs in one save and saving them in chunks
 - [Recurring Jobs](https://moberghr.github.io/warp/docs/features/recurring-jobs.md): Cron-based scheduling, deduplication, execution history
 - [Sagas](https://moberghr.github.io/warp/docs/features/sagas.md): Correlated stateful workflows, [Correlate] / [StartsSaga], delete-on-completion
 - [Background Services](https://moberghr.github.io/warp/docs/features/background-services.md): WarpBackgroundService supervisor loops, PerServer / Singleton lease scope
@@ -56,6 +56,7 @@ Facts an agent should get right:
 - [HTTP Endpoints](https://moberghr.github.io/warp/docs/features/http.md): Expose IRequest<T> / IStreamRequest<T> handlers as ASP.NET endpoints via [WarpHttp...] attributes (inbound)
 - [Outbound Adapters](https://moberghr.github.io/warp/docs/features/adapters.md): Observe outbound calls to other services, cluster-shared rate limiting, capture on failure (AddAdapters)
 - [Durable Webhooks](https://moberghr.github.io/warp/docs/features/webhooks.md): Durable outbound webhook delivery: queue isolation, retries, attempt limits, public-address guard, signing, endpoint health, redelivery, exhaustion (built into Core, always on)
+- [Message Broker Bridges (SQS, SNS)](https://moberghr.github.io/warp/docs/features/bridges.md): Send jobs to SQS queues or SNS topics through the outbox and turn SQS messages into de-duplicated jobs (Moberg.Warp.Bridge.Aws); inbox table, mappers, unmappable messages as issues, Bridges page with per-queue throughput, wait and failures
 
 ## Observability
 
@@ -76,8 +77,9 @@ Facts an agent should get right:
 ## Operations
 
 - [Configuration](https://moberghr.github.io/warp/docs/operations/configuration.md): Workers, polling, retention, dispatcher mode, worker groups, schema, naming conventions
-- [EF Core Integration](https://moberghr.github.io/warp/docs/operations/ef-core-integration.md): DbContext setup, the server-internal context, migrations, naming conventions
+- [EF Core Integration](https://moberghr.github.io/warp/docs/operations/ef-core-integration.md): DbContext setup, the server-internal context, migrations, compiled models, naming conventions
 - [Connection Pooling](https://moberghr.github.io/warp/docs/operations/connection-pooling.md): Which lock shapes need a session-mode connection; transaction-mode poolers (Neon -pooler, Supabase 6543, Azure 6432); Warp's own `:warp-server` pool
+- [Memory Footprint](https://moberghr.github.io/warp/docs/operations/memory.md): What a Warp server adds to an ASP.NET Core process (GC heap, JIT, native), how an idle server peaks then settles, and the .NET, C library and container settings that reduce it
 - [Crash Recovery](https://moberghr.github.io/warp/docs/operations/crash-recovery.md): Sliding invisibility timeout, keep-alive, stale job recovery
 - [Dashboard Auth](https://moberghr.github.io/warp/docs/operations/dashboard-auth.md): MapWarpDashboard + RequireAuthorization, built-in cookie login, localhost-only, the X-Warp-Request header and login throttling
 - [Testing Apps That Use Warp](https://moberghr.github.io/warp/docs/operations/testing-apps.md): RemoveWarpHostedServices() for WebApplicationFactory tests, RequireDatabaseAtStartup, tests that need a real database

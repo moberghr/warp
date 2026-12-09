@@ -1,0 +1,36 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+
+  <!--
+    Memory-footprint harness: one ASP.NET Core app, variants picked by MF_VARIANT (A..E for Warp, H/HD for
+    Hangfire), so the only difference between two runs is what is registered. See README.md for the method
+    and driver. Not a test and not shipped; Warp's own code is not changed by it.
+    Hangfire is referenced as a package (LGPL-3.0), at the versions Warp.Comparison uses; none of its code
+    is copied here.
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <IsPackable>false</IsPackable>
+    <InvariantGlobalization>false</InvariantGlobalization>
+    <NoWarn>$(NoWarn);SA1600;SA1601;SA1402;SA1649;SA1502;SA1503;SA1515;SA1516;CA1001;CA1822;CA1859;S1135;S1481;S3459;MA0004;MA0006;MA0038;MA0040;MA0042;MA0048;MA0051;IDE0011;S1118;S2139;CA1515;CA1031;MA0076;S6966;CA2007;CA2211;S2223;S1104;SA1401;MA0069</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Hangfire.AspNetCore" Version="1.8.25" />
+    <PackageReference Include="Hangfire.Core" Version="1.8.25" />
+    <PackageReference Include="Hangfire.PostgreSql" Version="1.21.1" />
+    <!-- Hangfire.Core's minimum (11.0.1) has a known vulnerability; same pin as Warp.Comparison. -->
+    <PackageReference Include="Newtonsoft.Json" Version="13.0.4" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../../core/Warp.Core/Warp.Core.csproj" />
+    <ProjectReference Include="../../core/Warp.Worker/Warp.Worker.csproj" />
+    <ProjectReference Include="../../core/Warp.Dashboard/Warp.Dashboard.csproj" />
+    <ProjectReference Include="../../core/providers/Warp.Provider.PostgreSql/Warp.Provider.PostgreSql.csproj" />
+    <ProjectReference Include="../../core/Warp.SourceGenerator/Warp.SourceGenerator.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
+  </ItemGroup>
+
+</Project>

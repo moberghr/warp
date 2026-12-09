@@ -86,6 +86,9 @@ public class WarpTestServer : IAsyncDisposable
 
     public PauseStateHolder PauseState => _host.Services.GetRequiredService<PauseStateHolder>();
 
+    /// <summary>The server's database clock (rule 2.20), for a test that corrects it by hand.</summary>
+    public DatabaseClock DatabaseClock => _host.Services.GetRequiredService<DatabaseClock>();
+
     /// <summary>The worker's process-wide counter accumulator, before any flush has written rows.</summary>
     internal WarpCounterBuffer CounterBuffer => _host.Services.GetRequiredService<WarpCounterBuffer>();
 

@@ -19,6 +19,28 @@ public sealed class MediatorGeneratorCrossAssemblyTests
         """;
 
     [TimedFact]
+    public void FileLocalJobType_IsLeftOutOfTheJobContracts()
+    {
+        // Generated code cannot name a file-local type, so recording it as a job contract would not compile.
+        const string workerSource = """
+            using Warp.Core.Handlers;
+
+            namespace Worker;
+
+            public sealed class SeenJob : IJob { }
+
+            file sealed class HiddenJob : IJob { }
+            """;
+
+        var generated = MediatorGeneratorTestHarness.RunAndConcatGeneratedSources(workerSource);
+        var errors = MediatorGeneratorTestHarness.RunAndGetCompilationErrors(workerSource);
+
+        generated.ShouldContain("typeof(global::Worker.SeenJob)");
+        generated.ShouldNotContain("HiddenJob");
+        errors.ShouldBeEmpty();
+    }
+
+    [TimedFact]
     public void HandlerForReferencedAssemblyContract_EmitsRegistrationAndDispatch()
     {
         const string workerSource = """

@@ -301,7 +301,7 @@ jobs:
           - label: pg17+mssql2022
             postgres_label: pg17
             postgres: postgres:17.12
-            sqlserver: mcr.microsoft.com/mssql/server:2022-CU28-ubuntu-22.04
+            sqlserver: mcr.microsoft.com/mssql/server:2022-CU27-GDR2-ubuntu-22.04
           - label: pg18+mssql2025
             postgres_label: pg18
             postgres: postgres:18.7
@@ -627,7 +627,7 @@ jobs:
           versions="pg17 pg18"
           describe () {
             case "$1" in
-              pg17) echo "PostgreSQL 17.12; SQL Server 2022 CU28 where SQL Server runs (pg17+mssql2022)" ;;
+              pg17) echo "PostgreSQL 17.12; SQL Server 2022 CU27 GDR2 where SQL Server runs (pg17+mssql2022)" ;;
               pg18) echo "PostgreSQL 18.7; SQL Server 2025 CU11 where SQL Server runs (pg18+mssql2025)" ;;
               *) echo "$1" ;;
             esac

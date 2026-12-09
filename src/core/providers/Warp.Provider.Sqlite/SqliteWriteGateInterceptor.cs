@@ -6,7 +6,7 @@ using Microsoft.EntityFrameworkCore.Diagnostics;
 
 namespace Warp.Provider.Sqlite;
 
-// Puts Warp's own contexts (WarpServerContext, WarpContext) behind SqliteWriteGate: a transaction takes the gate before it
+// Puts Warp's own contexts (WarpContext, every lease of it) behind SqliteWriteGate: a transaction takes the gate before it
 // begins, and an auto-commit write (a single-statement save, the claim's UPDATE ... RETURNING, the keep-alive) takes it
 // before it runs. Reads never do. Added to Warp's own contexts by SqliteServerContextConfigurator and to the
 // application's context through IWarpApplicationContextInterceptors (SqliteApplicationContextInterceptors), so every

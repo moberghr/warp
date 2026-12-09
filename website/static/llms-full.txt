@@ -4,7 +4,7 @@
 
 Warp provides four patterns — Messages (pub/sub), Jobs (orchestrated background work), Requests (in-memory mediator), and Streams (in-memory IAsyncEnumerable) — through a unified pipeline. It uses the transactional outbox pattern: jobs are committed atomically with business data in the same DbContext. No separate message broker required.
 
-Ships as NuGet packages: Moberg.Warp.Core (also includes always-on durable outbound webhook delivery), Moberg.Warp.Worker, Moberg.Warp.Dashboard, and Moberg.Warp.Http (optional). Observability add-ons: Moberg.Warp.Adapters.Http and Moberg.Warp.Adapters.Refit (observe outbound calls the app makes to other services). A provider package — Moberg.Warp.Provider.PostgreSql or Moberg.Warp.Provider.SqlServer — is required: it supplies `opt.UsePostgreSql()` / `opt.UseSqlServer()` and the row-locking / DB-push SQL specific to that engine.
+Ships as NuGet packages: Moberg.Warp.Core (also includes always-on durable outbound webhook delivery), Moberg.Warp.Worker, Moberg.Warp.Dashboard, and Moberg.Warp.Http (optional). Observability add-ons: Moberg.Warp.Adapters.Http and Moberg.Warp.Adapters.Refit (observe outbound calls the app makes to other services). Message broker bridge: Moberg.Warp.Bridge.Aws (send jobs to SQS queues or SNS topics, turn SQS messages into jobs). A provider package — Moberg.Warp.Provider.PostgreSql or Moberg.Warp.Provider.SqlServer — is required: it supplies `opt.UsePostgreSql()` / `opt.UseSqlServer()` and the row-locking / DB-push SQL specific to that engine.
 
 Requirements: .NET 10 with EF Core 10, or .NET 11 with EF Core 11 (each package ships a build for both). PostgreSQL 17 and 18 or SQL Server 2022 and 2025 are the tested versions. A server refuses to start on PostgreSQL older than 13 or on a SQL Server database with compatibility level below 130. On PostgreSQL, Warp's time columns must be `timestamp with time zone`: Npgsql's legacy timestamp mode (`Npgsql.EnableLegacyTimestampBehavior`) is not supported.
 
@@ -22,6 +22,7 @@ dotnet add package Moberg.Warp.Dashboard                # Dashboard (optional)
 dotnet add package Moberg.Warp.Http              # HTTP exposure for IRequest<T> / IStreamRequest<T> + inbound observability (optional)
 dotnet add package Moberg.Warp.Adapters.Http     # Observe outbound HttpClient calls (optional)
 dotnet add package Moberg.Warp.Adapters.Refit    # Refit operation-name sugar for adapters (optional)
+dotnet add package Moberg.Warp.Bridge.Aws        # SQS / SNS message broker bridge (optional)
 ```
 
 ---
@@ -75,8 +76,10 @@ dotnet ef database update
 > **DbContext must be registered via `AddDbContext<TContext>(...)`**, not `AddDbContextFactory<TContext>(...)` alone. The factory overload registers `IDbContextFactory<TContext>` but not `TContext`, so Warp's scoped services can't resolve it — `AddWarp` will throw at startup. If your app uses the factory pattern (Blazor, etc.), call both. For design-time tooling (`dotnet ef migrations`) the migrations project must use a real `Host.CreateApplicationBuilder` that calls `AddDbContext` — otherwise EF design-time skips Warp's `IModelCustomizer` and produces an empty migration.
 >
 > **All addon entities are registered unconditionally.** Whether or not your host calls `opt.AddConcurrency()` / `AddCircuitBreaker()` / `AddRateLimit()` / `AddSagas()`, the corresponding tables (`warp.concurrency_limit`, `warp.circuit_breaker_state`, `warp.rate_limit_bucket`, `warp.rate_limit_override`, `warp.saga_state`, `warp.saga_job_link`) are in the schema. One migration covers every deployment shape — no need to mirror addon opt-ins between your API host, Workers host, and migrations host. The opt-in methods still gate the runtime behavior (pipeline behaviors, admin services); the schema is just always there. See the EF Core Integration page for the full picture.
+>
+> **EF Core compiled models** (`dotnet ef dbcontext optimize`) are supported for your context: generate with `AddWarp` registered at design time (the app's host), in a namespace not under `Warp.`, and **regenerate after every Warp upgrade** and after changing `Schema`, `EntityConfigurators` or the naming convention (the model is frozen at generation; Warp's customizer does not run on it). The generated converters call the public `Warp.Core.Data.Converters.WarpStorageConversions` (for that code only). At startup Warp refuses a compiled model that lacks an entity or column of Warp's runtime-built model, naming them, and still rejects a foreign converter on a Warp column. Detail: https://moberghr.github.io/warp/docs/operations/ef-core-integration.md
 
-When upgrading the Warp NuGet package:
+When upgrading the Warp NuGet package (and regenerate a compiled model, if you use one):
 
 ```bash
 dotnet ef migrations add UpgradeWarp
@@ -517,6 +520,29 @@ await publisher.Enqueue(new ProcessOrder { OrderId = order.Id });
 await context.SaveChangesAsync();
 await transaction.CommitAsync(); // Jobs visible to workers only after commit
 ```
+
+### Staging many jobs in one save
+
+A staged job is two tracked entities (the job and its "Created" log row), held until `SaveChangesAsync` returns, and during the save EF Core keeps a record for every column of every row already sent. Measured on PostgreSQL with a small payload, 50,000 jobs: 1.7 KB per job staged, a peak of 8.2 KB per job (~410 MB) in one save, 2.6 KB per job (~130 MB) saved every 5,000 jobs in one transaction, 1.1 KB per job (~56 MB) with `ChangeTracker.Clear()` after each chunk's save. To bound it, save in chunks inside ONE explicit transaction: one commit, nothing visible to workers until it, the peak scales with the chunk size.
+
+```csharp
+await using var transaction = await context.Database.BeginTransactionAsync(ct);
+
+for (var i = 0; i < orders.Count; i++)
+{
+    await publisher.Enqueue(new ProcessOrder { OrderId = orders[i].Id });
+    if ((i + 1) % 5_000 == 0)
+    {
+        await context.SaveChangesAsync(ct);
+        context.ChangeTracker.Clear();
+    }
+}
+
+await context.SaveChangesAsync(ct);
+await transaction.CommitAsync(ct);
+```
+
+Saved rows stay tracked until the context is disposed or `ChangeTracker.Clear()` runs. `Clear()` detaches every tracked entity, the application's own included: unsaved changes to them are dropped and later changes to entities loaded earlier are not tracked. Save your own changes first, or clear only a context that holds nothing else.
 
 ---
 
@@ -1484,6 +1510,18 @@ var id = await dispatcher.SendAsync(new WebhookSend
 
 ---
 
+## Message Broker Bridges (Moberg.Warp.Bridge.Aws)
+
+A bridge works at the edges: SQS is not Warp's transport. **Outbound:** `opt.UseAwsBridge(x => x.Send<T>().ToQueue(url))` (or `.ToTopic(snsTopicArn)`: publish to an SNS topic, which fans out to its subscriptions; send-only, FIFO queues and topics refused; attributes go as SNS message attributes) makes the bridge `T`'s job handler, so the job row is the outbox row and a failed send is a job failure (retry, `Decide`, Failed); a sent type cannot also have a local handler (startup fails). Attributes added: the type attribute (default `Type`), `warp-message-id` (the send job id), `traceparent`, and `warp-metadata` (the job's host metadata as one JSON object, Warp's own keys excluded; a receiving Warp restores each entry as a typed metadata key; opt out with `.WithoutMetadata()`). Size limits: SQS 1 MiB; SNS the topic's MaximumMessageSize, 256 KiB default, up to 1 MiB; an oversized message fails the send job. **Inbound:** `opt.AddSqsListener(url, sqs => { sqs.Queue = "..."; sqs.Mapper = BridgeMappers.TypeAttribute("Type").Map<T>("T"); })` on `AddWarpServer` runs a `WarpBackgroundService` per listener on every server: receive (long poll), map, insert job + `ReceivedMessage` inbox row in one transaction, one commit per received batch (id = UUIDv5 of queue URL + `warp-message-id` / SNS MessageId / SQS MessageId, first present; a duplicate is dropped), delete after commit. `SqsMappers.Sns(inner)` unwraps an SNS envelope. Throughput: the listener loop is sequential, so `MaxMessages = 1` means one commit per message; keep the default 10 and add listeners on the same queue (each with its own `Name`) to receive faster.
+
+- **Migration:** two tables are always in the schema, the inbox `ReceivedMessage` and the queue page's sent list `SentMessage`; add one migration (e.g. `WarpBridgeMessages`). `ReceivedMessageRetention` (default 4 days, SQS's default message retention; keep it at least the queue's retention) and `SentMessageRetention` (default 1 day) bound them.
+- **Unmappable messages** stay at the broker (its redrive → DLQ) and become issues with `ErrorSource.Bridge`, grouped per queue and unknown type, never with the body.
+- **Dashboard:** Sent to / Received from badges and a Bridge card on the job detail (wait at the broker, sender job link); the queue and the wait in it on the trace; a Bridges page (every queue in/out over a window: throughput, wait p50/p95, duplicates, failures; a chart page per queue), shown in dashboard-only hosts too; broker nodes on the topology.
+- Core holds everything broker-neutral (`Warp.Core.Bridging`, `IBridgeBroker`); the SQS package holds only AWS calls. Core takes no AWS dependency.
+- Detail: https://moberghr.github.io/warp/docs/features/bridges.md
+
+---
+
 ## Inbound Endpoint Observability (Moberg.Warp.Http)
 
 The inbound mirror of adapters: observes requests **made to** your Warp HTTP endpoints (handlers exposed via `MapWarpHttp`). Opt in with `opt.AddEndpointObservability(o => ...)` inside the `AddWarp` lambda **and** `app.UseWarpHttpObservability()` after `UseRouting()`. The middleware no-ops unless the matched endpoint carries `WarpEndpointIdentity` — so by default it does not observe your own controllers, the dashboard, health, or static files. To observe your own endpoints, opt them in: `.WithWarpObservability()` (optionally with an operation name) on `MapControllers()`, a minimal-API endpoint or a `MapGroup`, or `[WarpObserved]` / `[WarpObserved(Operation = "...")]` on a controller or action; `[ExcludeFromWarpObservability]` keeps one endpoint out.
@@ -1583,6 +1621,10 @@ Warp hands operational events to notifiers you implement; it ships no channel in
 
 The source generator registers handlers in the project that defines them and `AddWarp` replays those registrations into the host, including handlers in referenced projects. `opt.ExcludeHandlersFromAssembly(assembly)` removes an assembly's handler registrations from a host that should not run them (it does not remove pipeline behaviors). Detail: https://moberghr.github.io/warp/docs/operations/multi-project-source-gen.md
 
+## Memory Footprint
+
+A Warp server adds memory to an ASP.NET Core process mostly as JIT code and runtime type data (about 25 MB), EF models (about 9 MB live: the Warp entities on your context plus Warp's own internal context, one model) and native memory glibc keeps after bursts. Measured on Linux x64, .NET 10, Server GC, 2 CPUs, against the same app without Warp, after a GC: `AddWarp` (publish only) about +9 MB idle; `AddWarpServer` about +40 MB idle, +50 MB after 2,000 jobs; with the dashboard about +50 / +55 MB. Workers, prefetch and pool size have no measurable effect. A server left idle holds more for the first hours (the GC's generation-0 budget); a container memory limit or `DOTNET_GCHeapHardLimit` bounds that peak. Settings that reduce it (whole process, none is a Warp option): `PublishReadyToRun=true` and `MALLOC_ARENA_MAX=2` first; `DOTNET_TieredPGO=0` / `DOTNET_TieredCompilation=0` trade CPU throughput for memory. Workstation GC, `DOTNET_GCConserveMemory`, `DOTNET_GCgen0size`, a smaller `WorkerCount` or pool did not help. Detail: https://moberghr.github.io/warp/docs/operations/memory.md
+
 ## Testing
 
 `Warp.Core.Testing.InMemoryPublisher` implements `IPublisher` and `IBatchPublisher` without a database and records what was staged (`Published`, `Batches`, `SaveChangesCount`). Detail: https://moberghr.github.io/warp/docs/operations/ef-core-integration.md
@@ -1622,6 +1664,15 @@ All five are additive, with no breaking source change. 8.1 and 8.2 have one migr
 Release notes: https://moberghr.github.io/warp/docs/releases.md
 
 ---
+
+## Upgrading to 9.0
+
+9.0 is a major version for the size of the SQS / SNS bridge and the migration it needs, not for breaking API changes: no public type or member of 8.5.1 was removed, renamed or made less visible, and no configuration change is required.
+
+- **One migration (additive):** two tables, `ReceivedMessage` (the bridge inbox) and `SentMessage` (the Bridges page's sent list), always in the schema. Add one migration (e.g. `dotnet ef migrations add WarpBridgeMessages`) and apply it before deploying servers of 9.0. Nothing writes to them until a bridge is registered; `ExpirationCleanup` trims them by `ReceivedMessageRetention` (4 days) and `SentMessageRetention` (1 day).
+- **New, optional package `Moberg.Warp.Bridge.Aws`:** only for the SQS / SNS bridge. New additive Core API: `IBridgeBroker`, `IBridgeMessageMapper`, `IBridgeQueueQueryService`, `[RegistersJobHandler]` (WARP003 counts bridge sends as handled), `ErrorSource.Bridge`.
+- **Fixes (no action):** a `WarpBackgroundService` that returns after its token is cancelled is a normal stop, not a fault, and its log lines written after the host removed its instance row are dropped at Debug, not warned; logs of a generic or nested background service, and of two services of one class, reach the dashboard; the database clock catches up to a slightly smaller offset reading instead of stepping back, so a job's log rows are no longer stamped out of order.
+- **Less allocation on an idle server (no action):** the heartbeat avoids a `Process` object per beat and prepares its statement once; on PostgreSQL the lease and heartbeat statements bind parameters by position. Same statements and results.
 
 ## DI Services Available
 

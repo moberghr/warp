@@ -129,6 +129,11 @@ jobs:
       working-directory: src/core/Warp.Adapters.Refit
       run: dotnet pack -c Release -p:Version=${{ env.PACKAGE_VERSION }} -o ${{ github.workspace }}/nupkgs
 
+    # The AWS message broker bridge (SQS / SNS). Depends on Core only.
+    - name: Pack Moberg.Warp.Bridge.Aws
+      working-directory: src/core/Warp.Bridge.Aws
+      run: dotnet pack -c Release -p:Version=${{ env.PACKAGE_VERSION }} -o ${{ github.workspace }}/nupkgs
+
     # Get short-lived API key via trusted publishing (OIDC, no stored secrets)
     - name: NuGet login
       uses: NuGet/login@v1

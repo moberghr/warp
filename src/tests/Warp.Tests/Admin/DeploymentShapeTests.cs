@@ -57,7 +57,7 @@ public class DeploymentShapeTests
 
         // Provider packages register IWarpServerContextConfigurator in production (UsePostgreSql /
         // UseSqlServer). For a NoDb shape test, point the server context at InMemory so AddWarpServer's
-        // WarpServerContext registration can build.
+        // WarpContext registration can build.
         services.AddSingleton<IWarpServerContextConfigurator>(new InMemoryServerContextConfigurator());
     }
 
@@ -333,7 +333,7 @@ public class DeploymentShapeTests
     }
 
     // Pins the design-time-discovery contract: AddWarpServer registers the runtime-only
-    // WarpServerContext<TContext>, but EF's `dotnet ef` tooling must NOT see it (else it errors
+    // WarpContext<TContext>, but EF's `dotnet ef` tooling must NOT see it (else it errors
     // "More than one DbContext was found" and demands --context). The only discovery vector that
     // can reach the server context is the non-generic DbContextOptions enumeration
     // (GetServices<DbContextOptions>().Select(o => o.ContextType)) — it's internal, open-generic, and
@@ -359,12 +359,12 @@ public class DeploymentShapeTests
 
         discovered.ShouldContain(typeof(TestContext));
         discovered.ShouldNotContain(
-            typeof(WarpServerContext<TestContext>),
+            typeof(WarpContext<TestContext>),
             "the runtime-only server context must stay invisible to `dotnet ef` discovery.");
 
         // Sanity: hiding it from discovery must NOT break runtime resolution — the context still
         // resolves via its generic options and IWarpServerContext.
-        scope.ServiceProvider.GetRequiredService<WarpServerContext<TestContext>>().ShouldNotBeNull();
+        scope.ServiceProvider.GetRequiredService<WarpContext<TestContext>>().ShouldNotBeNull();
         scope.ServiceProvider.GetRequiredService<IWarpServerContext>().ShouldNotBeNull();
     }
 

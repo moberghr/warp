@@ -6,13 +6,16 @@
   </Configurations>
   <Folder Name="/Benchmarks/">
     <Project Path="benchmarks/Warp.Benchmarks/Warp.Benchmarks.csproj" />
+    <Project Path="benchmarks/Warp.MemoryFootprint/Warp.MemoryFootprint.csproj" />
     <Project Path="benchmarks/Warp.PerfTest/Warp.PerfTest.csproj" />
     <Project Path="benchmarks/Warp.Comparison/Warp.Comparison.csproj" />
     <Project Path="benchmarks/Warp.ServerBenchmarks/Warp.ServerBenchmarks.csproj" />
+    <Project Path="benchmarks/Warp.BridgeBench/Warp.BridgeBench.csproj" />
   </Folder>
   <Folder Name="/core/">
     <Project Path="core/Warp.Adapters.Http/Warp.Adapters.Http.csproj" />
     <Project Path="core/Warp.Adapters.Refit/Warp.Adapters.Refit.csproj" />
+    <Project Path="core/Warp.Bridge.Aws/Warp.Bridge.Aws.csproj" />
     <Project Path="core/Warp.Core/Warp.Core.csproj" />
     <Project Path="core/Warp.Http/Warp.Http.csproj" />
     <Project Path="core/Warp.Http.SourceGenerator/Warp.Http.SourceGenerator.csproj" />

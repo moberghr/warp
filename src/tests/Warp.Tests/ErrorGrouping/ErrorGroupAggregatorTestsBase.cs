@@ -136,6 +136,27 @@ public abstract class ErrorGroupAggregatorTestsBase : IAsyncLifetime
     }
 
     [TimedFact]
+    public async Task Aggregator_BridgeOccurrencesWithoutAStack_GroupPerCulprit()
+    {
+        var basis = new DateTime(2026, 7, 28, 10, 0, 0, DateTimeKind.Utc);
+        var ctx = _fixture.CreateContext();
+        ctx.Set<ErrorOccurrence>().AddRange(
+            Unmappable("q · A", "unknown type 'A'", basis),
+            Unmappable("q · A", "unknown type 'A'", basis.AddSeconds(1)),
+            Unmappable("q · B", "unknown type 'B'", basis.AddSeconds(2)));
+        await ctx.SaveChangesAsync(Ct);
+
+        await Aggregator().ExecuteAsync(Ct);
+
+        var groups = await _fixture.CreateContext().Set<ErrorGroup>().AsNoTracking().OrderBy(x => x.Culprit).ToListAsync(Ct);
+        groups.Select(x => (x.Source, x.Culprit, x.Count)).ShouldBe([(ErrorSource.Bridge, "q · A", 2), (ErrorSource.Bridge, "q · B", 1)]);
+        groups[0].Title.ShouldBe("unknown type <str>");
+
+        static ErrorOccurrence Unmappable(string culprit, string message, DateTime at) =>
+            ErrorOccurrenceFactory.FromError(ErrorSource.Bridge, "UnmappableMessage", message, stack: null, culprit, traceId: null, application: null, at);
+    }
+
+    [TimedFact]
     public async Task Aggregator_DrainIsExactlyOnce_AcrossTwoRuns()
     {
         var basis = new DateTime(2026, 7, 28, 10, 0, 0, DateTimeKind.Utc);

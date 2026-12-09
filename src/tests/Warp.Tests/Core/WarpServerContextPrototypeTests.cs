@@ -5,6 +5,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 using Shouldly;
 using Warp.Core;
+using Warp.Core.Data.Entities;
 using Warp.Core.Entities;
 
 namespace Warp.Tests.Core;
@@ -57,11 +58,45 @@ public sealed class WarpServerContextPrototypeTests
 
         // ExcludeFromMigrations is a design-time-model concern, not part of the read-optimized
         // runtime model — assert against the design-time model.
-        var designModel = provider.GetRequiredService<WarpServerContext<SnakeContext>>()
+        var designModel = provider.GetRequiredService<WarpContext<SnakeContext>>()
             .GetService<IDesignTimeModel>()
             .Model;
 
         designModel.FindEntityType(typeof(Job))!.IsTableExcludedFromMigrations().ShouldBeTrue();
+    }
+
+    [TimedFact]
+    public void ServerContext_MirrorsTheReceivedMessageInbox()
+    {
+        using var provider = BuildProvider();
+
+        var user = provider.GetRequiredService<SnakeContext>().Model.FindEntityType(typeof(ReceivedMessage))!;
+        var server = provider.GetRequiredService<WarpContext<SnakeContext>>().Model.FindEntityType(typeof(ReceivedMessage));
+
+        server.ShouldNotBeNull();
+        user.GetTableName().ShouldBe("received_message");
+        server.GetTableName().ShouldBe(user.GetTableName());
+        ColumnName(server, nameof(ReceivedMessage.ReceivedAt)).ShouldBe("received_at");
+        ColumnName(server, nameof(ReceivedMessage.QueueId)).ShouldBe("queue_id");
+        ColumnName(server, nameof(ReceivedMessage.JobId)).ShouldBe("job_id");
+        server.GetIndexes().Select(x => string.Join(',', x.Properties.Select(y => y.Name)))
+            .ShouldBe(user.GetIndexes().Select(x => string.Join(',', x.Properties.Select(y => y.Name))), ignoreOrder: true);
+    }
+
+    [TimedFact]
+    public void ServerContext_MirrorsTheSentMessageLog()
+    {
+        using var provider = BuildProvider();
+
+        var user = provider.GetRequiredService<SnakeContext>().Model.FindEntityType(typeof(SentMessage))!;
+        var server = provider.GetRequiredService<WarpContext<SnakeContext>>().Model.FindEntityType(typeof(SentMessage));
+
+        server.ShouldNotBeNull();
+        user.GetTableName().ShouldBe("sent_message");
+        server.GetTableName().ShouldBe(user.GetTableName());
+        ColumnName(server, nameof(SentMessage.SentAt)).ShouldBe("sent_at");
+        server.GetIndexes().Select(x => string.Join(',', x.Properties.Select(y => y.Name)))
+            .ShouldBe(user.GetIndexes().Select(x => string.Join(',', x.Properties.Select(y => y.Name))), ignoreOrder: true);
     }
 
     private static IReadOnlyEntityType UserEntity(ServiceProvider provider)
@@ -71,7 +106,7 @@ public sealed class WarpServerContextPrototypeTests
 
     private static IReadOnlyEntityType ServerEntity(ServiceProvider provider)
     {
-        return provider.GetRequiredService<WarpServerContext<SnakeContext>>().Model.FindEntityType(typeof(Job))!;
+        return provider.GetRequiredService<WarpContext<SnakeContext>>().Model.FindEntityType(typeof(Job))!;
     }
 
     private static string? ColumnName(IReadOnlyEntityType entity, string propertyName)
@@ -87,7 +122,7 @@ public sealed class WarpServerContextPrototypeTests
         services.AddDbContext<SnakeContext>(x => x
             .UseNpgsql(DummyConnection)
             .UseSnakeCaseNamingConvention());
-        services.AddDbContext<WarpServerContext<SnakeContext>>((sp, x) => x
+        services.AddDbContext<WarpContext<SnakeContext>>((sp, x) => x
             .UseNpgsql(DummyConnection)
             .UseWarpServerModel(new WarpConfiguration(), sp.GetRequiredService<IWarpServerModelNames>()));
         services.AddSingleton<IWarpServerModelNames>(sp =>

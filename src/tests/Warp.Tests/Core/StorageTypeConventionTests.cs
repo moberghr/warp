@@ -15,7 +15,7 @@ using Warp.Core.Enums;
 namespace Warp.Tests.Core;
 
 // How Warp's own columns are stored is a contract: the provider claim SQL bakes literals of a fixed
-// type in, and WarpServerContext mirrors column NAMES only — it never replays the consumer's
+// type in, and WarpContext mirrors column NAMES only — it never replays the consumer's
 // ConfigureConventions — so a convention that retypes a Warp column diverges the two contexts and
 // nothing executes. ApplyWarpModel pins enums, DateTime and Guid on its own entities for that
 // reason; these are the rot guards, including the non-bleed guarantee for the consumer's own types.
@@ -219,7 +219,8 @@ public class StorageTypeConventionTests
         using var context = new ForeignDateTimeConverterContext(options);
 
         // A DateTime-to-DateTime converter has the right CLR shape but can carry local-time
-        // semantics — the guard accepts Warp's own UTC converters by reference, nothing else.
+        // semantics — the guard accepts Warp's own UTC converters (or an EF compiled model's copy of
+        // them, same type and expressions), nothing else.
         var ex = Should.Throw<InvalidOperationException>(() => WarpModelGuard.EnsureWarpStorageContract(context));
 
         ex.Message.ShouldContain("Job.CreateTime");
@@ -237,6 +238,66 @@ public class StorageTypeConventionTests
         var ex = Should.Throw<InvalidOperationException>(() => WarpModelGuard.EnsureWarpStorageContract(context));
 
         ex.Message.ShouldContain("WebhookDelivery.RetrySchedule");
+    }
+
+    // An EF compiled model holds NEW converter instances whose lambdas are Warp's, written out as code. The copies
+    // here are written out the same way (fresh expression trees from this assembly's source), so they must pass.
+    [TimedFact]
+    public void EnsureWarpStorageContract_Accepts_ACompiledCopyOfWarpsConverters()
+    {
+        var options = new DbContextOptionsBuilder<ConverterCopyContext>()
+            .UseNpgsql(PostgresConnection)
+            .EnableServiceProviderCaching(false)
+            .Options;
+
+        using var context = new ConverterCopyContext(options, ConverterCopyContext.Copy.Exact);
+
+        Should.NotThrow(() => WarpModelGuard.EnsureWarpStorageContract(context));
+    }
+
+    // One token away from Warp's nullable UTC converter (the read stamps Local, not Utc): another conversion.
+    [TimedFact]
+    public void EnsureWarpStorageContract_Throws_WhenACopyDiffersInItsBody()
+    {
+        var options = new DbContextOptionsBuilder<ConverterCopyContext>()
+            .UseNpgsql(PostgresConnection)
+            .EnableServiceProviderCaching(false)
+            .Options;
+
+        using var context = new ConverterCopyContext(options, ConverterCopyContext.Copy.LocalKindOnRead);
+
+        var ex = Should.Throw<InvalidOperationException>(() => WarpModelGuard.EnsureWarpStorageContract(context));
+
+        ex.Message.ShouldContain("Job.ExpireAt");
+        ex.Message.ShouldNotContain("Job.CreateTime");
+    }
+
+    // Warp's expressions, but a subclass: it can override the conversion, so the type must be Warp's exactly.
+    [TimedFact]
+    public void EnsureWarpStorageContract_Throws_WhenACopyIsASubclass()
+    {
+        var options = new DbContextOptionsBuilder<ConverterCopyContext>()
+            .UseNpgsql(PostgresConnection)
+            .EnableServiceProviderCaching(false)
+            .Options;
+
+        using var context = new ConverterCopyContext(options, ConverterCopyContext.Copy.Subclass);
+
+        var ex = Should.Throw<InvalidOperationException>(() => WarpModelGuard.EnsureWarpStorageContract(context));
+
+        ex.Message.ShouldContain("Job.CreateTime");
+    }
+
+    [TimedTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void IsCompiled_RuntimeBuiltModel_IsFalse(bool sqlServer)
+    {
+        var builder = new DbContextOptionsBuilder<TestContext>();
+        Provider(builder, sqlServer);
+        using var context = new TestContext(builder.Options);
+
+        WarpCompiledModel.IsCompiled(context.Model).ShouldBeFalse();
     }
 
     [TimedTheory]
@@ -260,13 +321,13 @@ public class StorageTypeConventionTests
     public void ConfiguratorAddedDateTimeProperty_OnAWarpEntity_GetsPinnedAndPassesTheContract()
     {
         // A dedicated TContext: EF caches the built model per closed context type, so reusing
-        // WarpServerContext<HostileConventionContext> here would silently get the model an earlier
+        // WarpContext<HostileConventionContext> here would silently get the model an earlier
         // test built WITHOUT the configurator.
         var services = new ServiceCollection();
         var configuration = new WarpConfiguration();
         configuration.EntityConfigurators.Add((modelBuilder, _) =>
             modelBuilder.Entity<Job>().Property<DateTime>("AddonAuditedAt"));
-        services.AddDbContext<WarpServerContext<ConfiguratorHostContext>>((sp, x) => x
+        services.AddDbContext<WarpContext<ConfiguratorHostContext>>((sp, x) => x
             .UseNpgsql(PostgresConnection)
             .UseWarpServerModel(configuration, sp.GetRequiredService<IWarpServerModelNames>()));
         services.AddDbContext<ConfiguratorHostContext>(x => x.UseNpgsql(PostgresConnection));
@@ -275,7 +336,7 @@ public class StorageTypeConventionTests
 
         using var provider = services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true });
         using var scope = provider.CreateScope();
-        var server = scope.ServiceProvider.GetRequiredService<WarpServerContext<ConfiguratorHostContext>>();
+        var server = scope.ServiceProvider.GetRequiredService<WarpContext<ConfiguratorHostContext>>();
 
         // A configurator-added property lands after ApplyWarpModel's ownership pass; the re-pin
         // gives it Warp's UTC converter so the storage contract stays satisfiable for addons.
@@ -299,7 +360,7 @@ public class StorageTypeConventionTests
     {
         var services = new ServiceCollection();
         services.AddDbContext<HostileConventionContext>(x => Provider(x, sqlServer).UseSnakeCaseNamingConvention());
-        services.AddDbContext<WarpServerContext<HostileConventionContext>>((sp, x) => Provider(x, sqlServer)
+        services.AddDbContext<WarpContext<HostileConventionContext>>((sp, x) => Provider(x, sqlServer)
             .UseWarpServerModel(new WarpConfiguration(), sp.GetRequiredService<IWarpServerModelNames>()));
         services.AddSingleton<IWarpServerModelNames>(sp =>
             new WarpServerModelNames<HostileConventionContext>(sp.GetRequiredService<IServiceScopeFactory>()));
@@ -307,7 +368,7 @@ public class StorageTypeConventionTests
         using var provider = services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true });
         using var scope = provider.CreateScope();
         var userModel = scope.ServiceProvider.GetRequiredService<HostileConventionContext>().Model;
-        var serverModel = scope.ServiceProvider.GetRequiredService<WarpServerContext<HostileConventionContext>>().Model;
+        var serverModel = scope.ServiceProvider.GetRequiredService<WarpContext<HostileConventionContext>>().Model;
 
         // Both contexts read and write the same physical columns, so any disagreement here is the
         // "operator does not exist" failure the server tasks hit every tick.
@@ -528,6 +589,62 @@ internal class ForeignRetryScheduleConverterContext : DbContext
             .HasConversion(
                 x => string.Join(";", x.Select(y => y.TotalSeconds)),
                 x => x.Split(";", StringSplitOptions.RemoveEmptyEntries).Select(y => TimeSpan.FromSeconds(double.Parse(y, System.Globalization.CultureInfo.InvariantCulture))).ToList());
+    }
+}
+
+// Puts copies of Warp's converters on Warp's columns after ApplyWarpModel, the way an EF compiled model holds them.
+// Its options turn EF's service-provider caching off: each copy shape then gets its own model (EF caches models per
+// internal provider, keyed by context type), and the NoDb suite's count of cached providers, which EF caps at 20, is
+// not raised.
+internal class ConverterCopyContext : DbContext
+{
+    private readonly Copy _copy;
+
+    public ConverterCopyContext(DbContextOptions<ConverterCopyContext> options, Copy copy)
+        : base(options)
+    {
+        _copy = copy;
+    }
+
+    public enum Copy
+    {
+        Exact = 1,
+        LocalKindOnRead = 2,
+        Subclass = 3,
+    }
+
+    protected override void OnModelCreating(ModelBuilder modelBuilder)
+    {
+        base.OnModelCreating(modelBuilder);
+        modelBuilder.ApplyWarpModel("warp");
+
+        var job = modelBuilder.Entity<Job>();
+        job.Property(x => x.CreateTime).HasConversion(_copy == Copy.Subclass
+            ? new UtcSubclassConverter()
+            : new Microsoft.EntityFrameworkCore.Storage.ValueConversion.ValueConverter<DateTime, DateTime>(
+                v => v.Kind == DateTimeKind.Utc ? v : v.ToUniversalTime(),
+                v => DateTime.SpecifyKind(v, DateTimeKind.Utc)));
+        job.Property(x => x.ExpireAt).HasConversion(_copy == Copy.LocalKindOnRead
+            ? new Microsoft.EntityFrameworkCore.Storage.ValueConversion.ValueConverter<DateTime?, DateTime?>(
+                v => v.HasValue ? WarpStorageConversions.ToUtc(v.Value) : v,
+                v => v.HasValue ? DateTime.SpecifyKind(v.Value, DateTimeKind.Local) : v)
+            : new Microsoft.EntityFrameworkCore.Storage.ValueConversion.ValueConverter<DateTime?, DateTime?>(
+                v => v.HasValue ? WarpStorageConversions.ToUtc(v.Value) : v,
+                v => v.HasValue ? DateTime.SpecifyKind(v.Value, DateTimeKind.Utc) : v));
+        modelBuilder.Entity<Warp.Core.Data.Entities.WebhookDelivery>()
+            .Property(x => x.RetrySchedule)
+            .HasConversion(
+                new Microsoft.EntityFrameworkCore.Storage.ValueConversion.ValueConverter<IReadOnlyList<TimeSpan>, string>(
+                    v => WarpStorageConversions.SerializeRetrySchedule(v),
+                    v => WarpStorageConversions.DeserializeRetrySchedule(v)));
+    }
+
+    private sealed class UtcSubclassConverter : Microsoft.EntityFrameworkCore.Storage.ValueConversion.ValueConverter<DateTime, DateTime>
+    {
+        public UtcSubclassConverter()
+            : base(v => v.Kind == DateTimeKind.Utc ? v : v.ToUniversalTime(), v => DateTime.SpecifyKind(v, DateTimeKind.Utc))
+        {
+        }
     }
 }
 

@@ -1,0 +1,85 @@
+name: E2E (live)
+
+# The live Playwright specs (src/ui/e2e-live): playwright.aspire.config.ts boots the whole Aspire demo stack
+# (Postgres, Floci for SQS/SNS, the migrator, the dashboard app and the worker) with `dotnet run` and asserts on what
+# the real dashboard shows after real jobs and real messages. Nightly and by hand only, never on a pull request: a run
+# is about ten minutes and pulls two container images. Only `*.spec.ts` runs here; the walkthrough screenshots
+# (`*.shots.ts`, playwright.aspire-shots.config.ts) are never part of it.
+on:
+  schedule:
+    - cron: '0 3 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: e2e-live-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  # Both SDK lines, as in test.yml: the packages multi-target net10.0;net11.0; the demo apps run on net10.0.
+  DOTNET_VERSION: |
+    10.0
+    11.0
+
+jobs:
+  e2e-live:
+    name: Live e2e (Aspire demo)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: ${{ env.DOTNET_VERSION }}
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: src/ui/package-lock.json
+
+      - name: Install UI dependencies
+        working-directory: src/ui
+        run: npm ci
+
+      - name: Install Playwright Chromium
+        working-directory: src/ui
+        run: npx playwright install --with-deps chromium
+
+      # The AppHost's default launch profile serves the Aspire dashboard over https, which needs a development
+      # certificate; an untrusted one is enough (nothing here browses the Aspire dashboard).
+      - name: Create a development certificate
+        run: dotnet dev-certs https
+
+      # Built up front so the config's `dotnet run` only starts the stack: its web-server timeout (5 minutes) covers a
+      # boot, not a cold restore and build of the demo solution.
+      - name: Build the demo
+        working-directory: src
+        run: dotnet build demo/Warp.Demo.slnx
+
+      # The images the AppHost starts (Floci as the AppHost pins it; Postgres as Aspire.Hosting.PostgreSQL 13.6.5 pins it),
+      # pulled before the stack boots for the same reason. A wrong tag here only costs a pull: the AppHost pulls its own.
+      - name: Pull container images
+        run: |
+          docker pull floci/floci:2.5.0
+          docker pull docker.io/library/postgres:18.3
+
+      - name: Run the live specs
+        working-directory: src/ui
+        run: npm run test:e2e:live -- --reporter=list,html
+
+      - name: Upload the Playwright report and traces
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: e2e-live-report
+          path: |
+            src/ui/playwright-report
+            src/ui/test-results
+          retention-days: 7

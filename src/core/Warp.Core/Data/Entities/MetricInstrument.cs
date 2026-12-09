@@ -7,7 +7,7 @@ namespace Warp.Core.Data.Entities;
 /// tag keys observed on it and whether it ever collapsed on a cardinality cap. Lets the dashboard list
 /// instruments without scanning <see cref="MetricPoint"/>. Written by <c>MetricFlusher</c> in a separate save from
 /// the points, so a registry failure never loses data. Always-in-schema (§2.11), mirrored by
-/// <c>WarpServerContext</c> (§2.14).
+/// <c>WarpContext</c> (§2.14).
 /// </summary>
 public class MetricInstrument
 {

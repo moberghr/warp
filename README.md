@@ -153,6 +153,7 @@ Use the same version for all of them. Package ids are `Moberg.Warp.*`; namespace
 | `Moberg.Warp.Dashboard` | The dashboard. |
 | `Moberg.Warp.Http` | Expose request and stream handlers as HTTP endpoints. |
 | `Moberg.Warp.Adapters.Http`, `Moberg.Warp.Adapters.Refit` | Observe and rate-limit outbound calls. |
+| `Moberg.Warp.Bridge.Aws` | Send jobs to SQS queues or SNS topics, and turn SQS messages into jobs. |
 
 Runs on .NET 10 (EF Core 10) and .NET 11 (EF Core 11) with PostgreSQL 17 and 18 or SQL Server 2022 and 2025.
 

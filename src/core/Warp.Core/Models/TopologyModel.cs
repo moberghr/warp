@@ -100,6 +100,9 @@ public sealed record TopologyNodeModel
     /// <summary>Adapter nodes: the adapter's name (an adapter name may itself contain dots, so it is not split from the operation).</summary>
     public string? Adapter { get; init; }
 
+    /// <summary>Broker nodes: the queue's id on the Bridges page (<c>/bridges/{id}</c>).</summary>
+    public string? QueueId { get; init; }
+
     /// <summary>Other applications that also execute this job/handler in the window.</summary>
     public IReadOnlyList<string> OtherApplications { get; init; } = [];
 
@@ -199,6 +202,12 @@ public static class TopologyNodeKinds
     public const string Job = "job";
     public const string Adapter = "adapter";
     public const string Webhook = "webhook";
+
+    /// <summary>A broker queue a bridge listener receives from (#441), drawn as an entry. <c>Adapter</c> holds the broker kind.</summary>
+    public const string BrokerSource = "broker-source";
+
+    /// <summary>A broker queue or topic a bridge sends to (#441), drawn on the outside. <c>Adapter</c> holds the broker kind.</summary>
+    public const string BrokerTarget = "broker-target";
 }
 
 public static class TopologyEdgeKinds
@@ -229,6 +238,12 @@ public static class TopologyEdgeKinds
 
     /// <summary>A webhook delivery sent by a job or request (the executor job is collapsed into the webhook node).</summary>
     public const string Webhook = "webhook";
+
+    /// <summary>A bridge send job type sent its messages to this broker queue or topic (from the registration).</summary>
+    public const string Sent = "sent";
+
+    /// <summary>A bridge listener turned this broker queue's messages into these jobs (from the registration; not exact).</summary>
+    public const string Received = "received";
 }
 
 public static class TopologyStatsSources

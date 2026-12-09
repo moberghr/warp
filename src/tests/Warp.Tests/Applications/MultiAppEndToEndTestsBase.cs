@@ -119,9 +119,24 @@ public abstract class MultiAppEndToEndTestsBase : IntegrationTestBase
         unfiltered.Items.Select(x => x.Id).ShouldBe([idA, idB], ignoreOrder: true);
 
         // ---- execution metrics attribute to the EXECUTOR (app-a ran both jobs), never the creator ----
-        await AggregateAsync(server);
-
+        // Both jobs reading Completed does not mean their increments are in the counter buffer yet: a completion
+        // batch hands them over only after its commit (rule 6.2). Flush and fold until both executions arrive.
+        // The aggregator removes the rows it folds, so folding again on each poll counts nothing twice.
         var executorMetrics = await CreateJobQuery().GetJobExecutionMetrics(AppA);
+        await WarpTestServer.WaitUntil(
+            "both executions reaching app-a's execution metrics",
+            async () =>
+            {
+                await AggregateAsync(server);
+                executorMetrics = await CreateJobQuery().GetJobExecutionMetrics(AppA);
+
+                return executorMetrics.ByType
+                    .Where(x => string.Equals(x.Identifier, TypeUnit, StringComparison.Ordinal))
+                    .Sum(x => x.ExecutedCount) >= 2;
+            },
+            TimeSpan.FromSeconds(5),
+            Ct);
+
         executorMetrics.ByType
             .Where(x => string.Equals(x.Identifier, TypeUnit, StringComparison.Ordinal))
             .ShouldHaveSingleItem()

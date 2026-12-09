@@ -12,6 +12,7 @@ internal sealed class WarpContextSelection<TContext>
     where TContext : DbContext
 {
     private readonly Lazy<bool> _useWarpContext;
+    private readonly Lazy<int?> _commandTimeout;
 
     public WarpContextSelection(
         IEnumerable<IWarpServerContextConfigurator> configurators,
@@ -21,9 +22,15 @@ internal sealed class WarpContextSelection<TContext>
         _useWarpContext = new Lazy<bool>(
             () => Decide(configurators.LastOrDefault(), connection, logger),
             LazyThreadSafetyMode.ExecutionAndPublication);
+        _commandTimeout = new Lazy<int?>(
+            () => WarpContextOptions.CommandTimeoutOf(connection.Options),
+            LazyThreadSafetyMode.ExecutionAndPublication);
     }
 
     public bool UseWarpContext => _useWarpContext.Value;
+
+    // TContext's command timeout, which the dashboard's lease of Warp's context takes over.
+    public int? CommandTimeout => _commandTimeout.Value;
 
     private static bool Decide(
         IWarpServerContextConfigurator? configurator,

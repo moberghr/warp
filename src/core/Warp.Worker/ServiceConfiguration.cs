@@ -67,6 +67,7 @@ public static class ServiceConfiguration
         }
 
         WebhookConfigurationValidation.Validate(builder);
+        Warp.Core.Bridging.BridgeConfigurationValidation.Validate(builder);
 
         // Fail fast on the contradictory "run the worker, but with zero workers" shape. Without
         // this, such a server registers the worker hosts and all job-orchestration tasks (taking
@@ -242,42 +243,19 @@ public static class ServiceConfiguration
         services.TryAddKeyedSingleton<TimeProvider>(DatabaseClock.Key, (sp, _) => sp.GetRequiredService<DatabaseClock>());
         services.TryAddSingleton<ClockSkewState>();
 
-        // The Warp server context: a runtime-only mirror of the Warp model used for all autonomous
-        // server-internal DB work (worker fetch/complete, server tasks, background-service host), with
-        // its own logger so server polling doesn't pollute the user's command logs. The connection is
-        // supplied by the provider (UsePostgreSql/UseSqlServer) from TContext's options; the model
-        // (names + ExcludeFromMigrations) is built in WarpServerContext.OnModelCreating. Its names come from
-        // IWarpServerModelNames, registered by AddWarp (the Warp context uses them too).
-        //
-        // POOLED: claims, completion flushes, the job monitor and every server-task pass each take a server
-        // context from a fresh scope, and building one cost about 13 KB (EF's per-context service scope and the
-        // service-provider cache lookup comparing every options extension), the largest single item the
-        // dispatcher allocated per job. A returned context is reset by EF (change tracker cleared; the per-lease
-        // QueryTrackingBehavior, AutoDetectChangesEnabled and AutoSavepointsEnabled restored; the connection
-        // closed), so nothing a lease sets reaches the next. The model inputs travel on the options
-        // (UseWarpServerModel, applied for both contexts by WarpContextOptions.Configure): EF pools only a context whose one constructor takes the options alone. NEVER
+        // The server context: Warp's own context (registered and pooled by AddWarp, rule 2.14), leased by all
+        // autonomous server-internal DB work (worker fetch/complete, server tasks, background-service host), with its
+        // own logger so server polling doesn't pollute the user's command logs. The connection is supplied by the
+        // provider (UsePostgreSql/UseSqlServer/UseSqlite) from TContext's options; without a provider the first lease throws.
+        // POOLED: claims, completion flushes, the job monitor and every server-task pass each take one from a fresh
+        // scope, and building one cost about 13 KB, the largest single item the dispatcher allocated per job. NEVER
         // keep a server context past the scope that leased it: once returned it belongs to the next lease.
-        WarpContextOptions.Register<WarpServerContext<TContext>>(
-            services,
-            (sp, options) =>
-            {
-                var configurator = sp.GetService<IWarpServerContextConfigurator>()
-                    ?? throw new InvalidOperationException(
-                        "AddWarpServer requires a Warp provider — call opt.UsePostgreSql(), "
-                        + "opt.UseSqlServer() or opt.UseSqlite() so the server context can open against the same database "
-                        + "as your DbContext.");
-
-                var serverConfig = sp.GetService<IOptions<WarpServerConfiguration>>()?.Value;
-                WarpContextOptions.Configure(options, sp, configurator, demoteCommandLogging: serverConfig is null || !serverConfig.EnableServerCommandLogging);
-            },
-            pooled: true);
-
-        // The Warp context (AddWarp) logs its commands the same way as the server context.
+        // Warp's own context logs its commands at Information only with opt.EnableServerCommandLogging.
         services.TryAddSingleton(sp => new WarpCommandLogging(sp.GetService<IOptions<WarpServerConfiguration>>()?.Value.EnableServerCommandLogging == true));
 
-        // Server-internal components depend on IWarpServerContext (not the concrete generic type),
-        // resolving the scoped WarpServerContext<TContext>.
-        services.AddScoped<IWarpServerContext>(sp => sp.GetRequiredService<WarpServerContext<TContext>>());
+        // Server-internal components depend on IWarpServerContext (not the concrete generic type), resolving the
+        // scope's lease of WarpContext<TContext>. The dashboard services in the same scope get a lease of their own.
+        services.AddScoped<IWarpServerContext>(sp => sp.GetRequiredService<WarpContext<TContext>>());
 
         // Trace-correlation scope tracking applies to every server process (worker or
         // service-only) so background-service and server-task logs carry TraceId/SpanId/ParentId.

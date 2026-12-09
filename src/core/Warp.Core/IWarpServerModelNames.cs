@@ -2,7 +2,7 @@ namespace Warp.Core;
 
 /// <summary>
 /// Supplies the resolved physical names (table, schema, per-property columns) that Warp's runtime
-/// mirror context (<c>WarpServerContext</c>) maps its entities to. Abstracted from the source:
+/// mirror context (<c>WarpContext</c>) maps its entities to. Abstracted from the source:
 /// today the names are read from the user's <c>TContext</c> model so a naming convention is honoured
 /// (see the default implementation), but they could come from elsewhere — a generated snapshot,
 /// configuration — without the server context knowing or depending on <c>TContext</c>.

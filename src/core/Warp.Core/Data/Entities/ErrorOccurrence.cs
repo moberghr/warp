@@ -8,7 +8,7 @@ namespace Warp.Core.Data.Entities;
 /// existing finalization <c>SaveChanges</c>, the endpoint middleware for 4xx/5xx, the adapter/client flushers.
 /// <c>ErrorGroupAggregator</c> DRAINS AND DELETES these each tick (exactly-once by construction — no cursor),
 /// computes the fingerprint off the hot path, and folds them into <see cref="ErrorGroup"/> + the trend Counter.
-/// A defensive sweep removes any orphaned rows. Always-in-schema (§2.11), mirrored by <c>WarpServerContext</c>.
+/// A defensive sweep removes any orphaned rows. Always-in-schema (§2.11), mirrored by <c>WarpContext</c>.
 /// </summary>
 public class ErrorOccurrence
 {

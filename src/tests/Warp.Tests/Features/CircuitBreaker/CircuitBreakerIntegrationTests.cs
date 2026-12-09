@@ -113,13 +113,27 @@ public abstract class CircuitBreakerIntegrationTestsBase : IntegrationTestBase
 
         await server.WaitForJobLog(jobId, "Scheduled", timeout: TimeSpan.FromSeconds(15));
 
-        await server.FlushCountersAsync(Xunit.TestContext.Current.CancellationToken);
+        // The completion flush commits the job and its "Scheduled" row FIRST and hands the increments to the
+        // counter buffer only after that commit (rule 6.2), so the row can be visible while the buffer is still
+        // empty. Flush until both keys arrive; a breaker that never attributes the requeue fails on the timeout.
+        var counters = new List<string>();
+        await WarpTestServer.WaitUntil(
+            "stats:requeued and its circuit-breaker attribution reaching Counter rows",
+            async () =>
+            {
+                await server.FlushCountersAsync(Xunit.TestContext.Current.CancellationToken);
+                counters = await Fixture.CreateContext()
+                    .Set<Counter>()
+                    .AsNoTracking()
+                    .Where(x => x.Key.StartsWith("stats:requeued"))
+                    .Select(x => x.Key)
+                    .ToListAsync(CancellationToken.None);
 
-        var readCtx = Fixture.CreateContext();
-        var counters = await readCtx.Set<Counter>()
-            .Where(x => x.Key.StartsWith("stats:requeued"))
-            .Select(x => x.Key)
-            .ToListAsync(CancellationToken.None);
+                return counters.Contains("stats:requeued", StringComparer.Ordinal)
+                    && counters.Contains("stats:requeued-circuitbreaker", StringComparer.Ordinal);
+            },
+            TimeSpan.FromSeconds(5),
+            Xunit.TestContext.Current.CancellationToken);
 
         var cmd = server.CreateCommandService();
         await cmd.DeleteJob(jobId);

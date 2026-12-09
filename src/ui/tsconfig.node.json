@@ -30,5 +30,5 @@
   // the published screenshots are captured from. Its SPEC (e2e/) is deliberately still absent: it
   // imports the browser-side demo fixtures through the `@/` alias, so type-checking it here would
   // need this project to carry the app's paths and DOM lib. Worth doing, but as its own change.
-  "include": ["vite.config.ts", "playwright.config.ts", "playwright.aspire.config.ts", "e2e-live"]
+  "include": ["vite.config.ts", "playwright.config.ts", "playwright.aspire.config.ts", "playwright.aspire-shots.config.ts", "e2e-live"]
 }
