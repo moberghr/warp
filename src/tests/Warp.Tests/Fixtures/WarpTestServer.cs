@@ -866,9 +866,14 @@ public class WarpTestServer : IAsyncDisposable
         catch (TimeoutException)
         {
             // Which loop is stuck is the whole question when this fails; the assertion message cannot say it.
-            var stuck = string.Join(", ", _workLoops.Where(x => !x.Loop.IsCompleted).Select(x => x.Name));
+            var stuck = _workLoops.Where(x => !x.Loop.IsCompleted).ToList();
             await Console.Error.WriteLineAsync(
-                $"[WARP-WORK-NOT-ENDED server={_stoppedServerId}] still running after {timeout}: {stuck}");
+                $"[WARP-WORK-NOT-ENDED server={_stoppedServerId}] still running after {timeout}: {string.Join(", ", stuck.Select(x => x.Name))}");
+            foreach (var loop in stuck)
+            {
+                await Console.Error.WriteLineAsync(
+                    $"[WARP-WORK-NOT-ENDED server={_stoppedServerId}] {loop.Name} awaits:{Environment.NewLine}{string.Join(Environment.NewLine, AsyncChain.Describe(loop.Loop))}");
+            }
 
             return false;
         }
