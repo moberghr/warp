@@ -25,6 +25,10 @@ namespace Warp.Core.Data.Converters;
 // These converters stamp Kind=Utc on read so JSON output stays unambiguous and §5.7's UTC invariant
 // holds end-to-end. On Postgres the read-side stamp is needed for `timestamp` (without time zone)
 // columns too — it's only a no-op on `timestamptz`, where Npgsql already returns Kind=Utc.
+//
+// The converter lambdas reach nothing but public members (the BCL and WarpStorageConversions): an EF compiled
+// model (`dotnet ef dbcontext optimize`) writes them out as code in the application's assembly, and
+// WarpModelGuard recognises such a copy by comparing these expressions, not the instances.
 internal static class WarpStorageTypes
 {
     private static readonly System.Reflection.Assembly WarpCoreAssembly = typeof(WarpStorageTypes).Assembly;
@@ -34,7 +38,7 @@ internal static class WarpStorageTypes
         v => DateTime.SpecifyKind(v, DateTimeKind.Utc));
 
     internal static readonly ValueConverter<DateTime?, DateTime?> UtcNullableDateTime = new(
-        v => v.HasValue ? ToUtcOnWrite(v.Value) : v,
+        v => v.HasValue ? WarpStorageConversions.ToUtc(v.Value) : v,
         v => v.HasValue ? DateTime.SpecifyKind(v.Value, DateTimeKind.Utc) : v);
 
     // Strips every storage-affecting setting a consumer's pre-convention configuration injected
@@ -108,10 +112,5 @@ internal static class WarpStorageTypes
             property.SetValueConverter((ValueConverter?)null);
             property.SetProviderClrType(typeof(int));
         }
-    }
-
-    private static DateTime ToUtcOnWrite(DateTime value)
-    {
-        return value.Kind == DateTimeKind.Utc ? value : value.ToUniversalTime();
     }
 }

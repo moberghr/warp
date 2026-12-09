@@ -76,8 +76,10 @@ dotnet ef database update
 > **DbContext must be registered via `AddDbContext<TContext>(...)`**, not `AddDbContextFactory<TContext>(...)` alone. The factory overload registers `IDbContextFactory<TContext>` but not `TContext`, so Warp's scoped services can't resolve it — `AddWarp` will throw at startup. If your app uses the factory pattern (Blazor, etc.), call both. For design-time tooling (`dotnet ef migrations`) the migrations project must use a real `Host.CreateApplicationBuilder` that calls `AddDbContext` — otherwise EF design-time skips Warp's `IModelCustomizer` and produces an empty migration.
 >
 > **All addon entities are registered unconditionally.** Whether or not your host calls `opt.AddConcurrency()` / `AddCircuitBreaker()` / `AddRateLimit()` / `AddSagas()`, the corresponding tables (`warp.concurrency_limit`, `warp.circuit_breaker_state`, `warp.rate_limit_bucket`, `warp.rate_limit_override`, `warp.saga_state`, `warp.saga_job_link`) are in the schema. One migration covers every deployment shape — no need to mirror addon opt-ins between your API host, Workers host, and migrations host. The opt-in methods still gate the runtime behavior (pipeline behaviors, admin services); the schema is just always there. See the EF Core Integration page for the full picture.
+>
+> **EF Core compiled models** (`dotnet ef dbcontext optimize`) are supported for your context: generate with `AddWarp` registered at design time (the app's host), in a namespace not under `Warp.`, and **regenerate after every Warp upgrade** and after changing `Schema`, `EntityConfigurators` or the naming convention (the model is frozen at generation; Warp's customizer does not run on it). The generated converters call the public `Warp.Core.Data.Converters.WarpStorageConversions` (for that code only). At startup Warp refuses a compiled model that lacks an entity or column of Warp's runtime-built model, naming them, and still rejects a foreign converter on a Warp column. Detail: https://moberghr.github.io/warp/docs/operations/ef-core-integration.md
 
-When upgrading the Warp NuGet package:
+When upgrading the Warp NuGet package (and regenerate a compiled model, if you use one):
 
 ```bash
 dotnet ef migrations add UpgradeWarp
