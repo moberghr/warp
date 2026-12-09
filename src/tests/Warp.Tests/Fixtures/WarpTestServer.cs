@@ -43,6 +43,7 @@ public class WarpTestServer : IAsyncDisposable
     private readonly IDatabaseFixture _fixture;
     private Task _workEnded = Task.CompletedTask;
     private IReadOnlyList<WorkLoop> _workLoops = [];
+    private Guid _stoppedServerId;
 
     private WarpTestServer(IHost host, IDatabaseFixture fixture)
     {
@@ -842,7 +843,9 @@ public class WarpTestServer : IAsyncDisposable
                 $"[WARP-PRE-STOP-DIAG server={ServerId}] capture failed: {ex.GetType().Name}: {ex.Message}");
         }
 
-        (_workEnded, _workLoops) = await StopAndDisposeAsync(_host, _fixture, ServerId);
+        // Read now: ServerId resolves from the host's services, which are gone once it is disposed.
+        _stoppedServerId = ServerId;
+        (_workEnded, _workLoops) = await StopAndDisposeAsync(_host, _fixture, _stoppedServerId);
     }
 
     /// <summary>
@@ -865,7 +868,7 @@ public class WarpTestServer : IAsyncDisposable
             // Which loop is stuck is the whole question when this fails; the assertion message cannot say it.
             var stuck = string.Join(", ", _workLoops.Where(x => !x.Loop.IsCompleted).Select(x => x.Name));
             await Console.Error.WriteLineAsync(
-                $"[WARP-WORK-NOT-ENDED server={ServerId}] still running after {timeout}: {stuck}");
+                $"[WARP-WORK-NOT-ENDED server={_stoppedServerId}] still running after {timeout}: {stuck}");
 
             return false;
         }
