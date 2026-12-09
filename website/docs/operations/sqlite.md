@@ -109,3 +109,4 @@ Warp's database tests run on SQLite as they do on PostgreSQL and SQL Server. The
 - **Logins and ports:** the startup tests for a wrong password and a closed port. A missing database file has its own test.
 - **Column length:** one test that relies on the database rejecting an over-long value. SQLite stores it.
 - **Online index rebuild:** the migration helper's tests.
+- **Topology measurement:** one measurement test whose seeding SQL is written for PostgreSQL and SQL Server only. It measures; it does not test a behaviour the provider has.
