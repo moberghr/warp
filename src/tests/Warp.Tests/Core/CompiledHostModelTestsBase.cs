@@ -75,18 +75,18 @@ public abstract class CompiledHostModelTestsBase : IntegrationTestBase
     }
 
     // An entity configurator added after the model was generated: Warp's own contexts have the entity, the
-    // application's frozen model does not, so the host would never write it. Refused at startup, naming it. Its own
-    // context type: EF caches a Warp context's model by context type (by its inputs only from the model-cache-per-host
-    // change on), so a configurator on TestContext's host would leak into later tests' Warp context.
+    // application's frozen model does not, so the host would never write it. Refused at startup, naming it. The
+    // configurator is a model input of Warp's contexts (WarpModelCacheKeyFactory), so this host's Warp context model
+    // is its own and does not leak into other tests on TestContext.
     [TimedFact(60_000)]
     public async Task CompiledModel_MissingAConfiguratorEntity_RefusesToStart()
     {
-        var model = CompiledModel<LateConfiguratorContext>();
-        await using var services = BuildServices<LateConfiguratorContext>(
+        var model = CompiledModel<TestContext>();
+        await using var services = BuildServices<TestContext>(
             model,
             x => x.EntityConfigurators.Add((builder, schema) => builder.Entity<CompiledModelLateRow>().ToTable("compiled_model_late_rows", schema)));
 
-        var validation = services.GetServices<IHostedService>().OfType<WarpModelValidationService<LateConfiguratorContext>>().Single();
+        var validation = services.GetServices<IHostedService>().OfType<WarpModelValidationService<TestContext>>().Single();
 
         var ex = await Should.ThrowAsync<InvalidOperationException>(() => validation.StartAsync(Ct));
         ex.Message.ShouldContain("compiled model");
@@ -166,15 +166,6 @@ public abstract class CompiledHostModelTestsBase : IntegrationTestBase
         });
 
         return services.BuildServiceProvider();
-    }
-}
-
-// Warp's model comes from AddWarp's customizer alone, as in an application that does not call ApplyWarpModel itself.
-public class LateConfiguratorContext : DbContext
-{
-    public LateConfiguratorContext(DbContextOptions<LateConfiguratorContext> options)
-        : base(options)
-    {
     }
 }
 

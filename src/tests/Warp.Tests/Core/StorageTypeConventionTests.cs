@@ -247,7 +247,7 @@ public class StorageTypeConventionTests
     {
         var options = new DbContextOptionsBuilder<ConverterCopyContext>()
             .UseNpgsql(PostgresConnection)
-            .ReplaceService<Microsoft.EntityFrameworkCore.Infrastructure.IModelCacheKeyFactory, ConverterCopyContext.KeyByCopy>()
+            .EnableServiceProviderCaching(false)
             .Options;
 
         using var context = new ConverterCopyContext(options, ConverterCopyContext.Copy.Exact);
@@ -261,7 +261,7 @@ public class StorageTypeConventionTests
     {
         var options = new DbContextOptionsBuilder<ConverterCopyContext>()
             .UseNpgsql(PostgresConnection)
-            .ReplaceService<Microsoft.EntityFrameworkCore.Infrastructure.IModelCacheKeyFactory, ConverterCopyContext.KeyByCopy>()
+            .EnableServiceProviderCaching(false)
             .Options;
 
         using var context = new ConverterCopyContext(options, ConverterCopyContext.Copy.LocalKindOnRead);
@@ -278,7 +278,7 @@ public class StorageTypeConventionTests
     {
         var options = new DbContextOptionsBuilder<ConverterCopyContext>()
             .UseNpgsql(PostgresConnection)
-            .ReplaceService<Microsoft.EntityFrameworkCore.Infrastructure.IModelCacheKeyFactory, ConverterCopyContext.KeyByCopy>()
+            .EnableServiceProviderCaching(false)
             .Options;
 
         using var context = new ConverterCopyContext(options, ConverterCopyContext.Copy.Subclass);
@@ -593,6 +593,9 @@ internal class ForeignRetryScheduleConverterContext : DbContext
 }
 
 // Puts copies of Warp's converters on Warp's columns after ApplyWarpModel, the way an EF compiled model holds them.
+// Its options turn EF's service-provider caching off: each copy shape then gets its own model (EF caches models per
+// internal provider, keyed by context type), and the NoDb suite's count of cached providers, which EF caps at 20, is
+// not raised.
 internal class ConverterCopyContext : DbContext
 {
     private readonly Copy _copy;
@@ -634,12 +637,6 @@ internal class ConverterCopyContext : DbContext
                 new Microsoft.EntityFrameworkCore.Storage.ValueConversion.ValueConverter<IReadOnlyList<TimeSpan>, string>(
                     v => WarpStorageConversions.SerializeRetrySchedule(v),
                     v => WarpStorageConversions.DeserializeRetrySchedule(v)));
-    }
-
-    // EF caches a model per context type; each copy shape is its own model.
-    public sealed class KeyByCopy : Microsoft.EntityFrameworkCore.Infrastructure.IModelCacheKeyFactory
-    {
-        public object Create(DbContext context, bool designTime) => (context.GetType(), ((ConverterCopyContext)context)._copy, designTime);
     }
 
     private sealed class UtcSubclassConverter : Microsoft.EntityFrameworkCore.Storage.ValueConversion.ValueConverter<DateTime, DateTime>
