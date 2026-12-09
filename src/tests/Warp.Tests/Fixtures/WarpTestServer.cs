@@ -881,7 +881,9 @@ public class WarpTestServer : IAsyncDisposable
         Task workEnded;
 
         // Until the worker loops have ended, not only until StopAsync returns (StallWatchdog).
-        var watched = StallWatchdog.Watch(StallWatchdog.Enabled ? $"stop server={serverId} db={DatabaseLabel(fixture)}" : string.Empty);
+        var watched = StallWatchdog.Watch(
+            StallWatchdog.Enabled ? $"stop server={serverId} db={DatabaseLabel(fixture)}" : string.Empty,
+            () => DescribePendingLoops(serverId));
         try
         {
             ServerLifecycleTrace.Record(serverId, "IHost.StopAsync starting");
@@ -901,6 +903,8 @@ public class WarpTestServer : IAsyncDisposable
                     _ = x.Exception;
                     ServerLifecycleTrace.Record(serverId, "Worker loops ended");
                     StoppingLoops.TryRemove(serverId, out _);
+                    StoppingServices.TryRemove(serverId, out _);
+                    StoppingHosted.TryRemove(serverId, out _);
                     watched.Dispose();
                     RunningTestServers.Stopped(fixture, serverId);
                 },
@@ -928,6 +932,47 @@ public class WarpTestServer : IAsyncDisposable
     // which background service is still running (RunningTestServers, WaitForWorkToEndAsync).
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<Guid, IReadOnlyList<(string Name, Task? Loop)>> StoppingLoops = new();
 
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<Guid, List<BackgroundService>> StoppingServices = new();
+
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<Guid, List<IHostedService>> StoppingHosted = new();
+
+    // Every hosted service of the stopped server in registration order (the host stops them in reverse): whether a
+    // BackgroundService was asked to stop (its stopping token cancelled) and whether its loop ended.
+    private static string DescribeHostedServices(Guid serverId)
+    {
+        if (!StoppingHosted.TryGetValue(serverId, out var hosted))
+        {
+            return string.Empty;
+        }
+
+        var field = typeof(BackgroundService).GetField("_stoppingCts", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+
+        return string.Join(
+            Environment.NewLine,
+            hosted.Select((x, i) => x is BackgroundService background
+                ? $"  {i,2} {Name(x)}: stop requested={(field?.GetValue(background) as CancellationTokenSource)?.IsCancellationRequested} ended={background.ExecuteTask?.IsCompleted}"
+                : $"  {i,2} {Name(x)} (IHostedService)"));
+    }
+
+    private static string DescribePendingLoops(Guid serverId)
+    {
+        if (!StoppingLoops.TryGetValue(serverId, out var loops))
+        {
+            return "(loops not recorded yet: StopAsync has not returned)";
+        }
+
+        var services = StoppingServices.TryGetValue(serverId, out var stopping) ? stopping : [];
+
+        return "hosted services (registration order; stopped in reverse):" + Environment.NewLine + DescribeHostedServices(serverId) + Environment.NewLine + string.Join(
+            Environment.NewLine,
+            loops
+                .Where(x => x.Loop is { IsCompleted: false })
+                .Select(x => $"{x.Name}:{Environment.NewLine}{AsyncTaskTree.Describe(x.Loop!)}")
+                .Concat(services
+                    .Where(x => x.ExecuteTask is { IsCompleted: false })
+                    .Select(x => $"{Name(x)} fields:{Environment.NewLine}{AsyncTaskTree.DescribeOwner(x)}")));
+    }
+
     internal static string PendingLoops(Guid serverId) =>
         StoppingLoops.TryGetValue(serverId, out var loops)
             ? string.Join(", ", loops.Where(x => x.Loop is { IsCompleted: false }).Select(x => x.Name))
@@ -940,6 +985,8 @@ public class WarpTestServer : IAsyncDisposable
         named.AddRange(hosted
             .OfType<BackgroundService>()
             .Select(x => (Name(x), x.ExecuteTask)));
+        StoppingServices[serverId] = [.. hosted.OfType<BackgroundService>()];
+        StoppingHosted[serverId] = hosted;
         var loops = hosted
             .OfType<BackgroundService>()
             .Select(x => x.ExecuteTask)

@@ -37,7 +37,10 @@ internal static class StallWatchdog
 
     public static bool Enabled => ThresholdMs is not null;
 
-    public static IDisposable Watch(string what)
+    public static IDisposable Watch(string what) => Watch(what, null);
+
+    // describe: what the watched operation is waiting on, read when it stalls (AsyncTaskTree).
+    public static IDisposable Watch(string what, Func<string>? describe)
     {
         if (ThresholdMs is null)
         {
@@ -46,7 +49,7 @@ internal static class StallWatchdog
 
         EnsureStarted();
         var id = Interlocked.Increment(ref _nextId);
-        InFlight[id] = new Watched(what, Stopwatch.GetTimestamp());
+        InFlight[id] = new Watched(what, Stopwatch.GetTimestamp(), describe);
 
         return new Release(id);
     }
@@ -57,6 +60,10 @@ internal static class StallWatchdog
         {
             return;
         }
+
+        // The runtime's async-debugging list of active tasks (what a debugger's Tasks window reads): an async method
+        // started through Task.Run (.NET 10's BackgroundService) is referenced only from it.
+        typeof(Task).GetField("s_asyncDebuggingEnabled", BindingFlags.NonPublic | BindingFlags.Static)?.SetValue(null, true);
 
         var thread = new Thread(Run) { IsBackground = true, Name = "warp-stall-watchdog" };
         if (Interlocked.CompareExchange(ref _thread, thread, null) is null)
@@ -143,6 +150,29 @@ internal static class StallWatchdog
             {
                 report.AppendLine(CultureInfo.InvariantCulture, $"   {Stopwatch.GetElapsedTime(sample.At, now).TotalMilliseconds,6:0}: {sample.DelayMs,8:0.0} {sample.Queued,5} {sample.Threads,4}");
             }
+        }
+
+        if (watched.Describe is { } describe)
+        {
+            report.AppendLine("-- what it waits for (async task tree)");
+            try
+            {
+                report.AppendLine(describe());
+            }
+            catch (Exception ex)
+            {
+                report.AppendLine(CultureInfo.InvariantCulture, $"   unreadable: {ex.GetType().Name}: {ex.Message}");
+            }
+        }
+
+        report.AppendLine("-- pending Warp async methods (runtime's active-task list)");
+        try
+        {
+            report.AppendLine(AsyncTaskTree.DescribeActiveWarpMethods());
+        }
+        catch (Exception ex)
+        {
+            report.AppendLine(CultureInfo.InvariantCulture, $"   unreadable: {ex.GetType().Name}: {ex.Message}");
         }
 
         report.AppendLine("-- write gates");
@@ -258,7 +288,7 @@ internal static class StallWatchdog
     }
 #pragma warning restore CA1031
 
-    private sealed record Watched(string What, long StartedAt, bool Dumped = false);
+    private sealed record Watched(string What, long StartedAt, Func<string>? Describe, bool Dumped = false);
 
     private sealed class Release(long id) : IDisposable
     {
