@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.Extensions.DependencyInjection;
 using Shouldly;
@@ -43,18 +44,17 @@ public sealed class WarpModelCachePerHostTests
         Schemas(second).ShouldBe(("plain_b", "plain_b", "plain_b"));
     }
 
-    // Options carrying Warp's key factory but built outside an AddWarp provider (a design-time factory, a context
-    // constructed by hand): no host inputs to key by, so the key is the context type alone, and the model builds.
+    // Options built outside an AddWarp provider (a design-time factory, a context constructed by hand) carry no
+    // host inputs to key by: the key is the context type alone, as EF's own, and asking for it does not throw.
     [TimedFact]
-    public void ApplicationContext_OptionsBuiltOutsideAWarpHost_BuildsItsModelUnderTheContextTypeAlone()
+    public void Create_ContextOutsideAWarpHost_KeysByTheContextTypeAlone()
     {
-        var options = new DbContextOptionsBuilder<DesignTimeContext>()
-            .UseNpgsql(Unreachable)
-            .ReplaceService<IModelCacheKeyFactory, WarpModelCacheKeyFactory>()
-            .Options;
-        using var context = new DesignTimeContext(options);
+        var factory = new WarpModelCacheKeyFactory();
+        using var first = new DesignTimeContext(DesignTimeOptions());
+        using var second = new DesignTimeContext(DesignTimeOptions());
 
-        JobSchema(context).ShouldBe("design_time");
+        factory.Create(first, designTime: false).ShouldBe(factory.Create(second, designTime: false));
+        factory.Create(first, designTime: false).ShouldNotBe(factory.Create(first, designTime: true));
     }
 
     private static ServiceProvider Host<TContext>(string schema, bool keysItsOwnModel)
@@ -65,10 +65,17 @@ public sealed class WarpModelCachePerHostTests
         services.AddSingleton(new TenantSchema(schema));
         services.AddDbContext<TContext>(x =>
         {
-            x.UseNpgsql(Unreachable);
+            // snake_case like the suite's other Npgsql hosts: EF caches an internal service provider per options shape
+            // and throws past twenty in one test process.
+            x.UseNpgsql(Unreachable).UseSnakeCaseNamingConvention();
             if (keysItsOwnModel)
             {
-                x.ReplaceService<IModelCacheKeyFactory, TenantModelCacheKeyFactory>();
+                // The application's own key factory is an options shape no other test has: kept out of EF's
+                // process-wide provider cache (it is at twenty in the NoDb run), so this test adds no cached provider.
+                // Only the application context is affected; Warp's contexts, under test here, keep the shared shape.
+                x.ReplaceService<IModelCacheKeyFactory, TenantModelCacheKeyFactory>()
+                    .EnableServiceProviderCaching(false)
+                    .ConfigureWarnings(y => y.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning));
             }
         });
         services.AddWarp<TContext>(x =>
@@ -91,6 +98,15 @@ public sealed class WarpModelCachePerHostTests
             JobSchema((DbContext)services.GetRequiredService(application)),
             JobSchema((DbContext)services.GetRequiredService(typeof(WarpContext<>).MakeGenericType(application))),
             JobSchema(services.GetRequiredService<IWarpServerContext>().Context));
+    }
+
+    // The suite's bare Npgsql + snake_case shape (no Warp wrap), so no new EF internal service provider.
+    private static DbContextOptions<DesignTimeContext> DesignTimeOptions()
+    {
+        return new DbContextOptionsBuilder<DesignTimeContext>()
+            .UseNpgsql(Unreachable)
+            .UseSnakeCaseNamingConvention()
+            .Options;
     }
 
     private static string? JobSchema(DbContext context) => context.Model.FindEntityType(typeof(Job))!.GetSchema();
