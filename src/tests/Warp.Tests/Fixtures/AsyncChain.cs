@@ -18,7 +18,7 @@ internal static class AsyncChain
     private static readonly FieldInfo? ActiveTasksField = typeof(Task).GetField("s_currentActiveTasks", BindingFlags.Static | BindingFlags.NonPublic);
 
     // Has the runtime keep every pending async method in a registry, as a debugger does, so a chain can be read past a
-    // Task.Run (whose promise does not hold the task it waits for). Costs a lock per async method, so SQLite runs only.
+    // Task.Run (whose promise does not hold the task it waits for). Costs a lock per async method, so opt-in.
     public static void Track() => TrackingField?.SetValue(null, true);
 
     public static IReadOnlyList<string> Describe(Task task)

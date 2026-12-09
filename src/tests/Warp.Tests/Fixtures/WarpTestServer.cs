@@ -875,6 +875,15 @@ public class WarpTestServer : IAsyncDisposable
                     $"[WARP-WORK-NOT-ENDED server={_stoppedServerId}] {loop.Name} awaits:{Environment.NewLine}{string.Join(Environment.NewLine, AsyncChain.Describe(loop.Loop))}");
                 await Console.Error.WriteLineAsync(
                     $"[WARP-WORK-NOT-ENDED server={_stoppedServerId}] pending async methods of {loop.Name} and its parts:{Environment.NewLine}{string.Join(Environment.NewLine, AsyncChain.DescribeMethodsOf(Parts(loop.Owner)))}");
+                if (string.Equals(loop.Name, "ServerTaskHost", StringComparison.Ordinal))
+                {
+                    await Console.Error.WriteLineAsync($"[WARP-WORK-NOT-ENDED server={_stoppedServerId}] {ServerTaskRuns(loop.Owner)}");
+                }
+            }
+
+            if (_fixture is SqliteClassFixture sqlite)
+            {
+                await Console.Error.WriteLineAsync($"[WARP-WORK-NOT-ENDED server={_stoppedServerId}] {WriteGateState(sqlite)}");
             }
 
             return false;
@@ -964,6 +973,40 @@ public class WarpTestServer : IAsyncDisposable
         var value = field.GetValue(owner);
 
         return allowNull ? value : value ?? throw new InvalidOperationException($"{owner.GetType().Name}.{name} is null.");
+    }
+
+    // The cluster task runs still in progress (a run is started through Task.Run, so its chain cannot be read from
+    // here) and whether the scheduler still took the pre-lease lock, which on SQLite is a file lock.
+    private static string ServerTaskRuns(object host)
+    {
+        var scheduler = PrivateField(host, "_scheduler", allowNull: true);
+        if (scheduler == null)
+        {
+            return "no cluster task scheduler";
+        }
+
+        var entries = ((System.Collections.IDictionary)PrivateField(scheduler, "_entries")!).Values.Cast<object>();
+        var running = entries
+            .Where(x => x.GetType().GetProperty("Running")!.GetValue(x) is Task { IsCompleted: false })
+            .Select(x => x.GetType().GetProperty("Name")!.GetValue(x))
+            .ToList();
+        var legacy = PrivateField(scheduler, "_legacyServersAlive");
+
+        return $"cluster task runs in progress: [{string.Join(", ", running)}]; legacyServersAlive={legacy}";
+    }
+
+    private static string WriteGateState(SqliteClassFixture fixture)
+    {
+        var gate = Warp.Provider.Sqlite.SqliteWriteGate.ForFile(fixture.DatabaseFile);
+        var holder = gate.Holder;
+        if (holder == null)
+        {
+            return "SQLite write gate: free";
+        }
+
+        var since = (long)PrivateField(gate, "_heldSince")!;
+
+        return $"SQLite write gate: held by {holder.GetType().Name}#{System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(holder)} for {System.Diagnostics.Stopwatch.GetElapsedTime(since).TotalSeconds:0.0} s";
     }
 
     // The object and what its fields hold, one level down (a scheduler, the items of a list of loops): the

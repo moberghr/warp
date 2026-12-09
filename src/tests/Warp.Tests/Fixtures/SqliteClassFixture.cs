@@ -27,8 +27,13 @@ public class SqliteClassFixture : IAsyncLifetime, IDatabaseFixture
 
     public async ValueTask InitializeAsync()
     {
-        // A disposed server whose loops never end (seen on SQLite only) is diagnosed from this registry.
-        AsyncChain.Track();
+        // Opt-in: the registry costs a lock per async method, enough to hide the race it is meant to catch. With it on,
+        // ten CI attempts in a row were clean; without it, roughly two in five hung.
+        if (string.Equals(Environment.GetEnvironmentVariable("WARP_TEST_TRACK_ASYNC"), "1", StringComparison.Ordinal))
+        {
+            AsyncChain.Track();
+        }
+
         TestLifecycleTrace.Record("SqliteClassFixture.InitializeAsync starting");
         _directory = Path.Combine(Path.GetTempPath(), "warp-tests", $"warp_t_{Guid.NewGuid():N}");
         Directory.CreateDirectory(_directory);
