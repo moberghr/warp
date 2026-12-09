@@ -44,7 +44,6 @@
 
 	<ItemGroup>
 		<PackageReference Include="AWSSDK.SimpleNotificationService" Version="4.1.0.1" />
-		<PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="4.10.0" />
 		<PackageReference Include="Microsoft.Extensions.TimeProvider.Testing" Version="10.1.0" />
 		<PackageReference Include="Moq" Version="4.20.72" />
 		<!-- Test-only: proves Warp coexists with MediatR (R31). Pinned to 12.5.0, the last Apache-2.0 line
@@ -67,8 +66,15 @@
 		<PackageReference Include="xunit.v3.mtp-v2" Version="3.2.2" />
 	</ItemGroup>
 
-	<!-- The EF Core / ASP.NET Core test dependencies track the TFM, like the packages under test. -->
+	<!-- The EF Core / ASP.NET Core test dependencies track the TFM, like the packages under test.
+	     Microsoft.EntityFrameworkCore.Design: CompiledModelGenerator scaffolds an EF compiled model at test time (what
+	     dotnet ef dbcontext optimize runs) and compiles it with Roslyn; the package is a development dependency, so its
+	     compile assets are opted in. Roslyn is pinned to the version that EF Design line depends on (Roslyn's packages
+	     pin each other exactly); the generator harnesses (GeneratorTestHarness) drive the netstandard2.0 generators
+	     with it. -->
 	<ItemGroup Condition="'$(TargetFramework)' == 'net10.0'">
+		<PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="5.0.0" />
+		<PackageReference Include="Microsoft.EntityFrameworkCore.Design" Version="10.0.5" IncludeAssets="all" PrivateAssets="all" />
 		<PackageReference Include="Microsoft.AspNetCore.TestHost" Version="10.0.5" />
 		<PackageReference Include="Microsoft.EntityFrameworkCore.InMemory" Version="10.0.5" />
 		<PackageReference Include="Microsoft.EntityFrameworkCore.Sqlite" Version="10.0.5" />
@@ -83,6 +89,8 @@
 	</ItemGroup>
 
 	<ItemGroup Condition="'$(TargetFramework)' == 'net11.0'">
+		<PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="5.9.0" />
+		<PackageReference Include="Microsoft.EntityFrameworkCore.Design" Version="11.0.0" IncludeAssets="all" PrivateAssets="all" />
 		<PackageReference Include="Microsoft.AspNetCore.TestHost" Version="11.0.0" />
 		<PackageReference Include="Microsoft.EntityFrameworkCore.InMemory" Version="11.0.0" />
 		<PackageReference Include="Microsoft.EntityFrameworkCore.Sqlite" Version="11.0.0" />
