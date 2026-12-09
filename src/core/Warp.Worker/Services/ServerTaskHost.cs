@@ -160,6 +160,9 @@ public sealed class ServerTaskHost<TContext> : BackgroundService
         return message;
     }
 
+    // Test-only: the loops of this server's own tasks.
+    internal IReadOnlyList<PerServerTaskLoop<TContext>> PerServerLoops => _perServer;
+
     public override void Dispose()
     {
         base.Dispose();
@@ -168,11 +171,7 @@ public sealed class ServerTaskHost<TContext> : BackgroundService
             subscription.Dispose();
         }
 
-        foreach (var loop in _perServer)
-        {
-            loop.Dispose();
-        }
-
-        _scheduler?.Dispose();
+        // The loops and the scheduler are not disposed: their semaphores may still hold a wait the stop has not
+        // finished cancelling (a stop whose token had expired does not wait for ExecuteTask).
     }
 }

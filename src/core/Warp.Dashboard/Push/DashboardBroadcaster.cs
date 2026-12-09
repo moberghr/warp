@@ -288,7 +288,9 @@ public sealed class DashboardBroadcaster<TContext> : BackgroundService
         }
 
         _disposed = true;
-        _wake.Dispose();
+
+        // _wake is not disposed: a stop whose token had expired does not wait for ExecuteAsync, and a wait still
+        // parked in a disposed SemaphoreSlim never ends; a late signal would also throw into its publisher.
         base.Dispose();
         GC.SuppressFinalize(this);
     }

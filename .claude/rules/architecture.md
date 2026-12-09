@@ -1,6 +1,6 @@
 # Architecture Patterns
 
-> Rules only. Rationale, history, measurements and full rot-guard lists live in `.claude/references/design-notes/<section>-*.md` (§2.3, §2.5, §2.7.1–§2.10, §2.13–§2.20) — **read the note before changing a section's area**.
+> Rules only. Rationale, history, measurements and full rot-guard lists live in `.claude/references/design-notes/<section>-*.md` (§2.3, §2.5, §2.7.1–§2.10, §2.13–§2.20, §2.22) — **read the note before changing a section's area**.
 
 ## Unified Data Model
 
@@ -54,6 +54,10 @@
 ## Lossy In-Process Pipelines
 
 - **§2.19** Every "record now, persist/publish later" pipeline uses ONE model in `Warp.Core.Buffering`: **`DrainQueue<T>`** (bounded; `TryAdd` never waits, returns `false` when full so the producer counts the drop) + **`DrainService<T>`** (wait, take up to `BatchSize`, `FlushAsync`; at shutdown drain within `ShutdownDrainBudget`). Users: the adapter, endpoint and client-event flushers, `EnqueueNotificationRelay` and the bridge's `BridgeSendStatsFlusher` (drained from `BridgeSendRecorder`). An opt-in `BatchWindow` (default zero; the bridge send-stats flusher sets one) waits on `Clock` once items are present so close arrivals share one flush; stopping mid-window leaves the items to the shutdown drain. **`FlushAsync` must not throw.** NOT for the worker-path `WarpCounterBuffer` (§6.2) or `JobLogCollector`. Guard: `DrainServiceTests`.
+
+## Background Loops
+
+- **§2.22** **Never dispose a `SemaphoreSlim` a loop may still be waiting in.** `Dispose` clears the waiter list, and a cancelled or timed-out `WaitAsync` removes itself only after a hop to the thread pool, so a wait still parked at `Dispose` never ends — not on its token, not on its timeout. Nothing guarantees the loop has ended first: a host whose stop ran past `ShutdownTimeout` hands every later `StopAsync` a spent token, `BackgroundService.StopAsync` then returns without awaiting `ExecuteTask`, and the service is disposed at once. A `SemaphoreSlim` whose `AvailableWaitHandle` is never read holds no unmanaged resource, so wake/slot semaphores are simply not disposed (CA1001 suppressed with that reason), which also keeps a late `Release` from throwing into a signal publisher (§6.3) or a lock release (§2.17). Disposing a `CancellationTokenSource` after cancelling it is fine (cancellation completes its waiters synchronously); disposing one nobody cancelled leaves its waiters to their own timeout. Guard: `ServerTaskHostTests.Dispose_RightAfterAStopWhoseTokenHadExpired_LoopStillEnds` (holds the race open with a callback registered after the loop's wait). Design note: `2.22-no-dispose-awaited-primitive.md`.
 
 ## Path-scoped sections
 

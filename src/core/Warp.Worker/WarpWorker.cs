@@ -101,7 +101,9 @@ public class WarpWorker<TContext> : BackgroundService
 
     public override void Dispose()
     {
-        _signal.Dispose();
+        // _signal is not disposed: a stop whose token had expired does not wait for ExecuteAsync, and a wait
+        // still parked in a disposed SemaphoreSlim never ends (its waiter list is cleared before the cancelled
+        // wait removes itself). It holds no unmanaged resource while AvailableWaitHandle is never read.
         base.Dispose();
         GC.SuppressFinalize(this);
     }

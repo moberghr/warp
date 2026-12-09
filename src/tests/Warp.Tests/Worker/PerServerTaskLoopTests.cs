@@ -32,7 +32,7 @@ public abstract class PerServerTaskLoopTestsBase : IAsyncLifetime
         // The heartbeat beat every five seconds, and each beat also updated a per-server status row that
         // said the same thing. What the heartbeat does is its record; a successful run writes nothing else.
         var task = new StubTask(_ => Task.FromResult<string?>(null));
-        using var loop = BuildLoop(task, TimeSpan.Zero);
+        var loop = BuildLoop(task, TimeSpan.Zero);
 
         // Act
         var didWork = await loop.RunOnceAsync(Ct);
@@ -56,7 +56,7 @@ public abstract class PerServerTaskLoopTestsBase : IAsyncLifetime
             await seed.SaveChangesAsync(Ct);
         }
 
-        using var loop = BuildLoop(task, TimeSpan.Zero, serverId);
+        var loop = BuildLoop(task, TimeSpan.Zero, serverId);
 
         // Act
         await loop.RunOnceAsync(Ct);
@@ -83,7 +83,7 @@ public abstract class PerServerTaskLoopTestsBase : IAsyncLifetime
                 return Task.FromResult<string?>(null);
             },
             TimeSpan.FromHours(1));
-        using var loop = BuildLoop(task, TimeSpan.Zero);
+        var loop = BuildLoop(task, TimeSpan.Zero);
         using var stop = new CancellationTokenSource();
         var running = loop.RunAsync(stop.Token);
         try

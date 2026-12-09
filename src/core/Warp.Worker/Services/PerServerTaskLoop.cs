@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Diagnostics.CodeAnalysis;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -19,7 +20,8 @@ namespace Warp.Worker.Services;
 /// on success, writes a <see cref="ServerLog"/> row with the task's name.
 /// </para>
 /// </summary>
-internal sealed class PerServerTaskLoop<TContext> : IDisposable
+[SuppressMessage("Design", "CA1001:Types that own disposable fields should be disposable", Justification = "Its semaphores are never disposed: a wait still parked in one would never end (see the field comment).")]
+internal sealed class PerServerTaskLoop<TContext>
     where TContext : DbContext
 {
     private readonly ServerTaskInfo _info;
@@ -29,6 +31,10 @@ internal sealed class PerServerTaskLoop<TContext> : IDisposable
     private readonly Guid _serverId;
     private readonly ILogger _logger;
     private readonly TimeSpan _signalInterval;
+
+    // Never disposed: a wait still parked in it when it is disposed never ends (Dispose clears the waiter list
+    // before the cancelled wait can remove itself; the host's stop hung). Nothing reads AvailableWaitHandle, so it
+    // holds nothing to release, and a late Release (a signal racing the shutdown) stays harmless.
     private readonly SemaphoreSlim _wake = new(0, 1);
     private readonly Lock _gate = new();
 
@@ -51,6 +57,9 @@ internal sealed class PerServerTaskLoop<TContext> : IDisposable
     }
 
     public IReadOnlyList<Warp.Core.Events.ServerTaskSignal> Signals => _info.Signals;
+
+    // Test-only: called once an interval wait is in place (its cancellation registered), before it is awaited.
+    internal Action? WaitStarted { get; set; }
 
     /// <summary>Ends the current wait, so the task runs now.</summary>
     public void Signal()
@@ -155,8 +164,6 @@ internal sealed class PerServerTaskLoop<TContext> : IDisposable
         }
     }
 
-    public void Dispose() => _wake.Dispose();
-
     private async Task WriteServerLogAsync(string status, string? message, double durationMs)
     {
         try
@@ -196,7 +203,9 @@ internal sealed class PerServerTaskLoop<TContext> : IDisposable
     {
         try
         {
-            await _wake.WaitAsync(timeout, ct);
+            var wake = _wake.WaitAsync(timeout, ct);
+            WaitStarted?.Invoke();
+            await wake;
         }
         catch (OperationCanceledException)
         {

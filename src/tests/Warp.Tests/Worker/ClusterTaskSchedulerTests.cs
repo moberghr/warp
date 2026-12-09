@@ -45,8 +45,8 @@ public abstract class ClusterTaskSchedulerTestsBase : IAsyncLifetime
     public async Task PassAsync_TwoServersAndOneDueTask_OnlyOneRunsIt()
     {
         var task = new PinnedTask(TimeSpan.FromHours(1));
-        using var first = await BuildAsync(task);
-        using var second = await BuildAsync(task);
+        var first = await BuildAsync(task);
+        var second = await BuildAsync(task);
 
         // Act: the first server claims and starts it; the second passes while it runs.
         await first.PassAsync(Ct);
@@ -66,7 +66,7 @@ public abstract class ClusterTaskSchedulerTestsBase : IAsyncLifetime
     {
         // No idle backoff: an idle task is claimed every interval, and its lease lapses as it falls due.
         var task = new IdleTask(TimeSpan.FromSeconds(10));
-        using var scheduler = await BuildAsync(task);
+        var scheduler = await BuildAsync(task);
 
         // Act: two idle runs in a row.
         await RunOnceAsync(scheduler, IdleTask.TaskName);
@@ -88,7 +88,7 @@ public abstract class ClusterTaskSchedulerTestsBase : IAsyncLifetime
         // Tasks share due times, so one pass claims them all; an idle run wakes nobody, so the pass itself
         // must return the next due time. It slept the one-minute maximum, and a 10 s task ran once a minute.
         var task = new IdleTask(TimeSpan.FromSeconds(10));
-        using var scheduler = await BuildAsync(task);
+        var scheduler = await BuildAsync(task);
 
         // Act
         var sleep = await scheduler.PassAsync(Ct);
@@ -106,7 +106,7 @@ public abstract class ClusterTaskSchedulerTestsBase : IAsyncLifetime
         // nothing; waking for one doubled the idle claim statements. The first idle run records itself, and
         // the next within a minute writes nothing.
         var task = new IdleTask(TimeSpan.FromSeconds(10));
-        using var scheduler = await BuildAsync(task);
+        var scheduler = await BuildAsync(task);
         await RunOnceAsync(scheduler, IdleTask.TaskName);
         await MakeDueAsync(scheduler, IdleTask.TaskName);
         var before = scheduler.Wakes;
@@ -126,7 +126,7 @@ public abstract class ClusterTaskSchedulerTestsBase : IAsyncLifetime
         // the lease but leaves the next run where the claim put it, so a claim right after it found nothing:
         // about twelve empty claims a minute on an idle server, one per task at the minute's tick (#353).
         var task = new IdleTask(TimeSpan.FromSeconds(10));
-        using var scheduler = await BuildAsync(task);
+        var scheduler = await BuildAsync(task);
         var before = scheduler.Wakes;
 
         // Act
@@ -149,8 +149,8 @@ public abstract class ClusterTaskSchedulerTestsBase : IAsyncLifetime
         // second's signal into a request nobody reads before then: the idle run has to free it. The first
         // idle run records itself (a completion either way), so the case is the second one.
         var task = new SignaledTask(TimeSpan.FromHours(1));
-        using var first = await BuildAsync(task);
-        using var second = await BuildAsync(task);
+        var first = await BuildAsync(task);
+        var second = await BuildAsync(task);
         await RunOnceAsync(first, SignaledTask.TaskName);
         await MakeDueAsync(first, SignaledTask.TaskName);
         await RunOnceAsync(first, SignaledTask.TaskName);
@@ -170,7 +170,7 @@ public abstract class ClusterTaskSchedulerTestsBase : IAsyncLifetime
         // The release leaves the task due when it was, so a claim right after it would find nothing:
         // the idle run of a signal task costs its one release, not a release and a claim.
         var task = new SignaledTask(TimeSpan.FromSeconds(10));
-        using var scheduler = await BuildAsync(task);
+        var scheduler = await BuildAsync(task);
         await AddServerAsync();
         await RunOnceAsync(scheduler, SignaledTask.TaskName);
         await MakeDueAsync(scheduler, SignaledTask.TaskName);
@@ -192,7 +192,7 @@ public abstract class ClusterTaskSchedulerTestsBase : IAsyncLifetime
         // The release is only for another server's signal; with no other server alive nobody else can claim
         // the task, so the idle run writes nothing (the idle benchmark read the release as +6% statements).
         var task = new SignaledTask(TimeSpan.FromSeconds(10));
-        using var scheduler = await BuildAsync(task);
+        var scheduler = await BuildAsync(task);
         await RunOnceAsync(scheduler, SignaledTask.TaskName);
         await MakeDueAsync(scheduler, SignaledTask.TaskName);
 
@@ -213,7 +213,7 @@ public abstract class ClusterTaskSchedulerTestsBase : IAsyncLifetime
         // The Orchestrator sweeps every parent on a run its schedule started (rule 6.11), and only checks
         // the named parents on a run a signal started.
         var task = new ScheduleAwareTask();
-        using var scheduler = await BuildAsync(task);
+        var scheduler = await BuildAsync(task);
 
         // Act: the first run is the claim's (due at once); the second a signal's.
         await RunOnceAsync(scheduler, ScheduleAwareTask.TaskName);
@@ -231,7 +231,7 @@ public abstract class ClusterTaskSchedulerTestsBase : IAsyncLifetime
         // said whether a server from before the lease is alive. That run must take the old lock too
         // (rule 6.23): started without it, the task ran beside the old server's.
         var task = new SignaledTask(TimeSpan.FromHours(1));
-        using var scheduler = await BuildAsync(task);
+        var scheduler = await BuildAsync(task);
         await using (var ctx = _fixture.CreateContext())
         {
             ctx.Set<Server>().Add(new Server { Id = Guid.NewGuid(), StartedTime = DateTime.UtcNow, LastHeartbeatTime = DateTime.UtcNow });
@@ -276,7 +276,7 @@ public abstract class ClusterTaskSchedulerTestsBase : IAsyncLifetime
         // once, each held a connection of its own and the pool kept them; two slots is the cap.
         var barrier = new BarrierSignal();
         var tasks = new[] { new SlotTask("slot-a", barrier), new SlotTask("slot-b", barrier), new SlotTask("slot-c", barrier) };
-        using var scheduler = await BuildAsync(tasks, TimeSpan.Zero);
+        var scheduler = await BuildAsync(tasks, TimeSpan.Zero);
 
         try
         {
@@ -313,7 +313,7 @@ public abstract class ClusterTaskSchedulerTestsBase : IAsyncLifetime
         var barrier = new BarrierSignal();
         var pinned = new[] { new SlotTask("slot-a", barrier), new SlotTask("slot-b", barrier) };
         var signaled = new SignaledTask(TimeSpan.FromHours(1));
-        using var scheduler = await BuildAsync([.. pinned, signaled], TimeSpan.Zero);
+        var scheduler = await BuildAsync([.. pinned, signaled], TimeSpan.Zero);
 
         try
         {
@@ -342,7 +342,7 @@ public abstract class ClusterTaskSchedulerTestsBase : IAsyncLifetime
     public async Task PassAsync_SignalWhileTheTaskRunsHere_RunsItAgainRightAfter()
     {
         var task = new PinnedTask(TimeSpan.FromHours(1));
-        using var scheduler = await BuildAsync(task);
+        var scheduler = await BuildAsync(task);
         await scheduler.PassAsync(Ct);
         (await task.Barrier.Running.WaitAsync(TimeSpan.FromSeconds(5), Ct)).ShouldBeTrue("the task did not start");
 
@@ -367,8 +367,8 @@ public abstract class ClusterTaskSchedulerTestsBase : IAsyncLifetime
         // written when the hold ends turns it into one rerun.
         var clock = new TimerWatchingTimeProvider();
         var task = new SignaledTask(TimeSpan.FromHours(1));
-        using var first = await BuildAsync([task], TimeSpan.FromMinutes(30), clock);
-        using var second = await BuildAsync([task], TimeSpan.FromMinutes(30), clock);
+        var first = await BuildAsync([task], TimeSpan.FromMinutes(30), clock);
+        var second = await BuildAsync([task], TimeSpan.FromMinutes(30), clock);
         first.Signal(SignaledTask.TaskName);
         await first.PassAsync(Ct);
         (await task.Ran.WaitAsync(TimeSpan.FromSeconds(5), Ct)).ShouldBeTrue("the signal did not run the task");
@@ -398,7 +398,7 @@ public abstract class ClusterTaskSchedulerTestsBase : IAsyncLifetime
         // Only a run a signal started holds: a scheduled run of a task with signals ends at once.
         var clock = new TimerWatchingTimeProvider();
         var task = new SignaledTask(TimeSpan.FromHours(1));
-        using var scheduler = await BuildAsync([task], TimeSpan.FromMinutes(30), clock);
+        var scheduler = await BuildAsync([task], TimeSpan.FromMinutes(30), clock);
 
         // Act
         await RunOnceAsync(scheduler, SignaledTask.TaskName);
@@ -414,7 +414,7 @@ public abstract class ClusterTaskSchedulerTestsBase : IAsyncLifetime
         // A run that stalled past its lease must stop once another server has taken the task, or the
         // task would run on two servers at once. The lease is renewed every third of the interval.
         var task = new PinnedTask(TimeSpan.FromSeconds(3));
-        using var scheduler = await BuildAsync(task);
+        var scheduler = await BuildAsync(task);
         await scheduler.PassAsync(Ct);
         (await task.Barrier.Running.WaitAsync(TimeSpan.FromSeconds(5), Ct)).ShouldBeTrue("the task did not start");
 
@@ -439,7 +439,7 @@ public abstract class ClusterTaskSchedulerTestsBase : IAsyncLifetime
         // The marker flows into the run through the execution context, so the other provider's copy of this
         // class, running at the same time, is not counted.
         var task = new IdleTask(TimeSpan.FromHours(1));
-        using var scheduler = await BuildAsync(task);
+        var scheduler = await BuildAsync(task);
         var thrown = new ConcurrentQueue<Exception>();
         var marker = new AsyncLocal<bool>();
         void OnFirstChance(object? sender, System.Runtime.ExceptionServices.FirstChanceExceptionEventArgs e)
@@ -478,7 +478,7 @@ public abstract class ClusterTaskSchedulerTestsBase : IAsyncLifetime
         var logs = new CapturingLoggerProvider();
         var renewals = new RenewalHook { FailFirst = true };
         var task = new PinnedTask(TimeSpan.FromSeconds(3));
-        using var scheduler = await BuildAsync([task], TimeSpan.Zero, clock, renewals, logs);
+        var scheduler = await BuildAsync([task], TimeSpan.Zero, clock, renewals, logs);
         await scheduler.PassAsync(Ct);
         (await task.Barrier.Running.WaitAsync(TimeSpan.FromSeconds(5), Ct)).ShouldBeTrue("the task did not start");
         var running = scheduler.RunningTask(PinnedTask.TaskName) ?? throw new InvalidOperationException("the task is not running");
@@ -516,7 +516,7 @@ public abstract class ClusterTaskSchedulerTestsBase : IAsyncLifetime
         var logs = new CapturingLoggerProvider();
         var renewals = new RenewalHook { HangUntilCancelled = true };
         var task = new PinnedTask(TimeSpan.FromSeconds(3));
-        using var scheduler = await BuildAsync([task], TimeSpan.Zero, clock, renewals, logs);
+        var scheduler = await BuildAsync([task], TimeSpan.Zero, clock, renewals, logs);
         await scheduler.PassAsync(Ct);
         (await task.Barrier.Running.WaitAsync(TimeSpan.FromSeconds(5), Ct)).ShouldBeTrue("the task did not start");
         var running = scheduler.RunningTask(PinnedTask.TaskName) ?? throw new InvalidOperationException("the task is not running");
@@ -539,7 +539,7 @@ public abstract class ClusterTaskSchedulerTestsBase : IAsyncLifetime
         // While a server from before the lease is alive, a run also takes the task's old lock; when that
         // server holds it, this server's run does nothing (rule 6.23, rolling deploy).
         var task = new IdleTask(TimeSpan.FromHours(1));
-        using var scheduler = await BuildAsync(task);
+        var scheduler = await BuildAsync(task);
         await using (var ctx = _fixture.CreateContext())
         {
             ctx.Set<Server>().Add(new Server { Id = Guid.NewGuid(), StartedTime = DateTime.UtcNow, LastHeartbeatTime = DateTime.UtcNow });
