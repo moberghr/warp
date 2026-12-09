@@ -85,7 +85,7 @@ public sealed class WarpContextSelectionTests
         using var sp = AddWarpOnly(x => x.UseNpgsql(Unreachable).UseSnakeCaseNamingConvention(), x => x.UsePostgreSql()).BuildServiceProvider();
         using var scope = sp.CreateScope();
 
-        var warpContext = scope.ServiceProvider.GetRequiredService<WarpContext<TestContext>>();
+        var warpContext = scope.ServiceProvider.GetRequiredService<IWarpContext>().Context.ShouldBeOfType<WarpContext<TestContext>>();
         foreach (var serviceType in MovedServices)
         {
             ContextOf(scope.ServiceProvider.GetRequiredService(serviceType)).ShouldBeSameAs(warpContext, serviceType.Name);
@@ -98,7 +98,7 @@ public sealed class WarpContextSelectionTests
         using var sp = AddWarpOnly(x => x.UseSqlServer("Server=unreachable.invalid;Database=app"), x => x.UseSqlServer()).BuildServiceProvider();
         using var scope = sp.CreateScope();
 
-        var warpContext = scope.ServiceProvider.GetRequiredService<WarpContext<TestContext>>();
+        var warpContext = scope.ServiceProvider.GetRequiredService<IWarpContext>().Context.ShouldBeOfType<WarpContext<TestContext>>();
         foreach (var serviceType in MovedServices)
         {
             ContextOf(scope.ServiceProvider.GetRequiredService(serviceType)).ShouldBeSameAs(warpContext, serviceType.Name);
@@ -210,7 +210,7 @@ public sealed class WarpContextSelectionTests
 
         var sink = scope.ServiceProvider.GetRequiredService<IMetricPointSink>();
 
-        ContextOf(sink).ShouldBeSameAs(scope.ServiceProvider.GetRequiredService<WarpContext<TestContext>>());
+        ContextOf(sink).ShouldBeOfType<WarpContext<TestContext>>().ShouldBeSameAs(scope.ServiceProvider.GetRequiredService<IWarpContext>().Context);
     }
 
     // #376 with the #359 shape: the provider does not support the application's in-memory context, so the background
@@ -298,7 +298,7 @@ public sealed class WarpContextSelectionTests
         using var sp = AddWarpOnly(x => x.UseNpgsql(Unreachable, y => y.CommandTimeout(123)).UseSnakeCaseNamingConvention(), x => x.UsePostgreSql()).BuildServiceProvider();
         using var scope = sp.CreateScope();
 
-        var context = scope.ServiceProvider.GetRequiredService<WarpContext<TestContext>>();
+        var context = scope.ServiceProvider.GetRequiredService<IWarpContext>().Context;
 
         var connection = new NpgsqlConnectionStringBuilder(context.Database.GetConnectionString());
         connection.ApplicationName.ShouldNotBeNull().ShouldEndWith("warp-server");
@@ -312,7 +312,7 @@ public sealed class WarpContextSelectionTests
         using var sp = AddWarpOnly(x => x.UseSqlServer("Server=unreachable.invalid;Database=app", y => y.CommandTimeout(77)), x => x.UseSqlServer()).BuildServiceProvider();
         using var scope = sp.CreateScope();
 
-        scope.ServiceProvider.GetRequiredService<WarpContext<TestContext>>().Database.GetCommandTimeout().ShouldBe(77);
+        scope.ServiceProvider.GetRequiredService<IWarpContext>().Context.Database.GetCommandTimeout().ShouldBe(77);
     }
 
     [TimedFact]
@@ -321,7 +321,7 @@ public sealed class WarpContextSelectionTests
         using var sp = AddWarpOnly(x => x.UseNpgsql(Unreachable).UseSnakeCaseNamingConvention(), x => x.UsePostgreSql()).BuildServiceProvider();
         using var scope = sp.CreateScope();
 
-        scope.ServiceProvider.GetRequiredService<WarpContext<TestContext>>().Database.GetCommandTimeout().ShouldBeNull();
+        scope.ServiceProvider.GetRequiredService<IWarpContext>().Context.Database.GetCommandTimeout().ShouldBeNull();
     }
 
     // Warp's own contexts generate the same SQL under both target frameworks: EF Core 10's defaults (SQL Server
@@ -336,7 +336,7 @@ public sealed class WarpContextSelectionTests
         using var scope = sp.CreateScope();
 
 #pragma warning disable EF1001 // the singleton options are the only place EF exposes the version it generates for
-        PostgresVersion(scope.ServiceProvider.GetRequiredService<WarpContext<TestContext>>()).ShouldBe(new Version(14, 0));
+        PostgresVersion(scope.ServiceProvider.GetRequiredService<IWarpContext>().Context).ShouldBe(new Version(14, 0));
         PostgresVersion(scope.ServiceProvider.GetRequiredService<IWarpServerContext>().Context).ShouldBe(new Version(14, 0));
 
         static Version PostgresVersion(DbContext context) =>
@@ -353,7 +353,7 @@ public sealed class WarpContextSelectionTests
         using var scope = sp.CreateScope();
 
 #pragma warning disable EF1001 // the singleton options are the only place EF exposes the level it generates for
-        CompatibilityLevel(scope.ServiceProvider.GetRequiredService<WarpContext<TestContext>>()).ShouldBe(150);
+        CompatibilityLevel(scope.ServiceProvider.GetRequiredService<IWarpContext>().Context).ShouldBe(150);
         CompatibilityLevel(scope.ServiceProvider.GetRequiredService<IWarpServerContext>().Context).ShouldBe(150);
 
         static int CompatibilityLevel(DbContext context) =>
@@ -361,18 +361,63 @@ public sealed class WarpContextSelectionTests
 #pragma warning restore EF1001
     }
 
-    // #347: the run id is a concurrency token for single-worker finalization on the server context only. On the
-    // context the dashboard saves jobs through it would bring back the bulk-requeue deadlock on SQL Server.
+    // The server's leases keep the provider's default command timeout: only the dashboard's lease takes the
+    // application's, and the pool restores the default when that lease returns, so the server's next lease of the same
+    // instance does not inherit it.
     [TimedFact]
-    public void RunIdConcurrencyToken_OnlyOnTheServerContext()
+    public void ServerContext_LeasesTheInstanceTheDashboardReturned_KeepsTheProviderDefaultCommandTimeout()
+    {
+        var services = AddWarpOnly(x => x.UseNpgsql(Unreachable, y => y.CommandTimeout(123)).UseSnakeCaseNamingConvention(), x => x.UsePostgreSql());
+        services.AddWarpServer<TestContext>();
+        using var sp = services.BuildServiceProvider();
+
+        DbContext dashboard;
+        using (var scope = sp.CreateScope())
+        {
+            dashboard = scope.ServiceProvider.GetRequiredService<IWarpContext>().Context;
+            dashboard.Database.GetCommandTimeout().ShouldBe(123);
+        }
+
+        using var next = sp.CreateScope();
+        var server = next.ServiceProvider.GetRequiredService<IWarpServerContext>().Context;
+
+        server.ShouldBeSameAs(dashboard);
+        server.Database.GetCommandTimeout().ShouldBeNull();
+    }
+
+    // One context type and one model (rule 2.14). A scope that resolves both abstractions holds two leases, so the
+    // dashboard's work never shares a change tracker or a transaction with the server's.
+    [TimedFact]
+    public void ServerAndWarpContext_OneScope_AreSeparateLeasesOfOneModel()
     {
         var services = AddWarpOnly(x => x.UseNpgsql(Unreachable).UseSnakeCaseNamingConvention(), x => x.UsePostgreSql());
         services.AddWarpServer<TestContext>();
         using var sp = services.BuildServiceProvider();
         using var scope = sp.CreateScope();
 
-        RunId(scope.ServiceProvider.GetRequiredService<WarpContext<TestContext>>()).IsConcurrencyToken.ShouldBeFalse();
+        var server = scope.ServiceProvider.GetRequiredService<IWarpServerContext>().Context;
+        var warp = scope.ServiceProvider.GetRequiredService<IWarpContext>().Context;
+
+        warp.ShouldNotBeSameAs(server);
+        warp.ShouldBeOfType<WarpContext<TestContext>>();
+        server.ShouldBeOfType<WarpContext<TestContext>>();
+        warp.Model.ShouldBeSameAs(server.Model);
+    }
+
+    // #347: the run id is a concurrency token for single-worker finalization on Warp's own context, which the
+    // dashboard uses too (its tracked job saves run under a row lock, so the predicate is always true there:
+    // JobSaveUnderRowLockTestsBase). Never on the application's context (RunIdConcurrencyTokenTests).
+    [TimedFact]
+    public void RunIdConcurrencyToken_OnWarpsContextOnly()
+    {
+        var services = AddWarpOnly(x => x.UseNpgsql(Unreachable).UseSnakeCaseNamingConvention(), x => x.UsePostgreSql());
+        services.AddWarpServer<TestContext>();
+        using var sp = services.BuildServiceProvider();
+        using var scope = sp.CreateScope();
+
+        RunId(scope.ServiceProvider.GetRequiredService<IWarpContext>().Context).IsConcurrencyToken.ShouldBeTrue();
         RunId(scope.ServiceProvider.GetRequiredService<IWarpServerContext>().Context).IsConcurrencyToken.ShouldBeTrue();
+        RunId(scope.ServiceProvider.GetRequiredService<TestContext>()).IsConcurrencyToken.ShouldBeFalse();
     }
 
     private static ServiceCollection AddWarpOnly(Action<DbContextOptionsBuilder> configureContext, Action<WarpBuilder<TestContext>> configureWarp)

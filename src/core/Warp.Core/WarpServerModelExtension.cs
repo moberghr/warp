@@ -4,7 +4,7 @@ using Microsoft.Extensions.DependencyInjection;
 
 namespace Warp.Core;
 
-// Carries what WarpServerContext needs to build its model (the schema, the entity configurators and the
+// Carries what WarpContext needs to build its model (the schema, the entity configurators and the
 // resolved names) on the context's options rather than through its constructor. The server context is
 // pooled, and EF only pools a context whose one constructor takes the options alone. It adds no
 // services, so it never splits EF's internal service provider: hosts in one process share that provider and

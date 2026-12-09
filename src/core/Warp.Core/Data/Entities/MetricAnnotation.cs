@@ -7,7 +7,7 @@ namespace Warp.Core.Data.Entities;
 /// objective, over a time range or open-ended ("ongoing", no end). Shown as a band on the metric chart, on the health
 /// board tiles it applies to and on the SLO detail page. Stores only what the operator typed plus the author taken from
 /// the authenticated dashboard user (§1.2): no tag values, no payloads. Always-in-schema (§2.11), mirrored by
-/// <c>WarpServerContext</c> (§2.14). Kept forever: annotations are tiny and nothing sweeps them; deleting the SLO an
+/// <c>WarpContext</c> (§2.14). Kept forever: annotations are tiny and nothing sweeps them; deleting the SLO an
 /// annotation targets deletes the annotation with it.
 /// </summary>
 public class MetricAnnotation

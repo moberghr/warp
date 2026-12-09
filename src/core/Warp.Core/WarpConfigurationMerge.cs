@@ -38,7 +38,7 @@ internal static class WarpConfigurationMerge
         foreach (var property in typeof(WarpConfiguration).GetProperties(BindingFlags.Public | BindingFlags.Instance))
         {
             // Read-only collections (EntityConfigurators) are contributed through the Core options only —
-            // WarpModelCustomizer and WarpServerContext both resolve IOptions<WarpConfiguration> — so there
+            // WarpModelCustomizer and WarpContext both resolve IOptions<WarpConfiguration> — so there
             // is nothing on the server side that could read a stale copy.
             if (!property.CanRead || !property.CanWrite)
             {

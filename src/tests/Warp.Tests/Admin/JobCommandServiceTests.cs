@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 using Shouldly;
 using Warp.Core;
@@ -8,6 +9,7 @@ using Warp.Core.Enums;
 using Warp.Core.Events;
 using Warp.Core.Services;
 using Warp.Tests.Fixtures;
+using Warp.Tests.Helpers;
 
 namespace Warp.Tests.Admin;
 
@@ -584,16 +586,16 @@ public abstract class JobCommandServiceTestsBase : IAsyncLifetime
 
         await ctx.SaveChangesAsync(Xunit.TestContext.Current.CancellationToken);
 
-        var deleteSvc = Warp.Tests.Helpers.TestTasks.CreateJobCommandService(_fixture.CreateContext());
+        // On the context the dashboard really uses: Warp's own (rule 2.14), the run id a concurrency token on it.
+        await using var host = AddWarpOnlyTestHost.Build(_fixture);
 
-        var deleteTask = deleteSvc.BulkDeleteJobs(ids);
+        var deleteTask = InScopeAsync(host, x => x.BulkDeleteJobs(ids));
         var requeueTasks = ids.Select(id => Task.Run(async () =>
         {
-            // Fresh service per task — DbContext is not thread-safe.
+            // A scope (a lease of the context) per task — DbContext is not thread-safe.
             // No catch: a requeue that loses the race finds the row Deleted and is a no-op, it does
             // not throw. An exception here (a deadlock, a torn update) is the failure under test.
-            var requeueSvc = Warp.Tests.Helpers.TestTasks.CreateJobCommandService(_fixture.CreateContext());
-            await requeueSvc.RequeueJob(id);
+            await InScopeAsync(host, x => x.RequeueJob(id));
         }));
 
         await Task.WhenAll([deleteTask, .. requeueTasks]);
@@ -879,11 +881,12 @@ public abstract class JobCommandServiceTestsBase : IAsyncLifetime
         var caller1Ids = childIdsA.Concat(childIdsB).ToArray();
         var caller2Ids = childIdsB.Concat(childIdsA).ToArray();
 
-        var svc1 = Warp.Tests.Helpers.TestTasks.CreateJobCommandService(_fixture.CreateContext());
-        var svc2 = Warp.Tests.Helpers.TestTasks.CreateJobCommandService(_fixture.CreateContext());
+        // On the context the dashboard really uses: Warp's own (rule 2.14), whose model makes the run id a
+        // concurrency token, so every tracked parent save carries the run-id predicate here.
+        await using var host = AddWarpOnlyTestHost.Build(_fixture);
 
-        var task1 = Task.Run(() => svc1.BulkRequeueJobs(caller1Ids));
-        var task2 = Task.Run(() => svc2.BulkRequeueJobs(caller2Ids));
+        var task1 = Task.Run(() => InScopeAsync(host, x => x.BulkRequeueJobs(caller1Ids)));
+        var task2 = Task.Run(() => InScopeAsync(host, x => x.BulkRequeueJobs(caller2Ids)));
 
         await Task.WhenAll(task1, task2);
 
@@ -936,15 +939,15 @@ public abstract class JobCommandServiceTestsBase : IAsyncLifetime
 
         await ctx.SaveChangesAsync(Xunit.TestContext.Current.CancellationToken);
 
-        var requeueSvc = Warp.Tests.Helpers.TestTasks.CreateJobCommandService(_fixture.CreateContext());
+        // On the context the dashboard really uses: Warp's own (rule 2.14), the run id a concurrency token on it.
+        await using var host = AddWarpOnlyTestHost.Build(_fixture);
 
-        var requeueTask = requeueSvc.BulkRequeueJobs(childIds);
+        var requeueTask = InScopeAsync(host, x => x.BulkRequeueJobs(childIds));
         var deleteTasks = childIds.Select(id => Task.Run(async () =>
         {
-            // Fresh service per task — DbContext is not thread-safe.
+            // A scope (a lease of the context) per task — DbContext is not thread-safe.
             // No catch: a delete that loses the race is a no-op, it does not throw.
-            var deleteSvc = Warp.Tests.Helpers.TestTasks.CreateJobCommandService(_fixture.CreateContext());
-            await deleteSvc.DeleteJob(id);
+            await InScopeAsync(host, x => x.DeleteJob(id));
         }));
 
         await Task.WhenAll([requeueTask, .. deleteTasks]);
@@ -1087,4 +1090,18 @@ public abstract class JobCommandServiceTestsBase : IAsyncLifetime
             ScheduleTime = DateTime.UtcNow,
             Queue = "default",
         };
+
+    // The dashboard's job command service in a scope of its own, on a lease of Warp's context.
+    private static async Task InScopeAsync(AddWarpOnlyTestHost host, Func<IJobCommandService, Task> act)
+    {
+        await using var scope = host.Services.CreateAsyncScope();
+        await act(scope.ServiceProvider.GetRequiredService<IJobCommandService>());
+    }
+
+    private static async Task<T> InScopeAsync<T>(AddWarpOnlyTestHost host, Func<IJobCommandService, Task<T>> act)
+    {
+        await using var scope = host.Services.CreateAsyncScope();
+
+        return await act(scope.ServiceProvider.GetRequiredService<IJobCommandService>());
+    }
 }

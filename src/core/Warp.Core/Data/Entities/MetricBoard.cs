@@ -5,7 +5,7 @@ namespace Warp.Core.Data.Entities;
 /// Boards are always shared. One board is the <see cref="IsDefault"/> board, named <c>Default</c> when created: it is
 /// created once (by the board command service or the config seeder, under the <c>warp:metric-board</c> lock), cannot be
 /// deleted, and owns every tile whose <see cref="MetricBoardTile.BoardId"/> is null, so tiles stored before named boards
-/// existed need no data migration. Always-in-schema (§2.11), mirrored by <c>WarpServerContext</c> (§2.14).
+/// existed need no data migration. Always-in-schema (§2.11), mirrored by <c>WarpContext</c> (§2.14).
 /// </summary>
 public class MetricBoard
 {

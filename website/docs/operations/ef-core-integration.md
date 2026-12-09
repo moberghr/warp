@@ -208,7 +208,7 @@ To prevent that, `AddWarpServer` runs **all** of that work — worker fetch/exec
 
 The only DB work left on your `DbContext` is the **outbox** (the publisher staging job rows inside your transaction) and your **handler's own code** (plus any addon pipeline state it commits) — i.e. exactly the queries you'd *want* logged.
 
-The server context is internal infrastructure; you never register or reference it. It's a no-op for `AddWarp`-only (dashboard / publisher-only) processes — it exists only where `AddWarpServer` runs, and a provider (`opt.UsePostgreSql()` / `opt.UseSqlServer()`) supplies its connection from your context's options.
+The server context is internal infrastructure; you never register or reference it. It is the same internal context the dashboard's services use (one type, one model, registered by `AddWarp` in every process and pooled; the server's work and the dashboard's each lease their own instance). Nothing connects until it is used, and a provider (`opt.UsePostgreSql()` / `opt.UseSqlServer()`) supplies its connection from your context's options. The dashboard's SQL is demoted the same way; its lease keeps your context's command timeout, the server's keep the provider's default.
 
 To see the server context's SQL (e.g. when debugging Warp itself), opt back in:
 

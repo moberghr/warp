@@ -143,7 +143,7 @@ public sealed class PerfScenario : IAsyncDisposable
                 });
 
                 // The worker fetch/complete path and the server tasks run on the internal
-                // WarpServerContext (§2.14), NOT on TestContext — so an interceptor registered on
+                // WarpContext (§2.14), NOT on TestContext — so an interceptor registered on
                 // TestContext alone sees almost none of the server's DB traffic. Decorate the
                 // provider's IWarpServerContextConfigurator so the same counter also observes the
                 // server context; otherwise these numbers measure only what leaks onto the user's

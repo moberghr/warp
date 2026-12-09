@@ -8,7 +8,7 @@ namespace Warp.Core.Data.Entities;
 /// queue / job-type (<see cref="Dimension"/>) and optionally an executor <see cref="Application"/> (§8.23).
 /// Objectives are seeded from config (<c>AddSlo</c>) and editable in the dashboard; the DB row is the source of
 /// truth (config seeding is insert-if-absent, so a dashboard edit is never clobbered on restart). Always-in-schema
-/// (§2.11), mirrored by <c>WarpServerContext</c> (§2.14). The rolling status lives on <see cref="SloEvaluation"/>.
+/// (§2.11), mirrored by <c>WarpContext</c> (§2.14). The rolling status lives on <see cref="SloEvaluation"/>.
 /// </summary>
 public class SloDefinition
 {

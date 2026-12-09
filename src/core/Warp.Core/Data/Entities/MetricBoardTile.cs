@@ -7,7 +7,7 @@ namespace Warp.Core.Data.Entities;
 /// optional status rule (a threshold, or a maximum deviation from the same window 1 or 7 days earlier). Tiles are seeded
 /// from config (<c>AddMetricBoard</c>) and editable in the dashboard; the DB row is the source of truth (seeding is
 /// insert-if-absent, so a dashboard edit is never clobbered on restart). Always-in-schema (§2.11), mirrored by
-/// <c>WarpServerContext</c> (§2.14). The board is computed on read from <c>metric_point</c>; nothing is stored per tile.
+/// <c>WarpContext</c> (§2.14). The board is computed on read from <c>metric_point</c>; nothing is stored per tile.
 /// </summary>
 public class MetricBoardTile
 {

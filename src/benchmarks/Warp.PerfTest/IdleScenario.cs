@@ -111,7 +111,7 @@ public sealed class IdleScenario : IAsyncDisposable
                     IdleLoopSwitches.Apply(config, disabledLoops);
                 });
 
-                // Server tasks run on the internal WarpServerContext (§2.14), so an interceptor on
+                // Server tasks run on Warp's internal WarpContext (§2.14), so an interceptor on
                 // TestContext alone misses their queries. Decorate the provider's configurator so the
                 // same counter observes both contexts — otherwise idle q/s counts only the traffic
                 // that leaks onto the user's context.

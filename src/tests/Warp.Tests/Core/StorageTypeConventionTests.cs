@@ -15,7 +15,7 @@ using Warp.Core.Enums;
 namespace Warp.Tests.Core;
 
 // How Warp's own columns are stored is a contract: the provider claim SQL bakes literals of a fixed
-// type in, and WarpServerContext mirrors column NAMES only — it never replays the consumer's
+// type in, and WarpContext mirrors column NAMES only — it never replays the consumer's
 // ConfigureConventions — so a convention that retypes a Warp column diverges the two contexts and
 // nothing executes. ApplyWarpModel pins enums, DateTime and Guid on its own entities for that
 // reason; these are the rot guards, including the non-bleed guarantee for the consumer's own types.
@@ -260,13 +260,13 @@ public class StorageTypeConventionTests
     public void ConfiguratorAddedDateTimeProperty_OnAWarpEntity_GetsPinnedAndPassesTheContract()
     {
         // A dedicated TContext: EF caches the built model per closed context type, so reusing
-        // WarpServerContext<HostileConventionContext> here would silently get the model an earlier
+        // WarpContext<HostileConventionContext> here would silently get the model an earlier
         // test built WITHOUT the configurator.
         var services = new ServiceCollection();
         var configuration = new WarpConfiguration();
         configuration.EntityConfigurators.Add((modelBuilder, _) =>
             modelBuilder.Entity<Job>().Property<DateTime>("AddonAuditedAt"));
-        services.AddDbContext<WarpServerContext<ConfiguratorHostContext>>((sp, x) => x
+        services.AddDbContext<WarpContext<ConfiguratorHostContext>>((sp, x) => x
             .UseNpgsql(PostgresConnection)
             .UseWarpServerModel(configuration, sp.GetRequiredService<IWarpServerModelNames>()));
         services.AddDbContext<ConfiguratorHostContext>(x => x.UseNpgsql(PostgresConnection));
@@ -275,7 +275,7 @@ public class StorageTypeConventionTests
 
         using var provider = services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true });
         using var scope = provider.CreateScope();
-        var server = scope.ServiceProvider.GetRequiredService<WarpServerContext<ConfiguratorHostContext>>();
+        var server = scope.ServiceProvider.GetRequiredService<WarpContext<ConfiguratorHostContext>>();
 
         // A configurator-added property lands after ApplyWarpModel's ownership pass; the re-pin
         // gives it Warp's UTC converter so the storage contract stays satisfiable for addons.
@@ -299,7 +299,7 @@ public class StorageTypeConventionTests
     {
         var services = new ServiceCollection();
         services.AddDbContext<HostileConventionContext>(x => Provider(x, sqlServer).UseSnakeCaseNamingConvention());
-        services.AddDbContext<WarpServerContext<HostileConventionContext>>((sp, x) => Provider(x, sqlServer)
+        services.AddDbContext<WarpContext<HostileConventionContext>>((sp, x) => Provider(x, sqlServer)
             .UseWarpServerModel(new WarpConfiguration(), sp.GetRequiredService<IWarpServerModelNames>()));
         services.AddSingleton<IWarpServerModelNames>(sp =>
             new WarpServerModelNames<HostileConventionContext>(sp.GetRequiredService<IServiceScopeFactory>()));
@@ -307,7 +307,7 @@ public class StorageTypeConventionTests
         using var provider = services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true });
         using var scope = provider.CreateScope();
         var userModel = scope.ServiceProvider.GetRequiredService<HostileConventionContext>().Model;
-        var serverModel = scope.ServiceProvider.GetRequiredService<WarpServerContext<HostileConventionContext>>().Model;
+        var serverModel = scope.ServiceProvider.GetRequiredService<WarpContext<HostileConventionContext>>().Model;
 
         // Both contexts read and write the same physical columns, so any disagreement here is the
         // "operator does not exist" failure the server tasks hit every tick.

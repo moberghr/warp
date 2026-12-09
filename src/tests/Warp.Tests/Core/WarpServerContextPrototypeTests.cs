@@ -58,7 +58,7 @@ public sealed class WarpServerContextPrototypeTests
 
         // ExcludeFromMigrations is a design-time-model concern, not part of the read-optimized
         // runtime model — assert against the design-time model.
-        var designModel = provider.GetRequiredService<WarpServerContext<SnakeContext>>()
+        var designModel = provider.GetRequiredService<WarpContext<SnakeContext>>()
             .GetService<IDesignTimeModel>()
             .Model;
 
@@ -71,7 +71,7 @@ public sealed class WarpServerContextPrototypeTests
         using var provider = BuildProvider();
 
         var user = provider.GetRequiredService<SnakeContext>().Model.FindEntityType(typeof(ReceivedMessage))!;
-        var server = provider.GetRequiredService<WarpServerContext<SnakeContext>>().Model.FindEntityType(typeof(ReceivedMessage));
+        var server = provider.GetRequiredService<WarpContext<SnakeContext>>().Model.FindEntityType(typeof(ReceivedMessage));
 
         server.ShouldNotBeNull();
         user.GetTableName().ShouldBe("received_message");
@@ -89,7 +89,7 @@ public sealed class WarpServerContextPrototypeTests
         using var provider = BuildProvider();
 
         var user = provider.GetRequiredService<SnakeContext>().Model.FindEntityType(typeof(SentMessage))!;
-        var server = provider.GetRequiredService<WarpServerContext<SnakeContext>>().Model.FindEntityType(typeof(SentMessage));
+        var server = provider.GetRequiredService<WarpContext<SnakeContext>>().Model.FindEntityType(typeof(SentMessage));
 
         server.ShouldNotBeNull();
         user.GetTableName().ShouldBe("sent_message");
@@ -106,7 +106,7 @@ public sealed class WarpServerContextPrototypeTests
 
     private static IReadOnlyEntityType ServerEntity(ServiceProvider provider)
     {
-        return provider.GetRequiredService<WarpServerContext<SnakeContext>>().Model.FindEntityType(typeof(Job))!;
+        return provider.GetRequiredService<WarpContext<SnakeContext>>().Model.FindEntityType(typeof(Job))!;
     }
 
     private static string? ColumnName(IReadOnlyEntityType entity, string propertyName)
@@ -122,7 +122,7 @@ public sealed class WarpServerContextPrototypeTests
         services.AddDbContext<SnakeContext>(x => x
             .UseNpgsql(DummyConnection)
             .UseSnakeCaseNamingConvention());
-        services.AddDbContext<WarpServerContext<SnakeContext>>((sp, x) => x
+        services.AddDbContext<WarpContext<SnakeContext>>((sp, x) => x
             .UseNpgsql(DummyConnection)
             .UseWarpServerModel(new WarpConfiguration(), sp.GetRequiredService<IWarpServerModelNames>()));
         services.AddSingleton<IWarpServerModelNames>(sp =>

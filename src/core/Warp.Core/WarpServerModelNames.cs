@@ -6,7 +6,7 @@ namespace Warp.Core;
 
 // Default IWarpServerModelNames: reads the resolved table/schema/column names from the user's
 // TContext model, once, and caches them. Resolving TContext needs a scope (it's scoped, §5.5), so
-// this is the single place that does it — keeping WarpServerContext and the server tasks free of any
+// this is the single place that does it — keeping WarpContext and the server tasks free of any
 // TContext dependency. Swap this registration to source the names elsewhere in future.
 internal sealed class WarpServerModelNames<TContext> : IWarpServerModelNames, IWarpServerModelNamesKey
     where TContext : DbContext
