@@ -42,6 +42,7 @@ public class WarpTestServer : IAsyncDisposable
     private readonly IHost _host;
     private readonly IDatabaseFixture _fixture;
     private Task _workEnded = Task.CompletedTask;
+    private IReadOnlyList<WorkLoop> _workLoops = [];
 
     private WarpTestServer(IHost host, IDatabaseFixture fixture)
     {
@@ -841,7 +842,7 @@ public class WarpTestServer : IAsyncDisposable
                 $"[WARP-PRE-STOP-DIAG server={ServerId}] capture failed: {ex.GetType().Name}: {ex.Message}");
         }
 
-        _workEnded = await StopAndDisposeAsync(_host, _fixture, ServerId);
+        (_workEnded, _workLoops) = await StopAndDisposeAsync(_host, _fixture, ServerId);
     }
 
     /// <summary>
@@ -861,6 +862,11 @@ public class WarpTestServer : IAsyncDisposable
         }
         catch (TimeoutException)
         {
+            // Which loop is stuck is the whole question when this fails; the assertion message cannot say it.
+            var stuck = string.Join(", ", _workLoops.Where(x => !x.Loop.IsCompleted).Select(x => x.Name));
+            await Console.Error.WriteLineAsync(
+                $"[WARP-WORK-NOT-ENDED server={ServerId}] still running after {timeout}: {stuck}");
+
             return false;
         }
     }
@@ -874,9 +880,10 @@ public class WarpTestServer : IAsyncDisposable
     // that hit ShutdownTimeout leaves a handler that ignores its token running, and when it returns its worker
     // finalizes the job. Reported stopped at once, the next test's reset ran while that write was in flight
     // and deadlocked with it (40P01 inside Respawner.ResetAsync). The next test's ResetAsync waits for it.
-    private static async Task<Task> StopAndDisposeAsync(IHost host, IDatabaseFixture fixture, Guid serverId)
+    private static async Task<(Task WorkEnded, IReadOnlyList<WorkLoop> Loops)> StopAndDisposeAsync(IHost host, IDatabaseFixture fixture, Guid serverId)
     {
         Task workEnded;
+        IReadOnlyList<WorkLoop> loops;
         try
         {
             ServerLifecycleTrace.Record(serverId, "IHost.StopAsync starting");
@@ -886,11 +893,11 @@ public class WarpTestServer : IAsyncDisposable
         }
         finally
         {
-            var loops = WorkerLoops(host);
+            loops = WorkerLoops(host);
             host.Dispose();
 
             // Never faults: a loop that threw has still ended, which is all the next test needs.
-            workEnded = loops.ContinueWith(
+            workEnded = Task.WhenAll(loops.Select(x => x.Loop)).ContinueWith(
                 x =>
                 {
                     _ = x.Exception;
@@ -902,19 +909,19 @@ public class WarpTestServer : IAsyncDisposable
                 TaskScheduler.Default);
         }
 
-        return workEnded;
+        return (workEnded, loops);
     }
 
     // Every background loop of the host, including the worker loops WarpSingleWorkerHost and WarpDispatcherHost
     // start themselves and keep in a private list, and each completion flusher's loop. Read by reflection: the
     // fixture must not need a production seam. A renamed field fails loudly here rather than silently waiting
     // for nothing.
-    private static Task WorkerLoops(IHost host)
+    private static List<WorkLoop> WorkerLoops(IHost host)
     {
         var hosted = host.Services.GetServices<IHostedService>().ToList();
         var loops = hosted
             .OfType<BackgroundService>()
-            .Select(x => x.ExecuteTask)
+            .Select(x => new WorkLoop(LoopName(x), x.ExecuteTask ?? Task.CompletedTask))
             .ToList();
 
         foreach (var service in hosted.Where(x => x.GetType().IsGenericType))
@@ -926,17 +933,19 @@ public class WarpTestServer : IAsyncDisposable
             }
 
             var workers = (IEnumerable<BackgroundService>)PrivateField(service, "_workers")!;
-            loops.AddRange(workers.Select(x => x.ExecuteTask));
+            loops.AddRange(workers.Select((x, i) => new WorkLoop($"{LoopName(x)} #{i}", x.ExecuteTask ?? Task.CompletedTask)));
 
             if (definition == typeof(WarpDispatcherHost<>))
             {
                 var flushers = (System.Collections.IEnumerable)PrivateField(service, "_flushers")!;
-                loops.AddRange(flushers.Cast<object>().Select(x => (Task?)PrivateField(x, "_loop", allowNull: true)));
+                loops.AddRange(flushers.Cast<object>().Select((x, i) => new WorkLoop($"{LoopName(x)} #{i}", (Task?)PrivateField(x, "_loop", allowNull: true) ?? Task.CompletedTask)));
             }
         }
 
-        return Task.WhenAll(loops.OfType<Task>());
+        return loops;
     }
+
+    private static string LoopName(object owner) => owner.GetType().Name.Split('`')[0];
 
     private static object? PrivateField(object owner, string name, bool allowNull = false)
     {
@@ -946,4 +955,6 @@ public class WarpTestServer : IAsyncDisposable
 
         return allowNull ? value : value ?? throw new InvalidOperationException($"{owner.GetType().Name}.{name} is null.");
     }
+
+    private sealed record WorkLoop(string Name, Task Loop);
 }
