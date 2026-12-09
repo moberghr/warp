@@ -3,6 +3,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Shouldly;
 using Warp.Core;
 using Warp.Provider.PostgreSql;
+using Warp.Provider.Sqlite;
 using Warp.Provider.SqlServer;
 using Warp.Tests.Fixtures;
 using Warp.Tests.TestData;
@@ -194,7 +195,11 @@ public abstract class LockProviderSemanticsTestsBase : IAsyncLifetime
     {
         using var probe = _fixture.CreateContext();
         var isPostgres = probe.Database.ProviderName!.Contains("Npgsql", StringComparison.Ordinal);
-        var connectionString = WithApplicationName(probe.Database.GetConnectionString()!, role, isPostgres);
+
+        // SQLite has no pool key to vary and no session to share: each container gets its own lock source.
+        var connectionString = probe.Database.IsSqlite()
+            ? probe.Database.GetConnectionString()!
+            : WithApplicationName(probe.Database.GetConnectionString()!, role, isPostgres);
 
         var services = new ServiceCollection();
         services.AddLogging();
@@ -203,6 +208,12 @@ public abstract class LockProviderSemanticsTestsBase : IAsyncLifetime
         {
             services.AddDbContext<TestContext>(options => options.UseNpgsql(connectionString));
             services.AddWarp<TestContext>(config => config.UsePostgreSql());
+        }
+        else if (probe.Database.IsSqlite())
+        {
+            // Lock files beside the fixture's database: each container's provider is a separate lock source.
+            services.AddDbContext<TestContext>(options => options.UseSqlite(connectionString));
+            services.AddWarp<TestContext>(config => config.UseSqlite());
         }
         else
         {

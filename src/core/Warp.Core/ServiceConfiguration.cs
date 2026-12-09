@@ -445,8 +445,8 @@ public static class ServiceConfiguration
                 // for all of its work, and has none without a provider package.
                 var configurator = sp.GetService<IWarpServerContextConfigurator>()
                     ?? throw new InvalidOperationException(
-                        "AddWarpServer requires a Warp provider — call opt.UsePostgreSql() or "
-                        + "opt.UseSqlServer() so the server context can open against the same database "
+                        "AddWarpServer requires a Warp provider — call opt.UsePostgreSql(), "
+                        + "opt.UseSqlServer() or opt.UseSqlite() so the server context can open against the same database "
                         + "as your DbContext.");
                 var logging = sp.GetService<WarpCommandLogging>();
                 WarpContextOptions.Configure(options, sp, configurator, demoteCommandLogging: logging is null || !logging.Enabled);
@@ -568,6 +568,7 @@ public static class ServiceConfiguration
                 var builder = new DbContextOptionsBuilder<TContext>(options);
                 builder.AddWarpInterceptors();
                 AddEnqueueNotificationInterceptor(builder, sp);
+                AddApplicationContextInterceptors(builder, sp);
                 builder.ReplaceService<IModelCustomizer, WarpModelCustomizer>();
                 KeyModelByWarpConfiguration(builder);
                 return builder.Options;
@@ -604,6 +605,25 @@ public static class ServiceConfiguration
         }
 
         builder.AddInterceptors(interceptor);
+    }
+
+    // A provider's interceptors for TContext (IWarpApplicationContextInterceptors). Singletons that need nothing resolved,
+    // so reading them while TContext's options are built cannot deadlock (#322); none registered adds nothing. Each is
+    // added at most once: AddWarp wraps this factory twice under AddWarpServer.
+    private static void AddApplicationContextInterceptors<TContext>(DbContextOptionsBuilder<TContext> builder, IServiceProvider sp)
+        where TContext : DbContext
+    {
+        foreach (var source in sp.GetServices<IWarpApplicationContextInterceptors>())
+        {
+            foreach (var interceptor in source.Interceptors)
+            {
+                var existing = builder.Options.FindExtension<CoreOptionsExtension>()?.Interceptors;
+                if (existing == null || !existing.Contains(interceptor))
+                {
+                    builder.AddInterceptors(interceptor);
+                }
+            }
+        }
     }
 
     public static DbContextOptionsBuilder AddWarpInterceptors(this DbContextOptionsBuilder optionsBuilder)

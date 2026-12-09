@@ -3,6 +3,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Shouldly;
 using Warp.Core;
 using Warp.Provider.PostgreSql;
+using Warp.Provider.Sqlite;
 using Warp.Provider.SqlServer;
 using Warp.Tests.Fixtures;
 using Warp.Tests.TestData;
@@ -94,6 +95,12 @@ public abstract class SemaphoreSlotNameTestsBase : IAsyncLifetime
         {
             services.AddDbContext<TestContext>(options => options.UseNpgsql(connectionString));
             services.AddWarp<TestContext>(config => config.UsePostgreSql());
+        }
+        else if (probe.Database.IsSqlite())
+        {
+            // Lock files beside the fixture's database: each container's provider is a separate lock source.
+            services.AddDbContext<TestContext>(options => options.UseSqlite(connectionString));
+            services.AddWarp<TestContext>(config => config.UseSqlite());
         }
         else
         {

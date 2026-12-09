@@ -128,7 +128,13 @@ public sealed class DispatcherWorkerAvailability : IDisposable
     /// </summary>
     internal long TakeFreedAt() => Interlocked.Exchange(ref _freedAt, 0);
 
-    public void Dispose() => _slotFreed.Dispose();
+    public void Dispose()
+    {
+        // _slotFreed is deliberately not disposed. A SemaphoreSlim disposed while a WaitAsync on it is ending (its
+        // token cancelled, its timeout passed) can leave that wait pending forever, and the dispatcher's claim loop
+        // with it; a worker returning its slot afterwards would also release a disposed semaphore. It holds nothing
+        // to free unless its AvailableWaitHandle is read, which nothing does.
+    }
 
     private void SignalSlotFreed()
     {

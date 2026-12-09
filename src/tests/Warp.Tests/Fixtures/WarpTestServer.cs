@@ -22,6 +22,7 @@ using Warp.Core.Services;
 using Warp.Core.Timeout;
 using Warp.Core.Webhooks;
 using Warp.Provider.PostgreSql;
+using Warp.Provider.Sqlite;
 using Warp.Provider.SqlServer;
 using Warp.Tests.Fixtures;
 using Warp.Tests.Helpers;
@@ -41,6 +42,8 @@ public class WarpTestServer : IAsyncDisposable
     private readonly IHost _host;
     private readonly IDatabaseFixture _fixture;
     private Task _workEnded = Task.CompletedTask;
+    private IReadOnlyList<WorkLoop> _workLoops = [];
+    private Guid _stoppedServerId;
 
     private WarpTestServer(IHost host, IDatabaseFixture fixture)
     {
@@ -221,6 +224,7 @@ public class WarpTestServer : IAsyncDisposable
         var tempCtx = fixture.CreateContext();
         var baseConnectionString = tempCtx.Database.GetConnectionString()!;
         var isPostgres = tempCtx.Database.ProviderName?.Contains("Npgsql", StringComparison.Ordinal) == true;
+        var isSqlite = tempCtx.Database.IsSqlite();
         await tempCtx.DisposeAsync();
         TestLifecycleTrace.Record("Fixture.CreateContext (probe) returned");
 
@@ -231,7 +235,9 @@ public class WarpTestServer : IAsyncDisposable
         // poison the pool that a replacement server then borrows from. Npgsql doesn't have the
         // same session-on-cancel pathology, and per-server pools blow past PostgreSQL's
         // max_connections under parallel test load, so we skip it there.
-        var connectionString = isPostgres
+        // SQLite: the fixture's own string, unchanged. Microsoft.Data.Sqlite keys its pool on the string, and the fixture
+        // clears that pool before it deletes the file.
+        var connectionString = isPostgres || isSqlite
             ? baseConnectionString
             : $"{baseConnectionString};Application Name=warp-test-{Guid.NewGuid():N}";
 
@@ -268,6 +274,12 @@ public class WarpTestServer : IAsyncDisposable
                         // max_connections under parallel test-class load.
                         options.UseNpgsql(connectionString, npg => npg.CommandTimeout(5)).UseSnakeCaseNamingConvention();
                     }
+                    else if (isSqlite)
+                    {
+                        // On SQLite the command timeout is also how long a statement waits for the database's
+                        // write lock before it fails with SQLITE_BUSY.
+                        options.UseSqlite(connectionString, sqlite => sqlite.CommandTimeout(5));
+                    }
                     else
                     {
                         options.UseSqlServer(connectionString, sql => sql.CommandTimeout(5));
@@ -284,6 +296,11 @@ public class WarpTestServer : IAsyncDisposable
                     if (isPostgres)
                     {
                         config.UsePostgreSql();
+                    }
+                    else if (isSqlite)
+                    {
+                        // Warp's default Schema stays: SQLite ignores it (SqliteSchemaTests).
+                        config.UseSqlite();
                     }
                     else
                     {
@@ -381,7 +398,7 @@ public class WarpTestServer : IAsyncDisposable
         // login burst — see issue #205. The lonely warm-up call primes SQL Server's auth path
         // and seeds the pool with one cached physical connection. Npgsql doesn't have the
         // same pathology, so we skip it there.
-        if (!isPostgres)
+        if (!isPostgres && !isSqlite)
         {
             ServerLifecycleTrace.Record(serverId, "SqlServer pool warm-up starting");
             await using var warmup = new SqlConnection(connectionString);
@@ -826,7 +843,9 @@ public class WarpTestServer : IAsyncDisposable
                 $"[WARP-PRE-STOP-DIAG server={ServerId}] capture failed: {ex.GetType().Name}: {ex.Message}");
         }
 
-        _workEnded = await StopAndDisposeAsync(_host, _fixture, ServerId);
+        // Read now: ServerId resolves from the host's services, which are gone once it is disposed.
+        _stoppedServerId = ServerId;
+        (_workEnded, _workLoops) = await StopAndDisposeAsync(_host, _fixture, _stoppedServerId);
     }
 
     /// <summary>
@@ -846,6 +865,27 @@ public class WarpTestServer : IAsyncDisposable
         }
         catch (TimeoutException)
         {
+            // Which loop is stuck is the whole question when this fails; the assertion message cannot say it.
+            var stuck = _workLoops.Where(x => !x.Loop.IsCompleted).ToList();
+            await Console.Error.WriteLineAsync(
+                $"[WARP-WORK-NOT-ENDED server={_stoppedServerId}] still running after {timeout}: {string.Join(", ", stuck.Select(x => x.Name))}");
+            foreach (var loop in stuck)
+            {
+                await Console.Error.WriteLineAsync(
+                    $"[WARP-WORK-NOT-ENDED server={_stoppedServerId}] {loop.Name} awaits:{Environment.NewLine}{string.Join(Environment.NewLine, AsyncChain.Describe(loop.Loop))}");
+                await Console.Error.WriteLineAsync(
+                    $"[WARP-WORK-NOT-ENDED server={_stoppedServerId}] pending async methods of {loop.Name} and its parts:{Environment.NewLine}{string.Join(Environment.NewLine, AsyncChain.DescribeMethodsOf(Parts(loop.Owner)))}");
+                if (string.Equals(loop.Name, "ServerTaskHost", StringComparison.Ordinal))
+                {
+                    await Console.Error.WriteLineAsync($"[WARP-WORK-NOT-ENDED server={_stoppedServerId}] {ServerTaskRuns(loop.Owner)}");
+                }
+            }
+
+            if (_fixture is SqliteClassFixture sqlite)
+            {
+                await Console.Error.WriteLineAsync($"[WARP-WORK-NOT-ENDED server={_stoppedServerId}] {WriteGateState(sqlite)}");
+            }
+
             return false;
         }
     }
@@ -859,9 +899,10 @@ public class WarpTestServer : IAsyncDisposable
     // that hit ShutdownTimeout leaves a handler that ignores its token running, and when it returns its worker
     // finalizes the job. Reported stopped at once, the next test's reset ran while that write was in flight
     // and deadlocked with it (40P01 inside Respawner.ResetAsync). The next test's ResetAsync waits for it.
-    private static async Task<Task> StopAndDisposeAsync(IHost host, IDatabaseFixture fixture, Guid serverId)
+    private static async Task<(Task WorkEnded, IReadOnlyList<WorkLoop> Loops)> StopAndDisposeAsync(IHost host, IDatabaseFixture fixture, Guid serverId)
     {
         Task workEnded;
+        IReadOnlyList<WorkLoop> loops;
         try
         {
             ServerLifecycleTrace.Record(serverId, "IHost.StopAsync starting");
@@ -871,11 +912,11 @@ public class WarpTestServer : IAsyncDisposable
         }
         finally
         {
-            var loops = WorkerLoops(host);
+            loops = WorkerLoops(host);
             host.Dispose();
 
             // Never faults: a loop that threw has still ended, which is all the next test needs.
-            workEnded = loops.ContinueWith(
+            workEnded = Task.WhenAll(loops.Select(x => x.Loop)).ContinueWith(
                 x =>
                 {
                     _ = x.Exception;
@@ -887,19 +928,19 @@ public class WarpTestServer : IAsyncDisposable
                 TaskScheduler.Default);
         }
 
-        return workEnded;
+        return (workEnded, loops);
     }
 
     // Every background loop of the host, including the worker loops WarpSingleWorkerHost and WarpDispatcherHost
     // start themselves and keep in a private list, and each completion flusher's loop. Read by reflection: the
     // fixture must not need a production seam. A renamed field fails loudly here rather than silently waiting
     // for nothing.
-    private static Task WorkerLoops(IHost host)
+    private static List<WorkLoop> WorkerLoops(IHost host)
     {
         var hosted = host.Services.GetServices<IHostedService>().ToList();
         var loops = hosted
             .OfType<BackgroundService>()
-            .Select(x => x.ExecuteTask)
+            .Select(x => new WorkLoop(LoopName(x), x.ExecuteTask ?? Task.CompletedTask, x))
             .ToList();
 
         foreach (var service in hosted.Where(x => x.GetType().IsGenericType))
@@ -911,17 +952,19 @@ public class WarpTestServer : IAsyncDisposable
             }
 
             var workers = (IEnumerable<BackgroundService>)PrivateField(service, "_workers")!;
-            loops.AddRange(workers.Select(x => x.ExecuteTask));
+            loops.AddRange(workers.Select((x, i) => new WorkLoop($"{LoopName(x)} #{i}", x.ExecuteTask ?? Task.CompletedTask, x)));
 
             if (definition == typeof(WarpDispatcherHost<>))
             {
                 var flushers = (System.Collections.IEnumerable)PrivateField(service, "_flushers")!;
-                loops.AddRange(flushers.Cast<object>().Select(x => (Task?)PrivateField(x, "_loop", allowNull: true)));
+                loops.AddRange(flushers.Cast<object>().Select((x, i) => new WorkLoop($"{LoopName(x)} #{i}", (Task?)PrivateField(x, "_loop", allowNull: true) ?? Task.CompletedTask, x)));
             }
         }
 
-        return Task.WhenAll(loops.OfType<Task>());
+        return loops;
     }
+
+    private static string LoopName(object owner) => owner.GetType().Name.Split('`')[0];
 
     private static object? PrivateField(object owner, string name, bool allowNull = false)
     {
@@ -931,4 +974,63 @@ public class WarpTestServer : IAsyncDisposable
 
         return allowNull ? value : value ?? throw new InvalidOperationException($"{owner.GetType().Name}.{name} is null.");
     }
+
+    // The cluster task runs still in progress (a run is started through Task.Run, so its chain cannot be read from
+    // here) and whether the scheduler still took the pre-lease lock, which on SQLite is a file lock.
+    private static string ServerTaskRuns(object host)
+    {
+        var scheduler = PrivateField(host, "_scheduler", allowNull: true);
+        if (scheduler == null)
+        {
+            return "no cluster task scheduler";
+        }
+
+        var entries = ((System.Collections.IDictionary)PrivateField(scheduler, "_entries")!).Values.Cast<object>();
+        var running = entries
+            .Where(x => x.GetType().GetProperty("Running")!.GetValue(x) is Task { IsCompleted: false })
+            .Select(x => x.GetType().GetProperty("Name")!.GetValue(x))
+            .ToList();
+        var legacy = PrivateField(scheduler, "_legacyServersAlive");
+
+        return $"cluster task runs in progress: [{string.Join(", ", running)}]; legacyServersAlive={legacy}";
+    }
+
+    private static string WriteGateState(SqliteClassFixture fixture)
+    {
+        var gate = Warp.Provider.Sqlite.SqliteWriteGate.ForFile(fixture.DatabaseFile);
+        var holder = gate.Holder;
+        if (holder == null)
+        {
+            return "SQLite write gate: free";
+        }
+
+        var since = (long)PrivateField(gate, "_heldSince")!;
+
+        return $"SQLite write gate: held by {holder.GetType().Name}#{System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(holder)} for {System.Diagnostics.Stopwatch.GetElapsedTime(since).TotalSeconds:0.0} s";
+    }
+
+    // The object and what its fields hold, one level down (a scheduler, the items of a list of loops): the
+    // instances whose async methods a stuck loop can be waiting in.
+    private static List<object> Parts(object owner)
+    {
+        var parts = new List<object> { owner };
+        foreach (var field in owner.GetType().GetFields(System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic))
+        {
+            var value = field.GetValue(owner);
+            if (value is null or string || value.GetType().IsValueType)
+            {
+                continue;
+            }
+
+            parts.Add(value);
+            if (value is System.Collections.ICollection items)
+            {
+                parts.AddRange(items.Cast<object?>().OfType<object>());
+            }
+        }
+
+        return parts;
+    }
+
+    private sealed record WorkLoop(string Name, Task Loop, object Owner);
 }

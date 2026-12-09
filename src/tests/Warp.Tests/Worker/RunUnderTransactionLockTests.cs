@@ -166,6 +166,8 @@ public abstract class RunUnderTransactionLockTestsBase : IAsyncLifetime
     [TimedFact]
     public async Task RunUnderTransactionLockAsync_DifferentKeys_DoNotBlockEachOther()
     {
+        SqliteSkip.When(_fixture, "one write lock covers every key: SQLite has a single writer, so a held key blocks every other key by design");
+
         var queries = TestTasks.QueriesFor(_fixture.CreateContext());
         var keyA = "warp:test:keyA-" + Guid.NewGuid().ToString("N");
         var keyB = "warp:test:keyB-" + Guid.NewGuid().ToString("N");

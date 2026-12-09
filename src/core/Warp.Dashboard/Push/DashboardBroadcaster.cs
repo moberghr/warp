@@ -287,8 +287,10 @@ public sealed class DashboardBroadcaster<TContext> : BackgroundService
             return;
         }
 
+        // _wake is deliberately not disposed. A SemaphoreSlim disposed while a WaitAsync on it is ending (its token
+        // cancelled) can leave that wait pending forever, and the broadcast loop with it. It holds nothing to free
+        // unless its AvailableWaitHandle is read, which nothing does.
         _disposed = true;
-        _wake.Dispose();
         base.Dispose();
         GC.SuppressFinalize(this);
     }

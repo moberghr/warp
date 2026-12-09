@@ -1,7 +1,9 @@
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 using Shouldly;
 using Warp.Core.Events;
+using Warp.Tests.Observability;
 using Warp.Worker;
 
 namespace Warp.Tests.Worker;
@@ -77,6 +79,48 @@ public class WarpWorkerSignalWakeupTests
         {
             await worker.StopAsync(CancellationToken.None);
         }
+    }
+
+    [TimedFact]
+    public async Task Dispose_WhileWaitingOnItsBackoff_EndsTheLoop()
+    {
+        // A host disposed after a stop that ran out of time (a handler that ignores its token) disposes the worker while it
+        // waits on its backoff; BackgroundService.Dispose cancels the wait's token. The worker used to dispose its wake
+        // semaphore first, which left that wait pending forever, and the worker loop with it. A dispose that lands just
+        // before the wait found the semaphore disposed instead and logged the failure, which the test also rules out.
+        var waiting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var mockService = new Mock<IWarpWorkerService>();
+        mockService.Setup(x => x.GetAndProcessJob(It.IsAny<CancellationToken>()))
+            .Returns((CancellationToken _) =>
+            {
+                waiting.TrySetResult();
+
+                return Task.FromResult(false);
+            });
+        var groupConfig = new WorkerGroupConfiguration
+        {
+            PollingInterval = TimeSpan.FromHours(1),
+            MaxPollingInterval = TimeSpan.FromHours(1),
+            PollingIntervalFactor = 2.0,
+        };
+        var logs = new CapturingLoggerProvider();
+        var worker = new WarpWorker<TestContext>(
+            mockService.Object,
+            new CapturingLoggerFactory(logs).CreateLogger<WarpWorker<TestContext>>(),
+            groupConfig,
+            new PauseStateHolder(),
+            TimeProvider.System,
+            Guid.NewGuid(),
+            new ServerTaskSignals<TestContext>());
+        await worker.StartAsync(CancellationToken.None);
+        await waiting.Task.WaitAsync(TimeSpan.FromSeconds(2), Xunit.TestContext.Current.CancellationToken);
+
+        // Act
+        worker.Dispose();
+
+        // Assert
+        await Should.NotThrowAsync(worker.ExecuteTask!.WaitAsync(TimeSpan.FromSeconds(5), Xunit.TestContext.Current.CancellationToken));
+        logs.Logs.Where(x => x.Level >= LogLevel.Warning).ShouldBeEmpty();
     }
 
     [TimedFact]

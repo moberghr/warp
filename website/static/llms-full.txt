@@ -4,7 +4,7 @@
 
 Warp provides four patterns — Messages (pub/sub), Jobs (orchestrated background work), Requests (in-memory mediator), and Streams (in-memory IAsyncEnumerable) — through a unified pipeline. It uses the transactional outbox pattern: jobs are committed atomically with business data in the same DbContext. No separate message broker required.
 
-Ships as NuGet packages: Moberg.Warp.Core (also includes always-on durable outbound webhook delivery), Moberg.Warp.Worker, Moberg.Warp.Dashboard, and Moberg.Warp.Http (optional). Observability add-ons: Moberg.Warp.Adapters.Http and Moberg.Warp.Adapters.Refit (observe outbound calls the app makes to other services). Message broker bridge: Moberg.Warp.Bridge.Aws (send jobs to SQS queues or SNS topics, turn SQS messages into jobs). A provider package — Moberg.Warp.Provider.PostgreSql or Moberg.Warp.Provider.SqlServer — is required: it supplies `opt.UsePostgreSql()` / `opt.UseSqlServer()` and the row-locking / DB-push SQL specific to that engine.
+Ships as NuGet packages: Moberg.Warp.Core (also includes always-on durable outbound webhook delivery), Moberg.Warp.Worker, Moberg.Warp.Dashboard, and Moberg.Warp.Http (optional). Observability add-ons: Moberg.Warp.Adapters.Http and Moberg.Warp.Adapters.Refit (observe outbound calls the app makes to other services). Message broker bridge: Moberg.Warp.Bridge.Aws (send jobs to SQS queues or SNS topics, turn SQS messages into jobs). A provider package — Moberg.Warp.Provider.PostgreSql or Moberg.Warp.Provider.SqlServer, or Moberg.Warp.Provider.Sqlite for an application on one host with one SQLite file — is required: it supplies `opt.UsePostgreSql()` / `opt.UseSqlServer()` / `opt.UseSqlite()` and the row-locking / DB-push SQL specific to that engine. The SQLite provider has no database push (`UseDatabasePush()` throws), takes its locks as files beside the database, writes one at a time, and refuses to start on an in-memory database with a server, on a journal mode other than WAL, or on SQLite older than 3.35; more than one host on one file is unsupported (https://moberghr.github.io/warp/docs/operations/sqlite.md).
 
 Requirements: .NET 10 with EF Core 10, or .NET 11 with EF Core 11 (each package ships a build for both). PostgreSQL 17 and 18 or SQL Server 2022 and 2025 are the tested versions. A server refuses to start on PostgreSQL older than 13 or on a SQL Server database with compatibility level below 130. On PostgreSQL, Warp's time columns must be `timestamp with time zone`: Npgsql's legacy timestamp mode (`Npgsql.EnableLegacyTimestampBehavior`) is not supported.
 
@@ -16,7 +16,7 @@ Every docs page is also available as plain Markdown by appending `.md` to its UR
 
 ```bash
 dotnet add package Moberg.Warp.Core              # Publishing (required)
-dotnet add package Moberg.Warp.Provider.PostgreSql  # or Moberg.Warp.Provider.SqlServer (required)
+dotnet add package Moberg.Warp.Provider.PostgreSql  # or Moberg.Warp.Provider.SqlServer, or Moberg.Warp.Provider.Sqlite for one host (required)
 dotnet add package Moberg.Warp.Worker            # Worker service (if processing jobs)
 dotnet add package Moberg.Warp.Dashboard                # Dashboard (optional)
 dotnet add package Moberg.Warp.Http              # HTTP exposure for IRequest<T> / IStreamRequest<T> + inbound observability (optional)
@@ -60,7 +60,7 @@ builder.Services.AddWarpServer<AppDbContext>(opt =>
 });
 ```
 
-`AddWarpServer` includes `AddWarp` internally — don't call both. `opt.UsePostgreSql()` (or `opt.UseSqlServer()`) **must** be called inside the lambda so the provider package's row-locking and DB-push wiring takes effect.
+`AddWarpServer` includes `AddWarp` internally — don't call both. `opt.UsePostgreSql()` (or `opt.UseSqlServer()` / `opt.UseSqlite()`) **must** be called inside the lambda so the provider package's row-locking and DB-push wiring takes effect.
 
 > **Multi-project solutions.** The source generator scans handlers transitively across project references and registers them all into the host. If a host references an assembly whose handlers it doesn't want in its DI graph (e.g., an API host that pulls in worker-only handlers via a Domain → Worker → Domain chain), opt that assembly out: `opt.ExcludeHandlersFromAssembly(typeof(WorkerOnlyMarker).Assembly)`. See the Multi-Project Source Generation page for the full picture.
 
@@ -1905,7 +1905,7 @@ IServiceCollection.AddWarpServer<TContext>();
 IServiceCollection.AddWarpServer<TContext>(Action<WarpServerBuilder<TContext>> configure);
 
 // Addon opt-ins on the builder lambda parameter (IWarpBuilder<TContext>)
-opt.UsePostgreSql() / opt.UseSqlServer();    // required provider opt-in
+opt.UsePostgreSql() / opt.UseSqlServer() / opt.UseSqlite();    // required provider opt-in
 opt.AddRetry(Action<RetryOptions>);
 opt.AddTimeout(Action<TimeoutOptions>);
 opt.AddConcurrency();

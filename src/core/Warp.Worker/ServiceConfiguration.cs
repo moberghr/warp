@@ -246,7 +246,7 @@ public static class ServiceConfiguration
         // The server context: Warp's own context (registered and pooled by AddWarp, rule 2.14), leased by all
         // autonomous server-internal DB work (worker fetch/complete, server tasks, background-service host), with its
         // own logger so server polling doesn't pollute the user's command logs. The connection is supplied by the
-        // provider (UsePostgreSql/UseSqlServer) from TContext's options; without a provider the first lease throws.
+        // provider (UsePostgreSql/UseSqlServer/UseSqlite) from TContext's options; without a provider the first lease throws.
         // POOLED: claims, completion flushes, the job monitor and every server-task pass each take one from a fresh
         // scope, and building one cost about 13 KB, the largest single item the dispatcher allocated per job. NEVER
         // keep a server context past the scope that leased it: once returned it belongs to the next lease.
