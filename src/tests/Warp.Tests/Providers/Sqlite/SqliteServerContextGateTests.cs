@@ -12,8 +12,9 @@ namespace Warp.Tests.Providers.Sqlite;
 
 /// <summary>
 /// The write gate as a real host wires it: <c>AddWarpServer</c> + <c>UseSqlite()</c> on a file, Warp's own contexts
-/// resolved from the container. These fail if the configurator stops adding the interceptor, if the two Warp contexts
-/// stop sharing one options shape (rule 2.14), or if a pooled lease returned with its transaction open keeps the gate.
+/// resolved from the container. These fail if the configurator stops adding the interceptor, if the server's and the
+/// dashboard's leases of Warp's one context stop sharing one options shape (rule 2.14) or one gate, or if a pooled lease
+/// returned with its transaction open keeps the gate.
 /// </summary>
 [Trait("Category", "Sqlite")]
 public sealed class SqliteServerContextGateTests : IAsyncLifetime
@@ -54,6 +55,25 @@ public sealed class SqliteServerContextGateTests : IAsyncLifetime
         await using var warpScope = provider.CreateAsyncScope();
         var warp = warpScope.ServiceProvider.GetRequiredService<IWarpContext>().Context;
         warp.Set<RateLimitBucket>().Add(new RateLimitBucket { Name = "waits", WindowStartUtc = DateTime.UtcNow, UpdatedAt = DateTime.UtcNow });
+
+        var saving = warp.SaveChangesAsync(Ct);
+
+        saving.IsCompleted.ShouldBeFalse();
+        await transaction.CommitAsync(Ct);
+        (await saving).ShouldBe(1);
+    }
+
+    // One scope holds one lease per abstraction (rule 2.14): two instances, two connections, one gate per file.
+    [TimedFact]
+    public async Task SaveChangesAsync_WarpLeaseWhileTheServerLeaseOfTheSameScopeHoldsATransaction_WaitsOnTheGateUntilItCommits()
+    {
+        await using var provider = Build();
+        await using var scope = provider.CreateAsyncScope();
+        var server = scope.ServiceProvider.GetRequiredService<IWarpServerContext>().Context;
+        var warp = scope.ServiceProvider.GetRequiredService<IWarpContext>().Context;
+        warp.ShouldNotBeSameAs(server);
+        await using var transaction = await server.Database.BeginTransactionAsync(Ct);
+        warp.Set<RateLimitBucket>().Add(new RateLimitBucket { Name = "same-scope", WindowStartUtc = DateTime.UtcNow, UpdatedAt = DateTime.UtcNow });
 
         var saving = warp.SaveChangesAsync(Ct);
 

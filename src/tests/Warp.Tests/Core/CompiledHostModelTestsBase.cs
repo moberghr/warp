@@ -9,6 +9,7 @@ using Warp.Core;
 using Warp.Core.Entities;
 using Warp.Core.Enums;
 using Warp.Provider.PostgreSql;
+using Warp.Provider.Sqlite;
 using Warp.Provider.SqlServer;
 using Warp.Tests.Fixtures;
 using Warp.Tests.Helpers;
@@ -28,7 +29,7 @@ namespace Warp.Tests.Core;
 public abstract class CompiledHostModelTestsBase : IntegrationTestBase
 {
     // One compiled model per provider per test process: scaffolding plus a Roslyn compile of ~45 files takes seconds.
-    private static readonly ConcurrentDictionary<(bool Postgres, Type Context), Lazy<IModel>> Models = new();
+    private static readonly ConcurrentDictionary<(string Provider, Type Context), Lazy<IModel>> Models = new();
 
     protected CompiledHostModelTestsBase(IDatabaseFixture fixture)
         : base(fixture)
@@ -93,11 +94,16 @@ public abstract class CompiledHostModelTestsBase : IntegrationTestBase
         ex.Message.ShouldContain(nameof(CompiledModelLateRow));
     }
 
-    private bool IsPostgres()
+    // "PostgreSql", "Sqlite" or "SqlServer": the fixture's provider, which names the generated model's namespace too.
+    private string Provider()
     {
         using var probe = Fixture.CreateContext();
+        if (probe.Database.ProviderName?.Contains("Npgsql", StringComparison.Ordinal) == true)
+        {
+            return "PostgreSql";
+        }
 
-        return probe.Database.ProviderName?.Contains("Npgsql", StringComparison.Ordinal) == true;
+        return probe.Database.IsSqlite() ? "Sqlite" : "SqlServer";
     }
 
     private string ConnectionString()
@@ -112,34 +118,38 @@ public abstract class CompiledHostModelTestsBase : IntegrationTestBase
     {
         var connectionString = ConnectionString();
 
-        return Models.GetOrAdd((IsPostgres(), typeof(TContext)), key => new Lazy<IModel>(() =>
+        return Models.GetOrAdd((Provider(), typeof(TContext)), key => new Lazy<IModel>(() =>
         {
             // The design-time host: the application's context with AddWarp registered, as dotnet ef builds it.
-            using var services = BuildServices<TContext>(model: null, configure: null, key.Postgres, connectionString);
+            using var services = BuildServices<TContext>(model: null, configure: null, key.Provider, connectionString);
             using var scope = services.CreateScope();
             var context = scope.ServiceProvider.GetRequiredService<TContext>();
 
             // An application's namespace, outside Warp.*: inside it, the generated `Worker` would bind to Warp.Worker.
-            return CompiledModelGenerator.Generate(context, key.Postgres ? "CompiledModels.PostgreSql" : "CompiledModels.SqlServer");
+            return CompiledModelGenerator.Generate(context, "CompiledModels." + key.Provider);
         })).Value;
     }
 
     private ServiceProvider BuildServices<TContext>(IModel? model, Action<WarpBuilder<TContext>>? configure)
         where TContext : DbContext
     {
-        return BuildServices(model, configure, IsPostgres(), ConnectionString());
+        return BuildServices(model, configure, Provider(), ConnectionString());
     }
 
-    private static ServiceProvider BuildServices<TContext>(IModel? model, Action<WarpBuilder<TContext>>? configure, bool postgres, string connectionString)
+    private static ServiceProvider BuildServices<TContext>(IModel? model, Action<WarpBuilder<TContext>>? configure, string provider, string connectionString)
         where TContext : DbContext
     {
         var services = new ServiceCollection();
         services.AddLogging(x => x.SetMinimumLevel(LogLevel.Warning));
         services.AddDbContext<TContext>(x =>
         {
-            if (postgres)
+            if (string.Equals(provider, "PostgreSql", StringComparison.Ordinal))
             {
                 x.UseNpgsql(connectionString).UseSnakeCaseNamingConvention();
+            }
+            else if (string.Equals(provider, "Sqlite", StringComparison.Ordinal))
+            {
+                x.UseSqlite(connectionString);
             }
             else
             {
@@ -153,9 +163,13 @@ public abstract class CompiledHostModelTestsBase : IntegrationTestBase
         });
         services.AddWarp<TContext>(x =>
         {
-            if (postgres)
+            if (string.Equals(provider, "PostgreSql", StringComparison.Ordinal))
             {
                 x.UsePostgreSql();
+            }
+            else if (string.Equals(provider, "Sqlite", StringComparison.Ordinal))
+            {
+                x.UseSqlite();
             }
             else
             {

@@ -72,6 +72,11 @@ internal sealed class InMemoryBridgeBroker : IBridgeBroker
 
     public async Task<IReadOnlyList<BridgeReceivedMessage>> ReceiveAsync(string address, int maxMessages, CancellationToken ct)
     {
+        // A real receive is network I/O and always yields. Without this, a listener loop on a database whose driver
+        // completes synchronously too (SQLite) never yields, and keeps whatever thread resumed it: a fake clock's
+        // Advance that ran the error delay's continuation never returned.
+        await Task.Yield();
+
         while (true)
         {
             Task added;

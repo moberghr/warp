@@ -34,7 +34,7 @@
 - **Test (no DB):** `... -- --filter-trait "Category=NoDb"` (~2,170 tests)
 - **Test (PG):** `... -- --filter-trait "Category=PostgreSql"` (~1,910 tests)
 - **Test (SQL Server):** `... -- --filter-trait "Category=SqlServer"` (~1,910 tests)
-- **Test (SQLite):** `... -- --filter-trait "Category=Sqlite"` (~2,170 tests, no container)
+- **Test (SQLite):** `... -- --filter-trait "Category=Sqlite"` (~2,170 tests, no database container; the SQS bridge bases start Floci)
 - **Format:** `dotnet format --verbosity quiet`
 - **Frontend (from `src/ui/`):** `npm install && npm run dev` (Vite on :5173, proxies `/api` → :5000)
 
