@@ -84,8 +84,8 @@ public class WarpDispatcher<TContext> : BackgroundService
 
     public override void Dispose()
     {
-        _availability.Dispose();
-        _signal.Dispose();
+        // _signal and the availability's slot semaphore are not disposed (rule 2.22): a stop whose token had
+        // expired does not wait for ExecuteAsync, and a wait parked in a disposed SemaphoreSlim never ends.
         base.Dispose();
         GC.SuppressFinalize(this);
     }
