@@ -29,7 +29,7 @@ Where a server's share goes:
   that periodic tasks call often is compiled up to three times (quick, instrumented and optimized). Some of this is
   EF Core code your own app may already have compiled.
 - **Managed heap, about 9 MB live.** Most of it is EF models: the Warp entities on your context, plus Warp's own
-  server context, which maps the same tables.
+  internal context, which maps the same tables (one model, shared by the server's work and the dashboard's).
 - **Native memory.** glibc keeps freed memory in per-thread arenas after a burst of work.
 
 The number of workers, the prefetch size and the connection-pool size have no measurable effect.

@@ -136,7 +136,7 @@ dotnet ef dbcontext optimize --context AppDbContext --output-dir CompiledModels 
 
 Warp checks the compiled model at startup and refuses to start when:
 
-- it lacks an entity or a column that Warp's own model has (Warp's internal contexts are always built at runtime from the running Warp version and configuration): a model generated before a Warp upgrade that added one, or before an entity configurator was added. The error names what is missing;
+- it lacks an entity or a column that Warp's own model has (Warp's internal context is always built at runtime from the running Warp version and configuration): a model generated before a Warp upgrade that added one, or before an entity configurator was added. The error names what is missing;
 - a Warp column carries a converter that is not Warp's own. Warp recognises the generated copies of its converters, so a correctly generated model passes, and a foreign converter is still rejected as with a runtime-built model ([above](#naming-conventions-are-honoured-type-changing-conventions-are-not)).
 
 A changed schema is not detected: the stale model keeps the old schema, and its queries fail on tables that a migration has moved. A compiled model is also one model per context type, so two hosts in one process that configure the same context with different schemas cannot share it.
@@ -230,7 +230,7 @@ To prevent that, `AddWarpServer` runs **all** of that work — worker fetch/exec
 
 The only DB work left on your `DbContext` is the **outbox** (the publisher staging job rows inside your transaction) and your **handler's own code** (plus any addon pipeline state it commits) — i.e. exactly the queries you'd *want* logged.
 
-The server context is internal infrastructure; you never register or reference it. It's a no-op for `AddWarp`-only (dashboard / publisher-only) processes — it exists only where `AddWarpServer` runs, and a provider (`opt.UsePostgreSql()` / `opt.UseSqlServer()`) supplies its connection from your context's options.
+The server context is internal infrastructure; you never register or reference it. It is the same internal context the dashboard's services use (one type, one model, registered by `AddWarp` in every process and pooled; the server's work and the dashboard's each lease their own instance). Nothing connects until it is used, and a provider (`opt.UsePostgreSql()` / `opt.UseSqlServer()`) supplies its connection from your context's options. The dashboard's SQL is demoted the same way; its lease keeps your context's command timeout, the server's keep the provider's default.
 
 To see the server context's SQL (e.g. when debugging Warp itself), opt back in:
 

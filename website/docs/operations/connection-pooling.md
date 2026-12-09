@@ -92,7 +92,7 @@ Acquiring a lock can still fail; releasing one cannot. Swallowing does not chang
 Session mode gives no multiplexing while a connection is open, so a pool sized for transaction-mode traffic will starve. Warp holds several long-lived connections per process:
 
 - the worker pool (`WorkerCount`, default `min(ProcessorCount * 5, 20)`)
-- Warp's own contexts: the server context, used by the worker and the server tasks, and the Warp context, used by the dashboard, the admin services and the background writers (call logs, metrics, application heartbeat) in every process
+- Warp's own context, leased separately by the worker and the server tasks (the server context) and by the dashboard, the admin services and the background writers (call logs, metrics, application heartbeat) in every process (the Warp context): one context type and one pool of instances, but each lease that runs a query holds a connection
 - the lock connections
 - the `LISTEN` connection, under `UseDatabasePush()`
 

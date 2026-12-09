@@ -7,7 +7,7 @@ namespace Warp.Core.Data.Entities;
 /// (<c>JobLog</c>, <c>EndpointCallLog</c>, <c>AdapterCallLog</c>, <c>ClientEventLog</c>). Upserted off the hot
 /// path by <c>ErrorGroupAggregator</c> as it drains the <see cref="ErrorOccurrence"/> inbox. The <see cref="Count"/>
 /// and the <c>errorgroup:</c> Counter trend are durable and survive raw-row cleanup; <see cref="LastSample"/> is a
-/// single representative kept for debugging. Always-in-schema (§2.11), mirrored by <c>WarpServerContext</c> (§2.14).
+/// single representative kept for debugging. Always-in-schema (§2.11), mirrored by <c>WarpContext</c> (§2.14).
 /// </summary>
 public class ErrorGroup
 {

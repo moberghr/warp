@@ -7,7 +7,7 @@ namespace Warp.Core.Data.Entities;
 /// min, max and — for a histogram — bucket counts. Written as partial fine-tier rows by each process's
 /// <c>MetricFlusher</c>, compacted and rolled up to the hourly and daily tiers by <c>MetricRollup</c>; readers sum
 /// by key, so several rows for one (series, bucket) are normal until compaction. Always-in-schema (§2.11),
-/// mirrored by <c>WarpServerContext</c> (§2.14).
+/// mirrored by <c>WarpContext</c> (§2.14).
 /// </summary>
 public class MetricPoint
 {

@@ -79,17 +79,19 @@ public class WarpServerContextPoolTests
     }
 
     [TimedFact]
-    public void ServerContextAndWarpContext_InOneHost_ShareEfsInternalServiceProvider()
+    public void ServerContextAndWarpContext_InOneHost_ShareOneModelAndEfsInternalServiceProvider()
     {
-        // The two Warp contexts must keep ONE options shape: a second shape is a second cached EF provider per
-        // host configuration, which pushed a test process that builds many hosts past EF's twenty.
+        // One context type (rule 2.14): the server's lease and the dashboard's are two instances from one pool, with
+        // one model and one cached EF provider. Two types built a second model per process that used both.
         using var provider = BuildProvider();
         using var scope = provider.CreateScope();
 
         var server = scope.ServiceProvider.GetRequiredService<IWarpServerContext>().Context;
-        var warp = scope.ServiceProvider.GetRequiredService<WarpContext<TestContext>>();
+        var warp = scope.ServiceProvider.GetRequiredService<IDbContextFactory<WarpContext<TestContext>>>().CreateDbContext();
 
         server.GetService<IModelSource>().ShouldBeSameAs(warp.GetService<IModelSource>());
+        warp.Model.ShouldBeSameAs(server.Model);
+        warp.Dispose();
     }
 
     private static ServiceProvider BuildProvider()

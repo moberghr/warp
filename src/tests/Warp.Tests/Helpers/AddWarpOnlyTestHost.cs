@@ -29,7 +29,10 @@ internal sealed class AddWarpOnlyTestHost : IAsyncDisposable
 
     public CommandRecorder ApplicationCommands { get; }
 
-    public static AddWarpOnlyTestHost Build(IDatabaseFixture fixture, Action<WarpBuilder<TestContext>>? configure = null)
+    public static AddWarpOnlyTestHost Build(
+        IDatabaseFixture fixture,
+        Action<WarpBuilder<TestContext>>? configure = null,
+        Action<IServiceCollection>? configureServices = null)
     {
         using var probe = fixture.CreateContext();
         var connectionString = probe.Database.GetConnectionString()!;
@@ -64,6 +67,7 @@ internal sealed class AddWarpOnlyTestHost : IAsyncDisposable
 
             configure?.Invoke(x);
         });
+        configureServices?.Invoke(services);
 
         return new AddWarpOnlyTestHost(services.BuildServiceProvider(), commands);
     }

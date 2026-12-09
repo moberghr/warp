@@ -6,7 +6,7 @@ using Microsoft.EntityFrameworkCore.Storage.ValueConversion;
 namespace Warp.Core.Data.Converters;
 
 // How Warp's own columns are stored is a contract, not a preference: the providers' atomic claim
-// statements compare against literals of a fixed type (§1.6), and WarpServerContext mirrors table
+// statements compare against literals of a fixed type (§1.6), and WarpContext mirrors table
 // and column NAMES from TContext without replaying its ConfigureConventions — so a consuming
 // context whose convention retypes a Warp column leaves the two contexts disagreeing about what is
 // physically there, and the server tasks fail every tick against their own tables.

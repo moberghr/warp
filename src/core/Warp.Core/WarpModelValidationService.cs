@@ -45,9 +45,9 @@ internal sealed class WarpModelValidationService<TContext> : IHostedService
         }
 
         // A compiled model is frozen at generation: check it still holds everything Warp's runtime-built model has.
-        // Compared against Warp's own context, which the process builds anyway (the server context in a server
-        // process, the Warp context otherwise): never against a second build of TContext's model, the cost a
-        // compiled model exists to avoid.
+        // Compared against Warp's own context (one type, one model, rule 2.14), which the process builds anyway: a
+        // server's lease, else the dashboard's (which falls back to TContext itself without a provider, #359, and is
+        // then skipped). Never against a second build of TContext's model, the cost a compiled model exists to avoid.
         if (WarpCompiledModel.IsCompiled(context.Model))
         {
             var warpContext = scope.ServiceProvider.GetService<IWarpServerContext>()?.Context

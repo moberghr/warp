@@ -423,16 +423,17 @@ public static class ServiceConfiguration
         return services;
     }
 
-    // The Warp context (#344, rule 2.14): the dashboard query, command and admin services run on Warp's own
-    // context in every AddWarp process, never on the application's TContext (whose interceptors, logging, retry
-    // strategy and pool are the application's). IWarpContext falls back to the scoped TContext when no provider
-    // supports TContext's options — an application's tests on EF in-memory or SQLite (#359) — which is how these
-    // services behaved before. Nothing connects or builds a model until a service is first used.
+    // Warp's own context (rule 2.14), registered in every AddWarp process and pooled. A server leases it as
+    // IWarpServerContext (AddServerHostCore); the dashboard query, command and admin services and the background
+    // writers (#344, #376) lease their own as IWarpContext, never the application's TContext (whose interceptors,
+    // logging, retry strategy and pool are the application's). IWarpContext falls back to the scoped TContext when no
+    // provider supports TContext's options — an application's tests on EF in-memory or SQLite (#359) — which is how
+    // these services behaved before. Nothing connects or builds a model until a service is first used.
     private static void AddWarpContext<TContext>(IServiceCollection services)
         where TContext : DbContext
     {
-        // Resolved physical names for Warp's own contexts. Default impl reads TContext's model once (the single
-        // place TContext is touched); the contexts consume the abstraction.
+        // Resolved physical names for Warp's own context. Default impl reads TContext's model once (the single
+        // place TContext is touched); the context consumes the abstraction.
         services.TryAddSingleton<IWarpServerModelNames>(sp =>
             new WarpServerModelNames<TContext>(sp.GetRequiredService<IServiceScopeFactory>()));
 
@@ -440,18 +441,26 @@ public static class ServiceConfiguration
             services,
             (sp, options) =>
             {
-                // Only resolved when WarpContextSelection found a configurator, so it is there.
-                var configurator = sp.GetRequiredService<IWarpServerContextConfigurator>();
+                // IWarpContext resolves it only when WarpContextSelection found a configurator; a server resolves it
+                // for all of its work, and has none without a provider package.
+                var configurator = sp.GetService<IWarpServerContextConfigurator>()
+                    ?? throw new InvalidOperationException(
+                        "AddWarpServer requires a Warp provider — call opt.UsePostgreSql() or "
+                        + "opt.UseSqlServer() so the server context can open against the same database "
+                        + "as your DbContext.");
                 var logging = sp.GetService<WarpCommandLogging>();
                 WarpContextOptions.Configure(options, sp, configurator, demoteCommandLogging: logging is null || !logging.Enabled);
-                WarpContextOptions.CopyCommandTimeout(options, sp.GetRequiredService<WarpDatabaseConnection<TContext>>().Options);
             });
 
         services.TryAddSingleton<WarpContextSelection<TContext>>();
         services.TryAddScoped<IWarpContext>(x =>
-            new WarpContextHandle(x.GetRequiredService<WarpContextSelection<TContext>>().UseWarpContext
-                ? x.GetRequiredService<WarpContext<TContext>>()
-                : x.GetRequiredService<TContext>()));
+        {
+            var selection = x.GetRequiredService<WarpContextSelection<TContext>>();
+
+            return selection.UseWarpContext
+                ? WarpContextHandle.Lease(x.GetRequiredService<IDbContextFactory<WarpContext<TContext>>>(), selection.CommandTimeout)
+                : new WarpContextHandle(x.GetRequiredService<TContext>());
+        });
     }
 
     // Fails fast when TContext isn't registered as Scoped. The common cause is the user
@@ -655,7 +664,7 @@ public static class ServiceConfiguration
         // context is free to declare `configurationBuilder.Properties<Enum>().HaveConversion<string>()`
         // in ConfigureConventions, and TContext owns the schema — so without an explicit pin that
         // convention makes these columns text. Two things then break at once: the provider claim SQL
-        // bakes integer literals in (`"current_state" = 1`), and WarpServerContext mirrors names only,
+        // bakes integer literals in (`"current_state" = 1`), and WarpContext mirrors names only,
         // so it keeps mapping the column as int and emits integer literals against text. Nothing would
         // execute. Explicit fluent configuration outranks a convention, so pinning here is the fix.
         job.Property(p => p.Kind).HasConversion<int>();
@@ -670,9 +679,10 @@ public static class ServiceConfiguration
         job.Property(p => p.ExpireAt);
         job.Property(p => p.LastKeepAlive);
 
-        // A concurrency token on the SERVER context only (WarpServerContext, #347), not here: it applies to
-        // every EF update of a job in the context that has it, and on the application's context it changed
-        // how two concurrent BulkRequeueJobs interleave on SQL Server until they deadlocked.
+        // A concurrency token on Warp's own context only (WarpContext, #347), not here: it applies to every EF
+        // update of a job in the context that has it, and the application's own updates of a job are not Warp's
+        // to fence. (The SQL Server bulk-requeue deadlock once blamed on it was the requeue's set-based update
+        // running through a secondary index; locking the rows in id order fixed it, 22161eaf.)
         job.Property(p => p.RunId);
         job.Property(p => p.TraceId);
         job.Property(p => p.SpawnedByJobId);
