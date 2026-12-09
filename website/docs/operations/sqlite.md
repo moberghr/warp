@@ -8,6 +8,10 @@ sidebar_position: 6
 
 It is a single-host provider. Everything that makes Warp distributed (several machines sharing one queue) needs PostgreSQL or SQL Server.
 
+:::caution Preview
+The SQLite provider is a **preview** in its first release: every change to Warp's claim, completion, lease and lock SQL now lands in three providers instead of two, and that lockstep has not yet been through a release cycle.
+:::
+
 ## Setup
 
 ```csharp
@@ -25,7 +29,10 @@ Warp checks the database when the process starts and refuses to start, naming th
 
 - the database is in memory and a Warp server is registered. Warp's own contexts open their own connections, and an in-memory database belongs to one connection;
 - the journal mode is not `wal`. EF Core creates databases in WAL mode, so a database made by `EnsureCreated` or a migration passes. For another file, run `PRAGMA journal_mode = 'wal';` once;
-- the SQLite library is older than 3.35.
+- the SQLite library is older than 3.35;
+- a Warp server is registered and the connection string opens the database read-only (`Mode=ReadOnly`, or `mode=ro` in a `file:` URI). Warp's workers and server tasks write through the same connection string.
+
+It logs a warning, and starts, when the database file or the lock directory is a Windows UNC path (`\\server\share\...`).
 
 ## What works
 
@@ -45,6 +52,8 @@ Warp checks the database when the process starts and refuses to start, naming th
 ## One host only
 
 SQLite's file locking is not safe on network file systems, so every process that opens the database must run on the same host, on a local disk. Containers on one host that share a local volume count as one host.
+
+Network file systems are unsupported, and Warp does not check for them beyond the UNC-path warning above: an NFS or SMB mount looks like a local path. Every process must also spell the database path the same way. Warp's in-process write queue and the lock directory are keyed by the full path, so a symlink or a second mount point of the same file gives each spelling its own queue and its own locks, and `[Mutex]` no longer excludes between them.
 
 Locks for `[Mutex]`, `[Semaphore]`, rate limits and sagas are files in a directory beside the database, `<database file>.warp-locks`. Every process works the directory out from its connection string, so they agree without configuration. To put it elsewhere:
 
@@ -82,7 +91,7 @@ Handlers that write cost more, because each write takes its own turn. With every
 
 ## On .NET 10: open connections through EF
 
-Microsoft.Data.Sqlite 10.x has a race in its connection pool: two opens at the same moment can hand one native connection to two `SqliteConnection` objects, which then fail with `database is locked` or `unable to delete/modify user-function due to active statements`. Version 11.0.0 fixes it. Warp opens connections one at a time per pool on its own contexts and on your `DbContext`, so everything that goes through EF is safe on both versions.
+Microsoft.Data.Sqlite 10.x has a race in its connection pool: two opens at the same moment can hand one native connection to two `SqliteConnection` objects, which then fail with `database is locked` or `unable to delete/modify user-function due to active statements`. Version 11.0.0 fixes it. On .NET 10, Warp opens connections one at a time per pool on its own contexts and on your `DbContext`, so everything that goes through EF is safe. On .NET 11, which brings 11.0.0, Warp does not add this step.
 
 A `SqliteConnection` you create and open yourself on the same connection string is not covered. On .NET 10, do that work through your `DbContext`, or reference Microsoft.Data.Sqlite 11.0.0 or later.
 

@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 
 namespace Warp.Core;
@@ -8,6 +9,10 @@ namespace Warp.Core;
 /// <see cref="IWarpServerContextConfigurator"/> instead.
 /// </summary>
 /// <remarks>
+/// <para>
+/// A seam for Warp's provider packages, not for applications: an application adds its own interceptors in its
+/// <c>AddDbContext</c> call. Hidden from IntelliSense for that reason.
+/// </para>
 /// <para>
 /// A provider registers an implementation as a singleton with <c>TryAddEnumerable</c>; <c>AddWarp</c> reads every
 /// registered one each time it builds <c>TContext</c>'s options and adds their interceptors once. With none registered,
@@ -20,6 +25,7 @@ namespace Warp.Core;
 /// every application context, whatever its provider, so it must leave alone a context it does not apply to.
 /// </para>
 /// </remarks>
+[EditorBrowsable(EditorBrowsableState.Never)]
 public interface IWarpApplicationContextInterceptors
 {
     /// <summary>
