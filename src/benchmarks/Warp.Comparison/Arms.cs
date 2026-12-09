@@ -84,13 +84,15 @@ internal sealed class WarpArm(string connectionString, string harnessConnectionS
             var publisher = scope.ServiceProvider.GetRequiredService<IPublisher>();
             for (var i = start; i < Math.Min(jobs, start + 1000); i++)
             {
-                switch (job)
+                var kind = string.Equals(job, "mixed", StringComparison.Ordinal) ? Workload.MixedKind(i) : job;
+                var delayMs = string.Equals(job, "mixed", StringComparison.Ordinal) ? Workload.MixedDelayMs(i) : Workload.JitterDelayMs(i);
+                switch (kind)
                 {
                     case "work":
                         await publisher.Enqueue(new WorkJob { ItemId = (i % items) + 1 });
                         break;
                     case "jitter":
-                        await publisher.Enqueue(new JitterJob { DelayMs = Workload.JitterDelayMs(i) });
+                        await publisher.Enqueue(new JitterJob { DelayMs = delayMs });
                         break;
                     default:
                         await publisher.Enqueue(new NoopJob());
@@ -199,8 +201,9 @@ internal sealed class HangfireArm(string connectionString, string harnessConnect
                 while ((i = Interlocked.Increment(ref next)) <= jobs)
                 {
                     var itemId = (i % items) + 1;
-                    var delayMs = Workload.JitterDelayMs(i - 1);
-                    _ = job switch
+                    var mixed = string.Equals(job, "mixed", StringComparison.Ordinal);
+                    var delayMs = mixed ? Workload.MixedDelayMs(i - 1) : Workload.JitterDelayMs(i - 1);
+                    _ = (mixed ? Workload.MixedKind(i - 1) : job) switch
                     {
                         "work" => client.Enqueue(() => HangfireJobs.Work(itemId)),
                         "jitter" => client.Enqueue(() => HangfireJobs.Jitter(delayMs)),
