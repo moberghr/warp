@@ -11,9 +11,10 @@ namespace Warp.Tests.Providers.Sqlite;
 /// Which application contexts Warp's own contexts can follow on SQLite: only one on a database FILE, which the Warp
 /// contexts open with their own connections. Anything in memory keeps Warp's services on the application's context
 /// (#359): an application's tests on a private in-memory database still read back what they published. Nothing here
-/// opens a connection.
+/// opens a connection, but it builds SQLite contexts, whose EF service providers would take the NoDb process past EF's
+/// twenty, so it runs with the other SQLite tests.
 /// </summary>
-[Trait("Category", "NoDb")]
+[Trait("Category", "Sqlite")]
 public sealed class SqliteServerContextConfiguratorTests
 {
     private static readonly string FilePath = Path.Combine(Path.GetTempPath(), "warp-tests", "never-opened.db");

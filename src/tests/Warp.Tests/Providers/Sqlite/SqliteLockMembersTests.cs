@@ -9,8 +9,9 @@ namespace Warp.Tests.Providers.Sqlite;
 
 // On SQLite the caller's write transaction is the row lock, so every LockXAsync member refuses to run without one
 // (nothing here opens a connection: the check comes first). The context is built as SqliteServerContextConfiguratorTests
-// builds it: EF caches one internal service provider per options shape, process-wide, and throws past twenty.
-[Trait("Category", "NoDb")]
+// builds it: EF caches one internal service provider per options shape, process-wide, and throws past twenty. Both run
+// in the Sqlite process, not NoDb's, which is already at that limit without SQLite's shapes.
+[Trait("Category", "Sqlite")]
 public sealed class SqliteLockMembersTests
 {
     public static TheoryData<string> Members =>
