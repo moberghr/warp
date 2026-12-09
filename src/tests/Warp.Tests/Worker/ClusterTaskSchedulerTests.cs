@@ -617,6 +617,26 @@ public abstract class ClusterTaskSchedulerTestsBase : IAsyncLifetime
         }
     }
 
+    [TimedFact]
+    public async Task RunAsync_DisposedWhileWaitingThenStopped_Ends()
+    {
+        // A host disposed after a stop that ran out of time (a handler that ignores its token) disposes the scheduler while
+        // it waits for the next task to fall due, and only then is the wait's token cancelled. Disposing the wake
+        // semaphore under that wait left it pending forever, and the server's cluster tasks with it.
+        var task = new SignaledTask(TimeSpan.FromHours(1));
+        using var scheduler = await BuildAsync(task);
+        using var stop = new CancellationTokenSource();
+        var running = scheduler.RunAsync(stop.Token);
+        (await task.Ran.WaitAsync(TimeSpan.FromSeconds(5), Ct)).ShouldBeTrue("the first pass did not run the task");
+
+        // Act
+        scheduler.Dispose();
+        await stop.CancelAsync();
+
+        // Assert
+        await Should.NotThrowAsync(running.WaitAsync(TimeSpan.FromSeconds(5), Ct));
+    }
+
     private Task<ClusterTaskScheduler<TestContext>> BuildAsync(IServerTask task) => BuildAsync([task], TimeSpan.Zero);
 
     private async Task<ClusterTaskScheduler<TestContext>> BuildAsync(
