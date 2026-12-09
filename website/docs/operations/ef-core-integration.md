@@ -119,6 +119,28 @@ AppDbContext.OnModelCreating …
 
 For unit-testing a handler that publishes **without** any Warp store at all, use the in-memory test publisher instead of a real context — see [Testing handlers that publish](#testing-handlers-that-publish).
 
+### Compiled models (`dotnet ef dbcontext optimize`)
+
+Your context can use an EF Core compiled model. Warp's entities are part of your context's model, so they are compiled into it with your own entities:
+
+```bash
+dotnet ef dbcontext optimize --context AppDbContext --output-dir CompiledModels --namespace MyApp.CompiledModels
+```
+
+- **Generate it with `AddWarp` registered.** `dotnet ef` builds your context from your application's host, so the `AddWarp` / `AddWarpServer` call in `Program.cs` runs and Warp's model, schema and `EntityConfigurators` go into the generated code. A design-time factory (`IDesignTimeDbContextFactory`) that does not call `AddWarp` still gets Warp's in-tree entities if your `OnModelCreating` calls `ApplyWarpModel`, but not the `EntityConfigurators` entities.
+- **Use it** the way EF Core says: EF 10 and 11 pick it up by themselves through the generated `[assembly: DbContextModel]` attribute, or you pass it with `options.UseModel(AppDbContextModel.Instance)`.
+- **Use a namespace of your own**, not one under `Warp.`: the generated code names Warp's `Worker` entity, which a `Warp.*` namespace would resolve to the `Warp.Worker` namespace.
+- The generated converters call `Warp.Core.Data.Converters.WarpStorageConversions`, a public class that exists for this code only. Do not call it yourself.
+
+**A compiled model is frozen when it is generated.** At runtime EF uses it as it is: Warp's model customizer does not run, so `WarpConfiguration.Schema`, `EntityConfigurators` and your naming convention have no effect on it. **Regenerate it after every Warp upgrade** and after changing the schema, an entity configurator or the naming convention, the same moments you would add a migration.
+
+Warp checks the compiled model at startup and refuses to start when:
+
+- it lacks an entity or a column that Warp's own model has (Warp's internal contexts are always built at runtime from the running Warp version and configuration): a model generated before a Warp upgrade that added one, or before an entity configurator was added. The error names what is missing;
+- a Warp column carries a converter that is not Warp's own. Warp recognises the generated copies of its converters, so a correctly generated model passes, and a foreign converter is still rejected as with a runtime-built model ([above](#naming-conventions-are-honoured-type-changing-conventions-are-not)).
+
+A changed schema is not detected: the stale model keeps the old schema, and its queries fail on tables that a migration has moved. A compiled model is also one model per context type, so two hosts in one process that configure the same context with different schemas cannot share it.
+
 ## Addon entities are always in the schema
 
 Every addon's EF entities (`ConcurrencyLimit`, `CircuitBreakerState`, `RateLimitBucket`, `RateLimitOverride`, `SagaState`, `SagaJobLink`) and the bridge tables (the inbox `ReceivedMessage` and the sent list `SentMessage`, written by bridges such as `Warp.Bridge.Aws`) are registered unconditionally by `WarpModelCustomizer`, regardless of whether the host called `opt.AddConcurrency()` / `AddCircuitBreaker()` / `AddRateLimit()` / `AddSagas()`. This means:

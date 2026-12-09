@@ -8,6 +8,8 @@ sidebar_position: 6
 
 **Less memory per staged job.** `IPublisher` and `IBatchPublisher` built the "Job created in queue …" log text anew for every job they staged; jobs staged in a row on the same queue now share one copy. The stored text is unchanged. Measured: 88 bytes less live heap per staged job (1,749 → 1,661 bytes with a small payload).
 
+**EF Core compiled models for your context.** A context compiled with `dotnet ef dbcontext optimize` (with `AddWarp` registered at design time) now starts and runs jobs; until now Warp refused it at startup, and the generated code did not compile because it called Warp's internal converter methods. The generated code calls a new public class, `Warp.Core.Data.Converters.WarpStorageConversions`, meant for that code only. The startup check recognises the generated copies of Warp's converters and still rejects a foreign one, and it refuses a compiled model that lacks an entity or a column of Warp's model, so a model generated before a Warp upgrade or an entity configurator fails at startup with the missing names instead of running stale. Regenerate the compiled model after every Warp upgrade. No migration. See [Compiled models](./operations/ef-core-integration.md#compiled-models-dotnet-ef-dbcontext-optimize).
+
 **Docs: [Staging Many Jobs in One Save](./features/outbox-pattern.md#staging-many-jobs-in-one-save).** What a large outbox save costs in memory (a peak of about 8 KB per job while `SaveChangesAsync` runs, so tens of thousands of jobs in one save cost hundreds of megabytes) and how to bound it: save in chunks inside one explicit transaction, optionally with `ChangeTracker.Clear()`, and what `Clear()` does to your own tracked entities.
 
 ## 9.0.0
