@@ -73,3 +73,16 @@ suspicion.
 Trust private memory: anonymous + shmem. File-backed image pages are shared page cache, and their residency
 swings with host memory pressure. A process that idles has its pages evicted, and a busy one keeps them.
 Compare images only at `startup-gc`, before any reclaim.
+
+## Staged jobs (`--staged`)
+
+`dotnet run -c Release -- --staged` (with `MF_CS` pointing at a scratch database, which it recreates) measures what a
+job staged through `IPublisher` costs before and during the save, against a floor of the same number of rows of a
+two-column entity on the same context. It is a console run, not a variant; knobs are in `StagedJobs.cs`. Each reading
+is the heap after a full blocking, compacting GC (`GCMemoryInfo`, not `GC.GetTotalMemory`, which read almost twice
+the heap right after a large allocation burst); the peak during the save comes from a thread that forces a full
+blocking GC every 25 ms. Modes separate Warp's part from EF Core's: `objects` builds the same `Job` + `JobLog` objects
+the publisher builds and never tracks them, `attach` adds those to the context, `jobs` / `jobs-dbsave` go through
+`IPublisher` and save through it or through the context. After each run it sends one small query on a fresh scope:
+EF Core + Npgsql keep the last save's whole graph reachable after its scope ends until the next database command
+(without Warp too), and without that query the next run's baseline carries it.

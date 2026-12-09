@@ -25,7 +25,7 @@ Facts an agent should get right:
 
 ## Jobs and workflows
 
-- [Outbox Pattern](https://moberghr.github.io/warp/docs/features/outbox-pattern.md): Transactional outbox: a job is saved in the same transaction as your business data
+- [Outbox Pattern](https://moberghr.github.io/warp/docs/features/outbox-pattern.md): Transactional outbox: a job is saved in the same transaction as your business data; staging many jobs in one save and saving them in chunks
 - [Recurring Jobs](https://moberghr.github.io/warp/docs/features/recurring-jobs.md): Cron-based scheduling, deduplication, execution history
 - [Sagas](https://moberghr.github.io/warp/docs/features/sagas.md): Correlated stateful workflows, [Correlate] / [StartsSaga], delete-on-completion
 - [Background Services](https://moberghr.github.io/warp/docs/features/background-services.md): WarpBackgroundService supervisor loops, PerServer / Singleton lease scope

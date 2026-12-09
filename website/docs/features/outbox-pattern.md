@@ -134,6 +134,38 @@ await transaction.CommitAsync(); // Jobs become visible to workers here
 
 Jobs are only visible to workers after the transaction commits. This prevents workers from picking up jobs for data that hasn't been committed yet.
 
+## Staging Many Jobs in One Save
+
+A staged job is two tracked EF Core entities (the job row and its "Created" log row), held by the context until `SaveChangesAsync` returns. Staging is cheap per job, but the save is not: while it runs, EF Core keeps a record for every column of every row it has already sent, until the whole save completes. Measured with a small payload on PostgreSQL (`src/benchmarks/Warp.MemoryFootprint`, `--staged`):
+
+| 50,000 jobs | Live heap per job | Total |
+|---|---|---|
+| Staged, before the save | 1.7 KB | ~83 MB |
+| Peak during one `SaveChangesAsync` | 8.2 KB | ~410 MB |
+| Peak, saved every 5,000 jobs in one transaction | 2.6 KB | ~130 MB |
+| Peak, the same plus `ChangeTracker.Clear()` after each save | 1.1 KB | ~56 MB |
+
+So tens of thousands of jobs in one save cost hundreds of megabytes at its peak. To bound it, save in chunks **inside one explicit transaction**: there is still a single commit, nothing is visible to workers until it, a rollback discards every chunk, and the peak scales with the chunk size instead of the total.
+
+```csharp
+await using var transaction = await context.Database.BeginTransactionAsync(ct);
+
+for (var i = 0; i < orders.Count; i++)
+{
+    await publisher.Enqueue(new ProcessOrder { OrderId = orders[i].Id });
+    if ((i + 1) % 5_000 == 0)
+    {
+        await context.SaveChangesAsync(ct);
+        context.ChangeTracker.Clear();
+    }
+}
+
+await context.SaveChangesAsync(ct);
+await transaction.CommitAsync(ct); // One commit; workers are woken here
+```
+
+Rows a chunk saved stay tracked (as `Unchanged`) until the context is disposed or `ChangeTracker.Clear()` is called, and every later `SaveChangesAsync` scans them again. `Clear()` detaches **every** tracked entity on the context, your own included: a change you made to one of your entities and did not save yet is dropped, and later changes to an entity you loaded earlier are no longer tracked. Save your own changes before the first `Clear()`, or call it only on a context that holds nothing else.
+
 ## No Separate Message Broker
 
 Warp uses the same database for business data and job storage. This means:
