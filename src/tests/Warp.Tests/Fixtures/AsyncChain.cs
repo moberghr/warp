@@ -14,12 +14,68 @@ internal static class AsyncChain
     private const int MaxLines = 120;
     private const BindingFlags Fields = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
 
+    private static readonly FieldInfo? TrackingField = typeof(Task).GetField("s_asyncDebuggingEnabled", BindingFlags.Static | BindingFlags.NonPublic);
+    private static readonly FieldInfo? ActiveTasksField = typeof(Task).GetField("s_currentActiveTasks", BindingFlags.Static | BindingFlags.NonPublic);
+
+    // Has the runtime keep every pending async method in a registry, as a debugger does, so a chain can be read past a
+    // Task.Run (whose promise does not hold the task it waits for). Costs a lock per async method, so SQLite runs only.
+    public static void Track() => TrackingField?.SetValue(null, true);
+
     public static IReadOnlyList<string> Describe(Task task)
     {
         var lines = new List<string>();
         Walk(task, 0, lines, new HashSet<object>(ReferenceEqualityComparer.Instance));
 
         return lines;
+    }
+
+    // Every pending async method of the given objects (an instance method's state machine keeps its "this"), each
+    // with the chain below it, a chain already printed under another one not repeated.
+    public static IReadOnlyList<string> DescribeMethodsOf(IReadOnlyCollection<object> owners)
+    {
+        var owned = new HashSet<object>(owners, ReferenceEqualityComparer.Instance);
+        var roots = new List<Task>();
+        if (ActiveTasksField?.GetValue(null) is not IDictionary active)
+        {
+            return ["(no active-task registry: AsyncChain.Track was not called, or the runtime renamed it)"];
+        }
+
+        lock (active)
+        {
+            foreach (DictionaryEntry entry in active)
+            {
+                if (entry.Value is Task { IsCompleted: false } task && OwnerOf(task) is { } owner && owned.Contains(owner))
+                {
+                    roots.Add(task);
+                }
+            }
+        }
+
+        // Outermost first, so a method is printed under the one awaiting it rather than on its own.
+        var awaited = new HashSet<object>(ReferenceEqualityComparer.Instance);
+        foreach (var root in roots)
+        {
+            var below = new HashSet<object>(ReferenceEqualityComparer.Instance);
+            Walk(root, 0, [], below);
+            below.Remove(root);
+            awaited.UnionWith(below);
+        }
+
+        var lines = new List<string>();
+        var seen = new HashSet<object>(ReferenceEqualityComparer.Instance);
+        foreach (var root in roots.OrderBy(awaited.Contains))
+        {
+            Walk(root, 0, lines, seen);
+        }
+
+        return lines;
+    }
+
+    private static object? OwnerOf(Task task)
+    {
+        var machine = task.GetType().GetField("StateMachine", Fields)?.GetValue(task);
+
+        return machine?.GetType().GetField("<>4__this", Fields)?.GetValue(machine);
     }
 
     private static void Walk(object awaited, int depth, List<string> lines, HashSet<object> seen)

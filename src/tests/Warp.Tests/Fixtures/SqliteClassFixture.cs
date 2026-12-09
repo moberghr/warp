@@ -27,6 +27,8 @@ public class SqliteClassFixture : IAsyncLifetime, IDatabaseFixture
 
     public async ValueTask InitializeAsync()
     {
+        // A disposed server whose loops never end (seen on SQLite only) is diagnosed from this registry.
+        AsyncChain.Track();
         TestLifecycleTrace.Record("SqliteClassFixture.InitializeAsync starting");
         _directory = Path.Combine(Path.GetTempPath(), "warp-tests", $"warp_t_{Guid.NewGuid():N}");
         Directory.CreateDirectory(_directory);

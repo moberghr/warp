@@ -873,6 +873,8 @@ public class WarpTestServer : IAsyncDisposable
             {
                 await Console.Error.WriteLineAsync(
                     $"[WARP-WORK-NOT-ENDED server={_stoppedServerId}] {loop.Name} awaits:{Environment.NewLine}{string.Join(Environment.NewLine, AsyncChain.Describe(loop.Loop))}");
+                await Console.Error.WriteLineAsync(
+                    $"[WARP-WORK-NOT-ENDED server={_stoppedServerId}] pending async methods of {loop.Name} and its parts:{Environment.NewLine}{string.Join(Environment.NewLine, AsyncChain.DescribeMethodsOf(Parts(loop.Owner)))}");
             }
 
             return false;
@@ -929,7 +931,7 @@ public class WarpTestServer : IAsyncDisposable
         var hosted = host.Services.GetServices<IHostedService>().ToList();
         var loops = hosted
             .OfType<BackgroundService>()
-            .Select(x => new WorkLoop(LoopName(x), x.ExecuteTask ?? Task.CompletedTask))
+            .Select(x => new WorkLoop(LoopName(x), x.ExecuteTask ?? Task.CompletedTask, x))
             .ToList();
 
         foreach (var service in hosted.Where(x => x.GetType().IsGenericType))
@@ -941,12 +943,12 @@ public class WarpTestServer : IAsyncDisposable
             }
 
             var workers = (IEnumerable<BackgroundService>)PrivateField(service, "_workers")!;
-            loops.AddRange(workers.Select((x, i) => new WorkLoop($"{LoopName(x)} #{i}", x.ExecuteTask ?? Task.CompletedTask)));
+            loops.AddRange(workers.Select((x, i) => new WorkLoop($"{LoopName(x)} #{i}", x.ExecuteTask ?? Task.CompletedTask, x)));
 
             if (definition == typeof(WarpDispatcherHost<>))
             {
                 var flushers = (System.Collections.IEnumerable)PrivateField(service, "_flushers")!;
-                loops.AddRange(flushers.Cast<object>().Select((x, i) => new WorkLoop($"{LoopName(x)} #{i}", (Task?)PrivateField(x, "_loop", allowNull: true) ?? Task.CompletedTask)));
+                loops.AddRange(flushers.Cast<object>().Select((x, i) => new WorkLoop($"{LoopName(x)} #{i}", (Task?)PrivateField(x, "_loop", allowNull: true) ?? Task.CompletedTask, x)));
             }
         }
 
@@ -964,5 +966,28 @@ public class WarpTestServer : IAsyncDisposable
         return allowNull ? value : value ?? throw new InvalidOperationException($"{owner.GetType().Name}.{name} is null.");
     }
 
-    private sealed record WorkLoop(string Name, Task Loop);
+    // The object and what its fields hold, one level down (a scheduler, the items of a list of loops): the
+    // instances whose async methods a stuck loop can be waiting in.
+    private static List<object> Parts(object owner)
+    {
+        var parts = new List<object> { owner };
+        foreach (var field in owner.GetType().GetFields(System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic))
+        {
+            var value = field.GetValue(owner);
+            if (value is null or string || value.GetType().IsValueType)
+            {
+                continue;
+            }
+
+            parts.Add(value);
+            if (value is System.Collections.ICollection items)
+            {
+                parts.AddRange(items.Cast<object?>().OfType<object>());
+            }
+        }
+
+        return parts;
+    }
+
+    private sealed record WorkLoop(string Name, Task Loop, object Owner);
 }
