@@ -861,6 +861,8 @@ public class WarpTestServer : IAsyncDisposable
         }
         catch (TimeoutException)
         {
+            await Console.Error.WriteLineAsync($"[WARP-STOP-DIAG server={ServerId}] loops not ended after {timeout}: {PendingLoops(ServerId)}");
+
             return false;
         }
     }
@@ -877,6 +879,9 @@ public class WarpTestServer : IAsyncDisposable
     private static async Task<Task> StopAndDisposeAsync(IHost host, IDatabaseFixture fixture, Guid serverId)
     {
         Task workEnded;
+
+        // Until the worker loops have ended, not only until StopAsync returns (StallWatchdog).
+        var watched = StallWatchdog.Watch(StallWatchdog.Enabled ? $"stop server={serverId} db={DatabaseLabel(fixture)}" : string.Empty);
         try
         {
             ServerLifecycleTrace.Record(serverId, "IHost.StopAsync starting");
@@ -886,7 +891,7 @@ public class WarpTestServer : IAsyncDisposable
         }
         finally
         {
-            var loops = WorkerLoops(host);
+            var loops = WorkerLoops(host, serverId);
             host.Dispose();
 
             // Never faults: a loop that threw has still ended, which is all the next test needs.
@@ -895,6 +900,8 @@ public class WarpTestServer : IAsyncDisposable
                 {
                     _ = x.Exception;
                     ServerLifecycleTrace.Record(serverId, "Worker loops ended");
+                    StoppingLoops.TryRemove(serverId, out _);
+                    watched.Dispose();
                     RunningTestServers.Stopped(fixture, serverId);
                 },
                 CancellationToken.None,
@@ -905,13 +912,34 @@ public class WarpTestServer : IAsyncDisposable
         return workEnded;
     }
 
+    private static string DatabaseLabel(IDatabaseFixture fixture)
+    {
+        using var context = fixture.CreateContext();
+        var connectionString = context.Database.GetConnectionString() ?? "?";
+
+        return connectionString.Length <= 120 ? connectionString : connectionString[^120..];
+    }
+
     // Every background loop of the host, including the worker loops WarpSingleWorkerHost and WarpDispatcherHost
     // start themselves and keep in a private list, and each completion flusher's loop. Read by reflection: the
     // fixture must not need a production seam. A renamed field fails loudly here rather than silently waiting
     // for nothing.
-    private static Task WorkerLoops(IHost host)
+    // The loops of each stopped server that have not ended yet, by service name: a stop that never completes says
+    // which background service is still running (RunningTestServers, WaitForWorkToEndAsync).
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<Guid, IReadOnlyList<(string Name, Task? Loop)>> StoppingLoops = new();
+
+    internal static string PendingLoops(Guid serverId) =>
+        StoppingLoops.TryGetValue(serverId, out var loops)
+            ? string.Join(", ", loops.Where(x => x.Loop is { IsCompleted: false }).Select(x => x.Name))
+            : "(none recorded)";
+
+    private static Task WorkerLoops(IHost host, Guid serverId)
     {
         var hosted = host.Services.GetServices<IHostedService>().ToList();
+        var named = new List<(string Name, Task? Loop)>();
+        named.AddRange(hosted
+            .OfType<BackgroundService>()
+            .Select(x => (Name(x), x.ExecuteTask)));
         var loops = hosted
             .OfType<BackgroundService>()
             .Select(x => x.ExecuteTask)
@@ -925,17 +953,28 @@ public class WarpTestServer : IAsyncDisposable
                 continue;
             }
 
-            var workers = (IEnumerable<BackgroundService>)PrivateField(service, "_workers")!;
+            var workers = ((IEnumerable<BackgroundService>)PrivateField(service, "_workers")!).ToList();
             loops.AddRange(workers.Select(x => x.ExecuteTask));
+            named.AddRange(workers.Select(x => (Name(x), x.ExecuteTask)));
 
             if (definition == typeof(WarpDispatcherHost<>))
             {
-                var flushers = (System.Collections.IEnumerable)PrivateField(service, "_flushers")!;
-                loops.AddRange(flushers.Cast<object>().Select(x => (Task?)PrivateField(x, "_loop", allowNull: true)));
+                var flushers = ((System.Collections.IEnumerable)PrivateField(service, "_flushers")!).Cast<object>().ToList();
+                loops.AddRange(flushers.Select(x => (Task?)PrivateField(x, "_loop", allowNull: true)));
+                named.AddRange(flushers.Select(x => ("CompletionFlusher", (Task?)PrivateField(x, "_loop", allowNull: true))));
             }
         }
 
+        StoppingLoops[serverId] = named;
+
         return Task.WhenAll(loops.OfType<Task>());
+    }
+
+    private static string Name(object service)
+    {
+        var type = service.GetType();
+
+        return type.IsGenericType ? type.Name[..type.Name.IndexOf('`', StringComparison.Ordinal)] + "<" + string.Join(",", type.GetGenericArguments().Select(x => x.Name)) + ">" : type.Name;
     }
 
     private static object? PrivateField(object owner, string name, bool allowNull = false)
