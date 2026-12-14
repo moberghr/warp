@@ -5,7 +5,8 @@ sidebar_position: 3
 # Memory Footprint
 
 This page covers what a Warp server adds to an ASP.NET Core process's memory, where that memory goes, and the
-runtime settings that reduce it. Those settings matter in memory-sensitive deployments, such as small containers
+runtime settings that reduce it. For memory while a server drains a queue (allocation per job, peak heap and process
+memory beside jobs per second), see [Memory under load](../performance/index.md#memory-under-load). Those settings matter in memory-sensitive deployments, such as small containers
 and many replicas. None of them is a Warp option: they belong to the .NET runtime, the C library or the container,
 and they apply to the whole process.
 

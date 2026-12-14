@@ -45,7 +45,7 @@ Facts an agent should get right:
 
 ## Performance
 
-- [Performance](https://moberghr.github.io/warp/docs/performance.md): Per-job cost, how Warp keeps database load low, settings for throughput
+- [Performance](https://moberghr.github.io/warp/docs/performance.md): Per-job cost, memory under load (allocation, peak heap, process memory per worker mode), how Warp keeps database load low, settings for throughput
 - [Warp vs Hangfire](https://moberghr.github.io/warp/docs/performance/warp-vs-hangfire.md): Measured throughput, statements, CPU, WAL and allocation per job on PostgreSQL
 - [Batched Completions](https://moberghr.github.io/warp/docs/features/batched-completions.md): Dispatcher mode and coalesced completion writes
 - [Database Push](https://moberghr.github.io/warp/docs/features/db-push.md): LISTEN/NOTIFY and Service Broker wake-up, opt-in low-latency pickup
