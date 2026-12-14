@@ -167,7 +167,45 @@ internal sealed record RunResult(
     double? ClaimsOfFourOrMoreShare = null,
     double? EmptyClaimsPerJob = null,
     double? IdealDrainSeconds = null,
-    double? AverageIdleWorkerSlots = null);
+    double? AverageIdleWorkerSlots = null)
+{
+    /// <summary>Whole-process allocation over the window, the memory sampler's own left out. <see cref="AllocatedKbPerJob"/> is this over the jobs.</summary>
+    public long? AllocatedBytes { get; init; }
+
+    /// <summary>The memory sampler's interval; null when it was off (<c>--memory-sample-ms=0</c>), and then the peaks are null too.</summary>
+    public int? MemorySampleMs { get; init; }
+
+    public long? MemorySamples { get; init; }
+
+    /// <summary>What the sampler allocated on its own thread, already taken off <see cref="AllocatedBytes"/>.</summary>
+    public long? SamplerAllocatedBytes { get; init; }
+
+    /// <summary>The highest managed heap a sample saw (garbage not yet collected included). A peak shorter than the interval can be missed.</summary>
+    public double? PeakHeapMb { get; init; }
+
+    /// <summary>The managed heap after a full blocking collection once the servers stopped: what the process still holds.</summary>
+    public double? HeapAfterGcMb { get; init; }
+
+    /// <summary>The highest process memory a sample saw, of the kind in <see cref="ProcessMemoryKind"/>. Noisy from run to run.</summary>
+    public double? PeakProcessMemoryMb { get; init; }
+
+    /// <summary>Process memory after that full collection. Noisy from run to run: freed memory is not always given back to the OS.</summary>
+    public double? ProcessMemoryAfterGcMb { get; init; }
+
+    public string? ProcessMemoryKind { get; init; }
+
+    public int? Gen0Collections { get; init; }
+
+    public int? Gen1Collections { get; init; }
+
+    public int? Gen2Collections { get; init; }
+
+    public string? Gc { get; init; }
+
+    public string? Runtime { get; init; }
+
+    public string? Os { get; init; }
+}
 
 /// <summary>
 /// Warp's dispatcher claims inside the window, from its opt-in <c>warp.dispatcher.claim.size</c> histogram (one

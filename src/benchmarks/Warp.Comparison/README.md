@@ -20,6 +20,7 @@ Two jobs, identical in both libraries (`Jobs.cs`):
 - **noop**: an empty handler. It measures the library alone: claiming a job, running it, recording that it finished.
 - **work**: reads one row and updates it (`SELECT` then `UPDATE` on a 1,000-row table, the same SQL through Npgsql in both), so the job's own database work shares the server with the queue.
 - **jitter**: waits 10 to 300 ms (`Task.Delay`). Each job's delay is fixed by its position in the backlog, so every arm gets the same delays in the same order. Workers free up one at a time, which shows how the queue refills them. Not in the default set of kinds.
+- **mixed**: the three interleaved, as an application's queue would hold them. Of every ten jobs (by position in the backlog, the same in every arm), five are `work`, four are `noop` and one waits 1 to 30 ms (a tenth of the jitter delay, so the waits do not dominate the drain). Not in the default set of kinds.
 
 ## How a run goes
 
@@ -39,6 +40,18 @@ Two jobs, identical in both libraries (`Jobs.cs`):
 | Commits | `pg_stat_database.xact_commit` for the benchmark database. |
 | Worker process CPU, allocated | `Process.TotalProcessorTime` and `GC.GetTotalAllocatedBytes` of the process running the servers. |
 | Peak and idle connections | `pg_stat_activity` for the benchmark database, sampled every 50 ms. |
+| Allocated per job | `GC.GetTotalAllocatedBytes(precise: true)` over the window, divided by N. The **whole process**: the servers, and also the harness running beside them (the completion poll every 100 ms through its own EF context, the connection sampler's query every 50 ms, the claim-size listener). The memory sampler's own allocations are counted on its thread and taken off. |
+| Peak managed heap | `GC.GetTotalMemory(false)` (no collection, so garbage not yet collected counts: what the process holds), the highest of the samples. |
+| Managed heap after a full GC | After the servers stop (not yet disposed): a blocking, compacting full collection, finalizers, another one, then `GC.GetTotalMemory(false)`. What the process still holds after the drain. |
+| Peak / final process memory | The OS's count. Linux: `RssAnon + RssShmem` from `/proc/self/status` (resident private memory, the "private" of the Memory Footprint page). Windows: private bytes. macOS: the resident set, which also counts mapped files. Final is read after that full GC. **Noisy**: it depends on the GC's budgets, the C library's arenas and what the OS reclaims, so read it as a range across runs. |
+| Gen 0 / gen 2 collections | `GC.CollectionCount` over the window, per 1,000 jobs. |
+
+**How memory is sampled.** A dedicated thread (not the thread pool) reads the managed heap and the process memory
+every `--memory-sample-ms` (default 100; `0` turns sampling off and leaves the peaks empty). Nothing is added to
+Warp, and the sampler never touches the database. A sample is a point in time: a peak shorter than the interval
+can fall between two samples, so the sampled peak is a lower bound. The GC mode, runtime and OS are written with
+every result: the harness is a console app, so it runs **Workstation GC** (concurrent), where an ASP.NET Core host
+defaults to Server GC, which holds more. The memory rows are summarized for the Warp arms only.
 | Claim statements per job | `pg_stat_statements` calls of Warp's job claim (both modes issue the same statement). |
 | Jobs per claim, claims of 1 / 2–3 / 4+ jobs, empty claims | Warp's opt-in `warp.dispatcher.claim.size` histogram (dispatcher mode only), over the non-empty claims. |
 | Ideal drain, idle worker slots | Jitter only. The sum of the delays the handlers ran divided by the worker count, and the worker count minus the average number of handlers running over the window. |
@@ -63,7 +76,8 @@ $bin run --engine=hangfire --job=noop --jobs=20000 --servers=1 --workers=10 \
 $bin summarize --results=results
 ```
 
-Use a fresh database per run.
+Use a fresh database per run. `--jsonl=<file>` also appends each result to that file as one JSON line;
+`summarize --jsonl=<file>` writes every result it read as JSON lines.
 
 ## Reading it fairly
 
