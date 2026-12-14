@@ -255,7 +255,9 @@ public static class ServiceConfiguration
 
         // Server-internal components depend on IWarpServerContext (not the concrete generic type), resolving the
         // scope's lease of WarpContext<TContext>. The dashboard services in the same scope get a lease of their own.
-        services.AddScoped<IWarpServerContext>(sp => sp.GetRequiredService<WarpContext<TContext>>());
+        // Through a view that is not disposable, never the context itself: the scope would dispose the lease once per
+        // registration and could return it to the pool while another scope holds it (WarpServerContextView).
+        services.AddScoped<IWarpServerContext>(sp => new WarpServerContextView(sp.GetRequiredService<WarpContext<TContext>>()));
 
         // Trace-correlation scope tracking applies to every server process (worker or
         // service-only) so background-service and server-task logs carry TraceId/SpanId/ParentId.

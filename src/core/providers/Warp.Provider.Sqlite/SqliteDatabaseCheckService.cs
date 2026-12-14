@@ -74,6 +74,22 @@ internal sealed class SqliteDatabaseCheckService<TContext> : IHostedService
             return;
         }
 
+        if (_servers.Any() && SqliteDatabaseFile.IsReadOnly(connectionString))
+        {
+            throw SqliteDatabaseCheck.ReadOnlyServer(file);
+        }
+
+        WarnOnNetworkShare(file, "database file");
+
+        // Resolved only now: the lock source reads the connection string, which a context on another provider has none of.
+        await using (var scope = _scopes.CreateAsyncScope())
+        {
+            if (scope.ServiceProvider.GetRequiredService<SqliteLockSource>().Directory is { } lockDirectory)
+            {
+                WarnOnNetworkShare(lockDirectory, "lock directory");
+            }
+        }
+
         await _gate.RunCheckAsync(
             "SQLite database check",
             x => SqliteDatabaseCheck.EnsureAsync(connectionString, file, x),
@@ -82,4 +98,17 @@ internal sealed class SqliteDatabaseCheckService<TContext> : IHostedService
     }
 
     public Task StopAsync(CancellationToken cancellationToken) => _gate.StopAsync();
+
+    // A warning, not a refusal: only a UNC path is recognised, and a share on one host is not always another host's. SQLite's
+    // own locking, and the lock files', are not safe on network file systems (website/docs/operations/sqlite.md).
+    private void WarnOnNetworkShare(string path, string what)
+    {
+        if (SqliteDatabaseFile.IsUncPath(path))
+        {
+            _logger.LogWarning(
+                "Warp's SQLite {What} '{Path}' is on a network share. SQLite's locking and Warp's lock files are not safe on network file systems; put the database and its lock directory on a local disk.",
+                what,
+                path);
+        }
+    }
 }

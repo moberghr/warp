@@ -25,6 +25,14 @@ internal static class SqliteDatabaseCheck
             "An application that only publishes (AddWarp) may use an in-memory database; Warp's services then use its context.");
     }
 
+    public static InvalidOperationException ReadOnlyServer(string file)
+    {
+        return new InvalidOperationException(
+            $"A Warp server on SQLite needs to write to '{file}', but the connection string opens it read-only (Mode=ReadOnly " +
+            "or mode=ro). Warp's workers and server tasks open their own connections with the same string. Remove the " +
+            "read-only mode, or register only AddWarp (no server) in a process that must not write.");
+    }
+
     public static void EnsureVersion(string reported)
     {
         if (Version.TryParse(reported, out var version) && version >= RequiredVersion)

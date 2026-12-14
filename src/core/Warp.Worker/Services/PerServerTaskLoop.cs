@@ -52,6 +52,9 @@ internal sealed class PerServerTaskLoop<TContext> : IDisposable
 
     public IReadOnlyList<Warp.Core.Events.ServerTaskSignal> Signals => _info.Signals;
 
+    // Test-only: called once an interval wait is in place (its cancellation registered), before it is awaited.
+    internal Action? WaitStarted { get; set; }
+
     /// <summary>Ends the current wait, so the task runs now.</summary>
     public void Signal()
     {
@@ -202,7 +205,9 @@ internal sealed class PerServerTaskLoop<TContext> : IDisposable
     {
         try
         {
-            await _wake.WaitAsync(timeout, ct);
+            var wake = _wake.WaitAsync(timeout, ct);
+            WaitStarted?.Invoke();
+            await wake;
         }
         catch (OperationCanceledException)
         {
