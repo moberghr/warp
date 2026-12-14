@@ -8,7 +8,7 @@ Memory benchmarks for the Warp server. These verify that the server has no memor
 
 :::info[Throughput and per-job figures have moved]
 
-The allocation and throughput tables on this page were measured before 8.0 and are kept for the method. For current figures see [Performance](../performance/index.md): 8.0 allocates 13.7 KB per empty job.
+The allocation and throughput tables on this page were measured before 8.0 and are kept for the method. For current figures see [Memory under load](../performance/index.md#memory-under-load): an empty job now allocates about 8 KB in dispatcher mode, and a job that reads and updates a row about 15 KB, with the peak heap and process memory beside jobs per second.
 
 :::
 
