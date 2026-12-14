@@ -26,6 +26,40 @@ public class InProcessLockProviderTests
     }
 
     [TimedFact]
+    public async Task Dispose_WhileACallerWaitsThenItsTokenIsCancelled_TheWaitEnds()
+    {
+        // Rule 2.22: the container is disposed after a stop that ran out of time while a caller still waits for the
+        // lock, and only then is the caller's token cancelled. A disposed gate left that wait pending forever.
+        var provider = new InProcessLockProvider();
+        var held = await provider.TryAcquireAsync("k", TimeSpan.Zero, CT);
+        held.ShouldNotBeNull();
+        using var stop = new CancellationTokenSource();
+        var waiting = provider.TryAcquireAsync("k", TimeSpan.FromHours(1), stop.Token);
+
+        // Act
+        provider.Dispose();
+        await stop.CancelAsync();
+
+        // Assert
+        await Should.ThrowAsync<OperationCanceledException>(waiting.WaitAsync(TimeSpan.FromSeconds(5), CT));
+    }
+
+    [TimedFact]
+    public async Task Dispose_ThenAHeldLockIsReleased_DoesNotThrow()
+    {
+        // Rule 2.17: releasing a lock never throws, also when the provider was disposed while the lock was held.
+        var provider = new InProcessLockProvider();
+        var held = await provider.TryAcquireAsync("k", TimeSpan.Zero, CT);
+        held.ShouldNotBeNull();
+
+        // Act
+        provider.Dispose();
+
+        // Assert
+        await Should.NotThrowAsync(held.DisposeAsync().AsTask());
+    }
+
+    [TimedFact]
     public async Task TryAcquire_AfterRelease_Succeeds()
     {
         using var provider = new InProcessLockProvider();

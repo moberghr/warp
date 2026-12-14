@@ -122,6 +122,51 @@ public class ServerTaskHostTests
         Should.NotThrow(() => signals.SignalJobFinalized());
     }
 
+    [TimedFact]
+    public async Task Dispose_RightAfterAStopWhoseTokenHadExpired_LoopStillEnds()
+    {
+        // A handler outlived the shutdown timeout, so the host's StopAsync got a token already cancelled:
+        // BackgroundService cancels the loops and returns without waiting for them, and the host is disposed at
+        // once. A cancelled semaphore wait removes itself from the semaphore only after a hop to the thread
+        // pool; a semaphore disposed before that hop has cleared its waiter list, and the wait never ends (9.0.0).
+        var task = new CapturingTask();
+        var host = BuildHost(task);
+        var parked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        host.PerServerLoops.ShouldHaveSingleItem().WaitStarted = () => parked.TrySetResult();
+
+        await host.StartAsync(CancellationToken.None);
+        await parked.Task;
+        var stopping = await task.Token.Task;
+
+        // Registered after the loop's wait, so it runs before the wait's own callback (newest first) and holds
+        // the cancellation until Dispose has returned: the race, held open.
+        using var disposed = new ManualResetEventSlim();
+        var cancelling = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var hold = stopping.Register(() =>
+        {
+            cancelling.TrySetResult();
+            disposed.Wait();
+        });
+        using var expired = new CancellationTokenSource();
+        await expired.CancelAsync();
+
+        var stop = Task.Run(() => host.StopAsync(expired.Token));
+        await cancelling.Task;
+        try
+        {
+            host.Dispose();
+        }
+        finally
+        {
+            disposed.Set();
+        }
+
+        await stop;
+
+        // Returns as soon as the loop ends; the bound only turns the hang into a failure that names it.
+        await Should.NotThrowAsync(() => host.ExecuteTask!.WaitAsync(TimeSpan.FromSeconds(5)));
+    }
+
     private static ServerTaskHost<StubContext> BuildHost(
         IServerTask task,
         ServerTaskSignals<StubContext>? signals = null)
@@ -194,6 +239,26 @@ public class ServerTaskHostTests
 
         public Task<string?> ExecuteAsync(CancellationToken ct) =>
             Task.FromResult<string?>(null);
+    }
+
+    // A per-server task (no lock key, so no database) that hands over the loop's token and then waits an hour.
+    private sealed class CapturingTask : IServerTask
+    {
+        public TaskCompletionSource<CancellationToken> Token { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public string Name => "Capturing";
+
+        public string? LockKey => null;
+
+        public TimeSpan? DefaultInterval => TimeSpan.FromHours(1);
+
+        public Task<string?> ExecuteAsync(CancellationToken ct)
+        {
+            Token.TrySetResult(ct);
+
+            return Task.FromResult<string?>(null);
+        }
     }
 
     private sealed class FakeLockProvider : IWarpLockProvider
