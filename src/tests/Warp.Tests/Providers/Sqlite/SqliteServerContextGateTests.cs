@@ -82,6 +82,28 @@ public sealed class SqliteServerContextGateTests : IAsyncLifetime
         (await saving).ShouldBe(1);
     }
 
+    // The pool guard exists for Microsoft.Data.Sqlite 10.x only: on both of Warp's seams on net10.0, on neither on net11.0.
+    [TimedFact]
+    public void Interceptors_WarpsContextAndTheApplicationsContext_HaveThePoolGuardOnlyOnNet10()
+    {
+        using var provider = Build();
+        using var scope = provider.CreateScope();
+        var server = scope.ServiceProvider.GetRequiredService<IWarpServerContext>().Context;
+        var application = scope.ServiceProvider.GetRequiredService<TestContext>();
+
+        var names = new[] { server, application }
+            .SelectMany(x => x.GetService<IDbContextOptions>().FindExtension<CoreOptionsExtension>()!.Interceptors!)
+            .Select(x => x.GetType().Name)
+            .ToList();
+
+        names.Count(x => string.Equals(x, "SqliteWriteGateInterceptor", StringComparison.Ordinal)).ShouldBe(2);
+#if NET11_0_OR_GREATER
+        names.ShouldNotContain("SqlitePoolOpenInterceptor");
+#else
+        names.Count(x => string.Equals(x, "SqlitePoolOpenInterceptor", StringComparison.Ordinal)).ShouldBe(2);
+#endif
+    }
+
     [TimedFact]
     public void ServerContext_TwoHostsOnSqlite_ShareEfsInternalServiceProvider()
     {

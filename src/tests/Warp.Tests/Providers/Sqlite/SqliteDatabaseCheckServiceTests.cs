@@ -35,6 +35,7 @@ public sealed class SqliteDatabaseCheckServiceTests : IAsyncLifetime
     public ValueTask DisposeAsync()
     {
         SqliteConnection.ClearPool(new SqliteConnection(FileConnectionString));
+        SqliteConnection.ClearPool(new SqliteConnection(FileConnectionString + ";Mode=ReadOnly"));
         Directory.Delete(_directory, recursive: true);
 
         return ValueTask.CompletedTask;
@@ -97,6 +98,27 @@ public sealed class SqliteDatabaseCheckServiceTests : IAsyncLifetime
         exception.Message.ShouldContain("could not open");
         exception.Message.ShouldContain("its directory");
         exception.Message.ShouldNotContain("migrations");
+    }
+
+    [TimedFact]
+    public async Task StartAsync_ServerOnAReadOnlyConnectionString_ThrowsBeforeItsFirstWrite()
+    {
+        await CreateDatabaseAsync(walMode: true);
+        await using var provider = Build(FileConnectionString + ";Mode=ReadOnly", server: true);
+
+        var exception = await Should.ThrowAsync<InvalidOperationException>(() => Check(provider).StartAsync(Ct));
+
+        exception.Message.ShouldContain("read-only");
+    }
+
+    // A publisher-only process (a reporting tool) may open the file read-only; it never writes Warp's rows.
+    [TimedFact]
+    public async Task StartAsync_PublisherOnAReadOnlyConnectionString_Starts()
+    {
+        await CreateDatabaseAsync(walMode: true);
+        await using var provider = Build(FileConnectionString + ";Mode=ReadOnly", server: false);
+
+        await Should.NotThrowAsync(() => Check(provider).StartAsync(Ct));
     }
 
     [TimedFact]
