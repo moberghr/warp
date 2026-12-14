@@ -18,8 +18,8 @@ namespace Warp.Core;
 /// <see cref="InProcessLockProvider"/> will both acquire a lock of the same name simultaneously.
 /// A multi-server deployment — anything where more than one process fetches and executes the same
 /// jobs — <b>MUST</b> use the database-backed provider (<c>opt.UsePostgreSql()</c> /
-/// <c>opt.UseSqlServer()</c>), whose lock is <c>pg_try_advisory_lock</c> / <c>sp_getapplock</c>
-/// scoped to the shared database.
+/// <c>opt.UseSqlServer()</c>, whose lock is <c>pg_try_advisory_lock</c> / <c>sp_getapplock</c>
+/// scoped to the shared database, or <c>opt.UseSqlite()</c>, whose lock files sit beside the database file).
 /// </para>
 /// <para>
 /// <see cref="TryAcquireAsync"/> honours the timeout exactly like the DB-backed providers: a

@@ -766,6 +766,7 @@ public abstract class DeployVerdictTestsBase : IAsyncLifetime
         await using var probe = _fixture.CreateContext();
         var connectionString = probe.Database.GetConnectionString()!;
         var isPostgres = probe.Database.ProviderName?.Contains("Npgsql", StringComparison.Ordinal) == true;
+        var isSqlite = probe.Database.IsSqlite();
 
         var builder = WebApplication.CreateBuilder();
         builder.WebHost.UseTestServer();
@@ -777,6 +778,10 @@ public abstract class DeployVerdictTestsBase : IAsyncLifetime
             if (isPostgres)
             {
                 x.UseNpgsql(connectionString).UseSnakeCaseNamingConvention();
+            }
+            else if (isSqlite)
+            {
+                x.UseSqlite(connectionString);
             }
             else
             {

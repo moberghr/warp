@@ -149,6 +149,7 @@ Use the same version for all of them. Package ids are `Moberg.Warp.*`; namespace
 | `Moberg.Warp.Worker` | The server: workers and background tasks. |
 | `Moberg.Warp.Provider.PostgreSql` | PostgreSQL provider. |
 | `Moberg.Warp.Provider.SqlServer` | SQL Server provider. |
+| `Moberg.Warp.Provider.Sqlite` | SQLite provider, for a single host. |
 | `Moberg.Warp.Dashboard` | The dashboard. |
 | `Moberg.Warp.Http` | Expose request and stream handlers as HTTP endpoints. |
 | `Moberg.Warp.Adapters.Http`, `Moberg.Warp.Adapters.Refit` | Observe and rate-limit outbound calls. |

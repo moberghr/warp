@@ -15,7 +15,7 @@ namespace Warp.Tests.Core;
 /// outside a transaction as the migration runs them, and the indexes end up partial under their own names
 /// with every row still there.
 /// </summary>
-[GenerateDatabaseTests]
+[GenerateDatabaseTests(SkipSqlite = "the provider has no RecreateWarpJobIndexesOnline helper in its first version (spec, Limits); EF's ordinary migration applies")]
 public abstract class OnlineJobIndexMigrationTestsBase : IAsyncLifetime
 {
     private readonly IDatabaseFixture _fixture;

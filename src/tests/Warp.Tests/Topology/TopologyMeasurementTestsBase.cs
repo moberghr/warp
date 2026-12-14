@@ -20,7 +20,7 @@ namespace Warp.Tests.Topology;
 /// <c>dotnet test ... -- --filter-class "*TopologyMeasurement*" --explicit only</c>. Results go to the test output
 /// and to <c>warp-topology-measure.txt</c> in the temp directory.
 /// </summary>
-[GenerateDatabaseTests(SerializeInCollection = "HeavyIntegration")]
+[GenerateDatabaseTests(SerializeInCollection = "HeavyIntegration", SkipSqlite = "an explicit measurement on the two server databases; its set-based seeding SQL is PostgreSQL and SQL Server only")]
 public abstract class TopologyMeasurementTestsBase : IAsyncLifetime
 {
     // Seeding a million rows is genuinely slow; this budget is for an explicit measurement, never a flake fix.

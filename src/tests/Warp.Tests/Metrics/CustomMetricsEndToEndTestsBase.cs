@@ -75,7 +75,7 @@ public abstract class CustomMetricsEndToEndTestsBase : IntegrationTestBase
     public async Task AddWarpEmitter_AndServiceOnlyServer_RollUpEvaluateAndClaimNothing()
     {
         var time = new FakeTimeProvider(Start);
-        var (connectionString, isPostgres) = await ProbeAsync();
+        var (connectionString, kind) = await ProbeAsync();
         var jobId = await SeedEnqueuedJobAsync();
         var spy = new SpyNotifier();
         var thresholdId = await SeedObjectiveAsync(new SloDefinition
@@ -110,7 +110,7 @@ public abstract class CustomMetricsEndToEndTestsBase : IntegrationTestBase
         // ---- Emit: N requests through the AddWarp-only app, two of them 500s. ----
         var commands = new RequestScopeCommandCounter();
         var meterName = $"Test.Payments.{Guid.NewGuid():N}";
-        var emitter = await StartEmitterAsync(time, meterName, commands, connectionString, isPostgres);
+        var emitter = await StartEmitterAsync(time, meterName, commands, connectionString, kind);
         var client = emitter.GetTestClient();
         foreach (var outcome in Traffic)
         {
@@ -243,7 +243,7 @@ public abstract class CustomMetricsEndToEndTestsBase : IntegrationTestBase
         string meterName,
         RequestScopeCommandCounter commands,
         string connectionString,
-        bool isPostgres)
+        TestDatabaseKind kind)
     {
         var builder = WebApplication.CreateBuilder();
         builder.WebHost.UseTestServer();
@@ -252,7 +252,7 @@ public abstract class CustomMetricsEndToEndTestsBase : IntegrationTestBase
         // Before AddWarp, whose TryAddSingleton(TimeProvider.System) then leaves it in place.
         builder.Services.AddSingleton<TimeProvider>(time);
         builder.Services.AddSingleton(x => new PaymentMetrics(x.GetRequiredService<IMeterFactory>(), meterName));
-        builder.Services.AddDbContext<TestContext>(x => ConfigureContext(x, commands, connectionString, isPostgres));
+        builder.Services.AddDbContext<TestContext>(x => ConfigureContext(x, commands, connectionString, kind));
         builder.Services.AddWarp<TestContext>(x =>
         {
             x.ApplicationName = Application;
@@ -284,11 +284,15 @@ public abstract class CustomMetricsEndToEndTestsBase : IntegrationTestBase
         return app;
     }
 
-    private static void ConfigureContext(DbContextOptionsBuilder builder, RequestScopeCommandCounter commands, string connectionString, bool isPostgres)
+    private static void ConfigureContext(DbContextOptionsBuilder builder, RequestScopeCommandCounter commands, string connectionString, TestDatabaseKind kind)
     {
-        if (isPostgres)
+        if (kind == TestDatabaseKind.PostgreSql)
         {
             builder.UseNpgsql(connectionString).UseSnakeCaseNamingConvention();
+        }
+        else if (kind == TestDatabaseKind.Sqlite)
+        {
+            builder.UseSqlite(connectionString);
         }
         else
         {
@@ -298,11 +302,11 @@ public abstract class CustomMetricsEndToEndTestsBase : IntegrationTestBase
         builder.AddInterceptors(commands);
     }
 
-    private async Task<(string ConnectionString, bool IsPostgres)> ProbeAsync()
+    private async Task<(string ConnectionString, TestDatabaseKind Kind)> ProbeAsync()
     {
         await using var probe = Fixture.CreateContext();
 
-        return (probe.Database.GetConnectionString()!, probe.Database.ProviderName?.Contains("Npgsql", StringComparison.Ordinal) == true);
+        return (probe.Database.GetConnectionString()!, TestDatabase.KindOf(probe));
     }
 
     private async Task<Guid> SeedEnqueuedJobAsync()

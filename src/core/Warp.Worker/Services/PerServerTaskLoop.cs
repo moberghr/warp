@@ -155,7 +155,13 @@ internal sealed class PerServerTaskLoop<TContext> : IDisposable
         }
     }
 
-    public void Dispose() => _wake.Dispose();
+    public void Dispose()
+    {
+        // _wake is deliberately not disposed. A SemaphoreSlim disposed while a WaitAsync on it is ending (its token
+        // cancelled, its timeout passed) can leave that wait pending forever, and RunAsync with it: a host disposed
+        // right after a stop that ran out of time never finished its server tasks. It holds nothing to free unless
+        // its AvailableWaitHandle is read, which nothing does.
+    }
 
     private async Task WriteServerLogAsync(string status, string? message, double durationMs)
     {

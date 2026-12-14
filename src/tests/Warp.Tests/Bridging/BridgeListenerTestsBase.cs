@@ -16,6 +16,7 @@ using Warp.Core.Enums;
 using Warp.Core.Models;
 using Warp.Core.Services;
 using Warp.Provider.PostgreSql;
+using Warp.Provider.Sqlite;
 using Warp.Provider.SqlServer;
 using Warp.Tests.Fixtures;
 using Warp.Tests.Helpers;
@@ -1072,6 +1073,7 @@ public abstract class BridgeListenerTestsBase : IAsyncLifetime
         using var probe = _fixture.CreateContext();
         var connectionString = probe.Database.GetConnectionString()!;
         var isPostgres = probe.Database.ProviderName?.Contains("Npgsql", StringComparison.Ordinal) == true;
+        var isSqlite = probe.Database.IsSqlite();
 
         var services = new ServiceCollection();
         services.AddLogging();
@@ -1081,6 +1083,10 @@ public abstract class BridgeListenerTestsBase : IAsyncLifetime
             {
                 options.UseNpgsql(connectionString).UseSnakeCaseNamingConvention();
             }
+            else if (isSqlite)
+            {
+                options.UseSqlite(connectionString);
+            }
             else
             {
                 options.UseSqlServer(connectionString);
@@ -1089,9 +1095,21 @@ public abstract class BridgeListenerTestsBase : IAsyncLifetime
         services.AddKeyedSingleton<IBridgeBroker>(InMemoryBridgeBroker.Kind, _broker);
 
         // What a server registers: the listener's own context, built here, never resolved as TestContext.
-        var serverOptions = isPostgres
-            ? new DbContextOptionsBuilder<TestContext>().UseNpgsql(connectionString).UseSnakeCaseNamingConvention().Options
-            : new DbContextOptionsBuilder<TestContext>().UseSqlServer(connectionString).Options;
+        var serverBuilder = new DbContextOptionsBuilder<TestContext>();
+        if (isPostgres)
+        {
+            serverBuilder.UseNpgsql(connectionString).UseSnakeCaseNamingConvention();
+        }
+        else if (isSqlite)
+        {
+            serverBuilder.UseSqlite(connectionString);
+        }
+        else
+        {
+            serverBuilder.UseSqlServer(connectionString);
+        }
+
+        var serverOptions = serverBuilder.Options;
         services.AddScoped<IWarpServerContext>(_ => new OwnedServerContext(new TestContext(serverOptions)));
 
         if (time is not null)
@@ -1104,6 +1122,10 @@ public abstract class BridgeListenerTestsBase : IAsyncLifetime
             if (isPostgres)
             {
                 opt.UsePostgreSql();
+            }
+            else if (isSqlite)
+            {
+                opt.UseSqlite();
             }
             else
             {

@@ -719,8 +719,11 @@ internal sealed class ClusterTaskScheduler<TContext> : IDisposable
 
     public void Dispose()
     {
-        _wake.Dispose();
-        _timerSlots.Dispose();
+        // _wake and _timerSlots are deliberately not disposed. A SemaphoreSlim disposed while a WaitAsync on it is
+        // ending (its token cancelled, its timeout passed) can leave that wait pending forever, and RunAsync with it:
+        // a host disposed right after a stop that ran out of time never finished its server tasks. A run still going
+        // would also release a disposed slot. They hold nothing to free unless AvailableWaitHandle is read, which
+        // nothing does.
     }
 
     private sealed class Entry(ServerTaskInfo info)

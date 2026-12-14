@@ -115,6 +115,10 @@ jobs:
       working-directory: src/core/providers/Warp.Provider.SqlServer
       run: dotnet pack -c Release -p:Version=${{ env.PACKAGE_VERSION }} -o ${{ github.workspace }}/nupkgs
 
+    - name: Pack Moberg.Warp.Provider.Sqlite
+      working-directory: src/core/providers/Warp.Provider.Sqlite
+      run: dotnet pack -c Release -p:Version=${{ env.PACKAGE_VERSION }} -o ${{ github.workspace }}/nupkgs
+
     # Outbound adapter binding packages. Adapters.Http depends on Core; Adapters.Refit depends on
     # Adapters.Http, so pack Http first. (Webhook delivery is part of Core — no separate package.)
     - name: Pack Moberg.Warp.Adapters.Http
