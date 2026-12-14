@@ -91,6 +91,8 @@ public abstract class ClaimPlanStabilityTestsBase : IAsyncLifetime
     [TimedFact(30_000)]
     public async Task ClaimEnqueuedJobs_BurstIntoAQueueTheStatisticsSayIsEmpty_UsesTheClaimIndexWithoutSorting()
     {
+        SqliteSkip.When(_fixture, "pins the PostgreSQL planner's plan for the claim (rule 6.21); SQLite's planner has no such guard");
+
         // Found on CI: after 50k jobs were published into a queue that the last analyze saw empty
         // (reltuples 200, relpages 17, no Enqueued rows), the planner expected the claim to match one row
         // and chose the dashboard's (kind, current_state, create_time) index: it read all 48,020 Enqueued
@@ -162,6 +164,8 @@ public abstract class ClaimPlanStabilityTestsBase : IAsyncLifetime
     [TimedFact]
     public async Task SetLocalInAMultiStatementCommand_LastsForThatCommandOnly()
     {
+        SqliteSkip.When(_fixture, "pins the PostgreSQL planner's plan for the claim (rule 6.21); SQLite's planner has no such guard");
+
         // The claim guard (rule 6.21) relies on this: a transaction-local setting (set_config(..., true))
         // sent in the same command as the claim takes effect for it (the command's statements run as one
         // implicit transaction) and is gone for the connection's next command, so it never leaks into
@@ -191,6 +195,8 @@ public abstract class ClaimPlanStabilityTestsBase : IAsyncLifetime
     [TimedFact]
     public async Task ClaimEnqueuedJobs_EmptyQueue_RaisesNoServerNotice()
     {
+        SqliteSkip.When(_fixture, "pins the PostgreSQL planner's plan for the claim (rule 6.21); SQLite's planner has no such guard");
+
         // The claim guard sets a value for the claim's command only. Outside a transaction block PostgreSQL
         // answers SET LOCAL with a WARNING; sent on every claim, empty polls included, that would put a line
         // in the server log per claim. The claim must raise no notice at all.
@@ -375,7 +381,12 @@ public abstract class ClaimPlanStabilityTestsBase : IAsyncLifetime
         }));
         await seedCtx.SaveChangesAsync(ct);
 
-        await InjectEmptyTableStatisticsAsync(seedCtx, ct);
+        // PostgreSQL's planner statistics, faked to "empty"; SQLite plans the claim without them, and the invariant (no
+        // more than the limit, no orphaned Processing rows) is checked on the rows as they are.
+        if (!seedCtx.Database.IsSqlite())
+        {
+            await InjectEmptyTableStatisticsAsync(seedCtx, ct);
+        }
     }
 
     private static async Task InjectEmptyTableStatisticsAsync(DbContext context, CancellationToken ct)

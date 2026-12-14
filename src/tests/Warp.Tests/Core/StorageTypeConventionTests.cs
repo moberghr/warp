@@ -19,22 +19,24 @@ namespace Warp.Tests.Core;
 // ConfigureConventions — so a convention that retypes a Warp column diverges the two contexts and
 // nothing executes. ApplyWarpModel pins enums, DateTime and Guid on its own entities for that
 // reason; these are the rot guards, including the non-bleed guarantee for the consumer's own types.
-// Model-build only, so both providers are asserted without a container (§4.2).
+// Model-build only, so every provider is asserted without a container (§4.2).
 [Trait("Category", "NoDb")]
 public class StorageTypeConventionTests
 {
     private const string PostgresConnection = "Host=dummy;Database=warp";
     private const string SqlServerConnection = "Server=dummy;Database=warp";
+    private const string SqliteConnection = "Data Source=dummy.db";
 
     [TimedTheory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void WarpEnumProperties_AreStoredAsInteger_WhenNoConventionApplied(bool sqlServer)
+    [InlineData("PostgreSql")]
+    [InlineData("SqlServer")]
+    [InlineData("Sqlite")]
+    public void WarpEnumProperties_AreStoredAsInteger_WhenNoConventionApplied(string provider)
     {
         // TestContext takes an optional schema argument, so it is built directly rather than through
         // the shared Activator helper.
         var builder = new DbContextOptionsBuilder<TestContext>();
-        Provider(builder, sqlServer).UseSnakeCaseNamingConvention();
+        Provider(builder, provider).UseSnakeCaseNamingConvention();
         using var context = new TestContext(builder.Options);
 
         WarpProperties(context.Model)
@@ -45,11 +47,12 @@ public class StorageTypeConventionTests
     }
 
     [TimedTheory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void WarpEnumProperties_AreStoredAsInteger_WhenConsumerRetypesWarpColumns(bool sqlServer)
+    [InlineData("PostgreSql")]
+    [InlineData("SqlServer")]
+    [InlineData("Sqlite")]
+    public void WarpEnumProperties_AreStoredAsInteger_WhenConsumerRetypesWarpColumns(string provider)
     {
-        using var context = Context<HostileConventionContext>(sqlServer);
+        using var context = Context<HostileConventionContext>(provider);
 
         WarpProperties(context.Model)
             .Where(x => IsEnum(x.Property))
@@ -59,11 +62,12 @@ public class StorageTypeConventionTests
     }
 
     [TimedTheory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void WarpEnumProperty_IsStoredAsInteger_WhenTheEntityDeclaresNoExplicitPin(bool sqlServer)
+    [InlineData("PostgreSql")]
+    [InlineData("SqlServer")]
+    [InlineData("Sqlite")]
+    public void WarpEnumProperty_IsStoredAsInteger_WhenTheEntityDeclaresNoExplicitPin(string provider)
     {
-        using var context = Context<UnpinnedWarpEntityContext>(sqlServer);
+        using var context = Context<UnpinnedWarpEntityContext>(provider);
 
         // Every Warp entity currently pins its enums explicitly at the declaration, so the tests above
         // pass on those pins alone and cannot see the sweep. This context registers a Warp entity type
@@ -76,11 +80,12 @@ public class StorageTypeConventionTests
     }
 
     [TimedTheory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void WarpDateTimeProperties_KeepUtcConversion_WhenConsumerRetypesWarpColumns(bool sqlServer)
+    [InlineData("PostgreSql")]
+    [InlineData("SqlServer")]
+    [InlineData("Sqlite")]
+    public void WarpDateTimeProperties_KeepUtcConversion_WhenConsumerRetypesWarpColumns(string provider)
     {
-        using var context = Context<HostileConventionContext>(sqlServer);
+        using var context = Context<HostileConventionContext>(provider);
 
         // The UTC converter round-trips DateTime to DateTime (§5.7): a provider type of anything else
         // means the consumer's conversion reached Warp's column and took the Kind stamp with it.
@@ -92,11 +97,12 @@ public class StorageTypeConventionTests
     }
 
     [TimedTheory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void WarpGuidProperties_KeepNativeType_WhenConsumerRetypesWarpColumns(bool sqlServer)
+    [InlineData("PostgreSql")]
+    [InlineData("SqlServer")]
+    [InlineData("Sqlite")]
+    public void WarpGuidProperties_KeepNativeType_WhenConsumerRetypesWarpColumns(string provider)
     {
-        using var context = Context<HostileConventionContext>(sqlServer);
+        using var context = Context<HostileConventionContext>(provider);
 
         WarpProperties(context.Model)
             .Where(x => Unwrap(x.Property) == typeof(Guid))
@@ -106,11 +112,12 @@ public class StorageTypeConventionTests
     }
 
     [TimedTheory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void ConsumerProperties_KeepTheirConventionTypes_WhenWarpPinsItsOwn(bool sqlServer)
+    [InlineData("PostgreSql")]
+    [InlineData("SqlServer")]
+    [InlineData("Sqlite")]
+    public void ConsumerProperties_KeepTheirConventionTypes_WhenWarpPinsItsOwn(string provider)
     {
-        using var context = Context<HostileConventionContext>(sqlServer);
+        using var context = Context<HostileConventionContext>(provider);
         var consumer = context.Model.FindEntityType(typeof(ConsumerRow))!;
 
         // Warp pinning its own storage must not reach across into the consumer's entities —
@@ -123,11 +130,12 @@ public class StorageTypeConventionTests
     }
 
     [TimedTheory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void WarpScalarProperties_KeepNativeTypes_WhenConsumerRetypesWarpColumns(bool sqlServer)
+    [InlineData("PostgreSql")]
+    [InlineData("SqlServer")]
+    [InlineData("Sqlite")]
+    public void WarpScalarProperties_KeepNativeTypes_WhenConsumerRetypesWarpColumns(string provider)
     {
-        using var context = Context<HostileConventionContext>(sqlServer);
+        using var context = Context<HostileConventionContext>(provider);
 
         // The generalized reclaim: every non-whitelisted scalar goes back to native storage, so bool,
         // int, long and double conversions never reach Warp's columns either.
@@ -141,11 +149,12 @@ public class StorageTypeConventionTests
     }
 
     [TimedTheory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void WarpStringProperties_KeepWarpFacets_WhenConsumerAppliesFacetConventions(bool sqlServer)
+    [InlineData("PostgreSql")]
+    [InlineData("SqlServer")]
+    [InlineData("Sqlite")]
+    public void WarpStringProperties_KeepWarpFacets_WhenConsumerAppliesFacetConventions(string provider)
     {
-        using var context = Context<HostileConventionContext>(sqlServer);
+        using var context = Context<HostileConventionContext>(provider);
         var job = context.Model.FindEntityType(typeof(Job))!;
 
         // Pre-convention facets land at property creation with the same configuration source as
@@ -159,11 +168,12 @@ public class StorageTypeConventionTests
     }
 
     [TimedTheory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void RetryScheduleConverter_SurvivesTheReclaim(bool sqlServer)
+    [InlineData("PostgreSql")]
+    [InlineData("SqlServer")]
+    [InlineData("Sqlite")]
+    public void RetryScheduleConverter_SurvivesTheReclaim(string provider)
     {
-        using var context = Context<HostileConventionContext>(sqlServer);
+        using var context = Context<HostileConventionContext>(provider);
         var delivery = context.Model.FindEntityType(typeof(Warp.Core.Data.Entities.WebhookDelivery))!;
 
         // The reclaim wipes converters and the re-declaration restores Warp's own — losing this one
@@ -289,23 +299,25 @@ public class StorageTypeConventionTests
     }
 
     [TimedTheory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void IsCompiled_RuntimeBuiltModel_IsFalse(bool sqlServer)
+    [InlineData("PostgreSql")]
+    [InlineData("SqlServer")]
+    [InlineData("Sqlite")]
+    public void IsCompiled_RuntimeBuiltModel_IsFalse(string provider)
     {
         var builder = new DbContextOptionsBuilder<TestContext>();
-        Provider(builder, sqlServer);
+        Provider(builder, provider);
         using var context = new TestContext(builder.Options);
 
         WarpCompiledModel.IsCompiled(context.Model).ShouldBeFalse();
     }
 
     [TimedTheory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void WarpDateTimeProperties_DoNotKeepConsumerComparers(bool sqlServer)
+    [InlineData("PostgreSql")]
+    [InlineData("SqlServer")]
+    [InlineData("Sqlite")]
+    public void WarpDateTimeProperties_DoNotKeepConsumerComparers(string provider)
     {
-        using var context = Context<HostileConventionContext>(sqlServer);
+        using var context = Context<HostileConventionContext>(provider);
 
         // A comparer welded on by Properties<T>().HaveConversion<TConv, TComparer>() would make
         // Warp's change tracking skip small updates (a requeue ScheduleTime reset, a heartbeat
@@ -348,25 +360,26 @@ public class StorageTypeConventionTests
     [TimedFact]
     public void EnsureWarpStorageContract_Passes_OnACleanModel()
     {
-        using var context = Context<HostileConventionContext>(sqlServer: false);
+        using var context = Context<HostileConventionContext>(provider: "PostgreSql");
 
         Should.NotThrow(() => WarpModelGuard.EnsureWarpStorageContract(context));
     }
 
     [TimedTheory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void ServerContext_MatchesUserContextColumnTypes_WhenConsumerRetypesWarpColumns(bool sqlServer)
+    [InlineData("PostgreSql")]
+    [InlineData("SqlServer")]
+    [InlineData("Sqlite")]
+    public void ServerContext_MatchesUserContextColumnTypes_WhenConsumerRetypesWarpColumns(string provider)
     {
         var services = new ServiceCollection();
-        services.AddDbContext<HostileConventionContext>(x => Provider(x, sqlServer).UseSnakeCaseNamingConvention());
-        services.AddDbContext<WarpContext<HostileConventionContext>>((sp, x) => Provider(x, sqlServer)
+        services.AddDbContext<HostileConventionContext>(x => Provider(x, provider).UseSnakeCaseNamingConvention());
+        services.AddDbContext<WarpContext<HostileConventionContext>>((sp, x) => Provider(x, provider)
             .UseWarpServerModel(new WarpConfiguration(), sp.GetRequiredService<IWarpServerModelNames>()));
         services.AddSingleton<IWarpServerModelNames>(sp =>
             new WarpServerModelNames<HostileConventionContext>(sp.GetRequiredService<IServiceScopeFactory>()));
 
-        using var provider = services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true });
-        using var scope = provider.CreateScope();
+        using var serviceProvider = services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true });
+        using var scope = serviceProvider.CreateScope();
         var userModel = scope.ServiceProvider.GetRequiredService<HostileConventionContext>().Model;
         var serverModel = scope.ServiceProvider.GetRequiredService<WarpContext<HostileConventionContext>>().Model;
 
@@ -389,13 +402,14 @@ public class StorageTypeConventionTests
     }
 
     [TimedTheory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void WebhookEndpointHealthColumns_AreUnderTheStorageContract_WhenConsumerRetypesWarpColumns(bool sqlServer)
+    [InlineData("PostgreSql")]
+    [InlineData("SqlServer")]
+    [InlineData("Sqlite")]
+    public void WebhookEndpointHealthColumns_AreUnderTheStorageContract_WhenConsumerRetypesWarpColumns(string provider)
     {
         // 8.1 columns pinned by name, under the hostile conventions: the sweeps above cover them generically, this
         // fails loudly if one of them ever falls outside the Warp model (a new entity left out of ApplyWarpModel).
-        using var context = Context<HostileConventionContext>(sqlServer);
+        using var context = Context<HostileConventionContext>(provider);
         var delivery = context.Model.FindEntityType(typeof(Warp.Core.Data.Entities.WebhookDelivery))!;
         var endpoint = context.Model.FindEntityType(typeof(Warp.Core.Data.Entities.WebhookEndpoint)).ShouldNotBeNull();
 
@@ -424,18 +438,25 @@ public class StorageTypeConventionTests
             .ShouldContain(x => x.Properties.Count == 1 && x.Properties[0].Name == nameof(RateLimitBucket.UpdatedAt));
     }
 
-    private static DbContextOptionsBuilder Provider(DbContextOptionsBuilder builder, bool sqlServer)
+    private static DbContextOptionsBuilder Provider(DbContextOptionsBuilder builder, string provider)
     {
-        return sqlServer
-            ? builder.UseSqlServer(SqlServerConnection)
+        if (string.Equals(provider, "SqlServer", StringComparison.Ordinal))
+        {
+            return builder.UseSqlServer(SqlServerConnection);
+        }
+
+        // Not cached: this NoDb process is near EF's twenty cached internal service providers, and SQLite would add a
+        // shape of its own.
+        return string.Equals(provider, "Sqlite", StringComparison.Ordinal)
+            ? builder.UseSqlite(SqliteConnection).EnableServiceProviderCaching(false)
             : builder.UseNpgsql(PostgresConnection);
     }
 
-    private static TContext Context<TContext>(bool sqlServer)
+    private static TContext Context<TContext>(string provider)
         where TContext : DbContext
     {
         var builder = new DbContextOptionsBuilder<TContext>();
-        Provider(builder, sqlServer).UseSnakeCaseNamingConvention();
+        Provider(builder, provider).UseSnakeCaseNamingConvention();
 
         return (TContext)Activator.CreateInstance(typeof(TContext), builder.Options)!;
     }

@@ -84,8 +84,10 @@ public class WarpDispatcher<TContext> : BackgroundService
 
     public override void Dispose()
     {
+        // _signal is deliberately not disposed. A SemaphoreSlim disposed while a WaitAsync on it is ending (its token
+        // cancelled, its timeout passed) can leave that wait pending forever, and the claim loop with it. It holds
+        // nothing to free unless its AvailableWaitHandle is read, which nothing does.
         _availability.Dispose();
-        _signal.Dispose();
         base.Dispose();
         GC.SuppressFinalize(this);
     }

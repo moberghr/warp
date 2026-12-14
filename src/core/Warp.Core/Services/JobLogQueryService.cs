@@ -97,27 +97,70 @@ public class JobLogQueryService<TContext> : IJobLogQueryService
     /// row per bar is read. Cheap enough for the dashboard to poll while the job is running, which is
     /// why it is not part of the job detail. Grouped on the same coalesced name it returns, so a null
     /// and an empty name cannot come back as two bars both called "".
+    /// <para>
+    /// One query every provider can translate (SQLite has no APPLY for "first row per group"): a grouped aggregate for
+    /// each bar's newest timestamp, joined back to the job's progress rows on the bar's name and that timestamp. The
+    /// database matches the names, so a bar is whatever its collation groups: on a case-insensitive one "Render" and
+    /// "render" are one bar, returned under the group's name. Two rows of one bar at the same timestamp are told apart
+    /// by the higher <see cref="JobLog.Id"/>.
+    /// </para>
     /// </remarks>
     public async Task<List<JobProgressModel>> GetProgress(Guid jobId)
     {
-        var bars = await _context.Set<JobLog>()
-            .Where(x => x.JobId == jobId)
-            .Where(x => x.EventType == JobLogEventTypes.Progress)
-            .Where(x => x.Value != null)
+        var newest = ProgressRows(jobId)
             .GroupBy(x => x.Name ?? string.Empty)
-            .Select(x => x
-                .OrderByDescending(y => y.Timestamp)
-                .ThenByDescending(y => y.Id)
-                .Select(y =>
-                    new JobProgressModel
+            .Select(x =>
+                new
+                {
+                    Name = x.Key,
+                    Timestamp = x.Max(y => y.Timestamp),
+                });
+
+        var rows = await ProgressRows(jobId)
+            .Join(
+                newest,
+                x =>
+                    new
                     {
-                        Name = x.Key,
-                        Value = y.Value!.Value,
-                        UpdatedAt = y.Timestamp,
+                        Name = x.Name ?? string.Empty,
+                        x.Timestamp,
+                    },
+                x =>
+                    new
+                    {
+                        x.Name,
+                        x.Timestamp,
+                    },
+                (row, bar) =>
+                    new
+                    {
+                        bar.Name,
+                        row.Id,
+                        Value = row.Value!.Value,
+                        row.Timestamp,
                     })
-                .First())
             .ToListAsync();
 
-        return [.. bars.OrderBy(x => x.Name, StringComparer.Ordinal)];
+        return
+        [
+            .. rows
+                .GroupBy(x => x.Name, StringComparer.Ordinal)
+                .Select(x => x.MaxBy(y => y.Id)!)
+                .Select(x =>
+                    new JobProgressModel
+                    {
+                        Name = x.Name,
+                        Value = x.Value,
+                        UpdatedAt = x.Timestamp,
+                    })
+                .OrderBy(x => x.Name, StringComparer.Ordinal),
+        ];
     }
+
+    private IQueryable<JobLog> ProgressRows(Guid jobId) =>
+        _context.Set<JobLog>()
+            .AsNoTracking()
+            .Where(x => x.JobId == jobId)
+            .Where(x => x.EventType == JobLogEventTypes.Progress)
+            .Where(x => x.Value != null);
 }

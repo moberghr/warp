@@ -41,9 +41,38 @@ public abstract class ClusterTaskSchedulerTestsBase : IAsyncLifetime
 
     public ValueTask DisposeAsync() => ValueTask.CompletedTask;
 
+    // What the SQLite one-writer skips above leave: two servers on one file, the gate in play as UseSqlite() wires it.
+    // The second server's claim waits on the gate behind the first server's run (no thread held), and once the run
+    // commits it finds the task leased and does not run it.
+    [TimedFact]
+    public async Task PassAsync_SecondServerOnTheSqliteFileWhileTheTaskRuns_WaitsWithoutRunningItOrThrowing()
+    {
+        Assert.SkipUnless(_fixture is SqliteClassFixture, "SQLite's write gate; the other databases claim beside a running task (PassAsync_TwoServersAndOneDueTask_OnlyOneRunsIt)");
+
+        var task = new PinnedTask(TimeSpan.FromHours(1));
+        using var first = await BuildAsync([task], TimeSpan.Zero, gated: true);
+        using var second = await BuildAsync([task], TimeSpan.Zero, gated: true);
+        await first.PassAsync(Ct);
+        (await task.Barrier.Running.WaitAsync(TimeSpan.FromSeconds(5), Ct)).ShouldBeTrue("the first server did not run the task");
+        var running = first.RunningTask(PinnedTask.TaskName) ?? throw new InvalidOperationException("the first server is not running the task");
+
+        // Act
+        var passing = second.PassAsync(Ct);
+
+        // Assert
+        passing.IsCompleted.ShouldBeFalse("the second server's claim waits on the gate behind the run's transaction");
+        task.Barrier.CanFinish.Release();
+        await running;
+        await passing;
+        task.Runs.ShouldBe(1);
+        second.RunningTask(PinnedTask.TaskName).ShouldBeNull();
+    }
+
     [TimedFact]
     public async Task PassAsync_TwoServersAndOneDueTask_OnlyOneRunsIt()
     {
+        SqliteSkip.When(_fixture, "one writer: a running task holds the database's write lock in ServerTaskRunner's transaction, so the second server's claim waits for the first server's run to end and fails SQLITE_BUSY");
+
         var task = new PinnedTask(TimeSpan.FromHours(1));
         using var first = await BuildAsync(task);
         using var second = await BuildAsync(task);
@@ -227,6 +256,8 @@ public abstract class ClusterTaskSchedulerTestsBase : IAsyncLifetime
     [TimedFact]
     public async Task PassAsync_SignalBeforeTheFirstClaimWhileAnOldServerHoldsTheOldLock_TaskDoesNotRun()
     {
+        SqliteSkip.When(_fixture, "the rolling-deploy lock is a write transaction on SQLite, so while another caller holds it this server's claim cannot run beside it as these tests need (the lock IS taken on SQLite, before the first claim says no pre-8.0 server is alive; SqliteWriteGateInterceptorTests.RunUnderTransactionLockAsync_ADifferentWriterHoldsTheGate_WaitsForItAndRuns covers that window)");
+
         // A signal that arrived during registration is honoured by the first pass before any claim has
         // said whether a server from before the lease is alive. That run must take the old lock too
         // (rule 6.23): started without it, the task ran beside the old server's.
@@ -272,6 +303,8 @@ public abstract class ClusterTaskSchedulerTestsBase : IAsyncLifetime
     [TimedFact]
     public async Task PassAsync_MoreTimerTasksDueThanSlots_RunsTwoAtATime()
     {
+        SqliteSkip.When(_fixture, "one writer: each run holds the database's write lock in ServerTaskRunner's transaction, so a second timer task's BEGIN waits for the first and two never run at once");
+
         // Arrange: three timer-only tasks fall due together (the grid makes them), pinned in their run. Run all at
         // once, each held a connection of its own and the pool kept them; two slots is the cap.
         var barrier = new BarrierSignal();
@@ -309,6 +342,8 @@ public abstract class ClusterTaskSchedulerTestsBase : IAsyncLifetime
     [TimedFact]
     public async Task PassAsync_TimerSlotsFull_SignalDrivenTaskStillRuns()
     {
+        SqliteSkip.When(_fixture, "one writer: a running task holds the database's write lock in ServerTaskRunner's transaction, so the timer tasks pinned in their runs block every other task's BEGIN; two never hold slots at once");
+
         // Arrange: both timer slots held by pinned runs, and a signal-driven task (the Orchestrator's kind) due.
         var barrier = new BarrierSignal();
         var pinned = new[] { new SlotTask("slot-a", barrier), new SlotTask("slot-b", barrier) };
@@ -411,6 +446,8 @@ public abstract class ClusterTaskSchedulerTestsBase : IAsyncLifetime
     [TimedFact]
     public async Task RunningTask_AnotherServerTakesTheLease_TheRunIsCancelled()
     {
+        SqliteSkip.When(_fixture, "one writer: a running task holds the database's write lock in ServerTaskRunner's transaction, so no other server can write the takeover while the run is open");
+
         // A run that stalled past its lease must stop once another server has taken the task, or the
         // task would run on two servers at once. The lease is renewed every third of the interval.
         var task = new PinnedTask(TimeSpan.FromSeconds(3));
@@ -472,6 +509,8 @@ public abstract class ClusterTaskSchedulerTestsBase : IAsyncLifetime
     [TimedFact]
     public async Task RunningTask_ARenewalFails_LogsAWarningAndTheNextRenewalStillRuns()
     {
+        SqliteSkip.When(_fixture, "one writer: a running task holds the database's write lock in ServerTaskRunner's transaction, so the run's own lease renewal, on a second connection, waits for the run to end");
+
         // A failed renewal is retried at the next one (rule 6.23): one transient failure used to end the
         // renewals for the rest of the run. The lease is renewed every third of the interval, here every second.
         var clock = new TimerWatchingTimeProvider();
@@ -536,6 +575,8 @@ public abstract class ClusterTaskSchedulerTestsBase : IAsyncLifetime
     [TimedFact]
     public async Task PassAsync_ServerFromBeforeTheLeaseHoldsTheOldLock_TaskDoesNotRun()
     {
+        SqliteSkip.When(_fixture, "the rolling-deploy lock is a write transaction on SQLite, so while another caller holds it this server's claim cannot run beside it as these tests need (the lock IS taken on SQLite, before the first claim says no pre-8.0 server is alive; SqliteWriteGateInterceptorTests.RunUnderTransactionLockAsync_ADifferentWriterHoldsTheGate_WaitsForItAndRuns covers that window)");
+
         // While a server from before the lease is alive, a run also takes the task's old lock; when that
         // server holds it, this server's run does nothing (rule 6.23, rolling deploy).
         var task = new IdleTask(TimeSpan.FromHours(1));
@@ -576,6 +617,26 @@ public abstract class ClusterTaskSchedulerTestsBase : IAsyncLifetime
         }
     }
 
+    [TimedFact]
+    public async Task RunAsync_DisposedWhileWaitingThenStopped_Ends()
+    {
+        // A host disposed after a stop that ran out of time (a handler that ignores its token) disposes the scheduler while
+        // it waits for the next task to fall due, and only then is the wait's token cancelled. Disposing the wake
+        // semaphore under that wait left it pending forever, and the server's cluster tasks with it.
+        var task = new SignaledTask(TimeSpan.FromHours(1));
+        using var scheduler = await BuildAsync(task);
+        using var stop = new CancellationTokenSource();
+        var running = scheduler.RunAsync(stop.Token);
+        (await task.Ran.WaitAsync(TimeSpan.FromSeconds(5), Ct)).ShouldBeTrue("the first pass did not run the task");
+
+        // Act
+        scheduler.Dispose();
+        await stop.CancelAsync();
+
+        // Assert
+        await Should.NotThrowAsync(running.WaitAsync(TimeSpan.FromSeconds(5), Ct));
+    }
+
     private Task<ClusterTaskScheduler<TestContext>> BuildAsync(IServerTask task) => BuildAsync([task], TimeSpan.Zero);
 
     private async Task<ClusterTaskScheduler<TestContext>> BuildAsync(
@@ -583,10 +644,13 @@ public abstract class ClusterTaskSchedulerTestsBase : IAsyncLifetime
         TimeSpan signalInterval,
         TimeProvider? time = null,
         RenewalHook? renewals = null,
-        CapturingLoggerProvider? logs = null)
+        CapturingLoggerProvider? logs = null,
+        bool gated = false)
     {
         var services = new ServiceCollection();
-        services.AddScoped(_ => _fixture.CreateContext());
+
+        // gated: the server context as UseSqlite() builds it, behind the provider's write gate (SQLite only).
+        services.AddScoped(_ => gated ? GatedSqliteContext() : _fixture.CreateContext());
         services.AddTestServerContext<TestContext>();
         var queries = TestTasks.QueriesFor(_fixture.CreateContext());
         services.AddSingleton(renewals == null ? queries : RenewalHookProxy.Wrap(queries, renewals));
@@ -613,6 +677,13 @@ public abstract class ClusterTaskSchedulerTestsBase : IAsyncLifetime
 
         return scheduler;
     }
+
+    private TestContext GatedSqliteContext() =>
+        new(
+            new DbContextOptionsBuilder<TestContext>()
+                .UseSqlite(((SqliteClassFixture)_fixture).ConnectionString)
+                .AddInterceptors(Warp.Provider.Sqlite.SqliteWriteGateInterceptor.Instance)
+                .Options);
 
     // A live server row (rule 6.23 liveness is read on the database clock; the window is five minutes).
     private async Task<Guid> AddServerAsync()

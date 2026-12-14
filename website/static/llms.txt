@@ -1,11 +1,11 @@
 # Warp
 
-> Warp is an MIT-licensed .NET 10 and .NET 11 library for background jobs, pub/sub messages, in-process requests and streams. It stores work in your own PostgreSQL or SQL Server database through your EF Core DbContext (transactional outbox, no message broker) and ships a real-time operations dashboard.
+> Warp is an MIT-licensed .NET 10 and .NET 11 library for background jobs, pub/sub messages, in-process requests and streams. It stores work in your own PostgreSQL or SQL Server database (or, for a single-host application, a SQLite file) through your EF Core DbContext (transactional outbox, no message broker) and ships a real-time operations dashboard.
 
 Facts an agent should get right:
 
 - NuGet package ids are `Moberg.Warp.*`; namespaces are `Warp.*`. Use the same version for every package.
-- Packages: `Moberg.Warp.Core` (always), `Moberg.Warp.Worker` (the server), one provider (`Moberg.Warp.Provider.PostgreSql` or `Moberg.Warp.Provider.SqlServer`), `Moberg.Warp.Dashboard`. Optional: `Moberg.Warp.Http`, `Moberg.Warp.Adapters.Http`, `Moberg.Warp.Adapters.Refit`, `Moberg.Warp.Bridge.Aws` (SQS / SNS message broker bridge).
+- Packages: `Moberg.Warp.Core` (always), `Moberg.Warp.Worker` (the server), one provider (`Moberg.Warp.Provider.PostgreSql`, `Moberg.Warp.Provider.SqlServer`, or `Moberg.Warp.Provider.Sqlite` for one host), `Moberg.Warp.Dashboard`. Optional: `Moberg.Warp.Http`, `Moberg.Warp.Adapters.Http`, `Moberg.Warp.Adapters.Refit`, `Moberg.Warp.Bridge.Aws` (SQS / SNS message broker bridge).
 - Register with `AddWarpServer<TContext>(opt => { opt.UsePostgreSql(); })` in a process that runs jobs, `AddWarp<TContext>` in one that only publishes. `AddWarpWorker` no longer exists.
 - Contracts and handlers: `IJob` / `IJobHandler<T>`, `IMessage` / `IMessageHandler<T>`, `IRequest<TResponse>` / `IRequestHandler<T, TResponse>`, `IStreamRequest<TResponse>` / `IStreamRequestHandler<T, TResponse>`. A source generator registers handlers; there is nothing to register by hand.
 - Publish with `IPublisher` (`Enqueue`, `Schedule`, `Publish`), then call `SaveChangesAsync` on the same DbContext: the job commits with your data.
@@ -79,6 +79,7 @@ Facts an agent should get right:
 - [Configuration](https://moberghr.github.io/warp/docs/operations/configuration.md): Workers, polling, retention, dispatcher mode, worker groups, schema, naming conventions
 - [EF Core Integration](https://moberghr.github.io/warp/docs/operations/ef-core-integration.md): DbContext setup, the server-internal context, migrations, compiled models, naming conventions
 - [Connection Pooling](https://moberghr.github.io/warp/docs/operations/connection-pooling.md): Which lock shapes need a session-mode connection; transaction-mode poolers (Neon -pooler, Supabase 6543, Azure 6432); Warp's own `:warp-server` pool
+- [SQLite](https://moberghr.github.io/warp/docs/operations/sqlite.md): The single-host SQLite provider: setup, what works, one writer at a time, lock files, the startup check, the .NET 10 driver guard, what Warp's tests skip
 - [Memory Footprint](https://moberghr.github.io/warp/docs/operations/memory.md): What a Warp server adds to an ASP.NET Core process (GC heap, JIT, native), how an idle server peaks then settles, and the .NET, C library and container settings that reduce it
 - [Crash Recovery](https://moberghr.github.io/warp/docs/operations/crash-recovery.md): Sliding invisibility timeout, keep-alive, stale job recovery
 - [Dashboard Auth](https://moberghr.github.io/warp/docs/operations/dashboard-auth.md): MapWarpDashboard + RequireAuthorization, built-in cookie login, localhost-only, the X-Warp-Request header and login throttling

@@ -34,7 +34,7 @@ public static class SagaServiceConfiguration
         {
             throw new InvalidOperationException(
                 "AddSagas() requires IWarpLockProvider to be registered. " +
-                "Call opt.UsePostgreSql() or opt.UseSqlServer() BEFORE opt.AddSagas().");
+                "Call opt.UsePostgreSql(), opt.UseSqlServer() or opt.UseSqlite() BEFORE opt.AddSagas().");
         }
 
         // SagaState and SagaJobLink entities are registered unconditionally by

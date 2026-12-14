@@ -1,4 +1,5 @@
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Time.Testing;
 using Moq;
@@ -7,6 +8,7 @@ using Warp.Core.Events;
 using Warp.Core.Models;
 using Warp.Core.Services;
 using Warp.Dashboard.Push;
+using Warp.Tests.Observability;
 using Warp.Tests.TestData;
 using XunitTestContext = Xunit.TestContext;
 
@@ -119,6 +121,24 @@ public class DashboardBroadcasterTests
     }
 
     [TimedFact]
+    public async Task Dispose_WithoutStopping_EndsTheLoopCleanly()
+    {
+        // As a host disposed after a stop that ran out of time does. BackgroundService.Dispose cancels the loop's token,
+        // and the broadcaster used to dispose its wake semaphore first, which left a wait already in progress pending
+        // forever. The test cannot tell when the loop is back in that wait, and the old code mostly passed it because the
+        // dispose landed first. It pins only that the loop ends without a failure. The worker and dispatcher tests pin
+        // the hang.
+        var logs = new CapturingLoggerProvider();
+        await using var harness = await Harness.StartAsync(TimeSpan.Zero, logs: logs);
+        harness.Signals.SignalJobFinalized();
+        await harness.WaitForBroadcasts(1);
+
+        // Act + Assert
+        await Should.NotThrowAsync(harness.DisposeUnstoppedAsync(TimeSpan.FromSeconds(5)));
+        logs.Logs.Where(x => x.Level >= LogLevel.Warning).ShouldBeEmpty();
+    }
+
+    [TimedFact]
     public async Task MinBroadcastInterval_FirstSignal_IsNotHeldByTheFloor()
     {
         // The fake clock never moves here, so a broadcast that waited on the floor would never arrive.
@@ -227,8 +247,9 @@ public class DashboardBroadcasterTests
             IDashboardStatsService? stats = null,
             int? connectedClients = null,
             TimeProvider? time = null,
-            DashboardConnectionCounter? connections = null)
-            => StartOnExistingSignalsAsync(new ServerTaskSignals<TestContext>(), coalesceWindow, minBroadcastInterval, stats, connectedClients, time, connections);
+            DashboardConnectionCounter? connections = null,
+            CapturingLoggerProvider? logs = null)
+            => StartOnExistingSignalsAsync(new ServerTaskSignals<TestContext>(), coalesceWindow, minBroadcastInterval, stats, connectedClients, time, connections, logs);
 
         public static async Task<Harness> StartOnExistingSignalsAsync(
             ServerTaskSignals<TestContext> signals,
@@ -237,7 +258,8 @@ public class DashboardBroadcasterTests
             IDashboardStatsService? stats = null,
             int? connectedClients = null,
             TimeProvider? time = null,
-            DashboardConnectionCounter? connections = null)
+            DashboardConnectionCounter? connections = null,
+            CapturingLoggerProvider? logs = null)
         {
             var hub = new FakeHubContext();
 
@@ -275,7 +297,7 @@ public class DashboardBroadcasterTests
                 configuration,
                 time ?? TimeProvider.System,
                 scopeFactory,
-                NullLogger<DashboardBroadcaster<TestContext>>.Instance,
+                logs is null ? NullLogger<DashboardBroadcaster<TestContext>>.Instance : new CapturingLoggerFactory(logs).CreateLogger<DashboardBroadcaster<TestContext>>(),
                 connections);
 
             var harness = new Harness(broadcaster, signals, hub);
@@ -285,6 +307,15 @@ public class DashboardBroadcasterTests
         }
 
         public Task WaitForBroadcasts(int expected) => Hub.WaitForBroadcastsAsync(expected);
+
+        // Disposes the broadcaster without stopping it first, as a host disposed after a stop that ran out of time does,
+        // and waits for its loop to end.
+        public Task DisposeUnstoppedAsync(TimeSpan timeout)
+        {
+            _broadcaster.Dispose();
+
+            return _broadcaster.ExecuteTask!.WaitAsync(timeout, XunitTestContext.Current.CancellationToken);
+        }
 
         public async Task StopAsync()
         {

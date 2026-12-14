@@ -465,6 +465,8 @@ public abstract class ClusterTaskQueriesTestsBase : IAsyncLifetime
     [TimedFact]
     public async Task RegisterClusterTasks_AnotherServerInsertsTheRowMeanwhile_UpdatesItInsteadOfFailing()
     {
+        SqliteSkip.When(_fixture, "no row locks: the other server's open insert holds the database's write lock, so the registration cannot start until it commits; the race this pins cannot occur");
+
         // Two servers starting together: the other one's insert of the same task is still uncommitted when
         // this registration runs, so this one waits on the key and then finds the row. EF's insert used to
         // fail there with a duplicate key, logged at Error by EF for every lost race.
