@@ -38,47 +38,6 @@ public class DispatcherWorkerAvailabilityTests
     }
 
     [TimedFact]
-    public async Task Dispose_WhileTheDispatcherWaitsForASlotAndItsStopIsUnderWay_TheWaitStillEnds()
-    {
-        // Rule 2.22: a stop whose token had expired does not wait for the dispatcher, and WarpDispatcher.Dispose
-        // disposes its availability at once. A cancelled SemaphoreSlim wait removes itself only after a hop to
-        // the thread pool; disposed before that, the wait never ended and the group's loop stayed parked.
-        var availability = new DispatcherWorkerAvailability(workerCount: 1, prefetchCount: 0);
-        availability.Reserve(1);
-        using var stopping = new CancellationTokenSource();
-
-        // The waiter is in place once the call returns a pending task.
-        var wait = availability.WaitForFreeSlotAsync(TimeSpan.FromHours(1), stopping.Token);
-        wait.IsCompleted.ShouldBeFalse();
-
-        // Registered after the wait, so it runs before the wait's own callback (newest first) and holds the
-        // cancellation until Dispose has returned: the race, held open.
-        using var disposed = new ManualResetEventSlim();
-        var cancelling = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        await using var hold = stopping.Token.Register(() =>
-        {
-            cancelling.TrySetResult();
-            disposed.Wait();
-        });
-
-        var cancel = Task.Run(stopping.Cancel);
-        await cancelling.Task;
-        try
-        {
-            availability.Dispose();
-        }
-        finally
-        {
-            disposed.Set();
-        }
-
-        await cancel;
-
-        // Returns as soon as the wait ends; the bound only turns the hang into a failure that names it.
-        await Should.ThrowAsync<OperationCanceledException>(() => wait.WaitAsync(TimeSpan.FromSeconds(5)));
-    }
-
-    [TimedFact]
     public async Task WaitForFreeSlotAsync_AFullGroupFreesASlot_WakesTheDispatcher()
     {
         // The dispatcher of a full group waits for a freed slot instead of polling (rule 6.19).
@@ -91,6 +50,25 @@ public class DispatcherWorkerAvailabilityTests
 
         // Assert
         (await waiting).ShouldBeTrue("freeing a slot in a full group did not wake the dispatcher");
+    }
+
+    [TimedFact]
+    public async Task WaitForFreeSlotAsync_DisposedThenCancelled_EndsCancelled()
+    {
+        // A host disposed after a stop that ran out of time disposes the group while its dispatcher waits for a slot, and
+        // only then is the wait's token cancelled. Disposing the semaphore under that wait left it pending forever, and
+        // the dispatcher's claim loop with it.
+        var availability = new DispatcherWorkerAvailability(workerCount: 1, prefetchCount: 0);
+        availability.Reserve(1);
+        using var stop = new CancellationTokenSource();
+        var waiting = availability.WaitForFreeSlotAsync(TimeSpan.FromHours(1), stop.Token);
+
+        // Act
+        availability.Dispose();
+        await stop.CancelAsync();
+
+        // Assert
+        await Should.ThrowAsync<OperationCanceledException>(waiting.WaitAsync(TimeSpan.FromSeconds(5), Xunit.TestContext.Current.CancellationToken));
     }
 
     [TimedFact]

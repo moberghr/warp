@@ -7,7 +7,7 @@
 
 ## Project
 
-Warp is a distributed job processing and message queue library for .NET 10 and .NET 11. Provider-agnostic core (`Warp.Core`) plus Postgres / SQL Server providers, a worker runtime (`Warp.Worker`), a dashboard (`Warp.Dashboard`), and optional HTTP exposure (`Warp.Http`).
+Warp is a distributed job processing and message queue library for .NET 10 and .NET 11. Provider-agnostic core (`Warp.Core`) plus Postgres / SQL Server providers and a single-host SQLite provider, a worker runtime (`Warp.Worker`), a dashboard (`Warp.Dashboard`), and optional HTTP exposure (`Warp.Http`).
 
 ## Critical rules (always apply)
 
@@ -44,7 +44,7 @@ Full guide: `.claude/references/coding-guidelines.md`.
 - Everything is a `Job` with `Kind` discriminator. `ParentJobId` chain handles all relationships.
 - Workers are pure executors of `Kind=Job`. Routing/orchestration lives in `IServerTask` impls driven by `ServerTaskHost<TContext>`.
 - In-memory `IRequest<T>` / `IStreamRequest<T>` go through `IMediator`, never the DB.
-- No raw SQL in `Warp.Core` — only in `Warp.Provider.PostgreSql` / `Warp.Provider.SqlServer`.
+- No raw SQL in `Warp.Core` — only in `Warp.Provider.PostgreSql` / `Warp.Provider.SqlServer` / `Warp.Provider.Sqlite`.
 - Addon order matters: `AddRetry()` before `AddTimeout()`; `AddConcurrency()` before `AddRateLimit()`.
 
 Full details: `.claude/rules/architecture.md`, `.claude/references/architecture-principles.md`.

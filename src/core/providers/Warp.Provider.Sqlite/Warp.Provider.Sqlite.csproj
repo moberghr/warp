@@ -1,0 +1,38 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+	<PropertyGroup>
+		<TargetFrameworks>net10.0;net11.0</TargetFrameworks>
+		<ImplicitUsings>enable</ImplicitUsings>
+		<Nullable>enable</Nullable>
+		<PackageId>Moberg.Warp.Provider.Sqlite</PackageId>
+		<Description>SQLite provider for Moberg.Warp, for single-host deployments: job claim and row SQL, file-based distributed lock, startup checks, and exception classification.</Description>
+	</PropertyGroup>
+
+	<ItemGroup>
+		<InternalsVisibleTo Include="Warp.Tests" />
+	</ItemGroup>
+
+	<ItemGroup>
+		<PackageReference Include="DistributedLock.FileSystem" Version="1.0.3" />
+	</ItemGroup>
+
+	<!-- net10.0 builds against the 10.x line, net11.0 against 11.x (EF Core and Microsoft.Extensions majors track the TFM). -->
+	<ItemGroup Condition="'$(TargetFramework)' == 'net10.0'">
+		<PackageReference Include="Microsoft.EntityFrameworkCore.Sqlite" Version="10.0.5" />
+		<!-- Override the vulnerable SQLitePCLRaw.lib.e_sqlite3 2.1.11 (GHSA-2m69-gcr7-jv3q) that
+		     EF Core's Sqlite provider pulls transitively on net10.0; 2.1.12 is patched. EF Core 11's Sqlite
+		     provider already depends on SQLitePCLRaw 3.x, so net11.0 needs no override. NuGetAuditMode=all +
+		     TreatWarningsAsErrors turns the transitive advisory into a build error otherwise. -->
+		<PackageReference Include="SQLitePCLRaw.bundle_e_sqlite3" Version="2.1.12" />
+	</ItemGroup>
+
+	<ItemGroup Condition="'$(TargetFramework)' == 'net11.0'">
+		<PackageReference Include="Microsoft.EntityFrameworkCore.Sqlite" Version="11.0.0" />
+	</ItemGroup>
+
+	<ItemGroup>
+		<ProjectReference Include="..\..\Warp.Core\Warp.Core.csproj" />
+		<ProjectReference Include="..\..\Warp.Worker\Warp.Worker.csproj" />
+	</ItemGroup>
+
+</Project>

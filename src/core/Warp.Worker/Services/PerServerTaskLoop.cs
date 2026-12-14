@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using System.Diagnostics.CodeAnalysis;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -20,8 +19,7 @@ namespace Warp.Worker.Services;
 /// on success, writes a <see cref="ServerLog"/> row with the task's name.
 /// </para>
 /// </summary>
-[SuppressMessage("Design", "CA1001:Types that own disposable fields should be disposable", Justification = "Its semaphores are never disposed: a wait still parked in one would never end (see the field comment).")]
-internal sealed class PerServerTaskLoop<TContext>
+internal sealed class PerServerTaskLoop<TContext> : IDisposable
     where TContext : DbContext
 {
     private readonly ServerTaskInfo _info;
@@ -31,10 +29,6 @@ internal sealed class PerServerTaskLoop<TContext>
     private readonly Guid _serverId;
     private readonly ILogger _logger;
     private readonly TimeSpan _signalInterval;
-
-    // Never disposed: a wait still parked in it when it is disposed never ends (Dispose clears the waiter list
-    // before the cancelled wait can remove itself; the host's stop hung). Nothing reads AvailableWaitHandle, so it
-    // holds nothing to release, and a late Release (a signal racing the shutdown) stays harmless.
     private readonly SemaphoreSlim _wake = new(0, 1);
     private readonly Lock _gate = new();
 
@@ -162,6 +156,14 @@ internal sealed class PerServerTaskLoop<TContext>
 
             return false;
         }
+    }
+
+    public void Dispose()
+    {
+        // _wake is deliberately not disposed. A SemaphoreSlim disposed while a WaitAsync on it is ending (its token
+        // cancelled, its timeout passed) can leave that wait pending forever, and RunAsync with it: a host disposed
+        // right after a stop that ran out of time never finished its server tasks. It holds nothing to free unless
+        // its AvailableWaitHandle is read, which nothing does.
     }
 
     private async Task WriteServerLogAsync(string status, string? message, double durationMs)

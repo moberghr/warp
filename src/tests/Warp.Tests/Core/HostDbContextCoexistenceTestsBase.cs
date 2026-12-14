@@ -13,6 +13,7 @@ using Warp.Core;
 using Warp.Core.Interceptors;
 using Warp.Core.Metrics;
 using Warp.Tests.Fixtures;
+using Warp.Tests.Helpers;
 
 namespace Warp.Tests.Core;
 
@@ -43,22 +44,22 @@ public abstract class HostDbContextCoexistenceTestsBase : IAsyncLifetime
     [TimedFact]
     public async Task SaveChanges_HostInterceptor_SameCountsAndStampsWithAndWithoutWarp()
     {
-        var (connectionString, isPostgres) = await ProbeAsync();
-        await using var connection = CreateConnection(connectionString, isPostgres);
+        var (connectionString, kind) = await ProbeAsync();
+        await using var connection = CreateConnection(connectionString, kind);
         await connection.OpenAsync(Ct);
         await using var transaction = await connection.BeginTransactionAsync(Ct);
 
         var plainInterceptor = new AuditInterceptor();
-        await using (var plain = CreatePlainContext(connection, isPostgres, plainInterceptor))
+        await using (var plain = CreatePlainContext(connection, kind, plainInterceptor))
         {
             await plain.Database.UseTransactionAsync(transaction, Ct);
             await CreateHostTableAsync(plain);
         }
 
-        var plainOutcome = await SaveTwiceAsync(CreatePlainContext(connection, isPostgres, plainInterceptor), transaction, "plain");
+        var plainOutcome = await SaveTwiceAsync(CreatePlainContext(connection, kind, plainInterceptor), transaction, "plain");
 
         var warpInterceptor = new AuditInterceptor();
-        await using var provider = BuildWarpProvider(connection, isPostgres, warpInterceptor);
+        await using var provider = BuildWarpProvider(connection, kind, warpInterceptor);
         await using var scope = provider.CreateAsyncScope();
         var warpOutcome = await SaveTwiceAsync(scope.ServiceProvider.GetRequiredService<HostDbContext>(), transaction, "warp");
 
@@ -72,17 +73,17 @@ public abstract class HostDbContextCoexistenceTestsBase : IAsyncLifetime
     [TimedFact]
     public async Task SaveChangesAsync_EntityWithoutConcurrencyToken_IsUntouchedByWarpInterceptor()
     {
-        var (connectionString, isPostgres) = await ProbeAsync();
-        await using var connection = CreateConnection(connectionString, isPostgres);
+        var (connectionString, kind) = await ProbeAsync();
+        await using var connection = CreateConnection(connectionString, kind);
         await connection.OpenAsync(Ct);
         await using var transaction = await connection.BeginTransactionAsync(Ct);
-        await using (var plain = CreatePlainContext(connection, isPostgres, new AuditInterceptor()))
+        await using (var plain = CreatePlainContext(connection, kind, new AuditInterceptor()))
         {
             await plain.Database.UseTransactionAsync(transaction, Ct);
             await CreateHostTableAsync(plain);
         }
 
-        await using var provider = BuildWarpProvider(connection, isPostgres, new AuditInterceptor());
+        await using var provider = BuildWarpProvider(connection, kind, new AuditInterceptor());
         await using var scope = provider.CreateAsyncScope();
         var context = scope.ServiceProvider.GetRequiredService<HostDbContext>();
         await context.Database.UseTransactionAsync(transaction, Ct);
@@ -116,9 +117,9 @@ public abstract class HostDbContextCoexistenceTestsBase : IAsyncLifetime
     [TimedFact]
     public async Task GetDifferences_WarpEnabledHostModel_CreatesEveryWarpSchemaTableAndTheSloMetricColumns()
     {
-        var (connectionString, isPostgres) = await ProbeAsync();
-        await using var connection = CreateConnection(connectionString, isPostgres);
-        await using var provider = BuildWarpProvider(connection, isPostgres, new AuditInterceptor());
+        var (connectionString, kind) = await ProbeAsync();
+        await using var connection = CreateConnection(connectionString, kind);
+        await using var provider = BuildWarpProvider(connection, kind, new AuditInterceptor());
         await using var scope = provider.CreateAsyncScope();
         var context = scope.ServiceProvider.GetRequiredService<HostDbContext>();
         var relationalModel = context.GetService<IDesignTimeModel>().Model.GetRelationalModel();
@@ -234,31 +235,35 @@ public abstract class HostDbContextCoexistenceTestsBase : IAsyncLifetime
         }
     }
 
-    private static HostDbContext CreatePlainContext(DbConnection connection, bool isPostgres, AuditInterceptor interceptor)
+    private static HostDbContext CreatePlainContext(DbConnection connection, TestDatabaseKind kind, AuditInterceptor interceptor)
     {
         var builder = new DbContextOptionsBuilder<HostDbContext>();
-        ConfigureHost(builder, connection, isPostgres, interceptor);
+        ConfigureHost(builder, connection, kind, interceptor);
 
         return new HostDbContext(builder.Options);
     }
 
-    private static ServiceProvider BuildWarpProvider(DbConnection connection, bool isPostgres, AuditInterceptor interceptor)
+    private static ServiceProvider BuildWarpProvider(DbConnection connection, TestDatabaseKind kind, AuditInterceptor interceptor)
     {
         var services = new ServiceCollection();
         services.AddLogging();
 
         // AddDbContext first: AddWarp hooks the registered options (the documented ordering caveat).
-        services.AddDbContext<HostDbContext>(x => ConfigureHost(x, connection, isPostgres, interceptor));
+        services.AddDbContext<HostDbContext>(x => ConfigureHost(x, connection, kind, interceptor));
         services.AddWarp<HostDbContext>(x => x.AddMetrics(y => y.CollectMeter("Host.Coexistence")));
 
         return services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true });
     }
 
-    private static void ConfigureHost(DbContextOptionsBuilder builder, DbConnection connection, bool isPostgres, AuditInterceptor interceptor)
+    private static void ConfigureHost(DbContextOptionsBuilder builder, DbConnection connection, TestDatabaseKind kind, AuditInterceptor interceptor)
     {
-        if (isPostgres)
+        if (kind == TestDatabaseKind.PostgreSql)
         {
             builder.UseNpgsql(connection);
+        }
+        else if (kind == TestDatabaseKind.Sqlite)
+        {
+            builder.UseSqlite(connection);
         }
         else
         {
@@ -268,14 +273,18 @@ public abstract class HostDbContextCoexistenceTestsBase : IAsyncLifetime
         builder.UseSnakeCaseNamingConvention().AddInterceptors(interceptor);
     }
 
-    private static DbConnection CreateConnection(string connectionString, bool isPostgres)
-        => isPostgres ? new NpgsqlConnection(connectionString) : new SqlConnection(connectionString);
+    private static DbConnection CreateConnection(string connectionString, TestDatabaseKind kind) => kind switch
+    {
+        TestDatabaseKind.PostgreSql => new NpgsqlConnection(connectionString),
+        TestDatabaseKind.Sqlite => new Microsoft.Data.Sqlite.SqliteConnection(connectionString),
+        _ => new SqlConnection(connectionString),
+    };
 
-    private async Task<(string ConnectionString, bool IsPostgres)> ProbeAsync()
+    private async Task<(string ConnectionString, TestDatabaseKind Kind)> ProbeAsync()
     {
         await using var probe = _fixture.CreateContext();
 
-        return (probe.Database.GetConnectionString()!, probe.Database.ProviderName?.Contains("Npgsql", StringComparison.Ordinal) == true);
+        return (probe.Database.GetConnectionString()!, TestDatabase.KindOf(probe));
     }
 
     private sealed record SaveOutcome(int SyncCalls, int AsyncCalls, int Stamped, DateTime? AuditedAt);

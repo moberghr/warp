@@ -81,6 +81,8 @@ public abstract class ConcurrentClaimTestsBase : IAsyncLifetime
     [TimedFact]
     public async Task ClaimEnqueuedJobs_RowHeldByOtherTransaction_ClaimerSkipsIt()
     {
+        SqliteSkip.When(_fixture, "no row locks: another transaction's write holds the whole database, so there is no locked row to skip past");
+
         // The concurrent-claim tests prove the happy path — parallel claimers never double-claim.
         // This one proves the mechanism itself: given a row whose lock is *deliberately* held by
         // another transaction, the atomic UPDATE ... SKIP LOCKED claim must pass it over rather
@@ -232,6 +234,8 @@ public abstract class ConcurrentClaimTestsBase : IAsyncLifetime
     [TimedFact]
     public async Task ClaimEnqueuedJobs_WhileAnOlderRowsInsertIsUncommitted_ClaimsTheNewerCommittedRow()
     {
+        SqliteSkip.When(_fixture, "no row locks: the open insert's transaction holds the database's write lock, so a claim waits for it to end instead of passing over the uncommitted row");
+
         var ct = Xunit.TestContext.Current.CancellationToken;
         var oldest = DateTime.UtcNow.AddMinutes(-1);
         Job Row(DateTime scheduleTime) =>
@@ -469,6 +473,8 @@ public abstract class ConcurrentClaimTestsBase : IAsyncLifetime
     [TimedFact]
     public async Task ClaimEnqueuedMessages_WhileAnotherClaimIsOpen_ClaimsTheNextBatch()
     {
+        SqliteSkip.When(_fixture, "no row locks: the open claim's transaction holds the database's write lock, so a second claim waits for it to end instead of taking the next batch");
+
         // The message router claims inside its own transaction, and its claim has the job claim's lock shape
         // (UPDLOCK + READPAST under TOP), so it shares that claim's plan hazard (rule 6.27). Compiled on a
         // small table, SQL Server read it as a scan + Sort that U-locks every enqueued message before TOP

@@ -43,7 +43,7 @@ public static class WarpBuilderExtensions
     /// });
     /// </code>
     /// Call order matters if both bind and explicit property assignment are used — the last
-    /// write wins. Provider opt-in (<c>UsePostgreSql()</c> / <c>UseSqlServer()</c>) must still
+    /// write wins. Provider opt-in (<c>UsePostgreSql()</c> / <c>UseSqlServer()</c> / <c>UseSqlite()</c>) must still
     /// be called explicitly; it's a DI service registration, not a config field.
     /// </summary>
     public static IWarpBuilder<TContext> BindConfiguration<TContext>(

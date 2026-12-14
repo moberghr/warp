@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using System.Diagnostics.CodeAnalysis;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -65,8 +64,7 @@ internal static class ClusterTaskTimings
 /// the whole cluster (rule 6.18). While a server from before the lease is alive, each run also
 /// takes the task's old lock, so a task never runs on an old and a new server at once during a deploy.
 /// </summary>
-[SuppressMessage("Design", "CA1001:Types that own disposable fields should be disposable", Justification = "Its semaphores are never disposed: a wait still parked in one would never end (see the field comment).")]
-internal sealed class ClusterTaskScheduler<TContext>
+internal sealed class ClusterTaskScheduler<TContext> : IDisposable
     where TContext : DbContext
 {
     private readonly Dictionary<string, Entry> _entries;
@@ -77,10 +75,6 @@ internal sealed class ClusterTaskScheduler<TContext>
     private readonly ILogger _logger;
     private readonly TimeSpan _signalInterval;
     private readonly TimeSpan _liveWindow;
-
-    // Never disposed: a wait still parked in either when it is disposed never ends (Dispose clears the waiter list
-    // before the cancelled wait can remove itself; the host's stop hung). Nothing reads AvailableWaitHandle, so it
-    // holds nothing to release, and a late Release (a signal racing the shutdown) stays harmless.
     private readonly SemaphoreSlim _wake = new(0, 1);
     private readonly SemaphoreSlim _timerSlots;
     private int _wakes;
@@ -722,6 +716,15 @@ internal sealed class ClusterTaskScheduler<TContext>
     }
 
     private static TimeSpan Min(TimeSpan a, TimeSpan b) => a < b ? a : b;
+
+    public void Dispose()
+    {
+        // _wake and _timerSlots are deliberately not disposed. A SemaphoreSlim disposed while a WaitAsync on it is
+        // ending (its token cancelled, its timeout passed) can leave that wait pending forever, and RunAsync with it:
+        // a host disposed right after a stop that ran out of time never finished its server tasks. A run still going
+        // would also release a disposed slot. They hold nothing to free unless AvailableWaitHandle is read, which
+        // nothing does.
+    }
 
     private sealed class Entry(ServerTaskInfo info)
     {

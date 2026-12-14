@@ -32,7 +32,7 @@ public abstract class PerServerTaskLoopTestsBase : IAsyncLifetime
         // The heartbeat beat every five seconds, and each beat also updated a per-server status row that
         // said the same thing. What the heartbeat does is its record; a successful run writes nothing else.
         var task = new StubTask(_ => Task.FromResult<string?>(null));
-        var loop = BuildLoop(task, TimeSpan.Zero);
+        using var loop = BuildLoop(task, TimeSpan.Zero);
 
         // Act
         var didWork = await loop.RunOnceAsync(Ct);
@@ -56,7 +56,7 @@ public abstract class PerServerTaskLoopTestsBase : IAsyncLifetime
             await seed.SaveChangesAsync(Ct);
         }
 
-        var loop = BuildLoop(task, TimeSpan.Zero, serverId);
+        using var loop = BuildLoop(task, TimeSpan.Zero, serverId);
 
         // Act
         await loop.RunOnceAsync(Ct);
@@ -83,7 +83,7 @@ public abstract class PerServerTaskLoopTestsBase : IAsyncLifetime
                 return Task.FromResult<string?>(null);
             },
             TimeSpan.FromHours(1));
-        var loop = BuildLoop(task, TimeSpan.Zero);
+        using var loop = BuildLoop(task, TimeSpan.Zero);
         using var stop = new CancellationTokenSource();
         var running = loop.RunAsync(stop.Token);
         try
@@ -101,6 +101,34 @@ public abstract class PerServerTaskLoopTestsBase : IAsyncLifetime
             await stop.CancelAsync();
             await running;
         }
+    }
+
+    [TimedFact]
+    public async Task RunAsync_DisposedWhileWaitingThenStopped_Ends()
+    {
+        // A host disposed after a stop that ran out of time (a handler that ignores its token) disposes the loop while it
+        // waits for its interval, and only then is the wait's token cancelled. Disposing the wake semaphore under that
+        // wait left it pending forever, and the server's task loop with it.
+        using var ran = new SemaphoreSlim(0);
+        var task = new StubTask(
+            _ =>
+            {
+                ran.Release();
+
+                return Task.FromResult<string?>(null);
+            },
+            TimeSpan.FromHours(1));
+        using var loop = BuildLoop(task, TimeSpan.Zero);
+        using var stop = new CancellationTokenSource();
+        var running = loop.RunAsync(stop.Token);
+        (await ran.WaitAsync(TimeSpan.FromSeconds(5), Ct)).ShouldBeTrue("the first run did not happen at once");
+
+        // Act
+        loop.Dispose();
+        await stop.CancelAsync();
+
+        // Assert
+        await Should.NotThrowAsync(running.WaitAsync(TimeSpan.FromSeconds(5), Ct));
     }
 
     private PerServerTaskLoop<TestContext> BuildLoop(StubTask task, TimeSpan signalInterval, Guid? serverId = null)

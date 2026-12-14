@@ -13,6 +13,7 @@
     <ProjectReference Include="../../core/Warp.Core/Warp.Core.csproj" />
     <ProjectReference Include="../../core/Warp.Worker/Warp.Worker.csproj" />
     <ProjectReference Include="../../core/providers/Warp.Provider.PostgreSql/Warp.Provider.PostgreSql.csproj" />
+    <ProjectReference Include="../../core/providers/Warp.Provider.Sqlite/Warp.Provider.Sqlite.csproj" />
     <ProjectReference Include="../../core/providers/Warp.Provider.SqlServer/Warp.Provider.SqlServer.csproj" />
     <ProjectReference Include="../../demo/Warp.Test.Shared/Warp.Test.Shared.csproj" />
   </ItemGroup>

@@ -84,8 +84,10 @@ public class WarpDispatcher<TContext> : BackgroundService
 
     public override void Dispose()
     {
-        // _signal and the availability's slot semaphore are not disposed (rule 2.22): a stop whose token had
-        // expired does not wait for ExecuteAsync, and a wait parked in a disposed SemaphoreSlim never ends.
+        // _signal is deliberately not disposed. A SemaphoreSlim disposed while a WaitAsync on it is ending (its token
+        // cancelled, its timeout passed) can leave that wait pending forever, and the claim loop with it. It holds
+        // nothing to free unless its AvailableWaitHandle is read, which nothing does.
+        _availability.Dispose();
         base.Dispose();
         GC.SuppressFinalize(this);
     }
