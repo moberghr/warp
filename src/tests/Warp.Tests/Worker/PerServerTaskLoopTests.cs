@@ -103,6 +103,34 @@ public abstract class PerServerTaskLoopTestsBase : IAsyncLifetime
         }
     }
 
+    [TimedFact]
+    public async Task RunAsync_DisposedWhileWaitingThenStopped_Ends()
+    {
+        // A host disposed after a stop that ran out of time (a handler that ignores its token) disposes the loop while it
+        // waits for its interval, and only then is the wait's token cancelled. Disposing the wake semaphore under that
+        // wait left it pending forever, and the server's task loop with it.
+        using var ran = new SemaphoreSlim(0);
+        var task = new StubTask(
+            _ =>
+            {
+                ran.Release();
+
+                return Task.FromResult<string?>(null);
+            },
+            TimeSpan.FromHours(1));
+        using var loop = BuildLoop(task, TimeSpan.Zero);
+        using var stop = new CancellationTokenSource();
+        var running = loop.RunAsync(stop.Token);
+        (await ran.WaitAsync(TimeSpan.FromSeconds(5), Ct)).ShouldBeTrue("the first run did not happen at once");
+
+        // Act
+        loop.Dispose();
+        await stop.CancelAsync();
+
+        // Assert
+        await Should.NotThrowAsync(running.WaitAsync(TimeSpan.FromSeconds(5), Ct));
+    }
+
     private PerServerTaskLoop<TestContext> BuildLoop(StubTask task, TimeSpan signalInterval, Guid? serverId = null)
     {
         var services = new ServiceCollection();

@@ -45,7 +45,7 @@ internal static class RunningTestServers
         }
         catch (TimeoutException)
         {
-            var ids = string.Join(", ", stillRunning.Where(x => !x.Value.Task.IsCompleted).Select(x => $"{x.Key} (not ended: {WarpTestServer.PendingLoops(x.Key)})"));
+            var ids = string.Join(", ", stillRunning.Where(x => !x.Value.Task.IsCompleted).Select(x => x.Key));
 
             throw new InvalidOperationException(
                 $"WarpTestServer(s) {ids} of an earlier test are still running against this database after {WaitBudget}. A test that does not dispose its server leaves it claiming the next test's jobs.");

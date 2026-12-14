@@ -42,6 +42,8 @@ public class WarpTestServer : IAsyncDisposable
     private readonly IHost _host;
     private readonly IDatabaseFixture _fixture;
     private Task _workEnded = Task.CompletedTask;
+    private IReadOnlyList<WorkLoop> _workLoops = [];
+    private Guid _stoppedServerId;
 
     private WarpTestServer(IHost host, IDatabaseFixture fixture)
     {
@@ -841,7 +843,9 @@ public class WarpTestServer : IAsyncDisposable
                 $"[WARP-PRE-STOP-DIAG server={ServerId}] capture failed: {ex.GetType().Name}: {ex.Message}");
         }
 
-        _workEnded = await StopAndDisposeAsync(_host, _fixture, ServerId);
+        // Read now: ServerId resolves from the host's services, which are gone once it is disposed.
+        _stoppedServerId = ServerId;
+        (_workEnded, _workLoops) = await StopAndDisposeAsync(_host, _fixture, _stoppedServerId);
     }
 
     /// <summary>
@@ -861,7 +865,26 @@ public class WarpTestServer : IAsyncDisposable
         }
         catch (TimeoutException)
         {
-            await Console.Error.WriteLineAsync($"[WARP-STOP-DIAG server={ServerId}] loops not ended after {timeout}: {PendingLoops(ServerId)}");
+            // Which loop is stuck is the whole question when this fails; the assertion message cannot say it.
+            var stuck = _workLoops.Where(x => !x.Loop.IsCompleted).ToList();
+            await Console.Error.WriteLineAsync(
+                $"[WARP-WORK-NOT-ENDED server={_stoppedServerId}] still running after {timeout}: {string.Join(", ", stuck.Select(x => x.Name))}");
+            foreach (var loop in stuck)
+            {
+                await Console.Error.WriteLineAsync(
+                    $"[WARP-WORK-NOT-ENDED server={_stoppedServerId}] {loop.Name} awaits:{Environment.NewLine}{string.Join(Environment.NewLine, AsyncChain.Describe(loop.Loop))}");
+                await Console.Error.WriteLineAsync(
+                    $"[WARP-WORK-NOT-ENDED server={_stoppedServerId}] pending async methods of {loop.Name} and its parts:{Environment.NewLine}{string.Join(Environment.NewLine, AsyncChain.DescribeMethodsOf(Parts(loop.Owner)))}");
+                if (string.Equals(loop.Name, "ServerTaskHost", StringComparison.Ordinal))
+                {
+                    await Console.Error.WriteLineAsync($"[WARP-WORK-NOT-ENDED server={_stoppedServerId}] {ServerTaskRuns(loop.Owner)}");
+                }
+            }
+
+            if (_fixture is SqliteClassFixture sqlite)
+            {
+                await Console.Error.WriteLineAsync($"[WARP-WORK-NOT-ENDED server={_stoppedServerId}] {WriteGateState(sqlite)}");
+            }
 
             return false;
         }
@@ -876,14 +899,10 @@ public class WarpTestServer : IAsyncDisposable
     // that hit ShutdownTimeout leaves a handler that ignores its token running, and when it returns its worker
     // finalizes the job. Reported stopped at once, the next test's reset ran while that write was in flight
     // and deadlocked with it (40P01 inside Respawner.ResetAsync). The next test's ResetAsync waits for it.
-    private static async Task<Task> StopAndDisposeAsync(IHost host, IDatabaseFixture fixture, Guid serverId)
+    private static async Task<(Task WorkEnded, IReadOnlyList<WorkLoop> Loops)> StopAndDisposeAsync(IHost host, IDatabaseFixture fixture, Guid serverId)
     {
         Task workEnded;
-
-        // Until the worker loops have ended, not only until StopAsync returns (StallWatchdog).
-        var watched = StallWatchdog.Watch(
-            StallWatchdog.Enabled ? $"stop server={serverId} db={DatabaseLabel(fixture)}" : string.Empty,
-            () => DescribePendingLoops(serverId));
+        IReadOnlyList<WorkLoop> loops;
         try
         {
             ServerLifecycleTrace.Record(serverId, "IHost.StopAsync starting");
@@ -893,19 +912,15 @@ public class WarpTestServer : IAsyncDisposable
         }
         finally
         {
-            var loops = WorkerLoops(host, serverId);
+            loops = WorkerLoops(host);
             host.Dispose();
 
             // Never faults: a loop that threw has still ended, which is all the next test needs.
-            workEnded = loops.ContinueWith(
+            workEnded = Task.WhenAll(loops.Select(x => x.Loop)).ContinueWith(
                 x =>
                 {
                     _ = x.Exception;
                     ServerLifecycleTrace.Record(serverId, "Worker loops ended");
-                    StoppingLoops.TryRemove(serverId, out _);
-                    StoppingServices.TryRemove(serverId, out _);
-                    StoppingHosted.TryRemove(serverId, out _);
-                    watched.Dispose();
                     RunningTestServers.Stopped(fixture, serverId);
                 },
                 CancellationToken.None,
@@ -913,83 +928,19 @@ public class WarpTestServer : IAsyncDisposable
                 TaskScheduler.Default);
         }
 
-        return workEnded;
-    }
-
-    private static string DatabaseLabel(IDatabaseFixture fixture)
-    {
-        using var context = fixture.CreateContext();
-        var connectionString = context.Database.GetConnectionString() ?? "?";
-
-        return connectionString.Length <= 120 ? connectionString : connectionString[^120..];
+        return (workEnded, loops);
     }
 
     // Every background loop of the host, including the worker loops WarpSingleWorkerHost and WarpDispatcherHost
     // start themselves and keep in a private list, and each completion flusher's loop. Read by reflection: the
     // fixture must not need a production seam. A renamed field fails loudly here rather than silently waiting
     // for nothing.
-    // The loops of each stopped server that have not ended yet, by service name: a stop that never completes says
-    // which background service is still running (RunningTestServers, WaitForWorkToEndAsync).
-    private static readonly System.Collections.Concurrent.ConcurrentDictionary<Guid, IReadOnlyList<(string Name, Task? Loop)>> StoppingLoops = new();
-
-    private static readonly System.Collections.Concurrent.ConcurrentDictionary<Guid, List<BackgroundService>> StoppingServices = new();
-
-    private static readonly System.Collections.Concurrent.ConcurrentDictionary<Guid, List<IHostedService>> StoppingHosted = new();
-
-    // Every hosted service of the stopped server in registration order (the host stops them in reverse): whether a
-    // BackgroundService was asked to stop (its stopping token cancelled) and whether its loop ended.
-    private static string DescribeHostedServices(Guid serverId)
-    {
-        if (!StoppingHosted.TryGetValue(serverId, out var hosted))
-        {
-            return string.Empty;
-        }
-
-        var field = typeof(BackgroundService).GetField("_stoppingCts", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
-
-        return string.Join(
-            Environment.NewLine,
-            hosted.Select((x, i) => x is BackgroundService background
-                ? $"  {i,2} {Name(x)}: stop requested={(field?.GetValue(background) as CancellationTokenSource)?.IsCancellationRequested} ended={background.ExecuteTask?.IsCompleted}"
-                : $"  {i,2} {Name(x)} (IHostedService)"));
-    }
-
-    private static string DescribePendingLoops(Guid serverId)
-    {
-        if (!StoppingLoops.TryGetValue(serverId, out var loops))
-        {
-            return "(loops not recorded yet: StopAsync has not returned)";
-        }
-
-        var services = StoppingServices.TryGetValue(serverId, out var stopping) ? stopping : [];
-
-        return "hosted services (registration order; stopped in reverse):" + Environment.NewLine + DescribeHostedServices(serverId) + Environment.NewLine + string.Join(
-            Environment.NewLine,
-            loops
-                .Where(x => x.Loop is { IsCompleted: false })
-                .Select(x => $"{x.Name}:{Environment.NewLine}{AsyncTaskTree.Describe(x.Loop!)}")
-                .Concat(services
-                    .Where(x => x.ExecuteTask is { IsCompleted: false })
-                    .Select(x => $"{Name(x)} fields:{Environment.NewLine}{AsyncTaskTree.DescribeOwner(x)}")));
-    }
-
-    internal static string PendingLoops(Guid serverId) =>
-        StoppingLoops.TryGetValue(serverId, out var loops)
-            ? string.Join(", ", loops.Where(x => x.Loop is { IsCompleted: false }).Select(x => x.Name))
-            : "(none recorded)";
-
-    private static Task WorkerLoops(IHost host, Guid serverId)
+    private static List<WorkLoop> WorkerLoops(IHost host)
     {
         var hosted = host.Services.GetServices<IHostedService>().ToList();
-        var named = new List<(string Name, Task? Loop)>();
-        named.AddRange(hosted
-            .OfType<BackgroundService>()
-            .Select(x => (Name(x), x.ExecuteTask)));
-        StoppingServices[serverId] = [.. hosted.OfType<BackgroundService>()];
-        StoppingHosted[serverId] = hosted;
         var loops = hosted
             .OfType<BackgroundService>()
-            .Select(x => x.ExecuteTask)
+            .Select(x => new WorkLoop(LoopName(x), x.ExecuteTask ?? Task.CompletedTask, x))
             .ToList();
 
         foreach (var service in hosted.Where(x => x.GetType().IsGenericType))
@@ -1000,29 +951,20 @@ public class WarpTestServer : IAsyncDisposable
                 continue;
             }
 
-            var workers = ((IEnumerable<BackgroundService>)PrivateField(service, "_workers")!).ToList();
-            loops.AddRange(workers.Select(x => x.ExecuteTask));
-            named.AddRange(workers.Select(x => (Name(x), x.ExecuteTask)));
+            var workers = (IEnumerable<BackgroundService>)PrivateField(service, "_workers")!;
+            loops.AddRange(workers.Select((x, i) => new WorkLoop($"{LoopName(x)} #{i}", x.ExecuteTask ?? Task.CompletedTask, x)));
 
             if (definition == typeof(WarpDispatcherHost<>))
             {
-                var flushers = ((System.Collections.IEnumerable)PrivateField(service, "_flushers")!).Cast<object>().ToList();
-                loops.AddRange(flushers.Select(x => (Task?)PrivateField(x, "_loop", allowNull: true)));
-                named.AddRange(flushers.Select(x => ("CompletionFlusher", (Task?)PrivateField(x, "_loop", allowNull: true))));
+                var flushers = (System.Collections.IEnumerable)PrivateField(service, "_flushers")!;
+                loops.AddRange(flushers.Cast<object>().Select((x, i) => new WorkLoop($"{LoopName(x)} #{i}", (Task?)PrivateField(x, "_loop", allowNull: true) ?? Task.CompletedTask, x)));
             }
         }
 
-        StoppingLoops[serverId] = named;
-
-        return Task.WhenAll(loops.OfType<Task>());
+        return loops;
     }
 
-    private static string Name(object service)
-    {
-        var type = service.GetType();
-
-        return type.IsGenericType ? type.Name[..type.Name.IndexOf('`', StringComparison.Ordinal)] + "<" + string.Join(",", type.GetGenericArguments().Select(x => x.Name)) + ">" : type.Name;
-    }
+    private static string LoopName(object owner) => owner.GetType().Name.Split('`')[0];
 
     private static object? PrivateField(object owner, string name, bool allowNull = false)
     {
@@ -1032,4 +974,63 @@ public class WarpTestServer : IAsyncDisposable
 
         return allowNull ? value : value ?? throw new InvalidOperationException($"{owner.GetType().Name}.{name} is null.");
     }
+
+    // The cluster task runs still in progress (a run is started through Task.Run, so its chain cannot be read from
+    // here) and whether the scheduler still took the pre-lease lock, which on SQLite is a file lock.
+    private static string ServerTaskRuns(object host)
+    {
+        var scheduler = PrivateField(host, "_scheduler", allowNull: true);
+        if (scheduler == null)
+        {
+            return "no cluster task scheduler";
+        }
+
+        var entries = ((System.Collections.IDictionary)PrivateField(scheduler, "_entries")!).Values.Cast<object>();
+        var running = entries
+            .Where(x => x.GetType().GetProperty("Running")!.GetValue(x) is Task { IsCompleted: false })
+            .Select(x => x.GetType().GetProperty("Name")!.GetValue(x))
+            .ToList();
+        var legacy = PrivateField(scheduler, "_legacyServersAlive");
+
+        return $"cluster task runs in progress: [{string.Join(", ", running)}]; legacyServersAlive={legacy}";
+    }
+
+    private static string WriteGateState(SqliteClassFixture fixture)
+    {
+        var gate = Warp.Provider.Sqlite.SqliteWriteGate.ForFile(fixture.DatabaseFile);
+        var holder = gate.Holder;
+        if (holder == null)
+        {
+            return "SQLite write gate: free";
+        }
+
+        var since = (long)PrivateField(gate, "_heldSince")!;
+
+        return $"SQLite write gate: held by {holder.GetType().Name}#{System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(holder)} for {System.Diagnostics.Stopwatch.GetElapsedTime(since).TotalSeconds:0.0} s";
+    }
+
+    // The object and what its fields hold, one level down (a scheduler, the items of a list of loops): the
+    // instances whose async methods a stuck loop can be waiting in.
+    private static List<object> Parts(object owner)
+    {
+        var parts = new List<object> { owner };
+        foreach (var field in owner.GetType().GetFields(System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic))
+        {
+            var value = field.GetValue(owner);
+            if (value is null or string || value.GetType().IsValueType)
+            {
+                continue;
+            }
+
+            parts.Add(value);
+            if (value is System.Collections.ICollection items)
+            {
+                parts.AddRange(items.Cast<object?>().OfType<object>());
+            }
+        }
+
+        return parts;
+    }
+
+    private sealed record WorkLoop(string Name, Task Loop, object Owner);
 }

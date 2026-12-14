@@ -1,4 +1,3 @@
-#if !NET11_0_OR_GREATER
 using System.Collections.Concurrent;
 using System.Data;
 using System.Data.Common;
@@ -16,8 +15,8 @@ namespace Warp.Provider.Sqlite;
 // into the pool. Two SqliteConnections then share one native handle, and the handle sits in the pool twice for the rest of
 // the pool's life: opens and closes fail with SQLITE_BUSY ("unable to delete/modify user-function due to active
 // statements", "database is locked", "not an error"), including after a handler's write has committed. Microsoft.Data.Sqlite
-// 11.0.0 records the owner first, which closes the window; remove this when Warp stops supporting 10.x. Compiled and
-// registered only for net10.0 (SqliteInterceptors): the net11.0 build references 11.0.0.
+// 11.0.0 records the owner first, which closes the window; remove this when Warp stops supporting 10.x. Compiled and used
+// on every target framework all the same, so there is one behaviour to test.
 //
 // The connection is opened HERE, inside the lock, and EF's own open then finds it open and does nothing (an open
 // SqliteConnection's Open returns at once): the lock never waits for a later EF event, so an interceptor after this one
@@ -46,9 +45,6 @@ internal sealed class SqlitePoolOpenInterceptor : DbConnectionInterceptor
             return result;
         }
 
-        // No bound, as SqliteConnection.Open has none: the lock is held only across one native open of a local file,
-        // which returns or fails on its own and takes no other lock, gate or EF event inside (the connection is opened
-        // directly, not through EF), so a waiter waits at most for the opens queued before it.
         pool.Wait();
         try
         {
@@ -104,4 +100,3 @@ internal sealed class SqlitePoolOpenInterceptor : DbConnectionInterceptor
             && !string.Equals(builder.DataSource, ":memory:", StringComparison.Ordinal);
     }
 }
-#endif

@@ -40,9 +40,9 @@ internal sealed class SqliteServerContextConfigurator<TContext> : IWarpServerCon
         }
 
         // Warp's writers queue on the file's write gate instead of in Microsoft.Data.Sqlite's busy wait, which sleeps
-        // the thread (SqliteWriteGate), and on .NET 10 open one at a time per pool (SqlitePoolOpenInterceptor). The
-        // application's own context gets the same interceptors through SqliteApplicationContextInterceptors.
-        optionsBuilder.UseSqlite(_connectionString).AddInterceptors(SqliteInterceptors.All);
+        // the thread (SqliteWriteGate), and open one at a time per pool (SqlitePoolOpenInterceptor). The application's own
+        // context gets the same interceptors through SqliteApplicationContextInterceptors.
+        optionsBuilder.UseSqlite(_connectionString).AddInterceptors(SqliteWriteGateInterceptor.Instance, SqlitePoolOpenInterceptor.Instance);
 
         // Warp's tables keep their configured schema in the model, the default included, and SQLite ignores it as
         // documented, so EF's model validation would log one warning per Warp entity. Ignored here, for both of Warp's

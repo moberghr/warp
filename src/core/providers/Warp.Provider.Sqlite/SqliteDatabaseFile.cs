@@ -53,40 +53,6 @@ internal static class SqliteDatabaseFile
         return Path.GetFullPath(source);
     }
 
-    // Opened read-only: Mode=ReadOnly, or a "file:" URI with mode=ro. Warp's own contexts open with the same string, so
-    // a server on it would fail at its first write.
-    public static bool IsReadOnly(string connectionString)
-    {
-        var builder = new SqliteConnectionStringBuilder(connectionString);
-        if (builder.Mode == SqliteOpenMode.ReadOnly)
-        {
-            return true;
-        }
-
-        var source = builder.DataSource;
-        var queryStart = source.IndexOf('?', StringComparison.Ordinal);
-
-        return source.StartsWith(UriPrefix, StringComparison.OrdinalIgnoreCase)
-            && queryStart >= 0
-            && source[(queryStart + 1)..].Split('&').Any(x => string.Equals(x, "mode=ro", StringComparison.OrdinalIgnoreCase));
-    }
-
-    // A Windows UNC path (\\server\share\..., or \\?\UNC\...): a network share. A local device path (\\?\C:\, \\.\) is
-    // not one. Mounted network file systems are not detected (they look like local paths).
-    public static bool IsUncPath(string path)
-    {
-        ArgumentNullException.ThrowIfNull(path);
-
-        if (path.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase))
-        {
-            return true;
-        }
-
-        return path.StartsWith(@"\\", StringComparison.Ordinal)
-            && !path.StartsWith(@"\\?\", StringComparison.Ordinal)
-            && !path.StartsWith(@"\\.\", StringComparison.Ordinal);
-    }
-
     private static string? ResolveUri(string source)
     {
         var queryStart = source.IndexOf('?', StringComparison.Ordinal);

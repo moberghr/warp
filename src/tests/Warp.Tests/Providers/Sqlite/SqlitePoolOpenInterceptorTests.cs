@@ -1,5 +1,3 @@
-// net10.0 only, as the guard (SqliteInterceptors); SqliteServerContextGateTests asserts it is absent on net11.0.
-#if !NET11_0_OR_GREATER
 using System.Data;
 using System.Data.Common;
 using Microsoft.Data.Sqlite;
@@ -209,4 +207,3 @@ public sealed class SqlitePoolOpenInterceptorTests : IAsyncLifetime
             throw new InvalidOperationException("An interceptor after the pool's open lock failed.");
     }
 }
-#endif
