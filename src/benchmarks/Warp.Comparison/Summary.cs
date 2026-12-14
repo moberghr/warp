@@ -17,6 +17,12 @@ internal static class Summary
         ("Database time per job (ms)", x => x.DbMsPerJob, "0.000"),
         ("Worker process CPU per job (ms)", x => x.ProcessCpuMsPerJob, "0.000"),
         ("Allocated per job (KB)", x => x.AllocatedKbPerJob, "0.0"),
+        ("Peak managed heap, sampled (MB)", x => WarpOnly(x, x.PeakHeapMb), "0.0"),
+        ("Managed heap after a full GC at the end (MB)", x => WarpOnly(x, x.HeapAfterGcMb), "0.0"),
+        ("Peak process memory, sampled (MB, noisy)", x => WarpOnly(x, x.PeakProcessMemoryMb), "0"),
+        ("Process memory after a full GC at the end (MB, noisy)", x => WarpOnly(x, x.ProcessMemoryAfterGcMb), "0"),
+        ("Gen 0 collections per 1,000 jobs", x => WarpOnly(x, x.Gen0Collections * 1000.0 / x.Jobs), "0.0"),
+        ("Gen 2 collections per 1,000 jobs", x => WarpOnly(x, x.Gen2Collections * 1000.0 / x.Jobs), "0.00"),
         ("Peak connections", x => x.PeakConnections, "0"),
         ("Idle connections (average)", x => x.AverageIdleConnections, "0.0"),
         ("Claim statements per job", x => x.ClaimStatementsPerJob, "0.00"),
@@ -44,6 +50,13 @@ internal static class Summary
         text.AppendLine();
         text.AppendLine(CultureInfo.InvariantCulture, $"Warp `{first.Commit}`, Hangfire {first.HangfireVersion} with Hangfire.PostgreSql. Each cell is the median of the runs, with the lowest and highest in brackets.");
         text.AppendLine();
+        var memory = results.Where(x => x.MemorySampleMs is not null).ToList();
+        if (memory.Count > 0)
+        {
+            var sample = memory[0];
+            text.AppendLine(CultureInfo.InvariantCulture, $"Memory: allocation and heap are the whole process running the servers (harness included). Peaks are sampled every {sample.MemorySampleMs} ms on a thread of their own, so a shorter peak can be missed; process memory is `{sample.ProcessMemoryKind}` and varies from run to run. GC: {sample.Gc}; {sample.Runtime}. Memory rows are shown for Warp only.");
+            text.AppendLine();
+        }
 
         foreach (var job in results.GroupBy(x => x.Job).OrderBy(x => x.Key, StringComparer.Ordinal))
         {
@@ -52,7 +65,7 @@ internal static class Summary
                 .OrderBy(x => Array.IndexOf(EngineOrder, x.Key) is var i && i < 0 ? int.MaxValue : i)
                 .ToList();
             var jobs = job.First().Jobs;
-            text.AppendLine(CultureInfo.InvariantCulture, $"### {job.Key switch { "work" => "Jobs that read and update a row", "jitter" => "Jobs that wait 10 to 300 ms", _ => "Empty jobs" }} · {jobs:N0} jobs");
+            text.AppendLine(CultureInfo.InvariantCulture, $"### {job.Key switch { "work" => "Jobs that read and update a row", "jitter" => "Jobs that wait 10 to 300 ms", "mixed" => "Mixed: half read and update a row, four in ten empty, one in ten waits 1 to 30 ms", _ => "Empty jobs" }} · {jobs:N0} jobs");
             text.AppendLine();
             text.AppendLine("| | " + string.Join(" | ", engines.Select(x => $"{Label(x.Key)} ({x.Count()} runs)")) + " |");
             text.AppendLine("|---|" + string.Concat(engines.Select(_ => "---:|")));
@@ -72,6 +85,10 @@ internal static class Summary
 
         return text.ToString();
     }
+
+    // The memory rows describe Warp's own footprint; the comparison publishes no other library's memory beyond allocation.
+    private static double? WarpOnly(RunResult result, double? value) =>
+        result.Engine.StartsWith("warp", StringComparison.Ordinal) ? value : null;
 
     private static string Label(string engine) => engine switch
     {

@@ -31,7 +31,6 @@ namespace Warp.Core;
 public sealed class InProcessLockProvider : IWarpLockProvider, IDisposable
 {
     private readonly ConcurrentDictionary<string, SemaphoreSlim> _gates = new(StringComparer.Ordinal);
-    private int _disposed;
 
     /// <inheritdoc />
     public async Task<IAsyncDisposable?> TryAcquireAsync(string name, TimeSpan timeout, CancellationToken ct)
@@ -50,22 +49,14 @@ public sealed class InProcessLockProvider : IWarpLockProvider, IDisposable
     }
 
     /// <summary>
-    /// Disposes every named semaphore. The DI container calls this when the owning provider is
-    /// disposed; there is nothing to release because handles are disposed by their callers.
+    /// Does nothing: the named semaphores are deliberately not disposed. A caller may still be waiting in
+    /// one, or still hold a handle, when the container is disposed (a stop whose shutdown timeout ran
+    /// out); a disposed semaphore would leave that wait pending forever and make the handle's release
+    /// throw, and releasing a lock never throws (rule 2.17). They hold no unmanaged resource.
     /// </summary>
     public void Dispose()
     {
-        if (Interlocked.Exchange(ref _disposed, 1) != 0)
-        {
-            return;
-        }
-
-        foreach (var gate in _gates.Values)
-        {
-            gate.Dispose();
-        }
-
-        _gates.Clear();
+        // Kept for binary compatibility (IDisposable is part of the public type); see the summary.
     }
 
     private sealed class Handle(SemaphoreSlim gate) : IAsyncDisposable

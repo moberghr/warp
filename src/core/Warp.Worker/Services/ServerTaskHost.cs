@@ -160,6 +160,9 @@ public sealed class ServerTaskHost<TContext> : BackgroundService
         return message;
     }
 
+    // Test-only: the loops of this server's own tasks.
+    internal IReadOnlyList<PerServerTaskLoop<TContext>> PerServerLoops => _perServer;
+
     public override void Dispose()
     {
         base.Dispose();
