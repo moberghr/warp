@@ -13,7 +13,8 @@ import { useListParams } from '@/hooks/useListParams';
 import { useJobsByType } from '@/api/hooks/useJobs';
 import * as api from '@/api';
 import type { JobModel } from '@/types';
-import { jobTypeStat, parseJobListParams, parseMetricsDimension, writeJobListParams, writeMetricsDimension, type JobMetricsDimension, type JobTypeStat } from './jobsModel';
+import { parseJobListParams, parseMetricsDimension, writeJobListParams, writeMetricsDimension, type JobMetricsDimension } from './jobsModel';
+import { jobTypeStat, type JobTypeStat } from './jobTypeMatch';
 import { parseJobEdgeFilter } from '@/lib/topologyModel';
 
 // #1: the destination for a clickable job type — every job of a given type across all states.

@@ -1,7 +1,7 @@
 import type { InternalAxiosRequestConfig, AxiosResponse } from 'axios';
 import * as data from './data';
 import { decodeUrlSafeId } from '@/lib/urlSafeId';
-import { matchesJobType } from '@/pages/jobs/jobsModel';
+import { matchesJobType } from '@/pages/jobs/jobTypeMatch';
 import { demoAdapters, demoAdapterDetails, demoAdapterCalls } from './data/adapters';
 import { demoEndpoints, demoEndpointDetails, demoEndpointCalls } from './data/endpoints';
 import { aggregateHistory } from './data/history';
