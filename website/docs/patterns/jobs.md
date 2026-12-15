@@ -123,6 +123,9 @@ budget), `RequestType`, `HandlerType` and `JobId`, so rules for one job type go 
 - With `AddTimeout()` in `Fail` mode, the `TimeoutException` reaches the callback like any other exception
   and is retried unless you return `Fail` for it.
 - A circuit breaker counts a `Fail` decision as one failure, the same as that job exhausting its retries.
+- An attempt that was cancelled (a cancel or a delete of the running job) is never retried and never reaches
+  the callback, whatever the handler throws once its token is cancelled. See
+  [Job Cancellation](/docs/features/cancellation).
 - The callback is global; there is no per-handler variant. Match on `ctx.RequestType` / `ctx.HandlerType`.
 
 ## Named Queues

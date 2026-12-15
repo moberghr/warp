@@ -206,6 +206,7 @@ Only `failed` and `deleted` sit under the umbrella. A **requeue is not a termina
 | `Recovery` | `recovery` | Crash recovery re-queued work whose worker stopped responding |
 | `CircuitBreaker` | `circuitbreaker` | The breaker held the job back and rescheduled it |
 | `NonRetryable` | `non-retryable` | The retry decision (`RetryOptions.Decide`) failed the job with budget left |
+| `Cancelled` | `cancelled` | A running job was cancelled (`CancelJob`) and ended `Failed`; see [Job Cancellation](./cancellation.md) |
 
 A custom pipeline behaviour may set `Reason` on any outcome it constructs:
 

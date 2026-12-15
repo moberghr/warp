@@ -6,6 +6,21 @@ sidebar_position: 6
 
 ## Unreleased
 
+**Fix: a cancelled running job could be run again by the retry policy, and Cancel is now its own action.** Two changes to stopping a running job ([Job Cancellation](./features/cancellation.md)):
+
+- **A cancelled attempt is never retried, whatever the handler throws.** Warp decided "was this attempt cancelled?" by the exception's type: only an `OperationCanceledException` counted. A handler or a library that wraps the cancellation in an exception of its own (`new InvalidOperationException("…", taskCanceledException)`, an HTTP client's exception) was taken for an ordinary failure, so with `AddRetry()` and a global retry budget the job you had just cancelled or deleted from the dashboard was scheduled again and ran again. The decision is now made from the job's cancellation token: once it is cancelled, the attempt is cancelled. No retry is spent, the circuit breaker does not count a failure, no issue is raised, and the handler's exception is logged at Debug. In both worker modes. A host shutdown is still not a cancellation, and a `Fail`-mode timeout is still retried.
+- **Cancel and Delete are two actions.** The dashboard's **Cancel** button on a running job called the delete endpoint, so a cancelled job ended `Deleted` and disappeared with the deleted jobs. Cancel now stops the handler and leaves the job **`Failed`** with the new outcome reason `cancelled`: it is not retried, it does not expire, and it stays in the Failed list until you requeue or delete it. **Delete** is unchanged (a running job is stopped and ends `Deleted`) and a running job's page now offers both buttons. New: `IJobCommandService.CancelJob(jobId)`, `POST {prefix}/api/jobs/{jobId}/cancel`, `CancellationMode.GracefulFail`, `OutcomeReason.Cancelled`, and the counter `stats:failed-cancelled` under `stats:failed`. `CancelJob` acts on a `Processing` job only and does nothing in any other state. A handler that ignores its token and finishes still ends `Completed`.
+
+Also changed by the same rule: `[Timeout]` treats whatever the handler throws after the timeout cancelled its token as the timeout (a wrapped cancellation used to end the job as an ordinary failure even in `Delete` mode; in `Fail` mode the `TimeoutException` now carries it as `InnerException`), and crash recovery ends a stale job with a cancel pending `Failed` instead of `Deleted`.
+
+Upgrade notes. No migration and no configuration change.
+
+- **Behaviour change:** code that called `DeleteJob` to stop a running job behaves as before. Only the dashboard's Cancel button changes what it does: the job ends `Failed`, not `Deleted`. If something of yours watches the Deleted list or `stats:deleted` for cancelled jobs, look at `stats:failed-cancelled` instead; `stats:failed` now includes them.
+- **Behaviour change:** a job whose handler threw something other than an `OperationCanceledException` after a cancel or delete used to be retried, or to end `Failed` with that exception and an issue. It now ends `Failed` (cancel) or `Deleted` (delete) without either.
+- **Rolling upgrade:** a server of 9.1 or earlier reads `CancellationMode.GracefulFail` as a delete. While old and new servers run side by side, a cancel of a job running on an old server stops it and ends it `Deleted`.
+- **Custom `IWarpSqlQueries<TContext>`:** the new `RenewRunningJobsWithModeAsync` has a default implementation that calls `RenewRunningJobsAsync` and reports every request as a delete, so an implementation of your own compiles and runs unchanged, and a cancel ends the job `Deleted` until it implements the member. The three built-in providers implement it.
+- **Custom `IJobCommandService`:** `CancelJob` has a default implementation that throws `NotSupportedException`.
+
 ## 9.1.0
 
 *2026-12-14*
