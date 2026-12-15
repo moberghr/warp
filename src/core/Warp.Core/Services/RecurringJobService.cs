@@ -137,7 +137,6 @@ public class RecurringJobService<TContext> : IRecurringJobService
                 Type = l.Job != null ? l.Job.Type : null,
                 CurrentState = l.Job != null ? l.Job.CurrentState : l.FinalState,
                 Skipped = l.Skipped,
-                TriggeredBy = l.TriggeredBy ?? RecurringJobTrigger.Schedule,
             })
             .ToPagedListAsync(request);
     }
@@ -171,7 +170,6 @@ public class RecurringJobService<TContext> : IRecurringJobService
         {
             RecurringJobId = recurringJob.Id,
             JobId = job.Id,
-            TriggeredBy = RecurringJobTrigger.Manual,
             CreatedAt = now,
         });
 
@@ -241,7 +239,6 @@ public class RecurringJobService<TContext> : IRecurringJobService
                     x.RecurringJobId,
                     x.JobId,
                     x.CreatedAt,
-                    x.TriggeredBy,
 
                     // Live state while the Job row is there, otherwise the outcome stamped onto the
                     // audit row when it was swept — so a low-frequency definition keeps its result.
@@ -261,7 +258,6 @@ public class RecurringJobService<TContext> : IRecurringJobService
 
             item.HasLastRun = true;
             item.LastRunAt = run.CreatedAt;
-            item.LastRunTriggeredBy = run.TriggeredBy ?? RecurringJobTrigger.Schedule;
             item.LastJobId = run.JobId;
             item.LastState = run.State;
             item.LastRunCleanedUp = run.CleanedUp;

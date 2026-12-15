@@ -10,8 +10,7 @@ import { RelativeTime } from '@/components/RelativeTime';
 import { LoadingState, ErrorState } from '@/components/PageState';
 import { usePersistedPageSize } from '@/hooks/usePersistedPageSize';
 import { shortType, formatDateTimeMinute, shortId } from '@/utils/format';
-import { describeCron, lastRunTime, isManualTrigger } from './recurringModel';
-import { ManualTriggerTag } from './ManualTriggerTag';
+import { describeCron, lastRunTime } from './recurringModel';
 import { Hint } from '@/components/ui/tooltip';
 import { decodeUrlSafeId } from '@/lib/urlSafeId';
 import type { RecurringJobDetailModel, RecurringJobHistoryModel, PagedList } from '@/types';
@@ -157,12 +156,11 @@ export default function RecurringDetailPage() {
                   'N/A'
                 )}
               </div>
-              {/* The newest real run, the same one the list reports — a manual Trigger counts and is
-                  marked, where the scheduler's own lastExecution would still say Never. */}
+              {/* The newest real run, the same one the list reports — a manual Trigger counts,
+                  where the scheduler's own lastExecution would still say Never. */}
               <div>
                 <span className="text-muted-foreground">Last Execution:</span>{' '}
                 {lastRanAt ? <RelativeTime date={lastRanAt} precision="minute" display="relative" /> : 'Never'}
-                {isManualTrigger(detail.lastRunTriggeredBy) && <>{' '}<ManualTriggerTag /></>}
               </div>
             </CardContent>
           </Card>
@@ -226,12 +224,7 @@ export default function RecurringDetailPage() {
                               <span className="text-xs text-muted-foreground">Cleaned up</span>
                             )}
                           </TableCell>
-                          <TableCell className="text-sm">
-                            <span className="inline-flex items-center gap-1.5">
-                              <RelativeTime date={entry.createdAt} precision="minute" />
-                              {isManualTrigger(entry.triggeredBy) && <ManualTriggerTag />}
-                            </span>
-                          </TableCell>
+                          <TableCell className="text-sm"><RelativeTime date={entry.createdAt} precision="minute" /></TableCell>
                         </TableRow>
                       ))}
                     </TableBody>

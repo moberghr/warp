@@ -34,9 +34,7 @@ await recurringPublisher.AddOrUpdateRecurringJob(
 
 ## Execution History
 
-Each firing, by the scheduler or by a [manual trigger](#manual-trigger), is logged in `RecurringJobLog`. The dashboard shows execution history on the recurring job detail page, and the **list** condenses it into the **Last Execution** and **Last Result** columns: when the most recent real run started and how it ended, carried on `RecurringJobModel` as `HasLastRun` / `LastRunAt` / `LastRunTriggeredBy` / `LastJobId` / `LastState` / `LastRunCleanedUp`. All of them describe one run, the newest firing that was not skipped, so the time, the result and the link can never belong to different runs. A skipped firing is not a run, so a disabled recurring job keeps showing its last actual execution rather than blanking out. The **Last Execution** timestamp links to that run's job, alongside the Last Result badge.
-
-`RecurringJobLog.TriggeredBy` records what started a firing: `Schedule` or `Manual` (`RecurringJobTrigger`). The dashboard puts a **Manual** tag beside a manually triggered run, on the list, on the detail page and in the history. The column is nullable and additive (run your usual `dotnet ef migrations add` / `database update`); a row written before it existed has no value and reads as `Schedule`.
+Each firing, by the scheduler or by a [manual trigger](#manual-trigger), is logged in `RecurringJobLog`. The dashboard shows execution history on the recurring job detail page, and the **list** condenses it into the **Last Execution** and **Last Result** columns: when the most recent real run started and how it ended, carried on `RecurringJobModel` as `HasLastRun` / `LastRunAt` / `LastJobId` / `LastState` / `LastRunCleanedUp`. All of them describe one run, the newest firing that was not skipped, so the time, the result and the link can never belong to different runs. A skipped firing is not a run, so a disabled recurring job keeps showing its last actual execution rather than blanking out. The **Last Execution** timestamp links to that run's job, alongside the Last Result badge.
 
 `RecurringJobModel.LastExecution` is a different thing: the scheduler's own record of the cron occurrence it last fired. A manual trigger does not move it, so use `LastRunAt` for "when did this last run".
 
@@ -97,7 +95,7 @@ var svc = serviceProvider.GetRequiredService<IRecurringJobService>();
 await svc.TriggerRecurringJob("session-cleanup");
 ```
 
-The definition's cron schedule is untouched: the trigger stages one extra job with `ScheduleTime = now`, writes its `RecurringJobLog` entry (marked `TriggeredBy = Manual`), and fires the `JobEnqueued` wake, so a worker claims it without waiting out its polling backoff. `NextExecution` still points at the next natural cron occurrence, and the stored `LastExecution` stays at the last occurrence the scheduler fired. The triggered run is still the definition's last run: the dashboard's **Last Execution** and **Last Result** show it, tagged **Manual** (see [Execution History](#execution-history)).
+The definition's cron schedule is untouched: the trigger stages one extra job with `ScheduleTime = now`, writes its `RecurringJobLog` entry, and fires the `JobEnqueued` wake, so a worker claims it without waiting out its polling backoff. `NextExecution` still points at the next natural cron occurrence, and the stored `LastExecution` stays at the last occurrence the scheduler fired. The triggered run is still the definition's last run: the dashboard's **Last Execution** and **Last Result** show it (see [Execution History](#execution-history)).
 
 An explicit trigger deliberately **ignores `DisabledAt`** — it is an operator override, so a disabled definition still produces a real job (see [Behavior](#behavior)).
 
@@ -141,7 +139,7 @@ The scheduler's entry in the server-task history counts the two outcomes separat
 |----------|-------------|
 | Disable | Scheduler creates "Skipped" log entries instead of jobs; `LastExecution` stops advancing and the dashboard shows `—` for next execution |
 | Enable | Next cron tick creates a real job as normal |
-| Manual Trigger while disabled | Creates a real job — explicit trigger ignores disabled state. It becomes the definition's last run on the dashboard, tagged **Manual** |
+| Manual Trigger while disabled | Creates a real job — explicit trigger ignores disabled state. It becomes the definition's last run on the dashboard |
 | `AddOrUpdateRecurringJob` while disabled | Updates the definition (cron, payload) but does not change disabled state |
 
 ### Execution History

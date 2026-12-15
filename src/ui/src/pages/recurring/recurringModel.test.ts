@@ -2,12 +2,11 @@ import { describe, it, expect } from 'vitest';
 import {
   lastRunHref,
   lastRunTime,
-  isManualTrigger,
   isLastRunCleanedUp,
   isLastRunOutcomeUnknown,
   describeCron,
 } from './recurringModel';
-import { RecurringJobTrigger, State } from '@/types';
+import { State } from '@/types';
 
 describe('lastRunTime', () => {
   it('is the last run, not the scheduler bookkeeping, when a manual trigger came later', () => {
@@ -27,18 +26,6 @@ describe('lastRunTime', () => {
 
   it('is null when the definition never ran', () => {
     expect(lastRunTime({ lastRunAt: null, lastExecution: null })).toBeNull();
-  });
-});
-
-describe('isManualTrigger', () => {
-  it('is true only for a manual trigger', () => {
-    expect(isManualTrigger(RecurringJobTrigger.Manual)).toBe(true);
-    expect(isManualTrigger(RecurringJobTrigger.Schedule)).toBe(false);
-  });
-
-  it('is false when there is no run to describe', () => {
-    expect(isManualTrigger(null)).toBe(false);
-    expect(isManualTrigger(undefined)).toBe(false);
   });
 });
 

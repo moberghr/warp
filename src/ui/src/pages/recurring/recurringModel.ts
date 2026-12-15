@@ -1,5 +1,4 @@
 import cronstrue from 'cronstrue';
-import { RecurringJobTrigger } from '@/types';
 import type { RecurringJobModel } from '@/types';
 
 // Pure read-side model for the recurring surfaces (the counterModel precedent), so the two cells
@@ -15,11 +14,6 @@ export function lastRunTime(
   job: Pick<RecurringJobModel, 'lastRunAt' | 'lastExecution'>,
 ): string | null {
   return job.lastRunAt ?? job.lastExecution;
-}
-
-// Someone started this firing with Trigger; the cron schedule played no part.
-export function isManualTrigger(triggeredBy: RecurringJobTrigger | null | undefined): boolean {
-  return triggeredBy === RecurringJobTrigger.Manual;
 }
 
 // A last run is openable only while its Job row still exists. ExpirationCleanup keeps the newest 100
