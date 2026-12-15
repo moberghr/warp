@@ -104,6 +104,55 @@ public abstract class WorkerExecutionIntegrationTestsBase : IntegrationTestBase
         logs.Count(x => string.Equals(x.EventType, "Processing", StringComparison.Ordinal)).ShouldBe(1, "the monitor wrote it, so the completion must not write it again");
     }
 
+    // The monitor has taken the job's "Processing" row, so the completion does not carry it, and the job
+    // finishes while the monitor's save is still on its way. The host must not report itself stopped before
+    // that save ends: the process exits next, and the row would be lost (seen on CI, where it landed after
+    // the stop because the test process lives on).
+    [TimedTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task GivenTheMonitorIsWritingAFinishedJobsProcessingLog_WhenTheServerStops_ThenTheStopWaitsForIt(bool useDispatcher)
+    {
+        var ct = Xunit.TestContext.Current.CancellationToken;
+        var barrier = new BarrierSignal();
+        var hold = new HoldMonitorLogSaveInterceptor();
+        var server = await StartAsync(useDispatcher, barrier, services => services.AddServerContextInterceptor(hold));
+        Guid jobId;
+        Task? stop = null;
+        try
+        {
+            var publisher = server.CreatePublisher();
+            jobId = await publisher.Enqueue(new BarrierRequest());
+            await publisher.SaveChangesAsync(ct);
+            await hold.Held.WaitAsync(TimeSpan.FromSeconds(5), ct);
+            barrier.CanFinish.Release();
+            await server.WaitForJobState(jobId, State.Completed, TimeSpan.FromSeconds(3));
+
+            // Act
+            var stopping = server.GetService<IHostApplicationLifetime>().ApplicationStopping;
+            var stopStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            await using var registration = stopping.Register(() => stopStarted.TrySetResult());
+            stop = StopServerAsync();
+            await stopStarted.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+
+            // Assert: everything else of an idle host stops in a few milliseconds.
+            await Should.ThrowAsync<TimeoutException>(() => stop.WaitAsync(TimeSpan.FromMilliseconds(500), ct));
+        }
+        finally
+        {
+            barrier.CanFinish.Release();
+            hold.Release();
+            await (stop ?? StopServerAsync());
+        }
+
+        await using var context = Fixture.CreateContext();
+        (await context.Set<JobLog>()
+            .Where(x => x.JobId == jobId)
+            .CountAsync(x => x.EventType == "Processing", ct)).ShouldBe(1);
+
+        async Task StopServerAsync() => await server.DisposeAsync();
+    }
+
     // The other half: a job that finishes before the monitor's first flush still gets its "Processing"
     // row, with the completion, stamped with the instant the worker took it.
     [TimedTheory]
@@ -556,6 +605,36 @@ public abstract class WorkerExecutionIntegrationTestsBase : IntegrationTestBase
                 services.AddSingleton(barrier);
                 configureServices?.Invoke(services);
             });
+
+    // Holds the monitor's save of a "Processing" row (rule 6.14). Single-worker finalization saves one through EF
+    // too, but always with the job itself; the dispatcher's completion is a raw statement.
+    private sealed class HoldMonitorLogSaveInterceptor : SaveChangesInterceptor
+    {
+        private readonly TaskCompletionSource _held = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource _release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public Task Held => _held.Task;
+
+        public void Release() => _release.TrySetResult();
+
+        public override async ValueTask<InterceptionResult<int>> SavingChangesAsync(
+            DbContextEventData eventData,
+            InterceptionResult<int> result,
+            CancellationToken cancellationToken = default)
+        {
+            var tracker = eventData.Context!.ChangeTracker;
+            var writesProcessing = tracker
+                .Entries<JobLog>()
+                .Any(x => string.Equals(x.Entity.EventType, "Processing", StringComparison.Ordinal));
+            if (writesProcessing && !tracker.Entries<Job>().Any())
+            {
+                _held.TrySetResult();
+                await _release.Task;
+            }
+
+            return result;
+        }
+    }
 
     // Throws once, on the statement the worker group's monitor uses to renew its running jobs' keep-alive
     // (rule 6.14). The provider SQL names its rows "beat", which nothing else does.

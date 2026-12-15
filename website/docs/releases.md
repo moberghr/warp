@@ -11,6 +11,8 @@ sidebar_position: 6
 - **One migration**, additive: a nullable `TriggeredBy` column on the recurring job log table. Generate it with `dotnet ef migrations add <Name>` and apply it before deploying this version. Nothing is backfilled: a row written before the upgrade, or by a server still on the old version during a rolling deploy, has no value and reads as scheduled, so a manual trigger made before the upgrade shows no tag. If you use a compiled model (`dotnet ef dbcontext optimize`), regenerate it.
 - **API, additive:** `RecurringJobModel.LastRunAt` and `LastRunTriggeredBy`, `RecurringJobHistoryModel.TriggeredBy`, and the enum `Warp.Core.Enums.RecurringJobTrigger` (`Schedule = 1`, `Manual = 2`). `IRecurringJobService.GetRecurringJob` now fills the last-run fields (`HasLastRun`, `LastRunAt`, `LastJobId`, `LastState`, `LastRunCleanedUp`), which it left at their defaults before. `RecurringJobModel.LastExecution` keeps its meaning, the cron occurrence the scheduler last fired; read `LastRunAt` for "when did this last run".
 
+**Fix: log rows of a job that finished while the server was writing them could be lost.** A job that runs longer than `LogFlushInterval` (1 second by default) has its "Processing" entry, handler log lines and progress written while it runs. If the job finished while such a write was on its way, the rows were lost when the server stopped just then, or when that one write failed. The server now waits for the write when it stops (for at most 5 seconds), and tries a failed one again. Job states, results and counters were never affected.
+
 ## 9.1.0
 
 *2026-12-14*
