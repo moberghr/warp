@@ -33,7 +33,7 @@ All five are optional. `BrandName` still names the browser tab when `LogoUrl` re
 
 ### Menu layout
 
-The nav bar ships with its own grouping (Workloads, Traffic, Runtime, Health). Override it when a deployment leads with different pages, and name each page from the `WarpDashboardPage` enum:
+The nav bar ships with three pages up front (Dashboard, Jobs and Issues, the last with a red badge counting the open issues) and its own grouping for the rest (Workloads, Traffic, Runtime, Health). Override it when a deployment leads with different pages, and name each page from the `WarpDashboardPage` enum:
 
 ```csharp
 app.MapWarpDashboard(o => o.ConfigureMenu(m => m
@@ -145,9 +145,18 @@ Six clickable metric cards are displayed at the top of the dashboard:
 
 Each card navigates to its corresponding page when clicked. Cards use conditional colors: **Processing** turns purple when the count is greater than zero, and **Failed** turns red when the count is greater than zero. All other cards use neutral styling.
 
+### Open issues and health
+
+Below the metric cards, two cards say whether something needs attention:
+
+- **Open issues** lists the five unresolved [issues](./health/issues.md) with the most recent activity: exception type, title, a **new** or **regressed** mark, application, source, event count and last seen. A row opens the issue, **View all issues** opens the list, and the number beside the title is the count of all open issues. It reads **No open issues** when there are none.
+- **Health** lists the [applications](./health/applications.md) with fewer live instances than registered ones (`1/2 live`) and, when SLOs are enabled, the [objectives](./health/slo.md) that are **Breaching** or **Warning**, worst first with the error budget left. A deployment that reports no applications gets its servers instead: the ones whose heartbeat has stopped (a paused server is not counted). Each section shows at most four rows and links to its page. When nothing is wrong it is one quiet line per section (`All instances live`, `Nothing burning or breached`).
+
+Both cards use the same rules as the pages they link to, so a row here is a row there. They refresh on their own (issues and SLOs every 30 seconds, applications and servers every 15), and a card that cannot load says so without affecting the rest of the page.
+
 ### Graphs
 
-Below the metric cards, the dashboard includes two graphs:
+Below the two cards, the dashboard includes two graphs:
 
 - **Realtime graph** — a live jobs/sec line chart that updates continuously
 - **Historical graph** — a bar chart with a 24-hour / 7-day toggle showing succeeded and failed job counts over time

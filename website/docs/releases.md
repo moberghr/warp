@@ -6,6 +6,8 @@ sidebar_position: 6
 
 ## Unreleased
 
+**Dashboard: Issues is a top-level page, and the dashboard shows open issues and health.** Issues moved out of the Health menu onto the nav bar beside Dashboard and Jobs, with a red badge counting the open issues (unresolved, 4xx status-code groups left out; hidden at zero). The dashboard page has two new cards under the metric cards: **Open issues** (the five most recently active, each linking to its issue) and **Health** (applications with fewer live instances than registered ones, or servers whose heartbeat stopped when no application reports; and, with SLOs enabled, the objectives that are Breaching or Warning). Both read the existing endpoints with the rules the Issues, Applications and SLO pages already use; the badge and the Open issues card share one request (`GET {prefix}/api/issues?status=1&kind=1&pageSize=5`, every 30 seconds). URLs are unchanged. A host menu layout (`ConfigureMenu`) still decides where Issues goes: it renders where the layout names `WarpDashboardPage.Issues`, or in the overflow group when the layout leaves it out, and a group that holds it shows the open-issue count on its trigger. The search box in the header gives up its width before the nav does on a narrow desktop window. No API change, no migration, no configuration change.
+
 ## 9.1.0
 
 *2026-12-14*
