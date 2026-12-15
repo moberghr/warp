@@ -209,7 +209,7 @@ Cancel a running job gracefully:
 await jobCommandService.DeleteJob(jobId);
 ```
 
-If the job is processing, this sets `CancellationMode = Graceful` instead of immediately changing state. The worker detects it and cancels the handler's `CancellationToken`. See [Job Cancellation](/docs/features/cancellation) for the full flow.
+If the job is processing, this sets `CancellationMode = Graceful` instead of immediately changing state. The worker detects it and cancels the handler's `CancellationToken`. A job that fails after you cancelled it ends `Deleted` and is not retried. See [Job Cancellation](/docs/features/cancellation) for the full flow.
 
 ## Concurrency control (Mutex + Semaphore)
 

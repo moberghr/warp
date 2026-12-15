@@ -136,8 +136,10 @@ public sealed class SqliteWarpSqlQueries<TContext> : IWarpSqlQueries<TContext>
         // The batched completion (rule 6.13), the nine columns finalization assigns (rule 6.10) and nothing else,
         // fed by a JSON document (SQLite has no array parameters). A row is written only while it is still
         // Processing and still this run's (JobRunOwner): the run's own run id (IS is SQLite's null-safe equality),
-        // and renewed by its worker or exactly as its claim left it. The log rows follow in a second statement,
-        // only for the jobs this one wrote, in the same transaction (CompleteJobsAsync).
+        // and renewed by its worker or exactly as its claim left it. A job deleted while it ran is written only as
+        // Completed or Deleted (#490): any other completion is refused, and the caller sends it again as a deletion.
+        // The log rows follow in a second statement, only for the jobs this one wrote, in the same transaction
+        // (CompleteJobsAsync).
         var log = names.JobLog ?? throw new InvalidOperationException("The JobLog table names were not resolved from the model.");
         _completeJobsSql = $@"
             UPDATE {table} AS t
@@ -162,6 +164,8 @@ public sealed class SqliteWarpSqlQueries<TContext> : IWarpSqlQueries<TContext>
               AND t.{runId} IS c.r
               AND (t.{worker} = c.o
                    OR (t.{worker} = c.b AND t.{keepAlive} = c.a))
+              AND (t.{cancellation} = {(int)CancellationMode.None}
+                   OR c.s IN ({(int)State.Completed}, {(int)State.Deleted}))
             RETURNING {id}";
 
         _insertCompletedLogsSql = $@"

@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.RegularExpressions;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 using Shouldly;
 using Warp.Core.Data.Entities;
 using Warp.Core.Entities;
@@ -8,6 +9,7 @@ using Warp.Core.Enums;
 using Warp.Core.Handlers;
 using Warp.Core.Helper;
 using Warp.Core.Observability;
+using Warp.Core.Retry;
 using Warp.Core.Timeout;
 using Warp.Tests.Fixtures;
 using Warp.Tests.TestData.Handlers;
@@ -42,6 +44,8 @@ public abstract partial class WorkerPathLockstepTestsBase : IntegrationTestBase
         DeadlineMissed = 7,
         RequeuedOnceByOutcome = 8,
         DeletedByOutcome = 9,
+        CancelledThenFailed = 10,
+        CancelledThenRequeued = 11,
     }
 
     // Two full hosts run one after the other, and the failing case waits out a retry delay in each.
@@ -55,6 +59,8 @@ public abstract partial class WorkerPathLockstepTestsBase : IntegrationTestBase
     [InlineData(Scenario.DeadlineMissed)]
     [InlineData(Scenario.RequeuedOnceByOutcome)]
     [InlineData(Scenario.DeletedByOutcome)]
+    [InlineData(Scenario.CancelledThenFailed)]
+    [InlineData(Scenario.CancelledThenRequeued)]
     public async Task FinalizedRow_IsTheSameInSingleWorkerAndDispatcherMode(Scenario scenario)
     {
         var single = await RunToRestAsync(scenario, useDispatcher: false);
@@ -98,6 +104,16 @@ public abstract partial class WorkerPathLockstepTestsBase : IntegrationTestBase
                 single["counter stats:deleted-ratelimit"].ShouldBe("1");
                 break;
 
+            case Scenario.CancelledThenFailed:
+            case Scenario.CancelledThenRequeued:
+                // The deletion is what counts (#490), not the retry or requeue the attempt asked for.
+                single[nameof(Job.CurrentState)].ShouldBe(nameof(State.Deleted));
+                single["counter stats:deleted"].ShouldBe("1");
+                counted.ShouldNotContain(x => x.StartsWith("counter stats:requeued", StringComparison.Ordinal));
+                counted.ShouldNotContain(x => x.StartsWith("counter stats:retried-jobs", StringComparison.Ordinal));
+                counted.ShouldNotContain(x => x.StartsWith("counter stats:failed", StringComparison.Ordinal));
+                break;
+
             default:
                 counted.ShouldContain(x => x.StartsWith("counter stats:", StringComparison.Ordinal));
                 break;
@@ -109,6 +125,7 @@ public abstract partial class WorkerPathLockstepTestsBase : IntegrationTestBase
         var ct = Xunit.TestContext.Current.CancellationToken;
         await Fixture.ResetAsync();
         Guid jobId;
+        var barrier = new BarrierSignal();
 
         // The host is stopped before anything is read: a graceful stop flushes the in-memory counter
         // buffer, so the counters below are complete rather than whatever a timer had written so far. It also
@@ -123,13 +140,21 @@ public abstract partial class WorkerPathLockstepTestsBase : IntegrationTestBase
                 cfg.CompletionBatchSize = 10;
                 cfg.CompletionFlushInterval = TimeSpan.FromMilliseconds(50);
                 cfg.AddTimeout();
+                cfg.Services.AddSingleton(barrier);
+                if (scenario is Scenario.CancelledThenFailed or Scenario.CancelledThenRequeued)
+                {
+                    // Far beyond the test: the monitor must not be what cancels the handler.
+                    cfg.CancellationCheckInterval = TimeSpan.FromMinutes(10);
+                    cfg.InvisibilityTimeout = TimeSpan.FromHours(1);
+                }
+
                 if (scenario == Scenario.CompletedWithOtelMetricsSink)
                 {
                     cfg.JobMetricsSink = RecordingSink.Otel;
                 }
             }))
         {
-            jobId = await RunScenarioAsync(server, scenario, ct);
+            jobId = await RunScenarioAsync(server, scenario, barrier, ct);
         }
 
         await using var ctx = Fixture.CreateContext();
@@ -173,7 +198,7 @@ public abstract partial class WorkerPathLockstepTestsBase : IntegrationTestBase
         return row;
     }
 
-    private static async Task<Guid> RunScenarioAsync(WarpTestServer server, Scenario scenario, CancellationToken ct)
+    private static async Task<Guid> RunScenarioAsync(WarpTestServer server, Scenario scenario, BarrierSignal barrier, CancellationToken ct)
     {
         var publisher = server.CreatePublisher();
         Guid jobId;
@@ -238,6 +263,17 @@ public abstract partial class WorkerPathLockstepTestsBase : IntegrationTestBase
                 // The deletion a Skip-mode limit or a Delete-mode timeout asks for.
                 jobId = await publisher.Enqueue(new DeleteByOutcomeRequest());
                 await publisher.SaveChangesAsync(ct);
+                await server.WaitForJobState(jobId, State.Deleted);
+                break;
+
+            case Scenario.CancelledThenFailed:
+            case Scenario.CancelledThenRequeued:
+                var ending = scenario == Scenario.CancelledThenFailed ? PinnedEnding.Throw : PinnedEnding.RequeueNow;
+                jobId = await publisher.Enqueue(new PinnedEndingRequest { Ending = ending }, new JobParameters().WithRetry(3, [3600]));
+                await publisher.SaveChangesAsync(ct);
+                (await barrier.Running.WaitAsync(TimeSpan.FromSeconds(5), ct)).ShouldBeTrue();
+                await server.CreateCommandService().DeleteJob(jobId);
+                barrier.CanFinish.Release();
                 await server.WaitForJobState(jobId, State.Deleted);
                 break;
 

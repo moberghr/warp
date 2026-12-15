@@ -146,6 +146,8 @@ public sealed class SqlServerWarpSqlQueries<TContext> : IWarpSqlQueries<TContext
         // batch of two set-based statements, fed by two JSON documents (SQL Server has no array
         // parameters). The log rows are inserted only for jobs the update found, so a job whose row was
         // deleted while it ran takes its log rows with it and cannot fail the insert on the foreign key.
+        // A job deleted while it ran is written only as Completed or Deleted (#490): any other completion is
+        // refused, and the caller sends it again as a deletion.
         // OPENJSON needs compatibility level 130, which SQL Server 2016 and Azure SQL have by default.
         //
         // LOOP JOIN with the JSON rows on the outer side, and ROWLOCK, are load-bearing: they make the
@@ -184,7 +186,9 @@ public sealed class SqlServerWarpSqlQueries<TContext> : IWarpSqlQueries<TContext
             WHERE t.[{_n.CurrentState}] = {(int)State.Processing}
               AND (t.[{_n.RunId}] = c.r OR (t.[{_n.RunId}] IS NULL AND c.r IS NULL))
               AND (t.[{_n.CurrentWorkerId}] = c.o
-                   OR (t.[{_n.CurrentWorkerId}] = c.b AND t.[{_n.LastKeepAlive}] = c.a));
+                   OR (t.[{_n.CurrentWorkerId}] = c.b AND t.[{_n.LastKeepAlive}] = c.a))
+              AND (t.[{_n.CancellationMode}] = {(int)CancellationMode.None}
+                   OR c.s IN ({(int)State.Completed}, {(int)State.Deleted}));
 
             INSERT INTO {logTable} (
                 [{log.Id}], [{log.JobId}], [{log.EventType}], [{log.Timestamp}], [{log.Level}], [{log.Message}],

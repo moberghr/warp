@@ -11,12 +11,14 @@ namespace Warp.Tests.Worker;
 // concurrency token that keeps a run from writing over a re-claim of its job. Only there: on the application's
 // context the token would apply to every EF update of a job the host or the dashboard makes. The server-context
 // half is covered by WorkerExecutionIntegrationTests.GivenTheJobIsClaimedAgainWhileItsHandlerRuns_* (single-worker
-// mode fails without the token).
+// mode fails without the token). The cancellation mode is the second token there (#490, CancellationWindowTests).
 [Trait("Category", "NoDb")]
 public class RunIdConcurrencyTokenTests
 {
-    [TimedFact]
-    public void RunId_OnTheApplicationsContext_IsNotAConcurrencyToken()
+    [TimedTheory]
+    [InlineData(nameof(Job.RunId))]
+    [InlineData(nameof(Job.CancellationMode))]
+    public void FinalizationToken_OnTheApplicationsContext_IsNotAConcurrencyToken(string name)
     {
         // Arrange — a context type of its own: EF caches one model per context type and provider for the
         // whole process, and this test must neither read nor seed another test's model.
@@ -30,7 +32,7 @@ public class RunIdConcurrencyTokenTests
         // Act
         var property = scope.ServiceProvider.GetRequiredService<ApplicationContext>().Model
             .FindEntityType(typeof(Job))!
-            .FindProperty(nameof(Job.RunId))!;
+            .FindProperty(name)!;
 
         // Assert
         property.IsConcurrencyToken.ShouldBeFalse();
