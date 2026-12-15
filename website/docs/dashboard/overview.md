@@ -130,24 +130,11 @@ Nothing is required of you, and there is no setting to get wrong: configure JSON
 
 ## Dashboard
 
-The main dashboard shows real-time statistics, live graphs, and server status.
-
-### Metric Cards
-
-Six clickable metric cards are displayed at the top of the dashboard:
-
-- **Enqueued** — jobs waiting to be picked up
-- **Processing** — jobs currently being executed
-- **Scheduled** — jobs scheduled for future execution
-- **Failed** — jobs that have failed
-- **Messages** — pub/sub messages
-- **Batches** — batch groups
-
-Each card navigates to its corresponding page when clicked. Cards use conditional colors: **Processing** turns purple when the count is greater than zero, and **Failed** turns red when the count is greater than zero. All other cards use neutral styling.
+The main dashboard shows what needs attention and live graphs. The job, message and batch counts are on the nav bar, beside each page's name.
 
 ### Open issues and health
 
-Below the metric cards, two cards say whether something needs attention:
+At the top of the dashboard, two cards say whether something needs attention:
 
 - **Open issues** lists the five unresolved [issues](./health/issues.md) with the most recent activity: exception type, title, a **new** or **regressed** mark, application, source, event count and last seen. A row opens the issue, **View all issues** opens the list, and the number beside the title is the count of all open issues. It reads **No open issues** when there are none.
 - **Health** lists the [applications](./health/applications.md) with fewer live instances than registered ones (`1/2 live`) and, when SLOs are enabled, the [objectives](./health/slo.md) that are **Breaching** or **Warning**, worst first with the error budget left. A deployment that reports no applications gets its servers instead: the ones whose heartbeat has stopped (a paused server is not counted). Each section shows at most four rows and links to its page. When nothing is wrong it is one quiet line per section (`All instances live`, `Nothing burning or breached`).

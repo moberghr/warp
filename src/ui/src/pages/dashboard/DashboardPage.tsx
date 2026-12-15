@@ -2,7 +2,6 @@ import { useState, useEffect, useRef, useCallback } from 'react';
 import { useLivePoll } from '@/hooks/useLivePoll';
 import { Chart, LineController, LineElement, PointElement, LinearScale, CategoryScale, Filler, Tooltip as ChartTooltip, Legend } from 'chart.js';
 import { useDashboardStore } from '@/stores/dashboard';
-import { MetricCard } from '@/components/MetricCard';
 import { RealtimeChart } from '@/components/RealtimeChart';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { getStatsHistory } from '@/api';
@@ -10,15 +9,7 @@ import type { StatsHistoryPoint } from '@/types';
 import { DASHBOARD_LOCALE } from '@/utils/format';
 import { OpenIssuesCard } from './OpenIssuesCard';
 import { HealthCard } from './HealthCard';
-import {
-  Briefcase,
-  XCircle,
-  Clock,
-  Mail,
-  Loader,
-  Layers,
-  AlertTriangle,
-} from 'lucide-react';
+import { Loader } from 'lucide-react';
 
 function padHistory(data: StatsHistoryPoint[], hours: number) {
   const now = new Date();
@@ -90,30 +81,11 @@ export default function DashboardPage() {
     );
   }
 
-  // Every lossy recording pipeline: adapter, endpoint and client records, and the bridge's send samples.
-  const dropped = stats.adapterRecordsDropped + stats.endpointRecordsDropped + stats.clientRecordsDropped + (stats.bridgeRecordsDropped ?? 0);
-
   return (
     <div>
       <h1 className="text-2xl font-bold mb-6">Dashboard</h1>
-      {/* Live counts */}
-      <div className="grid grid-cols-3 lg:grid-cols-6 gap-4 mb-8">
-        <MetricCard label="Enqueued" value={stats.created} icon={<Briefcase className="h-5 w-5" />} href="/jobs/enqueued" />
-        <MetricCard label="Processing" value={stats.processing} icon={<Loader className="h-5 w-5" />} color={stats.processing > 0 ? "text-purple-600" : undefined} href="/jobs/processing" />
-        <MetricCard label="Scheduled" value={stats.scheduled} icon={<Clock className="h-5 w-5" />} href="/jobs/scheduled" />
-        <MetricCard label="Failed" value={stats.failed} icon={<XCircle className="h-5 w-5" />} color={stats.failed > 0 ? "text-red-600" : undefined} href="/jobs/failed" />
-        <MetricCard label="Messages" value={stats.messages} icon={<Mail className="h-5 w-5" />} href="/messages/enqueued" />
-        <MetricCard label="Batches" value={stats.batchesProcessing} icon={<Layers className="h-5 w-5" />} href="/batches/processing" />
-        <MetricCard
-          label="Dropped (24h)"
-          value={dropped}
-          icon={<AlertTriangle className="h-5 w-5" />}
-          color={dropped > 0 ? "text-red-600" : undefined}
-        />
-      </div>
-
       {/* What is broken or unhealthy right now, ahead of the charts. Each card owns its own reads and
-          its own failure, so neither can take the counts above or the charts below down with it. */}
+          its own failure, so neither can take the charts below down with it. */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 mb-8">
         <OpenIssuesCard className="lg:col-span-2" />
         <HealthCard />
