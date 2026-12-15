@@ -111,7 +111,9 @@ public abstract partial class WorkerPathLockstepTestsBase : IntegrationTestBase
         Guid jobId;
 
         // The host is stopped before anything is read: a graceful stop flushes the in-memory counter
-        // buffer, so the counters below are complete rather than whatever a timer had written so far.
+        // buffer, so the counters below are complete rather than whatever a timer had written so far. It also
+        // waits for the running-job monitor's last save, which holds the "Processing" row of a job that
+        // outlived a tick (rule 6.14).
         await using (var server = await WarpTestServer.StartAsync(
             Fixture,
             cfg =>

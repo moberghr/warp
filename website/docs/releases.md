@@ -6,6 +6,8 @@ sidebar_position: 6
 
 ## Unreleased
 
+**Fix: log rows of a job that finished while the server was writing them could be lost.** A job that runs longer than `LogFlushInterval` (1 second by default) has its "Processing" entry, handler log lines and progress written while it runs. If the job finished while such a write was on its way, the rows were lost when the server stopped just then, or when that one write failed. The server now waits for the write when it stops (for at most 5 seconds), and tries a failed one again. Job states, results and counters were never affected.
+
 ## 9.1.0
 
 *2026-12-14*
