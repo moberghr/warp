@@ -4,8 +4,8 @@ import { Hint } from '@/components/ui/tooltip';
 
 // Precision defaults to `second`: milliseconds are three digits of noise in a list column, and the
 // full instant is always one hover away, so nothing is actually lost. `minute` drops seconds too, for
-// cron-derived instants (recurring jobs) that are only ever minute-aligned. `exact` renders the
-// milliseconds inline, for a surface where sub-second ordering is the thing being read.
+// the recurring-job surfaces, whose instants are cron occurrences or runs started near one. `exact`
+// renders the milliseconds inline, for a surface where sub-second ordering is the thing being read.
 //
 // Two layouts for the same pair of facts:
 //   'absolute' (default) — "2026-05-25 13:10:42 (in 10 minutes)", both visible, exact instant on hover.
