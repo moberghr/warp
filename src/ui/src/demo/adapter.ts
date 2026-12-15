@@ -1,6 +1,7 @@
 import type { InternalAxiosRequestConfig, AxiosResponse } from 'axios';
 import * as data from './data';
 import { decodeUrlSafeId } from '@/lib/urlSafeId';
+import { matchesJobType } from '@/pages/jobs/jobsModel';
 import { demoAdapters, demoAdapterDetails, demoAdapterCalls } from './data/adapters';
 import { demoEndpoints, demoEndpointDetails, demoEndpointCalls } from './data/endpoints';
 import { aggregateHistory } from './data/history';
@@ -1069,7 +1070,7 @@ function routeGet(url: string, params: Record<string, unknown>): unknown {
     ];
 
     return data.paginate(
-      pool.filter((j) => j.type === type),
+      pool.filter((j) => matchesJobType(j.type, type)),
       page,
       pageSize,
     );

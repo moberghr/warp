@@ -10,6 +10,11 @@ namespace Warp.Core.Models;
 /// </summary>
 public sealed record JobListFilter
 {
+    /// <summary>
+    /// The stored assembly-qualified type name, matched exactly (see <see cref="AnyVersion"/>), or the type's full
+    /// name without any assembly part (<c>Shop.Jobs.SendEmail</c>, as an issue's culprit has it), which matches
+    /// that type in any assembly and version.
+    /// </summary>
     public string Type { get; init; } = string.Empty;
 
     public State? State { get; init; }
@@ -39,7 +44,8 @@ public sealed record JobListFilter
     /// <summary>
     /// Match the type and handler names in any assembly version: the topology names a type without the
     /// <c>Version</c>, <c>Culture</c> and <c>PublicKeyToken</c> parts the job rows carry, so one node covers every deploy.
-    /// Applies only to assembly-qualified names given without a version; any other name is matched exactly.
+    /// Applies only to assembly-qualified names given without a version; any other name is matched exactly
+    /// (a <see cref="Type"/> without an assembly part is matched as described there, with or without this).
     /// </summary>
     public bool AnyVersion { get; init; }
 }

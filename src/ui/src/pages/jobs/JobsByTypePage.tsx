@@ -13,8 +13,7 @@ import { useListParams } from '@/hooks/useListParams';
 import { useJobsByType } from '@/api/hooks/useJobs';
 import * as api from '@/api';
 import type { JobModel } from '@/types';
-import type { JobExecutionStatModel } from '@/types/applications';
-import { parseJobListParams, parseMetricsDimension, writeJobListParams, writeMetricsDimension, type JobMetricsDimension } from './jobsModel';
+import { jobTypeStat, parseJobListParams, parseMetricsDimension, writeJobListParams, writeMetricsDimension, type JobMetricsDimension, type JobTypeStat } from './jobsModel';
 import { parseJobEdgeFilter } from '@/lib/topologyModel';
 
 // #1: the destination for a clickable job type — every job of a given type across all states.
@@ -55,14 +54,14 @@ export default function JobsByTypePage() {
     queryFn: () => api.getJobMetrics(),
   });
 
-  // Look this exact identifier up in the chosen dimension. Self-handling jobs match in both; a routed
+  // Look this identifier up in the chosen dimension, as the list matches it (a type given without its assembly
+  // covers every assembly version of it, #478). Self-handling jobs match in both; a routed
   // message matches its type in byType and its handler in byHandler (identifiers differ), so the toggle
   // gracefully shows "no metrics" when the current type isn't present in the selected view.
-  const stat = useMemo(() => {
-    const rows = dimension === 'type' ? metricsQuery.data?.byType : metricsQuery.data?.byHandler;
-
-    return (rows ?? []).find((x) => x.identifier === type) ?? null;
-  }, [metricsQuery.data, dimension, type]);
+  const stat = useMemo(
+    () => jobTypeStat(dimension === 'type' ? metricsQuery.data?.byType : metricsQuery.data?.byHandler, type),
+    [metricsQuery.data, dimension, type],
+  );
 
   const columns = useMemo<ColumnDef<JobModel>[]>(
     () => [
@@ -151,14 +150,18 @@ export default function JobsByTypePage() {
 // Durable execution-metrics header: throughput + latency + error rate for the current type, with a
 // by-TYPE / by-HANDLER view toggle. Sourced from the folded Statistic aggregates (survive Job-row expiry).
 function MetricsHeader({
-  stat,
+  stat: found,
   dimension,
   onDimensionChange,
 }: {
-  stat: JobExecutionStatModel | null;
+  stat: JobTypeStat | null;
   dimension: 'type' | 'handler';
   onDimensionChange: (dimension: 'type' | 'handler') => void;
 }) {
+  const stat = found?.stat ?? null;
+  // Several assembly versions added up: the percentile of them all is not known, only that none exceeds the largest.
+  const bound = found && found.rows > 1 ? '≤ ' : '';
+
   return (
     <div className="mb-4">
       <div className="flex items-center justify-between mb-2">
@@ -169,6 +172,12 @@ function MetricsHeader({
         </div>
       </div>
 
+      {found && found.rows > 1 && (
+        <p className="mb-2 text-xs text-muted-foreground">
+          Added up over {found.rows} assembly versions of this {dimension === 'type' ? 'type' : 'handler'}; the percentiles are upper bounds.
+        </p>
+      )}
+
       {stat ? (
         <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
           <MetricTile label="Executed" value={stat.executedCount.toLocaleString(DASHBOARD_LOCALE)} />
@@ -178,8 +187,8 @@ function MetricsHeader({
             emphasis={stat.errorRate > 0 ? 'text-destructive' : undefined}
           />
           <MetricTile label="Avg" value={formatDuration(stat.avgDurationMs)} />
-          <MetricTile label="p95" value={formatDuration(stat.p95DurationMs)} />
-          <MetricTile label="p99" value={formatDuration(stat.p99DurationMs)} />
+          <MetricTile label="p95" value={formatPercentile(stat.p95DurationMs, bound)} />
+          <MetricTile label="p99" value={formatPercentile(stat.p99DurationMs, bound)} />
         </div>
       ) : (
         <Card>
@@ -215,6 +224,10 @@ function MetricTile({ label, value, emphasis }: { label: string; value: string; 
       </CardContent>
     </Card>
   );
+}
+
+function formatPercentile(ms: number, bound: string): string {
+  return ms > 0 ? `${bound}${formatDuration(ms)}` : formatDuration(ms);
 }
 
 function formatDuration(ms: number): string {
