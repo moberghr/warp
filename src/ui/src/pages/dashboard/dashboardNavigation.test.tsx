@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { fireEvent, render, screen } from '@testing-library/react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter, Routes, Route, matchRoutes, useLocation } from 'react-router-dom';
 import type { DashboardStatistics } from '@/types';
 import { useDashboardStore } from '@/stores/dashboard';
@@ -9,7 +10,14 @@ import DashboardPage from './DashboardPage';
 // The count cards link into the list pages. A card pointing at a path App.tsx has no route for (the Messages card once
 // linked to "/messages", which only exists as "/messages/:state") lands on a blank page, so each card is clicked and
 // must reach a real route: the clicked location is matched against App.tsx's own route table (appRoutes).
-vi.mock('@/api', () => ({ getStatsHistory: vi.fn(() => Promise.resolve([])) }));
+// The Open issues and Health cards read too; they get empty answers here and are covered in dashboardCards.test.tsx.
+vi.mock('@/api', () => ({
+  getStatsHistory: vi.fn(() => Promise.resolve([])),
+  getIssues: vi.fn(() => Promise.resolve({ items: [], total: 0 })),
+  getApplications: vi.fn(() => Promise.resolve([])),
+  getServers: vi.fn(() => Promise.resolve([])),
+  getSlos: vi.fn(() => Promise.resolve({ items: [] })),
+}));
 vi.mock('@/components/RealtimeChart', () => ({ RealtimeChart: () => null }));
 // happy-dom has no layout for Chart.js to measure; the history chart is not what this test is about.
 vi.mock('chart.js', async (importOriginal) => {
@@ -33,13 +41,17 @@ function Landed() {
 }
 
 function renderDashboard() {
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+
   return render(
-    <MemoryRouter initialEntries={['/']}>
-      <Routes>
-        <Route path="/" element={<DashboardPage />} />
-        <Route path="*" element={<Landed />} />
-      </Routes>
-    </MemoryRouter>,
+    <QueryClientProvider client={qc}>
+      <MemoryRouter initialEntries={['/']}>
+        <Routes>
+          <Route path="/" element={<DashboardPage />} />
+          <Route path="*" element={<Landed />} />
+        </Routes>
+      </MemoryRouter>
+    </QueryClientProvider>,
   );
 }
 

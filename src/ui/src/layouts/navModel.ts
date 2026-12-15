@@ -70,13 +70,17 @@ export interface NavGroup {
 }
 
 /**
- * Dashboard and Jobs keep their own slot on the bar; everything else lives in a
+ * Dashboard, Jobs and Issues keep their own slot on the bar; everything else lives in a
  * group. This is the single source of truth for membership — the header reads it
  * to build triggers, the page heading reads it to build the breadcrumb.
  */
 export const TOP_LEVEL_NAV_ITEMS: NavItem[] = [
   { to: '/', label: 'Dashboard', icon: LayoutDashboard, page: 'dashboard' },
   { to: '/jobs/enqueued', label: 'Jobs', icon: Briefcase, page: 'jobs' },
+  // Issues (error grouping §8.29) is a Core feature — always shown, not gated on an addon flag. It sits
+  // on the bar rather than in Health because "is anything broken" is asked as often as "what is queued",
+  // and a count behind a dropdown is a count nobody sees. A host layout can still move it (page id).
+  { to: '/issues', label: 'Issues', icon: Bug, hint: 'grouped failures', page: 'issues' },
 ];
 
 /**
@@ -121,8 +125,6 @@ export const NAV_GROUPS: NavGroup[] = [
   {
     label: 'Health',
     items: [
-      // Issues (error grouping §8.29) is a Core feature — always shown, not gated on an addon flag.
-      { to: '/issues', label: 'Issues', icon: Bug, hint: 'grouped failures', page: 'issues' },
       { to: '/slo', label: 'SLOs', icon: Gauge, hint: 'burn rate', addon: 'slo', page: 'slo' },
       { to: '/metrics', label: 'Metrics', icon: ChartLine, hint: 'custom instruments', addon: 'metrics', page: 'metrics' },
       { to: '/counters', label: 'Counters', icon: Gauge, hint: 'time series', page: 'counters' },
@@ -188,16 +190,39 @@ export function resolveActiveLocation(
 }
 
 /**
+ * Counts the nav shows that DashboardStatistics does not carry. They come from their own queries, so
+ * each is null until its query has answered — and stays null when it fails, which renders no badge.
+ */
+export interface NavCounts {
+  /** Unresolved exception groups: what the Issues page lists by default. */
+  openIssues: number | null;
+}
+
+export const NO_NAV_COUNTS: NavCounts = { openIssues: null };
+
+/**
  * Per-item counts. Keyed on the item's route rather than its label so a
  * relabelled page can't silently lose its badge.
  */
-export function badgesForItem(to: string, stats: DashboardStatistics | null): NavBadges {
+export function badgesForItem(
+  to: string,
+  stats: DashboardStatistics | null,
+  counts: NavCounts = NO_NAV_COUNTS
+): NavBadges {
   const empty: NavBadges = { pending: 0, failed: 0, neutral: null };
+  const path = matchPathFor(to);
+
+  // Ahead of the stats guard: the open-issue count has its own source and must not wait on /status.
+  // Red, like the Unresolved chip on the page it leads to — every one of these is something that broke.
+  if (path === '/issues') {
+    return { pending: 0, failed: counts.openIssues ?? 0, neutral: null };
+  }
+
   if (!stats) {
     return empty;
   }
 
-  switch (matchPathFor(to)) {
+  switch (path) {
     case '/jobs':
       return { pending: stats.created, failed: stats.failed, neutral: null };
     case '/messages':
@@ -221,10 +246,14 @@ export function badgesForItem(to: string, stats: DashboardStatistics | null): Na
  * fleet size, not outstanding work, and adding it to a pending pill would read as
  * a backlog that never drains.
  */
-export function rollUpBadges(group: NavGroup, stats: DashboardStatistics | null): NavBadges {
+export function rollUpBadges(
+  group: NavGroup,
+  stats: DashboardStatistics | null,
+  counts: NavCounts = NO_NAV_COUNTS
+): NavBadges {
   return group.items.reduce<NavBadges>(
     (acc, item) => {
-      const badges = badgesForItem(item.to, stats);
+      const badges = badgesForItem(item.to, stats, counts);
 
       return {
         pending: acc.pending + badges.pending,

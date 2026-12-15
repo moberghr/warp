@@ -1967,8 +1967,27 @@ const demoIssues = [
   },
 ];
 
-export function getIssuesDemo() {
-  return { items: demoIssues, total: demoIssues.length };
+export interface IssuesDemoParams {
+  status?: number;
+  kind?: number;
+  pageSize?: number;
+}
+
+// Mirrors the real list endpoint for status and kind: each applies only when it is sent, the order is
+// last seen first, `total` counts the filtered set and `pageSize` only bounds the rows. The nav badge
+// and the dashboard's Open issues card read that total, so a demo that ignored the status would count
+// the resolved group as open. The source and application filters stay unapplied, as they always were
+// here: the demo's applications are not the ones a shared link names.
+export function getIssuesDemo(params: IssuesDemoParams = {}) {
+  const matching = demoIssues
+    .filter((x) => params.status == null || x.status === Number(params.status))
+    .filter((x) => params.kind == null || x.kind === Number(params.kind))
+    .sort((a, b) => new Date(b.lastSeenAt).getTime() - new Date(a.lastSeenAt).getTime());
+
+  return {
+    items: params.pageSize == null ? matching : matching.slice(0, Number(params.pageSize)),
+    total: matching.length,
+  };
 }
 
 const demoIssueSamples: Record<string, string> = {

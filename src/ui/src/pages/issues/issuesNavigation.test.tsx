@@ -34,7 +34,8 @@ describe('issues dashboard navigation', () => {
   it('lists issues across all four sources with clickable rows', async () => {
     renderAt('/issues');
 
-    expect(await screen.findByRole('heading', { name: 'Health / Issues' })).toBeTruthy();
+    // Issues is a top-level nav item, so the heading carries no group prefix.
+    expect(await screen.findByRole('heading', { name: 'Issues' })).toBeTruthy();
 
     // The 4xx (StatusCode) endpoint group is hidden by default — reveal it so every source is visible.
     fireEvent.click(screen.getByRole('checkbox'));

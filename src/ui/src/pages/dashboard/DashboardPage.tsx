@@ -8,6 +8,8 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { getStatsHistory } from '@/api';
 import type { StatsHistoryPoint } from '@/types';
 import { DASHBOARD_LOCALE } from '@/utils/format';
+import { OpenIssuesCard } from './OpenIssuesCard';
+import { HealthCard } from './HealthCard';
 import {
   Briefcase,
   XCircle,
@@ -108,6 +110,13 @@ export default function DashboardPage() {
           icon={<AlertTriangle className="h-5 w-5" />}
           color={dropped > 0 ? "text-red-600" : undefined}
         />
+      </div>
+
+      {/* What is broken or unhealthy right now, ahead of the charts. Each card owns its own reads and
+          its own failure, so neither can take the counts above or the charts below down with it. */}
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 mb-8">
+        <OpenIssuesCard className="lg:col-span-2" />
+        <HealthCard />
       </div>
 
       {/* Realtime Graph */}
