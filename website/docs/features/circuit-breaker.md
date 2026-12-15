@@ -48,7 +48,7 @@ public class CallFlakyApi : IJob { }
 
 The circuit is a three-state machine:
 
-- **Closed** — normal operation. Handler runs. On success, `FailureCount` is reset to 0. On failure, `FailureCount` is incremented; when it reaches `Threshold`, the circuit transitions to Open.
+- **Closed** — normal operation. Handler runs. On success, `FailureCount` is reset to 0. On failure, `FailureCount` is incremented; when it reaches `Threshold`, the circuit transitions to Open for `Duration`, counted from that failure (not from when the handler started).
 - **Open** — `OpenUntil > now`. Jobs are rescheduled for `OpenUntil + rand(ResetJitter)` without executing the handler. A JobLog entry `"Rescheduled due to circuit breaker '<key>' (open)"` is written.
 - **HalfOpen** — `OpenUntil` has lapsed. Exactly one worker wins a probe slot via an atomic CAS and executes the handler. Other workers observe `HalfOpen` and reschedule (`"... (probe-in-progress)"`). If the probe succeeds, the circuit transitions back to Closed and `FailureCount` is reset. If the probe fails, the circuit transitions back to Open with a fresh `OpenUntil`, also when [Retry](#interaction-with-retry) will run that job again.
 

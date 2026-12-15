@@ -269,6 +269,48 @@ public abstract class CircuitBreakerProbeSettlementTestsBase : IAsyncLifetime
         results.Count(x => x).ShouldBe(1);
     }
 
+    // The open window starts when the failure is recorded. Counted from the attempt's start it would already be
+    // over here, and the circuit would open without ever holding a job back.
+    [TimedTheory]
+    [InlineData(CircuitState.Closed)]
+    [InlineData(CircuitState.Open)]
+    public async Task HandleAsync_HandlerTakesLongerThanDurationToFail_OpensForTheFullDuration(CircuitState before)
+    {
+        // One failure short of the default threshold, or a probe.
+        await SeedAsync(before, Now.AddSeconds(-1), failureCount: 2);
+
+        await Should.ThrowAsync<InvalidOperationException>(() => RunAsync(new JobContext { JobId = Guid.NewGuid() }, (_, _) =>
+        {
+            _time.Advance(Duration * 2);
+
+            throw new InvalidOperationException("downstream timed out");
+        }));
+
+        var state = await ReadAsync();
+        state.State.ShouldBe(CircuitState.Open);
+        state.OpenUntil!.Value.ShouldBe(Now + Duration, TimeSpan.FromMilliseconds(1));
+        state.LastFailureAt.ShouldBe(Now, TimeSpan.FromMilliseconds(1));
+    }
+
+    [TimedFact]
+    public async Task HandleAsync_SlowProbeIsReleased_OpenUntilIsTheReleaseTime()
+    {
+        await SeedAsync(CircuitState.Open, Now.AddSeconds(-1));
+        var context = new JobContext { JobId = Guid.NewGuid() };
+
+        await RunAsync(context, (_, _) =>
+        {
+            _time.Advance(Duration / 2);
+            context.Outcome = new JobOutcome { State = State.Deleted };
+
+            return Task.FromResult(Unit.Value);
+        });
+
+        var state = await ReadAsync();
+        state.State.ShouldBe(CircuitState.Open);
+        state.OpenUntil!.Value.ShouldBe(Now, TimeSpan.FromMilliseconds(1));
+    }
+
     private async Task<bool> RunAndReportWhetherHandlerRanAsync()
     {
         var ran = false;

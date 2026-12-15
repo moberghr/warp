@@ -106,11 +106,11 @@ public class CircuitBreakerPipelineBehavior<TRequest, TResponse> : IPipelineBeha
             {
                 if (IsProbeFailure(exception, cancellationToken))
                 {
-                    await RecordFailureAsync(groupKey, attr, options, now, CancellationToken.None);
+                    await RecordFailureAsync(groupKey, attr, options, CancellationToken.None);
                 }
                 else
                 {
-                    await ReleaseProbeAsync(groupKey, failedProbe, now);
+                    await ReleaseProbeAsync(groupKey, failedProbe);
                 }
 
                 throw;
@@ -131,14 +131,14 @@ public class CircuitBreakerPipelineBehavior<TRequest, TResponse> : IPipelineBeha
                 throw;
             }
 
-            await RecordFailureAsync(groupKey, attr, options, now, cancellationToken);
+            await RecordFailureAsync(groupKey, attr, options, cancellationToken);
 
             throw;
         }
 
         if (probeUntil is { } returnedProbe)
         {
-            await SettleReturnedProbeAsync(groupKey, returnedProbe, attr, options, now);
+            await SettleReturnedProbeAsync(groupKey, returnedProbe, attr, options);
 
             return response;
         }
@@ -173,7 +173,7 @@ public class CircuitBreakerPipelineBehavior<TRequest, TResponse> : IPipelineBeha
         return _jobContext.Outcome is null or { State: State.Failed or State.Enqueued or State.Scheduled };
     }
 
-    private async Task SettleReturnedProbeAsync(string groupKey, DateTime probeUntil, CircuitBreakerAttribute? attr, CircuitBreakerOptions options, DateTime now)
+    private async Task SettleReturnedProbeAsync(string groupKey, DateTime probeUntil, CircuitBreakerAttribute? attr, CircuitBreakerOptions options)
     {
         switch (_jobContext.Outcome?.State)
         {
@@ -183,33 +183,35 @@ public class CircuitBreakerPipelineBehavior<TRequest, TResponse> : IPipelineBeha
                 break;
 
             case State.Failed:
-                await RecordFailureAsync(groupKey, attr, options, now, CancellationToken.None);
+                await RecordFailureAsync(groupKey, attr, options, CancellationToken.None);
 
                 break;
 
             // Skipped, throttled, requeued or timed out by an inner behaviour: no answer.
             default:
-                await ReleaseProbeAsync(groupKey, probeUntil, now);
+                await ReleaseProbeAsync(groupKey, probeUntil);
 
                 break;
         }
     }
 
-    private Task RecordFailureAsync(string groupKey, CircuitBreakerAttribute? attr, CircuitBreakerOptions options, DateTime now, CancellationToken cancellationToken)
+    // Reads the clock itself: the attempt's start is as old as the handler was slow, and an open window counted
+    // from there is already over when a handler takes longer than Duration to fail.
+    private Task RecordFailureAsync(string groupKey, CircuitBreakerAttribute? attr, CircuitBreakerOptions options, CancellationToken cancellationToken)
     {
         var threshold = attr?.GetThreshold(options) ?? options.Threshold;
         var duration = attr?.GetDuration(options) ?? options.Duration;
 
-        return _store.RecordFailureAsync(groupKey, threshold, duration, now, cancellationToken);
+        return _store.RecordFailureAsync(groupKey, threshold, duration, _timeProvider.GetUtcNow().UtcDateTime, cancellationToken);
     }
 
     // Never throws: it runs while the job's own exception or outcome is on its way out, and replacing that
     // would turn a cancelled job into a failed one. The lease frees the slot if this write is lost.
-    private async Task ReleaseProbeAsync(string groupKey, DateTime probeUntil, DateTime now)
+    private async Task ReleaseProbeAsync(string groupKey, DateTime probeUntil)
     {
         try
         {
-            await _store.ReleaseProbeAsync(groupKey, probeUntil, now, CancellationToken.None);
+            await _store.ReleaseProbeAsync(groupKey, probeUntil, _timeProvider.GetUtcNow().UtcDateTime, CancellationToken.None);
         }
         catch (Exception exception)
         {
