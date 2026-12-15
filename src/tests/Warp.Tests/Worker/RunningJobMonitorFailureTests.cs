@@ -232,14 +232,10 @@ public abstract class RunningJobMonitorFailureTestsBase : IAsyncLifetime
     [TimedFact]
     public async Task Tick_AFinishedJobsRowsCanNeverBeWritten_TheyAreGivenUpAndOtherJobsStillWrite()
     {
-        // Arrange: job A's row clashes with an existing id for good, and A finishes while its tick runs.
+        // Arrange: the database refuses every save with a row of job A, and A finishes while its tick runs.
         var ct = Xunit.TestContext.Current.CancellationToken;
         var jobA = await InsertProcessingJobAsync();
         var jobB = await InsertProcessingJobAsync();
-        var clash = new JobLog { JobId = jobA, EventType = "Log", Timestamp = DateTime.UtcNow, Level = "Information", Message = "clash" };
-        await InsertClashingLogAsync(clash.Id);
-        var logs = new JobLogCollector { JobId = jobA };
-        logs.Requeue([clash]);
         var registered = new TaskCompletionSource<IDisposable>(TaskCreationOptions.RunContinuationsAsynchronously);
         var logger = new RecordingLogger();
         var monitor = CreateMonitor(
@@ -249,9 +245,10 @@ public abstract class RunningJobMonitorFailureTestsBase : IAsyncLifetime
 
                 return [];
             },
-            logger);
+            logger,
+            onContext: x => x.SavingChanges += (_, _) => RefuseRowsOf(x, jobA));
         using var cts = new CancellationTokenSource();
-        registered.SetResult(Register(monitor, jobA, cts, new DeferredJobLog(), logs));
+        registered.SetResult(Register(monitor, jobA, cts, new DeferredJobLog(), OneLine(jobA)));
         (await logger.Warnings.WaitAsync(TimeSpan.FromSeconds(5), ct)).ShouldBeTrue("the save never failed");
 
         // Act + Assert: another job's rows do not wait for A's, and A's are given up with a second warning.
@@ -259,6 +256,57 @@ public abstract class RunningJobMonitorFailureTestsBase : IAsyncLifetime
         await WarpTestServer.WaitUntil("Job B's log row", async () => await CountLogsAsync(jobB) == 1, TimeSpan.FromSeconds(5), ct);
         (await logger.Warnings.WaitAsync(TimeSpan.FromSeconds(5), ct)).ShouldBeTrue("the rows were never given up");
         (await CountLogsAsync(jobA)).ShouldBe(0);
+    }
+
+    // The connection can drop after the commit and before its acknowledgement: the rows are in the database and
+    // the save throws. Saved again as they were, they failed on their key on every later tick, and with them the
+    // logs of every other job of the group.
+    [TimedFact]
+    public async Task Tick_TheLogSaveCommitsAndThenThrows_LaterRowsOfTheGroupAreWrittenAndNoneTwice()
+    {
+        // Arrange
+        var ct = Xunit.TestContext.Current.CancellationToken;
+        var jobA = await InsertProcessingJobAsync();
+        var jobB = await InsertProcessingJobAsync();
+        var logger = new RecordingLogger();
+        using var ticks = new TickCounter();
+        var throws = 1;
+        var monitor = CreateMonitor(
+            ticks.Renew(NoCancellations),
+            logger,
+            onContext: x => x.SavedChanges += (_, _) =>
+            {
+                if (Interlocked.Exchange(ref throws, 0) == 1)
+                {
+                    throw new TimeoutException("Injected failure: the save committed, its acknowledgement was lost");
+                }
+            });
+        using var cts = new CancellationTokenSource();
+        var processing = new DeferredJobLog();
+        processing.Set(ProcessingRow(jobA));
+        var logsA = OneLine(jobA);
+        var progressA = new JobProgressCollector { JobId = jobA };
+        progressA.Report("bar", 10);
+        using var entryA = monitor.Register(Run(jobA), logsA, progressA, processing, cts, CancellationToken.None);
+        (await logger.Warnings.WaitAsync(TimeSpan.FromSeconds(5), ct)).ShouldBeTrue("the save never failed");
+
+        // Act
+        logsA.Add("Information", "a later line");
+        using var entryB = Register(monitor, jobB, cts, new DeferredJobLog(), OneLine(jobB));
+        await ticks.WaitForTickAfterNowAsync(ct);
+
+        // Assert: the "Processing" row, two lines and one progress row of A; and nothing failed again.
+        (await CountLogsAsync(jobA)).ShouldBe(4);
+        (await CountLogsAsync(jobB)).ShouldBe(1);
+        logger.Warnings.CurrentCount.ShouldBe(0);
+    }
+
+    private static void RefuseRowsOf(DbContext context, Guid jobId)
+    {
+        if (context.ChangeTracker.Entries<JobLog>().Any(x => x.Entity.JobId == jobId))
+        {
+            throw new InvalidOperationException("Injected failure: the database refuses this job's rows");
+        }
     }
 
     private static JobLogCollector OneLine(Guid jobId)
@@ -289,10 +337,17 @@ public abstract class RunningJobMonitorFailureTestsBase : IAsyncLifetime
     private RunningJobMonitor CreateMonitor(
         RunningJobMonitor.RenewRunningJobs renew,
         ILogger logger,
-        Func<IServiceScopeFactory, IServiceScopeFactory>? wrapScopes = null)
+        Func<IServiceScopeFactory, IServiceScopeFactory>? wrapScopes = null,
+        Action<TestContext>? onContext = null)
     {
         var services = new ServiceCollection();
-        services.AddScoped<TestContext>(_ => _fixture.CreateContext());
+        services.AddScoped<TestContext>(_ =>
+        {
+            var context = _fixture.CreateContext();
+            onContext?.Invoke(context);
+
+            return context;
+        });
         services.AddTestServerContext<TestContext>();
         var scopes = services.BuildServiceProvider().GetRequiredService<IServiceScopeFactory>();
         var configuration = new WarpServerConfiguration { LogFlushInterval = Tick, CancellationCheckInterval = Tick };

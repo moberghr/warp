@@ -13,6 +13,8 @@ sidebar_position: 6
 
 **Fix: log rows of a job that finished while the server was writing them could be lost.** A job that runs longer than `LogFlushInterval` (1 second by default) has its "Processing" entry, handler log lines and progress written while it runs. If the job finished while such a write was on its way, the rows were lost when the server stopped just then, or when that one write failed. The server now waits for the write when it stops (for at most 5 seconds), and tries a failed one again. Job states, results and counters were never affected.
 
+**Fix: a job could run twice when the connection dropped just after its log rows were saved.** A job that runs longer than `LogFlushInterval` has its log rows written while it runs. If that write reached the database but its confirmation did not come back, the server wrote the same rows again with the job's completion, the database refused the duplicates, and the completion with them. The job stayed `Processing` although its handler had succeeded, and was recovered and run again after `InvisibilityTimeout` (5 minutes by default). Until it finished, the logs of the other running jobs of its worker group were not saved either. The rows are now kept apart from the completion, and only the missing ones are written. Both worker modes were affected. No migration, no configuration change.
+
 ## 9.1.0
 
 *2026-12-14*
