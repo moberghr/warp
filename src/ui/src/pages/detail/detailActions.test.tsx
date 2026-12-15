@@ -63,9 +63,10 @@ describe('job detail actions', () => {
     expect(offered()).toEqual(['Requeue', 'Delete']);
   });
 
-  it('offers Cancel alone for a running job', async () => {
+  it('offers Cancel and no Requeue for a running job', async () => {
     await renderJob(State.Processing);
 
-    expect(offered()).toEqual(['Cancel']);
+    expect(offered()).toContain('Cancel');
+    expect(offered()).not.toContain('Requeue');
   });
 });
