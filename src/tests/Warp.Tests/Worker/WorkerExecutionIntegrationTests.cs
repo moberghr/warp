@@ -153,6 +153,59 @@ public abstract class WorkerExecutionIntegrationTestsBase : IntegrationTestBase
         async Task StopServerAsync() => await server.DisposeAsync();
     }
 
+    // The monitor's save commits and still throws, as when the connection drops before the acknowledgement
+    // arrives. The rows are in the database, so a finalizing write that carried them again failed on their key:
+    // the job was left Processing, to be recovered and run a second time.
+    [TimedTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task GivenTheMonitorsLogSaveCommitsAndThenThrows_WhenTheHandlerSucceeds_ThenTheJobCompletesWithOneProcessingLog(bool useDispatcher)
+    {
+        var ct = Xunit.TestContext.Current.CancellationToken;
+        var barrier = new BarrierSignal();
+        using var capture = new CapturingLoggerProvider();
+        Guid jobId;
+        await using (var server = await StartAsync(
+            useDispatcher,
+            barrier,
+            services =>
+            {
+                services.AddServerContextInterceptor(new ThrowAfterMonitorLogSaveInterceptor());
+                services.AddSingleton<ILoggerProvider>(capture);
+            }))
+        {
+            try
+            {
+                var publisher = server.CreatePublisher();
+                jobId = await publisher.Enqueue(new BarrierRequest());
+                await publisher.SaveChangesAsync(ct);
+
+                // Logged once the monitor has decided where the rows go, so the handler cannot finish before that.
+                await WarpTestServer.WaitUntil(
+                    "The monitor's failed save",
+                    () => Task.FromResult(capture.Messages.Any(x => x.StartsWith("Failed to write the logs of", StringComparison.Ordinal))),
+                    TimeSpan.FromSeconds(5),
+                    ct);
+            }
+            finally
+            {
+                barrier.CanFinish.Release();
+            }
+
+            await server.WaitForJobState(jobId, State.Completed, TimeSpan.FromSeconds(3));
+        }
+
+        await using var context = Fixture.CreateContext();
+        var events = await context.Set<JobLog>()
+            .Where(x => x.JobId == jobId)
+            .Select(x => x.EventType)
+            .ToListAsync(ct);
+        events.Count(x => string.Equals(x, "Processing", StringComparison.Ordinal)).ShouldBe(1);
+        events.Count(x => string.Equals(x, "Completed", StringComparison.Ordinal)).ShouldBe(1);
+        events.ShouldNotContain("Failed");
+        barrier.Running.CurrentCount.ShouldBe(1, "the handler ran more than once");
+    }
+
     // The other half: a job that finishes before the monitor's first flush still gets its "Processing"
     // row, with the completion, stamped with the instant the worker took it.
     [TimedTheory]
@@ -633,6 +686,30 @@ public abstract class WorkerExecutionIntegrationTestsBase : IntegrationTestBase
             }
 
             return result;
+        }
+    }
+
+    // Throws once, after the monitor's save of a "Processing" row has committed (told apart from single-worker
+    // finalization as above).
+    private sealed class ThrowAfterMonitorLogSaveInterceptor : SaveChangesInterceptor
+    {
+        private int _thrown;
+
+        public override ValueTask<int> SavedChangesAsync(
+            SaveChangesCompletedEventData eventData,
+            int result,
+            CancellationToken cancellationToken = default)
+        {
+            var tracker = eventData.Context!.ChangeTracker;
+            var wroteProcessing = tracker
+                .Entries<JobLog>()
+                .Any(x => string.Equals(x.Entity.EventType, "Processing", StringComparison.Ordinal));
+            if (wroteProcessing && !tracker.Entries<Job>().Any() && Interlocked.Exchange(ref _thrown, 1) == 0)
+            {
+                throw new TimeoutException("Injected failure: the save committed, its acknowledgement was lost");
+            }
+
+            return ValueTask.FromResult(result);
         }
     }
 
