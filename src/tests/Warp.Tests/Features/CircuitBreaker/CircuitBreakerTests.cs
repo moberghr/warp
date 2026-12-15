@@ -355,6 +355,52 @@ public abstract class CircuitBreakerTestsBase : IAsyncLifetime
         state.OpenUntil.ShouldBeNull();
     }
 
+    // #488: the probe's job is skipped by a full mutex inside the breaker, so its handler never answers.
+    [TimedFact]
+    public async Task ExpiredOpenCircuit_WhenMutexSkipsTheProbe_ThenTheProbeSlotIsReleased()
+    {
+        var now = DateTime.UtcNow;
+        var ctx = _fixture.CreateContext();
+        ctx.Set<CircuitBreakerState>().Add(new CircuitBreakerState
+        {
+            GroupKey = nameof(MutexAttributeRequest),
+            FailureCount = 3,
+            LastFailureAt = now.AddMinutes(-5),
+            OpenUntil = now.AddSeconds(-1),
+            State = CircuitState.Open,
+        });
+        var jobId = Guid.NewGuid();
+        ctx.Set<Job>().Add(new Job
+        {
+            Id = jobId,
+            Kind = JobKind.Job,
+            CurrentState = State.Enqueued,
+            CreateTime = now,
+            ScheduleTime = now.AddMinutes(-1),
+            Queue = "default",
+            Type = typeof(MutexAttributeRequest).AssemblyQualifiedName,
+            Message = "{}",
+            Metadata = JsonSerializer.Serialize(new Dictionary<string, object> { ["ConcurrencyKey"] = "static-key" }),
+        });
+        await ctx.SaveChangesAsync(Xunit.TestContext.Current.CancellationToken);
+
+        var lockProvider = new FakeSemaphoreProvider();
+        await using var heldHandle = lockProvider.HoldSlot("warp:concurrency:static-key");
+
+        await CreateWorker(lockProvider: lockProvider).GetAndProcessJob(CancellationToken.None);
+
+        var readCtx = _fixture.CreateContext();
+        var job = await readCtx.Set<Job>().FindAsync([jobId], Xunit.TestContext.Current.CancellationToken);
+        job!.CurrentState.ShouldBe(State.Deleted);
+
+        var state = await readCtx.Set<CircuitBreakerState>()
+            .Where(x => x.GroupKey == nameof(MutexAttributeRequest))
+            .FirstAsync(CancellationToken.None);
+        state.State.ShouldBe(CircuitState.Open);
+        state.OpenUntil!.Value.ShouldBeLessThanOrEqualTo(DateTime.UtcNow);
+        state.FailureCount.ShouldBe(3);
+    }
+
     // Two-task end-state invariant: both concurrent RecordFailureAsync calls against an
     // empty key must be counted, regardless of which serialized path the race resolved
     // through (Step1-UPDATE 0 / Step2-INSERT win-or-collide / Step3-fallback UPDATE).

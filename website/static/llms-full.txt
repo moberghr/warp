@@ -346,7 +346,7 @@ Override chain (first non-null wins): per-publish `.WithRestart(bool)` > `[NoRes
 
 ### Circuit Breaker
 
-Opt-in addon: `opt.AddCircuitBreaker(o => ...)` on the `AddWarp`/`AddWarpServer` builder. The `CircuitBreakerState` entity is part of Warp's base schema (registered unconditionally), so no separate migration is required when you turn the addon on. Opens after `Threshold` consecutive failures, stays open for `Duration`, then transitions to **HalfOpen** where an atomic CAS guarantees exactly one worker probes while others reschedule.
+Opt-in addon: `opt.AddCircuitBreaker(o => ...)` on the `AddWarp`/`AddWarpServer` builder. The `CircuitBreakerState` entity is part of Warp's base schema (registered unconditionally), so no separate migration is required when you turn the addon on. Opens after `Threshold` consecutive failures, stays open for `Duration`, then transitions to **HalfOpen** where an atomic CAS guarantees one worker at a time probes while others reschedule. A probe that is cancelled, or ended by another policy, gives the slot back; one that never returns (server killed) loses it after `Duration` (at least 1 minute).
 
 ```csharp
 builder.Services.AddWarpServer<AppDbContext>(opt =>
@@ -939,7 +939,7 @@ Opt-in addon: `opt.AddRateLimit()`. Throttles jobs sharing a key to N starts per
 Opt-in addon: `opt.AddCircuitBreaker(o => { o.Threshold = 3; o.Duration = 1m; o.ResetJitter = 10s; })`. `CircuitBreakerState` entity is in the base schema.
 
 - `[CircuitBreaker(Group =, Threshold =, DurationSeconds =, ResetJitterSeconds =)]`, on the contract or the handler class. With no `Group`, a job's circuit keys on the **job type** and a routed message child's on its **handler type** (a message fans out to several handlers, each its own dependency); `Group` shares one circuit across handlers. Resolved but never stamped onto the row.
-- Three states: `Closed` (runs; failure count resets on success, opens at `Threshold` consecutive failures) → `Open` (`OpenUntil > now`; jobs rescheduled to `OpenUntil + jitter` without running) → `HalfOpen` (one worker wins a CAS probe; success → Closed, failure → Open).
+- Three states: `Closed` (runs; failure count resets on success, opens at `Threshold` consecutive failures) → `Open` (`OpenUntil > now`; jobs rescheduled to `OpenUntil + jitter` without running) → `HalfOpen` (one worker wins a CAS probe; success → Closed, failure → Open, also when Retry reschedules the job; no answer → slot released; lost probe → taken over after `Duration`, at least 1 minute).
 - Short-circuits **before** Retry — a job blocked by an open circuit does not increment `RetriedTimes` (retry budget preserved). Runs after the concurrency behavior.
 
 ## No-Restart (Stale-Recovery Opt-Out)

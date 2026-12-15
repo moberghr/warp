@@ -50,9 +50,20 @@ The circuit is a three-state machine:
 
 - **Closed** — normal operation. Handler runs. On success, `FailureCount` is reset to 0. On failure, `FailureCount` is incremented; when it reaches `Threshold`, the circuit transitions to Open.
 - **Open** — `OpenUntil > now`. Jobs are rescheduled for `OpenUntil + rand(ResetJitter)` without executing the handler. A JobLog entry `"Rescheduled due to circuit breaker '<key>' (open)"` is written.
-- **HalfOpen** — `OpenUntil` has lapsed. Exactly one worker wins a probe slot via an atomic CAS and executes the handler. Other workers observe `HalfOpen` and reschedule (`"... (probe-in-progress)"`). If the probe succeeds, the circuit transitions back to Closed and `FailureCount` is reset. If the probe fails, the circuit transitions back to Open with a fresh `OpenUntil`.
+- **HalfOpen** — `OpenUntil` has lapsed. Exactly one worker wins a probe slot via an atomic CAS and executes the handler. Other workers observe `HalfOpen` and reschedule (`"... (probe-in-progress)"`). If the probe succeeds, the circuit transitions back to Closed and `FailureCount` is reset. If the probe fails, the circuit transitions back to Open with a fresh `OpenUntil`, also when [Retry](#interaction-with-retry) will run that job again.
 
-Without the HalfOpen gate, every worker polling when `OpenUntil` lapses would fire a concurrent probe — a thundering herd against the recovering downstream. The CAS guarantees exactly one probe fires per recovery window.
+Without the HalfOpen gate, every worker polling when `OpenUntil` lapses would fire a concurrent probe — a thundering herd against the recovering downstream. The CAS guarantees that one probe at a time holds the slot.
+
+### When the probe gives no answer
+
+A probe can end without saying anything about the downstream, and the circuit does not stay half-open when it does:
+
+- **Cancelled, or ended by another policy** (the job was deleted, timed out in `Delete` mode, skipped or requeued by a full mutex, throttled by a rate limit): the slot is given back, nothing is counted, and the next job probes.
+- **Never came back** (the server was killed mid-probe): the probe holds its slot for `Duration`, at least 1 minute. After that the next job takes it over. While the circuit is half-open, the row's `OpenUntil` is that deadline.
+
+A probe that runs longer than that is joined by one more probe each time the deadline passes, so set `Duration` (or `DurationSeconds`) above the handler's normal run time if a second concurrent call matters.
+
+If you replace `ICircuitBreakerStore` with your own, implement the `TryBeginProbeAsync` overload with `probeUntil` and `ReleaseProbeAsync` as well. Both have default implementations, so an existing store still compiles, but without them a lost probe keeps the circuit half-open.
 
 ## Behavior During Open Circuit
 
@@ -65,6 +76,8 @@ Jitter is applied to `ScheduleTime` so rescheduled jobs don't all hit the downst
 Circuit Breaker short-circuits before Retry. If the circuit is open when a job would have retried, the job is rescheduled — but Retry's `RetriedTimes` counter is NOT incremented (the handler didn't run, so there was nothing to retry). The retry budget is preserved for when the circuit closes and the downstream is reachable again.
 
 **Retry exhaustion counts as a breaker failure.** Intermediate retry attempts carry a reschedule outcome and are deliberately not counted — the attempt is not settled, the job will run again. The terminal attempt carries a `Failed` outcome (`retry-exhausted`), and the breaker records it: it is the raw dependency failure, reported by the retry budget that spent itself on it. This is what lets the circuit open during an outage where every job exhausts its retries. A job failed early by the retry decision (`RetryDecision.Fail`, `non-retryable`) counts the same way, once. More generally, the breaker counts any attempt whose outcome is `Failed` (including a handler that stamps a `Failed` outcome itself and then throws) and skips reschedule/delete outcomes, in every registration order.
+
+**The half-open probe is the exception.** It is asked one question, whether the downstream is back, so its exception reopens the circuit even when Retry still has budget and reschedules the job.
 
 ## Interaction with concurrency control
 
