@@ -24,6 +24,8 @@ Each recurring job tracks its executions via `RecurringJobLog` entries. The hist
 - If the underlying job has been cleaned up, the entry still shows its outcome, followed by a muted **"(cleaned up)"** — the result is preserved even though there is no job detail page left to open
 - If the recurring job was disabled at the time, the entry displays an orange **"Skipped"** badge
 
+Up to 100 entries are kept per recurring job. The last real run is always one of them, however many skipped entries follow it.
+
 The list page condenses this into two columns about the most recent *real* run: **Last Execution**, when it started, and **Last Result**, its state (skipped firings are not runs, so a disabled job keeps showing its last actual execution). Both describe the same run, whether the schedule or a manual trigger started it. The **Last Execution** timestamp links to that run's job too, so either half of the row gets you there. The detail page's **Last Execution** line reports the same run.
 
 Four states are distinguishable:
