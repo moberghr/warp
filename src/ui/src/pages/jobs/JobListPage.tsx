@@ -254,14 +254,16 @@ export default function JobListPage() {
             >
               Requeue
             </Button>
-            <Button
-              variant="ghost"
-              size="sm"
-              className="text-destructive"
-              onClick={() => setPending({ kind: 'delete-one', id: row.original.id })}
-            >
-              Delete
-            </Button>
+            {offersDelete(activeState) && (
+              <Button
+                variant="ghost"
+                size="sm"
+                className="text-destructive"
+                onClick={() => setPending({ kind: 'delete-one', id: row.original.id })}
+              >
+                Delete
+              </Button>
+            )}
           </>
         ),
         meta: { headerClassName: 'text-right', cellClassName: 'text-right' },
@@ -360,14 +362,16 @@ export default function JobListPage() {
           >
             Requeue
           </Button>
-          <Button
-            variant="outline"
-            size="sm"
-            className="text-destructive"
-            onClick={() => setPending({ kind: 'delete-bulk', ids: Array.from(selectedIds) })}
-          >
-            Delete
-          </Button>
+          {offersDelete(activeState) && (
+            <Button
+              variant="outline"
+              size="sm"
+              className="text-destructive"
+              onClick={() => setPending({ kind: 'delete-bulk', ids: Array.from(selectedIds) })}
+            >
+              Delete
+            </Button>
+          )}
           <Button variant="ghost" size="sm" onClick={() => setSelectedIds(new Set())}>
             Clear
           </Button>
@@ -440,4 +444,9 @@ function pendingDescription(p: PendingAction): string {
 
 function pendingConfirmLabel(p: PendingAction): string {
   return p.kind.startsWith('delete') ? 'Delete' : 'Requeue';
+}
+
+// Deleting a job moves it to Deleted, so on the Deleted list it would change nothing (#474).
+function offersDelete(listState: string): boolean {
+  return listState !== 'deleted';
 }

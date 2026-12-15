@@ -350,7 +350,10 @@ export default function DetailPage() {
         ) : isJob ? (
           <>
             <Button variant="outline" size="sm" onClick={() => setPending('requeue')}>Requeue</Button>
-            <Button variant="destructive" size="sm" onClick={() => setPending('delete')}>Delete</Button>
+            {/* Deleting moves a job to Deleted, so for one already there it would change nothing (#474). */}
+            {job.currentState !== State.Deleted && (
+              <Button variant="destructive" size="sm" onClick={() => setPending('delete')}>Delete</Button>
+            )}
           </>
         ) : job.kind === 3 && (job.currentState === State.Processing || job.currentState === State.Awaiting) ? (
           <Button variant="destructive" size="sm" onClick={() => setPending('cancelBatch')}>Cancel batch</Button>
