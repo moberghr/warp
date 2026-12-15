@@ -13,7 +13,7 @@ import RecurringDetailPage from './RecurringDetailPage';
 // behaviours the pages promise: the recurring instants render to the MINUTE, a disabled definition
 // hides its next execution but KEEPS its last one, the last run is reachable from the list — except
 // when its job row has been cleaned up, where it must not be a link — and the Last Execution time is
-// the same run as the Last Result, a manual trigger included and marked as one.
+// the same run as the Last Result, a manual trigger included.
 beforeAll(() => {
   api.defaults.adapter = createDemoAdapter(false);
 });
@@ -227,7 +227,7 @@ describe('recurring list', () => {
     ).toBe(0);
   });
 
-  it('a definition only ever triggered manually shows when it ran, linked and marked manual', async () => {
+  it('a definition only ever triggered manually shows when it ran, linked', async () => {
     renderAt('/recurring');
 
     // 'Nightly Summary' is issue #472's case: the scheduler never fired it (lastExecution is null),
@@ -246,9 +246,6 @@ describe('recurring list', () => {
     expect(lastRunLinks.length).toBe(2);
     expect(lastRunLinks[0].getAttribute('href')).toBe(lastRunLinks[1].getAttribute('href'));
     expect(last.contains(lastRunLinks[0])).toBe(true);
-
-    hover(within(last).getByText('Manual'));
-    expect(await screen.findByText('Triggered manually, not by the schedule')).toBeTruthy();
   });
 
   it('a manual trigger after a scheduled run moves the last execution to the manual run', async () => {
@@ -261,18 +258,10 @@ describe('recurring list', () => {
     const row = await rowFor('Business Hours Sync');
     const last = cell(row, CellIndex.lastExecution);
 
-    expect(within(last).getByText('Manual')).toBeTruthy();
-
     hover(within(last).getByRole('link'));
 
     expect(await screen.findByText(absoluteLabel(fixture.lastRunAt!, 'minute'))).toBeTruthy();
     expect(absoluteLabel(fixture.lastRunAt!, 'minute')).not.toBe(absoluteLabel(fixture.lastExecution!, 'minute'));
-  });
-
-  it('a scheduled last run carries no manual tag', async () => {
-    renderAt('/recurring');
-
-    expect(within(await rowFor('Inventory Sync')).queryByText('Manual')).toBeNull();
   });
 });
 
@@ -294,39 +283,9 @@ describe('recurring detail', () => {
     const line = await lastExecutionLine();
 
     expect(line.textContent).not.toContain('Never');
-    expect(within(line).getByText('Manual')).toBeTruthy();
 
-    // Its history holds only its manual runs, every one of them marked.
-    const rows = await historyRows();
-
-    expect(rows.length).toBe(2);
-    rows.forEach((x) => expect(within(x).getByText('Manual')).toBeTruthy());
-
-    hover(within(rows[0]).getByText('Manual'));
-    expect(await screen.findByText('Triggered manually, not by the schedule')).toBeTruthy();
-  });
-
-  it('history marks the manual runs among the scheduled ones', async () => {
-    renderAt(`/recurring/${encode('Business Hours Sync')}`);
-
-    // Triggered by hand after its last scheduled firing: the newest row is the manual run, the one
-    // below it the scheduled firing, and the fixtures hold one older manual run.
-    const rows = await historyRows();
-
-    expect(within(rows[0]).getByText('Manual')).toBeTruthy();
-    expect(within(rows[1]).queryByText('Manual')).toBeNull();
-    expect(rows.filter((x) => within(x).queryByText('Manual')).length).toBe(2);
-    expect(within(await lastExecutionLine()).getByText('Manual')).toBeTruthy();
-  });
-
-  it('a scheduled last run carries no manual tag in the details', async () => {
-    renderAt(`/recurring/${encode('Daily Report')}`);
-
-    const line = await lastExecutionLine();
-
-    expect(line.textContent).not.toContain('Never');
-    expect(within(line).queryByText('Manual')).toBeNull();
-    expect(within((await historyRows())[0]).queryByText('Manual')).toBeNull();
+    // Its history holds only its manual runs.
+    expect((await historyRows()).length).toBe(2);
   });
 
   it('history shows a preserved outcome for a firing whose job row is gone', async () => {

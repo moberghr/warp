@@ -18,7 +18,4 @@ public class RecurringJobHistoryModel
     public State? CurrentState { get; set; }
 
     public bool Skipped { get; set; }
-
-    // What started this firing. A row recorded before the marker existed reads as Schedule.
-    public RecurringJobTrigger TriggeredBy { get; set; } = RecurringJobTrigger.Schedule;
 }

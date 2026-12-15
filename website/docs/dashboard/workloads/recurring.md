@@ -21,13 +21,10 @@ The **Schedule** header doubles as a switch: it names whichever half is in the c
 
 Each recurring job tracks its executions via `RecurringJobLog` entries. The history table shows the outcome of each run, scheduled or manually triggered:
 - Normal executions link to the job and show its current state
-- A run started with **Trigger** (the button, the API or `TriggerRecurringJob` in code) carries a **Manual** tag beside its time
 - If the underlying job has been cleaned up, the entry still shows its outcome, followed by a muted **"(cleaned up)"** — the result is preserved even though there is no job detail page left to open
 - If the recurring job was disabled at the time, the entry displays an orange **"Skipped"** badge
 
-The list page condenses this into two columns about the most recent *real* run: **Last Execution**, when it started, and **Last Result**, its state (skipped firings are not runs, so a disabled job keeps showing its last actual execution). Both describe the same run, whether the schedule or a manual trigger started it, and a manually triggered one shows a **Manual** tag beside the time. The **Last Execution** timestamp links to that run's job too, so either half of the row gets you there. The detail page's **Last Execution** line reports the same run.
-
-Runs triggered manually before the upgrade that added the tag show no tag: nothing recorded the difference then.
+The list page condenses this into two columns about the most recent *real* run: **Last Execution**, when it started, and **Last Result**, its state (skipped firings are not runs, so a disabled job keeps showing its last actual execution). Both describe the same run, whether the schedule or a manual trigger started it. The **Last Execution** timestamp links to that run's job too, so either half of the row gets you there. The detail page's **Last Execution** line reports the same run.
 
 Four states are distinguishable:
 
@@ -43,7 +40,7 @@ That third state matters most for low-frequency definitions: with the default 1-
 ## Dashboard Actions
 
 - **Enable / Disable** — toggle whether the scheduler creates real jobs or skips. Disabled jobs still fire on schedule but record "Skipped" entries in the history instead. The recurring job list shows an **Enabled** or **Disabled** badge per row. A disabled definition shows `—` for **Next Execution** (it will not execute while disabled) and its **Last Execution** stays pinned to the last run that actually happened — `Never` if it never ran.
-- **Trigger** — immediately creates and enqueues a new job instance, regardless of the cron schedule or disabled state. The run becomes the definition's last execution, tagged **Manual**; the schedule and **Next Execution** do not move
+- **Trigger** — immediately creates and enqueues a new job instance, regardless of the cron schedule or disabled state. The run becomes the definition's last execution; the schedule and **Next Execution** do not move. The `Created` entry in the job's log says it was triggered manually
 - **Delete** — removes the recurring job definition (existing job instances are not affected)
 
 For full documentation on configuring and using recurring jobs, see [Recurring Jobs](/docs/features/recurring-jobs).

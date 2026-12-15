@@ -20,8 +20,7 @@ import {
 } from '@/api/hooks/useRecurring';
 import { absoluteLabel } from '@/utils/format';
 import { encodeUrlSafeId } from '@/lib/urlSafeId';
-import { lastRunHref, lastRunTime, isManualTrigger, isLastRunCleanedUp, isLastRunOutcomeUnknown, describeCron } from './recurringModel';
-import { ManualTriggerTag } from './ManualTriggerTag';
+import { lastRunHref, lastRunTime, isLastRunCleanedUp, isLastRunOutcomeUnknown, describeCron } from './recurringModel';
 import type { RecurringJobModel } from '@/types';
 import { PageHeading } from '@/components/PageHeading';
 
@@ -162,9 +161,9 @@ export default function RecurringPage() {
         header: 'Last Execution',
         // The time of the SAME run the Last Result column reports — the newest real firing, whether
         // the schedule or a manual Trigger started it — so the two cells never describe different
-        // runs, and a manual one says so. Shown whether or not the definition is disabled: the run
-        // happened, and a skipped occurrence is not a run. The timestamp links to that run's job
-        // (the Last Result badge links to the same place) unless the job has been cleaned up.
+        // runs. Shown whether or not the definition is disabled: the run happened, and a skipped
+        // occurrence is not a run. The timestamp links to that run's job (the Last Result badge links
+        // to the same place) unless the job has been cleaned up.
         cell: ({ row }) => {
           const ranAt = lastRunTime(row.original);
 
@@ -173,28 +172,24 @@ export default function RecurringPage() {
           }
 
           // One hint per element, never a hint inside a hint: the timestamp and the swept-job note
-          // share one tooltip rather than nesting two triggers. The Manual tag is a sibling of the
-          // timestamp, not a child, so its own hint nests in nothing.
+          // share this cell's single tooltip rather than nesting two triggers.
           const swept = isLastRunCleanedUp(row.original) || isLastRunOutcomeUnknown(row.original);
           const stamp = absoluteLabel(ranAt, 'minute');
           const hint = swept ? `${stamp} · the job for this run has been cleaned up` : stamp;
           const href = lastRunHref(row.original);
 
           return (
-            <span className="inline-flex items-center gap-1.5">
-              <Hint text={hint}>
-                {href ? (
-                  <Link to={href} className="text-sm text-primary hover:underline">
-                    <RelativeLabel date={ranAt} />
-                  </Link>
-                ) : (
-                  <span className="text-sm text-muted-foreground decoration-dotted underline-offset-4 hover:underline">
-                    <RelativeLabel date={ranAt} />
-                  </span>
-                )}
-              </Hint>
-              {isManualTrigger(row.original.lastRunTriggeredBy) && <ManualTriggerTag />}
-            </span>
+            <Hint text={hint}>
+              {href ? (
+                <Link to={href} className="text-sm text-primary hover:underline">
+                  <RelativeLabel date={ranAt} />
+                </Link>
+              ) : (
+                <span className="text-sm text-muted-foreground decoration-dotted underline-offset-4 hover:underline">
+                  <RelativeLabel date={ranAt} />
+                </span>
+              )}
+            </Hint>
           );
         },
       },

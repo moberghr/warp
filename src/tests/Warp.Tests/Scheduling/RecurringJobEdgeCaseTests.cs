@@ -265,7 +265,6 @@ public abstract class RecurringJobEdgeCaseTestsBase : IAsyncLifetime
         log.ShouldNotBeNull();
         log.Skipped.ShouldBeTrue();
         log.JobId.ShouldBeNull();
-        log.TriggeredBy.ShouldBe(RecurringJobTrigger.Schedule);
     }
 
     [TimedFact]
@@ -503,15 +502,14 @@ public abstract class RecurringJobEdgeCaseTestsBase : IAsyncLifetime
         var jobCountAfter = await _fixture.CreateContext().Set<Job>().CountAsync(Xunit.TestContext.Current.CancellationToken);
         jobCountAfter.ShouldBe(jobCountBefore + 1);
 
-        // The scheduler's own row, not the seeded one (which carries no trigger marker): picked by its
-        // job, so the marker assertion cannot land on the wrong row
+        // The scheduler's own row, not the seeded one: picked by its job, so the assertions cannot land
+        // on the wrong row
         var log = await _fixture.CreateContext().Set<RecurringJobLog>()
             .Where(l => l.RecurringJobId == recurringJob.Id)
             .Where(l => l.JobId != nextJobId)
             .SingleAsync(Xunit.TestContext.Current.CancellationToken);
         log.Skipped.ShouldBeFalse();
         log.JobId.ShouldNotBeNull();
-        log.TriggeredBy.ShouldBe(RecurringJobTrigger.Schedule);
     }
 
     [TimedFact]

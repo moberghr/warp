@@ -32,10 +32,6 @@ public class RecurringJobModel
     // When the last run was started (RecurringJobLog.CreatedAt). Null without a last run.
     public DateTime? LastRunAt { get; set; }
 
-    // What started the last run. Null without a last run; a run recorded before the marker existed
-    // reads as Schedule.
-    public RecurringJobTrigger? LastRunTriggeredBy { get; set; }
-
     public Guid? LastJobId { get; set; }
 
     // The outcome, live from the Job row while it exists and otherwise from the outcome

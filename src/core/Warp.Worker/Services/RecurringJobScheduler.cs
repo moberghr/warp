@@ -122,7 +122,6 @@ public sealed class RecurringJobScheduler<TContext> : IServerTask
                 {
                     RecurringJobId = recurringJob.Id,
                     Skipped = true,
-                    TriggeredBy = RecurringJobTrigger.Schedule,
                     CreatedAt = now,
                 });
 
@@ -170,7 +169,6 @@ public sealed class RecurringJobScheduler<TContext> : IServerTask
             {
                 RecurringJobId = recurringJob.Id,
                 JobId = newJob.Id,
-                TriggeredBy = RecurringJobTrigger.Schedule,
                 CreatedAt = now,
             });
 

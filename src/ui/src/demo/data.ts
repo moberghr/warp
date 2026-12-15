@@ -1,4 +1,4 @@
-import { State, CancellationMode, RecurringJobTrigger } from '@/types';
+import { State, CancellationMode } from '@/types';
 import type {
   DashboardStatistics,
   JobModel,
@@ -966,7 +966,7 @@ export const recurringJobs: RecurringJobModel[] = [
     type: 'Acme.Reports.GenerateReportRequest',
     nextExecution: future(3600), lastExecution: ago(82800), createdAt: ago(86400 * 30),
     disabledAt: null,
-    hasLastRun: true, lastRunAt: ago(82800), lastRunTriggeredBy: RecurringJobTrigger.Schedule,
+    hasLastRun: true, lastRunAt: ago(82800),
     lastJobId: uid(901), lastState: State.Completed, lastRunCleanedUp: false,
   },
   {
@@ -974,7 +974,7 @@ export const recurringJobs: RecurringJobModel[] = [
     type: 'Acme.Inventory.SyncInventoryRequest',
     nextExecution: future(600), lastExecution: ago(300), createdAt: ago(86400 * 60),
     disabledAt: null,
-    hasLastRun: true, lastRunAt: ago(300), lastRunTriggeredBy: RecurringJobTrigger.Schedule,
+    hasLastRun: true, lastRunAt: ago(300),
     lastJobId: uid(902), lastState: State.Processing, lastRunCleanedUp: false,
   },
   {
@@ -982,7 +982,7 @@ export const recurringJobs: RecurringJobModel[] = [
     type: 'Acme.Notifications.SendEmailRequest',
     nextExecution: future(86400), lastExecution: ago(86400), createdAt: ago(86400 * 90),
     disabledAt: ago(3600),
-    hasLastRun: true, lastRunAt: ago(86400), lastRunTriggeredBy: RecurringJobTrigger.Schedule,
+    hasLastRun: true, lastRunAt: ago(86400),
     lastJobId: uid(903), lastState: State.Failed, lastRunCleanedUp: false,
   },
   {
@@ -990,7 +990,7 @@ export const recurringJobs: RecurringJobModel[] = [
     type: 'Acme.Billing.CalculateTaxRequest',
     nextExecution: future(86400 * 15), lastExecution: ago(86400 * 15), createdAt: ago(86400 * 180),
     disabledAt: null,
-    hasLastRun: true, lastRunAt: ago(86400 * 15), lastRunTriggeredBy: RecurringJobTrigger.Schedule,
+    hasLastRun: true, lastRunAt: ago(86400 * 15),
     lastJobId: null, lastState: State.Completed, lastRunCleanedUp: true,
   },
   {
@@ -1002,7 +1002,7 @@ export const recurringJobs: RecurringJobModel[] = [
     // one, while lastExecution still names the scheduled occurrence.
     nextExecution: future(1800), lastExecution: ago(3600), createdAt: ago(86400 * 12),
     disabledAt: null,
-    hasLastRun: true, lastRunAt: ago(1200), lastRunTriggeredBy: RecurringJobTrigger.Manual,
+    hasLastRun: true, lastRunAt: ago(1200),
     lastJobId: uid(906), lastState: State.Completed, lastRunCleanedUp: false,
   },
   {
@@ -1012,7 +1012,7 @@ export const recurringJobs: RecurringJobModel[] = [
     type: 'Acme.Reports.NightlySummaryJob',
     nextExecution: future(43200), lastExecution: null, createdAt: ago(86400 * 2),
     disabledAt: ago(86400),
-    hasLastRun: true, lastRunAt: ago(900), lastRunTriggeredBy: RecurringJobTrigger.Manual,
+    hasLastRun: true, lastRunAt: ago(900),
     lastJobId: uid(907), lastState: State.Completed, lastRunCleanedUp: false,
   },
   {
@@ -1020,7 +1020,7 @@ export const recurringJobs: RecurringJobModel[] = [
     type: 'Acme.Orders.ProcessOrderRequest',
     nextExecution: future(28800), lastExecution: ago(57600), createdAt: ago(86400 * 7),
     disabledAt: null,
-    hasLastRun: true, lastRunAt: ago(57600), lastRunTriggeredBy: RecurringJobTrigger.Schedule,
+    hasLastRun: true, lastRunAt: ago(57600),
     lastJobId: null, lastState: null, lastRunCleanedUp: true,
   },
 ];
@@ -1040,9 +1040,9 @@ export function getRecurringHistory(name: string): RecurringJobHistoryModel[] {
   const rj = recurringJobs.find((r) => r.name === name);
   const seed = rj?.id ?? 1;
   // When the definition's last run was a manual trigger, the newest row IS that run — the same job at
-  // the same instant the list and the Details card report — and one older firing is manual too, so a
-  // history shows both kinds side by side.
-  const lastRunAt = rj?.lastRunTriggeredBy === RecurringJobTrigger.Manual ? rj.lastRunAt : null;
+  // the same instant the list and the Details card report. Only a manual run leaves lastRunAt apart
+  // from the scheduler's lastExecution in these fixtures.
+  const lastRunAt = rj && rj.lastRunAt !== rj.lastExecution ? rj.lastRunAt : null;
   const rows = Array.from({ length: 15 }, (_, i): RecurringJobHistoryModel => ({
     jobId: i === 0 && lastRunAt ? (rj?.lastJobId ?? null) : i < 12 ? uid(8000 + seed * 100 + i) : null,
     createdAt: i === 0 && lastRunAt ? lastRunAt : ago(i * 86400 + seed * 3600),
@@ -1052,13 +1052,10 @@ export function getRecurringHistory(name: string): RecurringJobHistoryModel[] {
     // ExpirationCleanup stamped FinalState, so the outcome outlived it.
     currentState: i < 12 ? (i === 3 ? State.Failed : State.Completed) : i === 14 ? State.Completed : null,
     skipped: i >= 12 && i < 14,
-    triggeredBy: i === 6 || (i === 0 && lastRunAt) ? RecurringJobTrigger.Manual : RecurringJobTrigger.Schedule,
   }));
 
-  // A definition the scheduler never fired (lastExecution is null) has only its manual runs.
-  return rj && rj.lastExecution === null
-    ? rows.filter((x) => x.triggeredBy === RecurringJobTrigger.Manual)
-    : rows;
+  // A definition the scheduler never fired (lastExecution is null) has only its few manual runs.
+  return rj && rj.lastExecution === null ? rows.slice(0, 2) : rows;
 }
 
 // ============================================================

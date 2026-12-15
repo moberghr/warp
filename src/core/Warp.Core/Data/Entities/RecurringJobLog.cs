@@ -23,11 +23,5 @@ public class RecurringJobLog
     // Null while the Job row still exists (read the live state from it) and for a skipped firing.
     public State? FinalState { get; set; }
 
-    // What started this firing (§8.9). Null on a row written before the column existed, or by a
-    // server still on that version during a rolling deploy: those read as Schedule, because nothing
-    // recorded the difference and the scheduler writes most rows. Nullable so the migration is one
-    // additive column with no backfill.
-    public RecurringJobTrigger? TriggeredBy { get; set; }
-
     public DateTime CreatedAt { get; set; }
 }
