@@ -641,6 +641,12 @@ This is stamped at cleanup rather than at finalization on purpose: recording it 
 
 Failed jobs never auto-expire, so everything reaching the sweep was `Completed` or `Deleted` — which is why this also un-hides `Deleted` recurring runs (a skip-mode concurrency/rate-limit refusal, or a graceful cancellation) that the old bare `Cleaned up` label made indistinguishable from a success.
 
+### The last run, and what started it
+
+A definition's last run is its newest `RecurringJobLog` row that was not skipped, whether the scheduler or `IRecurringJobService.TriggerRecurringJob` created it. `RecurringJobModel` (from `GetRecurringJobs` and `GetRecurringJob`) describes that one row: `HasLastRun`, `LastRunAt` (when the firing was recorded), `LastRunTriggeredBy`, `LastJobId`, `LastState`, `LastRunCleanedUp`. `RecurringJobModel.LastExecution` is something else: the cron occurrence the scheduler last fired. A manual trigger never moves it (nor `NextExecution`), so read `LastRunAt` for "when did this last run".
+
+`RecurringJobLog.TriggeredBy` (`RecurringJobTrigger`: `Schedule = 1`, `Manual = 2`) records what started a firing; `RecurringJobHistoryModel.TriggeredBy` exposes it per history row. It is one additive nullable column; a row written before it existed has no value and reads as `Schedule`.
+
 ### Cron expressions
 
 The dashboard's Schedule column shows the expression read back in plain English (`0 8 * * *` = "At 08:00 AM") with the raw expression on hover; the column header names whichever half is in the cell (Schedule / Cron) and clicking it swaps them, persisted per browser. Next/Last Execution show relative text ("in 10 minutes") with the exact instant on hover. Cron-derived timestamps render to the minute (a 6-part, seconds-based schedule's exact instant is on hover). An expression that cannot be parsed has no reading and displays as itself. The detail page header shows expression and reading together.
