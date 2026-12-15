@@ -20,7 +20,8 @@ import * as api from '@/api';
 import { Hint } from '@/components/ui/tooltip';
 import { Pagination } from '@/components/Pagination';
 
-type DetailPendingAction = 'cancel' | 'requeue' | 'delete' | 'cancelBatch';
+// cancel and deleteRunning both stop a running job: a cancel leaves it Failed, a delete leaves it Deleted.
+type DetailPendingAction = 'cancel' | 'requeue' | 'delete' | 'deleteRunning' | 'cancelBatch';
 
 // Color rules for the history panel: any event carrying an exception payload renders
 // red (whole card, not just the inner <pre>), Completed renders green, everything else
@@ -346,7 +347,10 @@ export default function DetailPage() {
         <BridgeBadges source={job.bridgeSource} target={job.bridgeTarget} />
         <div className="flex-1" />
         {isJob && job.currentState === State.Processing ? (
-          <Button variant="destructive" size="sm" onClick={() => setPending('cancel')}>Cancel</Button>
+          <>
+            <Button variant="outline" size="sm" onClick={() => setPending('cancel')}>Cancel</Button>
+            <Button variant="destructive" size="sm" onClick={() => setPending('deleteRunning')}>Delete</Button>
+          </>
         ) : isJob ? (
           <>
             <Button variant="outline" size="sm" onClick={() => setPending('requeue')}>Requeue</Button>
@@ -540,28 +544,32 @@ export default function DetailPage() {
           pending === 'cancel' ? 'Cancel running job?'
             : pending === 'requeue' ? 'Requeue job?'
               : pending === 'delete' ? 'Delete job?'
-                : pending === 'cancelBatch' ? 'Cancel batch?'
-                  : ''
+                : pending === 'deleteRunning' ? 'Delete running job?'
+                  : pending === 'cancelBatch' ? 'Cancel batch?'
+                    : ''
         }
         description={
           pending === 'cancel'
-            ? 'The job will be marked for graceful cancellation. If the handler ignores the cancellation token and completes, the job stays in its current state.'
+            ? 'The handler is asked to stop. The job is then marked Failed and is not retried; requeue it to run it again. If the handler ignores the cancellation and finishes its work, the job is Completed.'
             : pending === 'requeue'
               ? 'The job will be re-enqueued and picked up by a worker on the next poll.'
               : pending === 'delete'
                 ? 'The job will be removed permanently. This cannot be undone.'
-                : pending === 'cancelBatch'
-                  ? 'Every child job that has not finished yet will be cancelled: enqueued/scheduled children are deleted, and running children are signalled for graceful cancellation. Completed and failed children are left as-is.'
-                  : null
+                : pending === 'deleteRunning'
+                  ? 'The handler is asked to stop and the job is then Deleted. If the handler ignores the cancellation and finishes its work, the job is Completed.'
+                  : pending === 'cancelBatch'
+                    ? 'Every child job that has not finished yet will be cancelled: enqueued/scheduled children are deleted, and running children are signalled for graceful cancellation. Completed and failed children are left as-is.'
+                    : null
         }
         confirmLabel={pending === 'requeue' ? 'Requeue' : pending === 'cancel' ? 'Cancel job' : pending === 'cancelBatch' ? 'Cancel batch' : 'Delete'}
-        variant={pending === 'delete' || pending === 'cancel' || pending === 'cancelBatch' ? 'destructive' : 'default'}
+        variant={pending === 'delete' || pending === 'deleteRunning' || pending === 'cancel' || pending === 'cancelBatch' ? 'destructive' : 'default'}
         onConfirm={() => {
           const action =
-            pending === 'cancel' || pending === 'delete' ? api.deleteJob(job.id)
-              : pending === 'requeue' ? api.requeueJob(job.id)
-                : pending === 'cancelBatch' ? api.cancelBatch(job.id)
-                  : null;
+            pending === 'cancel' ? api.cancelJob(job.id)
+              : pending === 'delete' || pending === 'deleteRunning' ? api.deleteJob(job.id)
+                : pending === 'requeue' ? api.requeueJob(job.id)
+                  : pending === 'cancelBatch' ? api.cancelBatch(job.id)
+                    : null;
           action
             ?.then(refresh)
             .catch((err: unknown) => toast.error(err instanceof Error ? err.message : 'The action failed'));
