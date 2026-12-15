@@ -109,6 +109,57 @@ public class CircuitBreakerPipelineBehaviorGuardTests
         store.Verify(x => x.GetAsync(nameof(PlainHandler), It.IsAny<CancellationToken>()), Times.Once);
     }
 
+    // #477: an attempt whose job was cancelled says nothing about the downstream's health, whatever the
+    // handler threw on its way out, so it is not a failure of the circuit; and the handler's exception goes
+    // on unchanged (the store's write was given the cancelled token and could throw in its place).
+    [TimedFact]
+    public async Task CancelledAttempt_HandlerWrapsTheCancellation_IsNotRecordedAsAFailure()
+    {
+        var ctx = new JobContext { JobId = Guid.NewGuid(), HandlerType = typeof(PlainHandler) };
+        var store = new Mock<ICircuitBreakerStore>(MockBehavior.Strict);
+        store
+            .Setup(x => x.GetAsync(nameof(PlainHandler), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((CircuitBreakerState?)null);
+        var behavior = Build<ExemptShapedMessage, Unit>(ctx, store.Object);
+        using var jobCts = new CancellationTokenSource();
+        var thrown = new InvalidOperationException("wrapped", new TaskCanceledException());
+
+        var caught = await Should.ThrowAsync<InvalidOperationException>(
+            behavior.HandleAsync(
+                new ExemptShapedMessage(),
+                async (_, _) =>
+                {
+                    await jobCts.CancelAsync();
+                    throw thrown;
+                },
+                jobCts.Token));
+
+        caught.ShouldBeSameAs(thrown);
+        store.Verify(x => x.GetAsync(nameof(PlainHandler), It.IsAny<CancellationToken>()), Times.Once);
+        store.VerifyNoOtherCalls();
+    }
+
+    [TimedFact]
+    public async Task FailedAttempt_TheJobWasNotCancelled_IsRecordedAsAFailure()
+    {
+        var ctx = new JobContext { JobId = Guid.NewGuid(), HandlerType = typeof(PlainHandler) };
+        var store = new Mock<ICircuitBreakerStore>();
+        store
+            .Setup(x => x.GetAsync(nameof(PlainHandler), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((CircuitBreakerState?)null);
+        var behavior = Build<ExemptShapedMessage, Unit>(ctx, store.Object);
+
+        await Should.ThrowAsync<InvalidOperationException>(
+            behavior.HandleAsync(
+                new ExemptShapedMessage(),
+                (_, _) => throw new InvalidOperationException("wrapped", new TaskCanceledException()),
+                CancellationToken.None));
+
+        store.Verify(
+            x => x.RecordFailureAsync(nameof(PlainHandler), It.IsAny<int>(), It.IsAny<TimeSpan>(), It.IsAny<DateTime>(), It.IsAny<CancellationToken>()),
+            Times.Once);
+    }
+
     private static CircuitBreakerPipelineBehavior<TRequest, TResponse> Build<TRequest, TResponse>(JobContext ctx, ICircuitBreakerStore store)
         where TRequest : IRequest<TResponse>
     {

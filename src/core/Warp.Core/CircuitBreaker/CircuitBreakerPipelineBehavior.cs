@@ -97,6 +97,13 @@ public class CircuitBreakerPipelineBehavior<TRequest, TResponse> : IPipelineBeha
 
             return response;
         }
+        catch (Exception) when (cancellationToken.IsCancellationRequested)
+        {
+            // A cancelled attempt says nothing about the downstream's health, whatever it threw on the way
+            // out (#477), so it is not a failure of the circuit. The record below was also given the cancelled
+            // token, so it either counted the cancel as a failure or threw in place of the handler's exception.
+            throw;
+        }
         catch
         {
             // An inner behaviour's NON-FAILURE outcome means the attempt is not settled (a retry/rate-limit

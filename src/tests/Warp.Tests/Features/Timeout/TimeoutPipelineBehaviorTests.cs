@@ -466,6 +466,91 @@ public class TimeoutPipelineBehaviorTests
         ctx.Outcome.ShouldBeNull();
     }
 
+    // #477: the timeout is decided by the tokens, not by the exception's type. A handler that reports the
+    // cancellation of its token as an error of its own (a library wrapping the OperationCanceledException)
+    // timed out all the same, and gets the timeout's mode.
+    [TimedFact]
+    public async Task FailMode_HandlerWrapsItsCancellation_ThrowsTimeoutExceptionCarryingWhatWasThrown()
+    {
+        var time = new FakeTimeProvider();
+        var ctx = new JobContext { JobId = Guid.NewGuid() };
+        ctx.Metadata["TimeoutSeconds"] = 2L;
+        ctx.Metadata["TimeoutMode"] = (int)TimeoutMode.Fail;
+        var behavior = Build(time, ctx);
+
+        var handlerStarted = new TaskCompletionSource();
+        var handlerTask = behavior.HandleAsync(new UnitRequest(), WrapsItsCancellation(handlerStarted), CancellationToken.None);
+
+        await handlerStarted.Task;
+        time.Advance(TimeSpan.FromSeconds(3));
+
+        var ex = await Should.ThrowAsync<TimeoutException>(handlerTask);
+        ex.Message.ShouldContain("2s");
+        ex.InnerException.ShouldBeOfType<InvalidOperationException>().Message.ShouldBe("wrapped");
+        ctx.Outcome.ShouldBeNull();
+    }
+
+    [TimedFact]
+    public async Task DeleteMode_HandlerWrapsItsCancellation_SetsDeletedOutcome()
+    {
+        var time = new FakeTimeProvider();
+        var ctx = new JobContext { JobId = Guid.NewGuid() };
+        ctx.Metadata["TimeoutSeconds"] = 1L;
+        ctx.Metadata["TimeoutMode"] = (int)TimeoutMode.Delete;
+        var behavior = Build(time, ctx);
+
+        var handlerStarted = new TaskCompletionSource();
+        var handlerTask = behavior.HandleAsync(new UnitRequest(), WrapsItsCancellation(handlerStarted), CancellationToken.None);
+
+        await handlerStarted.Task;
+        time.Advance(TimeSpan.FromSeconds(2));
+
+        await handlerTask;
+
+        ctx.Outcome.ShouldNotBeNull();
+        ctx.Outcome!.State.ShouldBe(State.Deleted);
+        ctx.Outcome.LogMessage.ShouldBe("Timed out after 1s");
+    }
+
+    // The job itself was cancelled (a user's cancel or delete), not the timeout's own token: what the handler
+    // throws goes on unchanged for the retry behaviour and the worker to treat as the cancellation.
+    [TimedFact]
+    public async Task JobCancelledDuringHandler_HandlerWrapsItsCancellation_PropagatesItWithNoTimeoutOutcome()
+    {
+        var time = new FakeTimeProvider();
+        var ctx = new JobContext { JobId = Guid.NewGuid() };
+        ctx.Metadata["TimeoutSeconds"] = 60L;
+        ctx.Metadata["TimeoutMode"] = (int)TimeoutMode.Fail;
+        var behavior = Build(time, ctx);
+
+        using var jobCts = new CancellationTokenSource();
+        var handlerStarted = new TaskCompletionSource();
+        var handlerTask = behavior.HandleAsync(new UnitRequest(), WrapsItsCancellation(handlerStarted), jobCts.Token);
+
+        await handlerStarted.Task;
+        await jobCts.CancelAsync();
+
+        (await Should.ThrowAsync<InvalidOperationException>(handlerTask)).Message.ShouldBe("wrapped");
+        ctx.Outcome.ShouldBeNull();
+    }
+
+    private static RequestHandlerDelegate<UnitRequest, Unit> WrapsItsCancellation(TaskCompletionSource handlerStarted) =>
+        async (_, ct) =>
+        {
+            handlerStarted.SetResult();
+
+            try
+            {
+                await Task.Delay(System.Threading.Timeout.InfiniteTimeSpan, ct);
+            }
+            catch (OperationCanceledException)
+            {
+                throw new InvalidOperationException("wrapped", new TaskCanceledException());
+            }
+
+            return Unit.Value;
+        };
+
     [TimedFact]
     public async Task HandlerCompletesBeforeTimeout_NoOutcome()
     {
