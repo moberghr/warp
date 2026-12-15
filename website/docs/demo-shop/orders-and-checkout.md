@@ -435,19 +435,22 @@ public class GenerateSalesReportHandler : IJobHandler<GenerateSalesReport>
     }
 }
 
-// From code (the dashboard Cancel button calls the same service)
-await jobCommandService.DeleteJob(jobId);
+// From code (the dashboard's Cancel and Delete buttons call the same service)
+await jobCommandService.CancelJob(jobId);   // stop it; the job ends Failed and is not retried
+await jobCommandService.DeleteJob(jobId);   // stop it; the job ends Deleted
 ```
 
 **Test scenario.**
 
 - *Given* a `GenerateSalesReport` job is `Processing`.
-- *When* you click **Cancel** on its job detail page. A `Processing` job shows **Cancel**, not **Delete**.
+- *When* you click **Cancel** on its job detail page. A `Processing` job shows **Cancel** and **Delete**,
+  not **Requeue**.
 - *Then* the job keeps the `Processing` state with an orange **Cancelling...** badge. Within
-  `CancellationCheckInterval` (5 s by default) the handler stops, and the job moves to `Deleted` with a
-  `Cancelled` entry in its history. Repeat with a handler that ignores `ct`: the job runs to the end and
-  ends `Completed`.
-- `Covered by:` `CancellationIntegrationTests`, `CancellationModeTests`, `JobCommandServiceTests`
+  `CancellationCheckInterval` (5 s by default) the handler stops, and the job moves to `Failed` with a
+  `Failed` entry in its history saying it was cancelled. It is not retried, whatever the retry budget;
+  **Requeue** runs it again. Repeat with **Delete**: the job moves to `Deleted` with a `Cancelled` entry.
+  Repeat with a handler that ignores `ct`: the job runs to the end and ends `Completed`.
+- `Covered by:` `CancelJobIntegrationTests`, `CancellationIntegrationTests`, `CancellationModeTests`, `JobCommandServiceTests`
   (`CancelBatch_CancelsNonTerminalChildren_LeavesTerminalUntouched` for batches).
 
 Pitfall: a handler that never checks `ct` cannot be cancelled. Pass `ct` to every database and HTTP call.

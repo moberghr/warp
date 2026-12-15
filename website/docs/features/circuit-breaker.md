@@ -66,6 +66,8 @@ Circuit Breaker short-circuits before Retry. If the circuit is open when a job w
 
 **Retry exhaustion counts as a breaker failure.** Intermediate retry attempts carry a reschedule outcome and are deliberately not counted — the attempt is not settled, the job will run again. The terminal attempt carries a `Failed` outcome (`retry-exhausted`), and the breaker records it: it is the raw dependency failure, reported by the retry budget that spent itself on it. This is what lets the circuit open during an outage where every job exhausts its retries. A job failed early by the retry decision (`RetryDecision.Fail`, `non-retryable`) counts the same way, once. More generally, the breaker counts any attempt whose outcome is `Failed` (including a handler that stamps a `Failed` outcome itself and then throws) and skips reschedule/delete outcomes, in every registration order.
 
+**A cancelled attempt is not a breaker failure.** When a running job is [cancelled or deleted](/docs/features/cancellation), whatever its handler throws on the way out is not recorded against the circuit: an operator stopping a job says nothing about the downstream.
+
 ## Interaction with concurrency control
 
 Circuit Breaker runs inside the handler pipeline after the concurrency behavior (Mutex / Semaphore). A full slot short-circuits the job to `Deleted` (Skip mode) or `Enqueued` (Wait mode) before the circuit is consulted — concurrency-rejected jobs don't count toward the failure threshold.
