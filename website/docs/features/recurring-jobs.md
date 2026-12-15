@@ -38,7 +38,7 @@ Each firing, by the scheduler or by a [manual trigger](#manual-trigger), is logg
 
 `RecurringJobModel.LastExecution` is a different thing: the scheduler's own record of the cron occurrence it last fired. A manual trigger does not move it, so use `LastRunAt` for "when did this last run".
 
-The `RecurringJobLog` has a FK to `Job` with `SET NULL` cascade. When a job expires and is cleaned up, the log entry survives with `JobId = null`. The last 100 entries per recurring job are retained.
+The `RecurringJobLog` has a FK to `Job` with `SET NULL` cascade. When a job expires and is cleaned up, the log entry survives with `JobId = null`. Up to 100 entries per recurring job are retained: the newest ones, and always the last real run, even when a disabled recurring job has logged more than 100 skipped firings since.
 
 ### Outcomes outlive their jobs
 
