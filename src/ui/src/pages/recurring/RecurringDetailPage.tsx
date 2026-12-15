@@ -91,7 +91,7 @@ export default function RecurringDetailPage() {
             than hidden behind the tooltip the list has to rely on. */}
         {cronDescription && <span className="text-sm text-muted-foreground">{cronDescription}</span>}
         {detail.disabledAt ? (
-          <span className="inline-flex items-center rounded-full bg-orange-100 px-2.5 py-0.5 text-xs font-medium text-orange-800 dark:bg-orange-900/30 dark:text-orange-400">
+          <span className="inline-flex items-center gap-1 rounded-full bg-orange-100 px-2.5 py-0.5 text-xs font-medium text-orange-800 dark:bg-orange-900/30 dark:text-orange-400">
             Disabled <RelativeTime date={detail.disabledAt} precision="minute" />
           </span>
         ) : (
