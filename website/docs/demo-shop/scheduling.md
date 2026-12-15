@@ -67,8 +67,9 @@ replica: it takes a lock on the name and updates the existing row.
 
 - **Given** `shop-worker` is running and both definitions are registered.
 - **When** you open `/warp/recurring` and press **Trigger** on `stockroom-stock-import`.
-- **Then** a job starts at once. The **Last Result** column shows `Completed` with a link to the job,
-  and **Next Execution** still shows the next 02:00 (a manual trigger does not move the schedule).
+- **Then** a job starts at once. The **Last Execution** column shows the time of that run with a
+  **Manual** tag, the **Last Result** column shows `Completed` with a link to the job, and **Next
+  Execution** still shows the next 02:00 (a manual trigger does not move the schedule).
 - **When** you press **Disable** on `abandoned-cart-sweep` and wait past the next quarter hour.
 - **Then** the definition's history shows an orange **Skipped** entry, no job is created, and **Next
   Execution** shows `—`. **Enable** it again and the next quarter hour creates a real job.

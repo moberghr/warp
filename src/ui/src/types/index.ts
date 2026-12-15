@@ -15,6 +15,14 @@ export const CancellationMode = {
 } as const;
 export type CancellationMode = (typeof CancellationMode)[keyof typeof CancellationMode];
 
+// What started a recurring job's firing: its cron schedule, or an explicit Trigger (the dashboard
+// button, the API, application code). Mirrors Warp.Core.Enums.RecurringJobTrigger.
+export const RecurringJobTrigger = {
+  Schedule: 1,
+  Manual: 2,
+} as const;
+export type RecurringJobTrigger = (typeof RecurringJobTrigger)[keyof typeof RecurringJobTrigger];
+
 export interface DashboardStatistics {
   total: number;
   pending: number;
@@ -224,10 +232,17 @@ export interface RecurringJobModel {
   cron: string;
   type: string;
   nextExecution: string | null;
+  // The scheduler's bookkeeping: the cron occurrence it last fired. A manual trigger never moves it,
+  // so the pages show lastRunAt and only fall back to this (see recurringModel.lastRunTime).
   lastExecution: string | null;
   createdAt: string;
   disabledAt: string | null;
+  // The last run is the newest non-skipped firing, scheduled or manual. lastRunAt, lastRunTriggeredBy,
+  // lastJobId, lastState and lastRunCleanedUp all describe that one firing.
   hasLastRun: boolean;
+  lastRunAt: string | null;
+  // Null without a last run. A run recorded before the marker existed reads as Schedule.
+  lastRunTriggeredBy: RecurringJobTrigger | null;
   lastJobId: string | null;
   // Live while the job row exists, then the outcome ExpirationCleanup stamped on the audit row.
   lastState: State | null;
@@ -248,6 +263,8 @@ export interface RecurringJobHistoryModel {
   type: string | null;
   currentState: State | null;
   skipped: boolean;
+  // A firing recorded before the marker existed reads as Schedule.
+  triggeredBy: RecurringJobTrigger;
 }
 
 export interface ServerModel {

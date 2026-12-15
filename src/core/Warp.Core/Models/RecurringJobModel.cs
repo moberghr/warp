@@ -14,16 +14,27 @@ public class RecurringJobModel
 
     public DateTime? NextExecution { get; set; }
 
+    // The scheduler's own bookkeeping: the cron occurrence it last fired. A manual trigger never moves
+    // it, so it is NOT "when this last ran" — that is LastRunAt below, which the dashboard shows.
     public DateTime? LastExecution { get; set; }
 
     public DateTime CreatedAt { get; set; }
 
     public DateTime? DisabledAt { get; set; }
 
-    // Last run = the newest non-skipped firing. HasLastRun distinguishes "never actually fired" from
+    // Last run = the newest non-skipped firing, scheduled or triggered manually. Every LastRun* field
+    // and LastJobId / LastState describe that one RecurringJobLog row, so the time, the outcome and
+    // the link can never be about different runs. HasLastRun distinguishes "never actually fired" from
     // "fired, but the job row has since been cleaned up" — the latter leaves LastJobId null, because
     // deleting a Job sets RecurringJobLog.JobId to null (DeleteBehavior.SetNull).
     public bool HasLastRun { get; set; }
+
+    // When the last run was started (RecurringJobLog.CreatedAt). Null without a last run.
+    public DateTime? LastRunAt { get; set; }
+
+    // What started the last run. Null without a last run; a run recorded before the marker existed
+    // reads as Schedule.
+    public RecurringJobTrigger? LastRunTriggeredBy { get; set; }
 
     public Guid? LastJobId { get; set; }
 
