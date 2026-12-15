@@ -70,6 +70,22 @@ function encode(name: string) {
 }
 
 describe('recurring list', () => {
+  // #475: the page used to be a bare "Loading..." line until the list answered.
+  it('keeps its columns and shows skeleton rows while the list loads', async () => {
+    const { container } = renderAt('/recurring');
+    const skeletonRows = () => container.querySelectorAll('[data-slot="table-skeleton-row"]');
+
+    expect(screen.getAllByRole('columnheader').map((x) => x.textContent)).toContain('Next Execution');
+    expect(skeletonRows().length).toBeGreaterThan(0);
+    expect(screen.getByRole('table').getAttribute('aria-busy')).toBe('true');
+    expect(screen.queryByText('Loading...')).toBeNull();
+
+    await screen.findByText('Daily Report');
+
+    expect(skeletonRows()).toHaveLength(0);
+    expect(screen.getByRole('table').hasAttribute('aria-busy')).toBe(false);
+  });
+
   it('shows next/last execution as relative text, with the exact instant on hover', async () => {
     renderAt('/recurring');
 

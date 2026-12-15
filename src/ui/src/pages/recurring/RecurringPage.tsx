@@ -3,11 +3,12 @@ import { Link } from 'react-router-dom';
 import { ArrowLeftRight } from 'lucide-react';
 import type { ColumnDef } from '@tanstack/react-table';
 import { Button } from '@/components/ui/button';
+import { Skeleton } from '@/components/ui/skeleton';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { RelativeLabel, RelativeTime } from '@/components/RelativeTime';
 import { StateBadge } from '@/components/StateBadge';
 import { Hint } from '@/components/ui/tooltip';
-import { LoadingState, ErrorState } from '@/components/PageState';
+import { ErrorState } from '@/components/PageState';
 import { DataTable } from '@/components/DataTable';
 import { usePersistedPageSize } from '@/hooks/usePersistedPageSize';
 import { usePersistedCronDisplay } from '@/hooks/usePersistedCronDisplay';
@@ -35,7 +36,7 @@ export default function RecurringPage() {
   const [pageSize, setPageSize] = usePersistedPageSize();
   const [cronDisplay, setCronDisplay] = usePersistedCronDisplay();
   const showCronExpression = cronDisplay === 'expression';
-  const { data, isLoading, isError } = useRecurringList(page, pageSize);
+  const { data, isError, isPlaceholderData } = useRecurringList(page, pageSize);
 
   const enable = useEnableRecurringJob();
   const disable = useDisableRecurringJob();
@@ -259,14 +260,18 @@ export default function RecurringPage() {
             </Button>
           </>
         ),
-        meta: { headerClassName: 'text-right', cellClassName: 'text-right' },
+        // As tall as the buttons, so a skeleton row is as tall as a row.
+        meta: {
+          headerClassName: 'text-right',
+          cellClassName: 'text-right',
+          skeleton: <Skeleton className="inline-block h-7 w-24 align-middle" />,
+        },
       },
     ],
     [enable, disable, showCronExpression, setCronDisplay],
   );
 
   if (isError) return <ErrorState message="Unable to load recurring jobs" />;
-  if (isLoading || !data) return <LoadingState />;
 
   return (
     <div>
@@ -274,13 +279,16 @@ export default function RecurringPage() {
 
       <DataTable
         columns={columns}
-        data={data.items}
+        data={data?.items}
+        isLoading={!data}
+        isStale={isPlaceholderData}
         emptyMessage="No recurring jobs found"
         getRowId={(row) => row.name}
         pagination={{
           page,
           pageSize,
-          pageCount: data.pageCount,
+          pageCount: data?.pageCount ?? 0,
+          totalCount: data?.totalCount,
           onPageChange: setPage,
           onPageSizeChange: (size) => {
             setPageSize(size);

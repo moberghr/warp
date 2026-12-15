@@ -6,8 +6,9 @@ import { StateBadge } from '@/components/StateBadge';
 import { Card, CardContent } from '@/components/ui/card';
 import { shortType, shortId, DASHBOARD_LOCALE } from '@/utils/format';
 import { RelativeTime } from '@/components/RelativeTime';
-import { LoadingState, ErrorState } from '@/components/PageState';
+import { ErrorState } from '@/components/PageState';
 import { DataTable } from '@/components/DataTable';
+import { Skeleton } from '@/components/ui/skeleton';
 import { usePersistedPageSize } from '@/hooks/usePersistedPageSize';
 import { useListParams } from '@/hooks/useListParams';
 import { useJobsByType } from '@/api/hooks/useJobs';
@@ -46,7 +47,8 @@ export default function JobsByTypePage() {
     }, { replace: true });
   };
 
-  const { data, isLoading, isError } = useJobsByType(type, page, pageSize, undefined, edge);
+  // Paging keeps the previous rows (dimmed) until the new page arrives; another type or edge starts from skeleton rows.
+  const { data, isError, isPlaceholderData } = useJobsByType(type, page, pageSize, undefined, edge);
 
   // Durable execution metrics (folded Statistic aggregates) for the header — these survive Job-row cleanup,
   // so the numbers stay meaningful even after the live rows below have been expired.
@@ -97,7 +99,6 @@ export default function JobsByTypePage() {
   );
 
   if (isError) return <ErrorState message="Unable to load jobs" />;
-  if (isLoading || !data) return <LoadingState />;
 
   return (
     <div>
@@ -105,7 +106,9 @@ export default function JobsByTypePage() {
         <h1 className="text-2xl font-bold">
           Jobs · <span className="font-mono">{shortType(type)}</span>
         </h1>
-        <span className="text-sm text-muted-foreground">{data.totalCount} total</span>
+        <span className="text-sm text-muted-foreground">
+          {data ? <>{data.totalCount} total</> : <Skeleton aria-hidden="true" className="h-4 w-16" />}
+        </span>
       </div>
 
       {edge && Object.keys(edge).some((x) => x !== 'anyVersion') && (
@@ -130,13 +133,16 @@ export default function JobsByTypePage() {
 
       <DataTable
         columns={columns}
-        data={data.items}
+        data={data?.items}
+        isLoading={!data}
+        isStale={isPlaceholderData}
         emptyMessage="No jobs found for this type"
         getRowId={(row) => row.id}
         pagination={{
           page,
           pageSize,
-          pageCount: data.pageCount,
+          pageCount: data?.pageCount ?? 0,
+          totalCount: data?.totalCount,
           onPageChange: setPage,
           onPageSizeChange: (size) => {
             setPageSize(size);

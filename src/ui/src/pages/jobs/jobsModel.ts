@@ -58,3 +58,55 @@ export function writeMetricsDimension(params: URLSearchParams, dimension: JobMet
 
   return next;
 }
+
+/** The dashboard's per-state job counts, the ones the Jobs sidebar shows (a slice of DashboardStatistics). */
+export interface JobStateCounts {
+  created: number;
+  scheduled: number;
+  processing: number;
+  completed: number;
+  failed: number;
+  awaiting: number;
+  deleted: number;
+}
+
+/**
+ * How many jobs a list is expected to hold, before the list itself has answered: the type's count on the failed
+ * list's type filter, else the state's count from the dashboard statistics. Undefined when neither is loaded or the
+ * list has no count (Retrying is a filter with a count of its own, which this page does not ask for).
+ *
+ * An estimate, used only to size the skeleton rows of a list that is loading; the list's own total replaces it.
+ */
+export function expectedJobListTotal(
+  state: string,
+  type: string | null,
+  stateCounts: JobStateCounts | null | undefined,
+  failedTypeCounts: readonly { type: string; count: number }[] | undefined,
+): number | undefined {
+  if (state === 'failed' && type !== null) {
+    return failedTypeCounts?.find((x) => x.type === type)?.count;
+  }
+
+  if (!stateCounts) {
+    return undefined;
+  }
+
+  switch (state) {
+    case 'enqueued':
+      return stateCounts.created;
+    case 'scheduled':
+      return stateCounts.scheduled;
+    case 'processing':
+      return stateCounts.processing;
+    case 'completed':
+      return stateCounts.completed;
+    case 'failed':
+      return stateCounts.failed;
+    case 'awaiting':
+      return stateCounts.awaiting;
+    case 'deleted':
+      return stateCounts.deleted;
+    default:
+      return undefined;
+  }
+}
