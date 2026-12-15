@@ -13,6 +13,8 @@ sidebar_position: 6
 
 **Fix: log rows of a job that finished while the server was writing them could be lost.** A job that runs longer than `LogFlushInterval` (1 second by default) has its "Processing" entry, handler log lines and progress written while it runs. If the job finished while such a write was on its way, the rows were lost when the server stopped just then, or when that one write failed. The server now waits for the write when it stops (for at most 5 seconds), and tries a failed one again. Job states, results and counters were never affected.
 
+**Fix: a server with background services could take several seconds to stop on SQL Server.** At shutdown the server deleted its background services' instance rows while the last log lines of those services were still being written. The two could deadlock, and the shutdown then waited up to about 5 seconds for SQL Server to find the deadlock. Two deletes of the same instance row, one by the server and one by the service's own loop, could deadlock the same way, adding a second wait. The server now stops writing those lines before it deletes the rows (they were deleted with the instance row anyway), lets a write already running finish first, and deletes each row from one place. A singleton's lease is still released at once, so failover is as fast as before.
+
 ## 9.1.0
 
 *2026-12-14*
