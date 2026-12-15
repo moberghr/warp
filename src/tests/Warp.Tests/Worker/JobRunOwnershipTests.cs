@@ -172,6 +172,55 @@ public abstract class JobRunOwnershipTestsBase : IAsyncLifetime
         (await ReadAsync(run.JobId)).LastKeepAlive.ShouldBe(ClaimedAgainAt);
     }
 
+    // Rule 8.5: the renewal says what was asked of each job it reports, which is how a worker tells a cancel
+    // (the job ends Failed) from a delete (it ends Deleted) without another statement.
+    [TimedTheory]
+    [InlineData(CancellationMode.Graceful)]
+    [InlineData(CancellationMode.GracefulFail)]
+    public async Task RenewRunningJobsWithModeAsync_CancellationRequested_ReturnsTheJobWithTheRequestedMode(CancellationMode requested)
+    {
+        // Arrange — one job asked to stop, one left alone.
+        var ct = Xunit.TestContext.Current.CancellationToken;
+        var run = await ClaimAsync();
+        var untouched = await ClaimAsync();
+        await RequestCancellationAsync(run.JobId, requested);
+        var now = ClaimedAgainAt.AddMinutes(1);
+
+        // Act
+        IReadOnlyCollection<RunningJobCancellation> cancelled;
+        await using (var context = _fixture.CreateContext())
+        {
+            cancelled = await TestTasks.QueriesFor(context).RenewRunningJobsWithModeAsync(context, [run, untouched], now, ct);
+        }
+
+        // Assert — and both rows are renewed all the same.
+        cancelled.ShouldBe([new RunningJobCancellation(run.JobId, requested)]);
+        (await ReadAsync(run.JobId)).LastKeepAlive.ShouldBe(now);
+        (await ReadAsync(untouched.JobId)).LastKeepAlive.ShouldBe(now);
+    }
+
+    // The member from before the mode travelled with the id still reports both kinds of request.
+    [TimedTheory]
+    [InlineData(CancellationMode.Graceful)]
+    [InlineData(CancellationMode.GracefulFail)]
+    public async Task RenewRunningJobsAsync_CancellationRequested_ReturnsTheJob(CancellationMode requested)
+    {
+        // Arrange
+        var ct = Xunit.TestContext.Current.CancellationToken;
+        var run = await ClaimAsync();
+        await RequestCancellationAsync(run.JobId, requested);
+
+        // Act
+        IReadOnlyCollection<Guid> cancelled;
+        await using (var context = _fixture.CreateContext())
+        {
+            cancelled = await TestTasks.QueriesFor(context).RenewRunningJobsAsync(context, [run], ClaimedAgainAt.AddMinutes(1), ct);
+        }
+
+        // Assert
+        cancelled.ShouldBe([run.JobId]);
+    }
+
     [TimedFact]
     public async Task ClaimEnqueuedJobsAsync_TwoClaimsOfOneJob_StampADifferentRunIdAndTheCompletionClearsIt()
     {
@@ -266,6 +315,14 @@ public abstract class JobRunOwnershipTestsBase : IAsyncLifetime
                     .SetProperty(p => p.CurrentWorkerId, workerId)
                     .SetProperty(p => p.LastKeepAlive, keepAlive),
                 Xunit.TestContext.Current.CancellationToken);
+    }
+
+    private async Task RequestCancellationAsync(Guid jobId, CancellationMode mode)
+    {
+        await using var context = _fixture.CreateContext();
+        await context.Set<Job>()
+            .Where(x => x.Id == jobId)
+            .ExecuteUpdateAsync(x => x.SetProperty(p => p.CancellationMode, mode), Xunit.TestContext.Current.CancellationToken);
     }
 
     // Another claim of the same row: a fresh run id, the worker stamps left as they are.

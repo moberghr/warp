@@ -42,7 +42,7 @@ public abstract class RunningJobMonitorFailureTestsBase : IAsyncLifetime
             (_, _, _, _) =>
             {
                 renewals.Release();
-                IReadOnlyCollection<Guid> cancel = Interlocked.Increment(ref calls) == 1 ? [jobA] : [];
+                IReadOnlyCollection<RunningJobCancellation> cancel = Interlocked.Increment(ref calls) == 1 ? [new(jobA, CancellationMode.Graceful)] : [];
 
                 return Task.FromResult(cancel);
             },
@@ -102,7 +102,7 @@ public abstract class RunningJobMonitorFailureTestsBase : IAsyncLifetime
         var monitor = CreateMonitor(
             (_, _, _, _) =>
             {
-                IReadOnlyCollection<Guid> cancel = Interlocked.Increment(ref calls) == 1 ? [jobId] : [];
+                IReadOnlyCollection<RunningJobCancellation> cancel = Interlocked.Increment(ref calls) == 1 ? [new(jobId, CancellationMode.Graceful)] : [];
 
                 return Task.FromResult(cancel);
             },
@@ -151,8 +151,55 @@ public abstract class RunningJobMonitorFailureTestsBase : IAsyncLifetime
         holder.Take().ShouldNotBeNull().JobId.ShouldBe(jobB);
     }
 
-    private static Task<IReadOnlyCollection<Guid>> NoCancellations(DbContext context, IReadOnlyList<JobRunOwner> runs, DateTime now, CancellationToken ct) =>
-        Task.FromResult<IReadOnlyCollection<Guid>>([]);
+    // Rule 8.5: the renewal says whether a cancel or a delete was asked for, and the worker reads it from its
+    // watch once it sees its token cancelled. Read here from the token's own callback: the mode is already
+    // there when the cancellation is observed.
+    [TimedTheory]
+    [InlineData(CancellationMode.Graceful)]
+    [InlineData(CancellationMode.GracefulFail)]
+    public async Task Tick_TheRenewalAsksToCancelAJob_ItsWatchReportsTheRequestedModeWhenTheTokenIsCancelled(CancellationMode requested)
+    {
+        // Arrange
+        var ct = Xunit.TestContext.Current.CancellationToken;
+        var jobId = await InsertProcessingJobAsync();
+        var monitor = CreateMonitor(
+            (_, _, _, _) => Task.FromResult<IReadOnlyCollection<RunningJobCancellation>>([new(jobId, requested)]),
+            new RecordingLogger());
+        using var cts = new CancellationTokenSource();
+        var watch = new TaskCompletionSource<RunningJobMonitor.IWatchedJob>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var seen = new TaskCompletionSource<CancellationMode>(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var registration = cts.Token.Register(() => seen.TrySetResult(watch.Task.Result.RequestedCancellation));
+
+        // Act
+        using var entry = monitor.Register(Run(jobId), new JobLogCollector { JobId = jobId }, new JobProgressCollector { JobId = jobId }, new DeferredJobLog(), cts, CancellationToken.None);
+        watch.SetResult(entry);
+
+        // Assert
+        (await seen.Task.WaitAsync(TimeSpan.FromSeconds(5), ct)).ShouldBe(requested);
+        entry.RequestedCancellation.ShouldBe(requested);
+    }
+
+    [TimedFact]
+    public async Task Register_NothingAskedOfTheJob_ItsWatchReportsNoCancellation()
+    {
+        // Arrange
+        var ct = Xunit.TestContext.Current.CancellationToken;
+        var jobId = await InsertProcessingJobAsync();
+        using var ticks = new TickCounter();
+        var monitor = CreateMonitor(ticks.Renew(NoCancellations), new RecordingLogger());
+        using var cts = new CancellationTokenSource();
+
+        // Act
+        using var entry = monitor.Register(Run(jobId), new JobLogCollector { JobId = jobId }, new JobProgressCollector { JobId = jobId }, new DeferredJobLog(), cts, CancellationToken.None);
+        await ticks.WaitForTickAfterNowAsync(ct);
+
+        // Assert
+        entry.RequestedCancellation.ShouldBe(CancellationMode.None);
+        cts.IsCancellationRequested.ShouldBeFalse();
+    }
+
+    private static Task<IReadOnlyCollection<RunningJobCancellation>> NoCancellations(DbContext context, IReadOnlyList<JobRunOwner> runs, DateTime now, CancellationToken ct) =>
+        Task.FromResult<IReadOnlyCollection<RunningJobCancellation>>([]);
 
     private static JobLog ProcessingRow(Guid jobId) => new()
     {

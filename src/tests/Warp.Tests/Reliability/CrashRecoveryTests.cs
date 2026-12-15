@@ -409,6 +409,56 @@ public abstract class CrashRecoveryTestsBase : IAsyncLifetime
         job.CancellationMode.ShouldBe(CancellationMode.None);
     }
 
+    /// <summary>
+    /// #477: a job whose worker died while a cancel (not a delete) was pending ends the way the worker would
+    /// have ended it: Failed with the cancelled reason, never requeued, never expiring (rule 8.2).
+    /// </summary>
+    [TimedFact]
+    public async Task StaleRecovery_WithCancellationModeGracefulFail_SetsFailedAsCancelledNotEnqueued()
+    {
+        // Arrange: a processing job with CancellationMode=GracefulFail and stale keep-alive
+        var ctx = _fixture.CreateContext();
+        var jobId = Guid.NewGuid();
+        ctx.Set<Job>().Add(new Job
+        {
+            Id = jobId,
+            Kind = JobKind.Job,
+            CurrentState = State.Processing,
+            CancellationMode = CancellationMode.GracefulFail,
+            CreateTime = DateTime.UtcNow,
+            ScheduleTime = DateTime.UtcNow,
+            Queue = "default",
+            LastKeepAlive = DateTime.UtcNow.AddMinutes(-10),
+        });
+        await ctx.SaveChangesAsync(Xunit.TestContext.Current.CancellationToken);
+
+        // Act
+        await TestTasks
+            .CreateStaleJobRecovery(_fixture.CreateContext(), TimeProvider.System, TimeSpan.FromMinutes(5))
+            .RecoverStaleJobsAsync(CancellationToken.None);
+
+        // Assert
+        var readCtx = _fixture.CreateContext();
+        var job = await readCtx.Set<Job>().FindAsync([jobId], Xunit.TestContext.Current.CancellationToken);
+        job.ShouldNotBeNull();
+        job.CurrentState.ShouldBe(State.Failed);
+        job.CancellationMode.ShouldBe(CancellationMode.None);
+        job.ExpireAt.ShouldBeNull();
+
+        var log = await readCtx.Set<JobLog>()
+            .Where(x => x.JobId == jobId)
+            .SingleAsync(Xunit.TestContext.Current.CancellationToken);
+        log.EventType.ShouldBe("Failed");
+
+        var counters = await readCtx.Set<Counter>()
+            .Select(x => x.Key)
+            .ToListAsync(Xunit.TestContext.Current.CancellationToken);
+        counters.ShouldContain("stats:failed");
+        counters.ShouldContain("stats:failed-cancelled");
+        counters.ShouldNotContain("stats:deleted");
+        counters.ShouldNotContain("stats:requeued");
+    }
+
     [TimedFact]
     public async Task RecoverStaleJobs_RequeuedJob_WakesWorkersOnItsOwnCommit()
     {

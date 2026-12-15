@@ -159,7 +159,7 @@ public class WarpDispatcherHost<TContext> : IHostedService
                 _serviceScopeFactory,
                 _timeProvider,
                 _configuration,
-                _sqlQueries.RenewRunningJobsAsync,
+                _sqlQueries.RenewRunningJobsWithModeAsync,
                 _loggerFactory.CreateLogger<RunningJobMonitor>());
 
             foreach (var workerId in registration.WorkerIds)

@@ -654,10 +654,21 @@ public sealed class PostgresWarpSqlQueries<TContext> : IWarpSqlQueries<TContext>
         }
     }
 
+    public async Task<IReadOnlyCollection<Guid>> RenewRunningJobsAsync(
+        DbContext context,
+        IReadOnlyList<JobRunOwner> runs,
+        DateTime now,
+        CancellationToken ct)
+    {
+        var cancelled = await RenewRunningJobsWithModeAsync(context, runs, now, ct);
+
+        return [.. cancelled.Select(x => x.JobId)];
+    }
+
     // Through EF's raw-SQL query, not a bare command: it runs on the context's connection and in its
     // transaction like any other statement, and EF's command interceptors see it, which is how a test
     // makes one renewal fail.
-    public async Task<IReadOnlyCollection<Guid>> RenewRunningJobsAsync(
+    public async Task<IReadOnlyCollection<RunningJobCancellation>> RenewRunningJobsWithModeAsync(
         DbContext context,
         IReadOnlyList<JobRunOwner> runs,
         DateTime now,
@@ -679,7 +690,12 @@ public sealed class PostgresWarpSqlQueries<TContext> : IWarpSqlQueries<TContext>
                 new NpgsqlParameter<DateTime>("now", DateTime.SpecifyKind(now, DateTimeKind.Utc)))
             .ToListAsync(ct);
 
-        return [.. renewed.Where(x => x.Mode != (int)CancellationMode.None).Select(x => x.Id)];
+        return
+        [
+            .. renewed
+                .Where(x => x.Mode != (int)CancellationMode.None)
+                .Select(x => new RunningJobCancellation(x.Id, (CancellationMode)x.Mode)),
+        ];
     }
 
     public async Task<ClusterTaskClaims> ClaimClusterTasksAsync(

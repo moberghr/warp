@@ -44,6 +44,7 @@ internal static class OutcomeReasonTokens
             OutcomeReason.Recovery => "recovery",
             OutcomeReason.CircuitBreaker => "circuitbreaker",
             OutcomeReason.NonRetryable => "non-retryable",
+            OutcomeReason.Cancelled => "cancelled",
             _ => Unknown,
         };
 }

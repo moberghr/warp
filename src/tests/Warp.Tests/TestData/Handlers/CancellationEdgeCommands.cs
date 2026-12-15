@@ -32,3 +32,31 @@ public class ThrowsOwnCancellationCommand : IJobHandler<ThrowsOwnCancellationReq
     public Task HandleAsync(ThrowsOwnCancellationRequest message, CancellationToken cancellationToken) =>
         throw new OperationCanceledException("The handler gave up on its own");
 }
+
+public class WrapsCancellationRequest : IJob;
+
+/// <summary>
+/// Parks on the barrier observing its token and, once it is cancelled, reports the cancellation as an error
+/// of its own with the cancellation as the inner exception: what a handler does when a library under it
+/// wraps the <see cref="OperationCanceledException"/> (#477).
+/// </summary>
+public class WrapsCancellationCommand : IJobHandler<WrapsCancellationRequest>
+{
+    private readonly BarrierSignal _signal;
+
+    public WrapsCancellationCommand(BarrierSignal signal) => _signal = signal;
+
+    public async Task HandleAsync(WrapsCancellationRequest message, CancellationToken cancellationToken)
+    {
+        _signal.Running.Release();
+
+        try
+        {
+            await _signal.CanFinish.WaitAsync(cancellationToken);
+        }
+        catch (OperationCanceledException)
+        {
+            throw new InvalidOperationException("wrapped", new TaskCanceledException());
+        }
+    }
+}

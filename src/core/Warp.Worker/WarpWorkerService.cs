@@ -83,7 +83,7 @@ public class WarpWorkerService<TContext> : IWarpWorkerService
     // The host passes the worker group's monitor (rule 6.14); built on its own, a worker watches its jobs alone.
     internal WarpWorkerService(Guid workerId, IServiceScopeFactory serviceScopeFactory, ILogger<WarpWorkerService<TContext>> logger, IOptions<WarpServerConfiguration> configuration, WorkerGroupConfiguration groupConfiguration, TimeProvider timeProvider, IWarpSqlQueries<TContext> sqlQueries, IWarpNotificationTransport notificationTransport, ServerTaskSignals<TContext> signals, WarpCounterBuffer counterBuffer, RunningJobMonitor? monitor)
     {
-        _monitor = monitor ?? new RunningJobMonitor(serviceScopeFactory, timeProvider, configuration.Value, sqlQueries.RenewRunningJobsAsync, logger);
+        _monitor = monitor ?? new RunningJobMonitor(serviceScopeFactory, timeProvider, configuration.Value, sqlQueries.RenewRunningJobsWithModeAsync, logger);
         _workerId = workerId;
         _serviceScopeFactory = serviceScopeFactory;
         _logger = logger;
@@ -336,11 +336,15 @@ public class WarpWorkerService<TContext> : IWarpWorkerService
             PerfTrace.Mark(PerfTrace.SaveCompleted);
             written = await CommitFinalizationAsync(workerContext, endTransaction, job);
         }
-        catch (OperationCanceledException) when (jobCts.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+        catch (Exception e) when (jobCts.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
         {
+            // Decided by the token, not by the exception's type (#477): only the monitor cancels the job's
+            // token, and only for a user's cancel or delete (the host stopping does not), so whatever the
+            // handler threw once it was cancelled is part of the cancellation. Handlers and the libraries under
+            // them wrap the OperationCanceledException, or report the cancel as an error of their own.
             MarkHandlerFailed();
 
-            // Job was cancelled (deleted while running) — dispose handler scope first
+            // Job was cancelled or deleted while running — dispose handler scope first
             handlerScope?.Dispose();
             handlerScope = null;
 
@@ -351,12 +355,20 @@ public class WarpWorkerService<TContext> : IWarpWorkerService
             JobLogContext.Current = null;
             JobExecutionContext.Current = null;
             _logger.LogInformation("Job {id} was cancelled", job.Id);
+            if (e is not OperationCanceledException)
+            {
+                _logger.LogDebug(e, "Job {id} threw {exceptionType} after its cancellation was requested; treated as cancelled", job.Id, e.GetType().Name);
+            }
+
+            // Read before letting go of the registration: Cancel fails the job, Delete deletes it (§8.5).
+            var requested = monitoring.RequestedCancellation;
             monitoring.Dispose();
 
             var cancelNow = _timeProvider.GetUtcNow().UtcDateTime;
+            var cancelled = CancelledFinalization.Build(requested, job.Id, _workerId, cancelNow, _configuration.JobExpirationTimeout, handlerStopwatch?.Elapsed.TotalMilliseconds);
             await using var endTransaction = await BeginFinalizingTransactionAsync(workerContext, job);
-            job.CurrentState = State.Deleted;
-            job.ExpireAt = cancelNow.Add(_configuration.JobExpirationTimeout);
+            job.CurrentState = cancelled.State;
+            job.ExpireAt = cancelled.ExpireAt;
             ClearCancellationMode(workerContext, job);
             job.CurrentWorkerId = null;
             job.LastKeepAlive = null;
@@ -372,19 +384,14 @@ public class WarpWorkerService<TContext> : IWarpWorkerService
 
             // Match FinalizeJobState (and the dispatcher's cancel arm): emit the hourly bucket alongside the
             // lifetime row, or a cancellation is invisible on the Counters chart and the lifetime total stops
-            // reconciling with the sum of its own buckets.
-            var cancelHourSuffix = cancelNow.ToString("yyyy-MM-dd-HH", CultureInfo.InvariantCulture);
-            AddCounters("stats:deleted", $"stats:deleted:{cancelHourSuffix}");
-            workerContext.Set<JobLog>().Add(new JobLog
+            // reconciling with the sum of its own buckets. The keys and the final log row come from
+            // CancelledFinalization, shared with the dispatcher's cancel arm (§8.33 lockstep).
+            foreach (var key in cancelled.CounterKeys)
             {
-                JobId = job.Id,
-                EventType = "Cancelled",
-                Timestamp = cancelNow,
-                Level = "Information",
-                Message = "Job was cancelled by user",
-                DurationMs = handlerStopwatch?.Elapsed.TotalMilliseconds,
-                WorkerId = _workerId,
-            });
+                EmitCounter(key, 1);
+            }
+
+            workerContext.Set<JobLog>().Add(cancelled.Log);
             if (_configuration.EnableHandlerLogging)
             {
                 await SaveJobLogs(workerContext, logCollector);

@@ -129,6 +129,7 @@ public sealed class StaleJobRecovery<TContext> : IServerTask
 
         var requeued = 0;
         var failed = 0;
+        var cancelled = 0;
         var deleted = 0;
 
         foreach (var job in staleJobs)
@@ -136,6 +137,28 @@ public sealed class StaleJobRecovery<TContext> : IServerTask
             job.CurrentWorkerId = null;
             job.LastKeepAlive = null;
             job.RunId = null;
+
+            if (job.CancellationMode == CancellationMode.GracefulFail)
+            {
+                // A cancel was pending (§8.5): the job ends as the worker would have ended it, Failed with
+                // the cancelled reason, and is not restarted whatever its restart setting says.
+                job.CurrentState = State.Failed;
+                job.CancellationMode = CancellationMode.None;
+                job.ExpireAt = null;
+                _context.Set<JobLog>().Add(new JobLog
+                {
+                    JobId = job.Id,
+                    EventType = "Failed",
+                    Timestamp = now,
+                    Level = "Warning",
+                    Message = "Cancelled by crash recovery — cancellation was pending when worker stopped; marked failed",
+                });
+                failed++;
+                cancelled++;
+                AnnounceFinalized(job);
+
+                continue;
+            }
 
             if (job.CancellationMode != CancellationMode.None)
             {
@@ -213,6 +236,7 @@ public sealed class StaleJobRecovery<TContext> : IServerTask
         AddStatCounters($"stats:requeued-{reason}", requeued, hourSuffix);
         AddStatCounters("stats:deleted", deleted, hourSuffix);
         AddStatCounters("stats:failed", failed, hourSuffix);
+        AddStatCounters($"stats:failed-{OutcomeReasonTokens.For(OutcomeReason.Cancelled)}", cancelled, hourSuffix);
 
         await _context.SaveChangesAsync(ct);
         if (ownedTx != null)
