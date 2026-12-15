@@ -164,7 +164,7 @@ public class RecurringJobService<TContext> : IRecurringJobService
             EventType = "Created",
             Timestamp = now,
             Level = "Information",
-            Message = $"Job {job.Id} was created from recurring job {recurringJob.Id}",
+            Message = $"Job {job.Id} was created by a manual trigger of recurring job {recurringJob.Id}",
         });
         _context.Set<RecurringJobLog>().Add(new RecurringJobLog
         {

@@ -40,7 +40,7 @@ That third state matters most for low-frequency definitions: with the default 1-
 ## Dashboard Actions
 
 - **Enable / Disable** — toggle whether the scheduler creates real jobs or skips. Disabled jobs still fire on schedule but record "Skipped" entries in the history instead. The recurring job list shows an **Enabled** or **Disabled** badge per row. A disabled definition shows `—` for **Next Execution** (it will not execute while disabled) and its **Last Execution** stays pinned to the last run that actually happened — `Never` if it never ran.
-- **Trigger** — immediately creates and enqueues a new job instance, regardless of the cron schedule or disabled state. The run becomes the definition's last execution; the schedule and **Next Execution** do not move
+- **Trigger** — immediately creates and enqueues a new job instance, regardless of the cron schedule or disabled state. The run becomes the definition's last execution; the schedule and **Next Execution** do not move. The `Created` entry in the job's log says it was triggered manually
 - **Delete** — removes the recurring job definition (existing job instances are not affected)
 
 For full documentation on configuring and using recurring jobs, see [Recurring Jobs](/docs/features/recurring-jobs).

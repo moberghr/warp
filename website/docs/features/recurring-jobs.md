@@ -95,7 +95,7 @@ var svc = serviceProvider.GetRequiredService<IRecurringJobService>();
 await svc.TriggerRecurringJob("session-cleanup");
 ```
 
-The definition's cron schedule is untouched: the trigger stages one extra job with `ScheduleTime = now`, writes its `RecurringJobLog` entry, and fires the `JobEnqueued` wake, so a worker claims it without waiting out its polling backoff. `NextExecution` still points at the next natural cron occurrence, and the stored `LastExecution` stays at the last occurrence the scheduler fired. The triggered run is still the definition's last run: the dashboard's **Last Execution** and **Last Result** show it (see [Execution History](#execution-history)).
+The definition's cron schedule is untouched: the trigger stages one extra job with `ScheduleTime = now`, writes its `RecurringJobLog` entry, and fires the `JobEnqueued` wake, so a worker claims it without waiting out its polling backoff. `NextExecution` still points at the next natural cron occurrence, and the stored `LastExecution` stays at the last occurrence the scheduler fired. The triggered run is still the definition's last run: the dashboard's **Last Execution** and **Last Result** show it (see [Execution History](#execution-history)). The job's own log says how it started: its `Created` entry reads `Job {id} was created by a manual trigger of recurring job {n}`.
 
 An explicit trigger deliberately **ignores `DisabledAt`** — it is an operator override, so a disabled definition still produces a real job (see [Behavior](#behavior)).
 

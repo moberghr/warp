@@ -682,7 +682,7 @@ var svc = serviceProvider.GetRequiredService<IRecurringJobService>();
 await svc.TriggerRecurringJob("session-cleanup");
 ```
 
-The trigger stages one extra job at `ScheduleTime = now` and fires the JobEnqueued wake; the cron schedule and `NextExecution` are untouched. An explicit trigger ignores `DisabledAt` (operator override).
+The trigger stages one extra job at `ScheduleTime = now` and fires the JobEnqueued wake; the cron schedule and `NextExecution` are untouched. An explicit trigger ignores `DisabledAt` (operator override). The job's `Created` log entry says it was created by a manual trigger.
 
 ### Delete
 

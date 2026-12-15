@@ -715,7 +715,7 @@ public abstract class RecurringJobTestsBase : IAsyncLifetime
     }
 
     [TimedFact]
-    public async Task TriggerRecurringJob_KnownJob_WritesACreatedInformationLogNamingBothIds()
+    public async Task TriggerRecurringJob_KnownJob_WritesACreatedLogSayingItWasAManualTrigger()
     {
         // Arrange
         var ctx = _fixture.CreateContext();
@@ -737,7 +737,7 @@ public abstract class RecurringJobTestsBase : IAsyncLifetime
             .SingleAsync(Xunit.TestContext.Current.CancellationToken);
         log.EventType.ShouldBe("Created");
         log.Level.ShouldBe("Information");
-        log.Message.ShouldBe($"Job {jobId} was created from recurring job {rj.Id}");
+        log.Message.ShouldBe($"Job {jobId} was created by a manual trigger of recurring job {rj.Id}");
     }
 
     // Issue #472: a definition only ever started with Trigger read "Last Execution: Never" beside
