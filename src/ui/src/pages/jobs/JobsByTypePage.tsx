@@ -129,7 +129,13 @@ export default function JobsByTypePage() {
         </div>
       )}
 
-      <MetricsHeader stat={stat} dimension={dimension} onDimensionChange={setDimension} />
+      <MetricsHeader
+        stat={stat}
+        isLoading={metricsQuery.isPending}
+        isError={metricsQuery.isError}
+        dimension={dimension}
+        onDimensionChange={setDimension}
+      />
 
       <DataTable
         columns={columns}
@@ -156,12 +162,18 @@ export default function JobsByTypePage() {
 
 // Durable execution-metrics header: throughput + latency + error rate for the current type, with a
 // by-TYPE / by-HANDLER view toggle. Sourced from the folded Statistic aggregates (survive Job-row expiry).
+// While the metrics have not answered, the tiles stand with a bar for each value: "no metrics recorded" is not
+// known yet, and the list below no longer waits for the page to load (#475).
 function MetricsHeader({
   stat,
+  isLoading,
+  isError,
   dimension,
   onDimensionChange,
 }: {
   stat: JobExecutionStatModel | null;
+  isLoading: boolean;
+  isError: boolean;
   dimension: 'type' | 'handler';
   onDimensionChange: (dimension: 'type' | 'handler') => void;
 }) {
@@ -175,7 +187,20 @@ function MetricsHeader({
         </div>
       </div>
 
-      {stat ? (
+      {isLoading ? (
+        <div className="grid grid-cols-2 md:grid-cols-5 gap-3" aria-busy="true" data-slot="metrics-skeleton">
+          <span role="status" className="sr-only">Loading execution metrics…</span>
+          {METRIC_LABELS.map((label) => (
+            <MetricTile key={label} label={label} value={<Skeleton aria-hidden="true" className="my-0.5 h-6 w-16" />} />
+          ))}
+        </div>
+      ) : isError ? (
+        <Card>
+          <CardContent className="py-4 text-center text-sm text-muted-foreground">
+            Unable to load execution metrics.
+          </CardContent>
+        </Card>
+      ) : stat ? (
         <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
           <MetricTile label="Executed" value={stat.executedCount.toLocaleString(DASHBOARD_LOCALE)} />
           <MetricTile
@@ -212,7 +237,9 @@ function ToggleButton({ active, onClick, children }: { active: boolean; onClick:
   );
 }
 
-function MetricTile({ label, value, emphasis }: { label: string; value: string; emphasis?: string }) {
+const METRIC_LABELS = ['Executed', 'Error rate', 'Avg', 'p95', 'p99'] as const;
+
+function MetricTile({ label, value, emphasis }: { label: string; value: React.ReactNode; emphasis?: string }) {
   return (
     <Card>
       <CardContent className="p-3">
