@@ -381,37 +381,6 @@ public abstract class ClusterTaskQueriesTestsBase : IAsyncLifetime
     }
 
     [TimedFact]
-    public async Task ClaimClusterTasks_ServerFromBeforeTheLeaseWithAnOldHeartbeat_IsAliveUntilItsRowIsGone()
-    {
-        // A server without a coordination version still takes each task's old lock; newer servers must take
-        // it too until it is gone (rule 6.23). It writes its heartbeat on its OWN clock, so a database running
-        // ahead of the hosts reads a live server's heartbeat as old: the row existing is what counts, never
-        // its age.
-        await SeedAsync(new ClusterTask { Name = "a", IntervalSeconds = 10, NextRunAt = LongAgo });
-        await using (var ctx = _fixture.CreateContext())
-        {
-            ctx.Set<Server>().Add(new Server { Id = Guid.NewGuid(), StartedTime = LongAgo, LastHeartbeatTime = LongAgo, CoordinationVersion = null });
-            ctx.Set<Server>().Add(new Server { Id = Guid.NewGuid(), StartedTime = LongAgo, LastHeartbeatTime = FarAhead, CoordinationVersion = ServerCoordination.LeaseVersion });
-            await ctx.SaveChangesAsync(Ct);
-        }
-
-        // Act
-        var live = await ClaimAsync(["a"], Guid.NewGuid());
-        await using (var ctx = _fixture.CreateContext())
-        {
-            await ctx.Set<Server>()
-                .Where(x => x.CoordinationVersion == null)
-                .ExecuteDeleteAsync(Ct);
-        }
-
-        var gone = await ClaimAsync(["a"], Guid.NewGuid());
-
-        // Assert
-        live.LegacyServersAlive.ShouldBeTrue();
-        gone.LegacyServersAlive.ShouldBeFalse();
-    }
-
-    [TimedFact]
     public async Task ClaimClusterTasks_OtherLiveServer_ReportsItButNotTheClaimingServerItself()
     {
         // A lone server need not release an idle run's lease (rule 6.23): only another live server could claim it.

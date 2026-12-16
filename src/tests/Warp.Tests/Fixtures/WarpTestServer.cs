@@ -164,11 +164,9 @@ public class WarpTestServer : IAsyncDisposable
         }
 
         var runner = new Warp.Worker.Services.ServerTaskRunner<TestContext>(
-            _host.Services.GetRequiredService<IServiceScopeFactory>(),
-            _host.Services.GetRequiredService<IWarpLockProvider>());
-        var (_, message) = await runner.RunAsync(info, underLegacyLock: false, ct);
+            _host.Services.GetRequiredService<IServiceScopeFactory>());
 
-        return message;
+        return await runner.RunAsync(info, ct);
     }
 
     /// <summary>
@@ -1002,8 +1000,7 @@ public class WarpTestServer : IAsyncDisposable
         return allowNull ? value : value ?? throw new InvalidOperationException($"{owner.GetType().Name}.{name} is null.");
     }
 
-    // The cluster task runs still in progress (a run is started through Task.Run, so its chain cannot be read from
-    // here) and whether the scheduler still took the pre-lease lock, which on SQLite is a file lock.
+    // The cluster task runs still in progress (a run is started through Task.Run, so its chain cannot be read from here).
     private static string ServerTaskRuns(object host)
     {
         var scheduler = PrivateField(host, "_scheduler", allowNull: true);
@@ -1017,9 +1014,8 @@ public class WarpTestServer : IAsyncDisposable
             .Where(x => x.GetType().GetProperty("Running")!.GetValue(x) is Task { IsCompleted: false })
             .Select(x => x.GetType().GetProperty("Name")!.GetValue(x))
             .ToList();
-        var legacy = PrivateField(scheduler, "_legacyServersAlive");
 
-        return $"cluster task runs in progress: [{string.Join(", ", running)}]; legacyServersAlive={legacy}";
+        return $"cluster task runs in progress: [{string.Join(", ", running)}]";
     }
 
     private static string WriteGateState(SqliteClassFixture fixture)
