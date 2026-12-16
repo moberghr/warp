@@ -50,6 +50,26 @@ Each process writes exactly **one** physical row — no double-writes. To make n
 
 Stale instances (a process that crashed without deregistering) are swept by `ExpirationCleanup` once their last heartbeat is older than `ApplicationInstanceStaleGrace`. Each reaped instance — and each stale server removed by `ServerCleanup` — emits an `InstanceDown` [operational notification](./operational-notifications.md) to any registered `IWarpNotifier`, so a host can alert on a process going down.
 
+### Frontend applications
+
+A frontend that reports through [client observability](./client-observability.md) is listed too, under the application name its ingest key maps to. It needs no `ApplicationName` anywhere: the list is built from the stored client events, so any process that serves the dashboard shows it, also one that does not know the ingest keys.
+
+A browser has no instance, heartbeat, CPU or memory, so a frontend shows what its events say instead:
+
+- **Receiving events** or **Quiet**: whether an event was received in the last 15 minutes. Quiet is grey, not red: no events can simply mean that nobody is using the frontend.
+- When the last event was received, by the server's clock.
+- Events (of every type) and errors in the last hour. One read counts at most 10,000 events, so a busier frontend reads `10,000+`.
+- The releases (`data-release`) in its latest events, at most five. The browser sends them, so they are not deploys.
+- A link to the Client page, narrowed to this application.
+
+**When it is listed.** From its first stored event until its last one is removed by retention (`ClientEventLogRetention`, 7 days by default). An ingest key that never received an event is not listed, and with `o.Sink = Otel` nothing is stored, so no frontend is.
+
+**A name used by both a backend and an ingest key** is one application with one card. The frontend is a separate row in it, marked **Client**, and is not counted in the card's instances, CPU, memory or versions. Give the frontend a name of its own (`shop-web` beside `shop-api`) to get two cards.
+
+**Deploys, verdict and alerts.** A frontend records no [deploy](#deploy-history) and so gets no [verdict](#post-deploy-verdict); its detail page leaves both out. Its events change no verdict, it is never an offline instance, and going quiet sends no `InstanceDown` notification.
+
+In the API, `GET {prefix}/api/applications` and `GET {prefix}/api/applications/{id}` carry it as `client`, which is `null` for an application without a frontend. A frontend with no process has `instanceCount: 0`, so a script that alerts on `liveInstanceCount == 0` should also check `instanceCount > 0`.
+
 ### Provenance on everything produced
 
 When `ApplicationName` is set, the producing app's name is stamped as a nullable `Application` column on:

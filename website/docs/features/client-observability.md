@@ -88,7 +88,7 @@ Browser payloads are PII-dense, so capture is tiered and host-owned (§1.2): cal
 
 ## Multi-application
 
-Each ingest key maps to an application name, so a frontend app appears on the [Applications](./applications.md) roster like any server process. Per-type event counts are sliced per app; vital percentiles and top-error lists are global in v1.
+Each ingest key maps to an application name, and a frontend appears on the [Applications](./applications.md#frontend-applications) page under that name once an event of it is stored. It is marked **Client** and shows when the last event was received, events and errors in the last hour and the latest releases (`data-release`), not instances, CPU or memory, which a browser does not have. It stays listed while it has stored `ClientEventLog` rows (`ClientEventLogRetention`, 7 days by default). A key that never received an event is not listed, and with `o.Sink = Otel` no frontend is, because nothing is stored. Per-type event counts are sliced per app; vital percentiles and top-error lists are global in v1.
 
 ## Session correlation (client ↔ server)
 

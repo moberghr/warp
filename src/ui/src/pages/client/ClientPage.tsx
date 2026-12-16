@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import type { ColumnDef } from '@tanstack/react-table';
 import { Card, CardContent } from '@/components/ui/card';
@@ -18,15 +18,20 @@ import { DASHBOARD_LOCALE } from '@/utils/format';
 export default function ClientPage() {
   const [type, setType] = useState<ClientEventType | undefined>(undefined);
 
+  // ?application=: the Applications page links here with it. The counts and the stream follow it; the vitals and the top
+  // errors are aggregated over every application, and their headings say so.
+  const [searchParams] = useSearchParams();
+  const application = searchParams.get('application') || undefined;
+
   const summary = useQuery({
-    queryKey: ['client', 'summary'] as const,
-    queryFn: () => api.getClientSummary(),
+    queryKey: ['client', 'summary', application] as const,
+    queryFn: () => api.getClientSummary(application),
     refetchInterval: 30_000,
   });
 
   const events = useQuery({
-    queryKey: ['client', 'events', type] as const,
-    queryFn: () => api.getClientEvents({ type, pageSize: 50 }),
+    queryKey: ['client', 'events', type, application] as const,
+    queryFn: () => api.getClientEvents({ type, application, pageSize: 50 }),
     refetchInterval: 30_000,
   });
 
@@ -93,6 +98,13 @@ export default function ClientPage() {
       <div className="mb-4">
         <PageHeading className="">Client</PageHeading>
         <p className="text-sm text-muted-foreground mt-1">Errors, logs, web vitals and custom events reported by your frontend apps.</p>
+        {application && (
+          <p className="text-sm mt-1">
+            Application <span className="font-mono">{application}</span>
+            {' · '}
+            <Link to="/client" className="text-primary hover:underline">Show all</Link>
+          </p>
+        )}
       </div>
 
       <div className="grid grid-cols-2 md:grid-cols-5 gap-3 mb-4">
@@ -105,7 +117,7 @@ export default function ClientPage() {
 
       {s.vitals.length > 0 && (
         <div className="mb-4">
-          <h2 className="text-sm font-semibold text-muted-foreground uppercase mb-2">Core Web Vitals (p75)</h2>
+          <h2 className="text-sm font-semibold text-muted-foreground uppercase mb-2">Core Web Vitals (p75){application && ' · all applications'}</h2>
           <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
             {s.vitals.map((v) => (
               <VitalTile key={v.name} vital={v} />
@@ -116,7 +128,7 @@ export default function ClientPage() {
 
       {s.topErrors.length > 0 && (
         <div className="mb-4">
-          <h2 className="text-sm font-semibold text-muted-foreground uppercase mb-2">Top errors</h2>
+          <h2 className="text-sm font-semibold text-muted-foreground uppercase mb-2">Top errors{application && ' · all applications'}</h2>
           <Card>
             <CardContent className="p-3 space-y-1">
               {s.topErrors.map((e) => (

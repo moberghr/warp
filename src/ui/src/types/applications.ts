@@ -16,6 +16,24 @@ export const ApplicationInstanceEventType = {
 export type ApplicationInstanceEventType =
   (typeof ApplicationInstanceEventType)[keyof typeof ApplicationInstanceEventType];
 
+/**
+ * The frontend that reports client events under an application's name, from its stored events. Mirrors
+ * Warp.Core/Models/ClientApplicationModel.cs.
+ */
+export interface ClientApplicationModel {
+  /** When the server last received an event. */
+  lastEventAt: string;
+  isLive: boolean;
+  liveWindowSeconds: number;
+  countWindowSeconds: number;
+  eventCount: number;
+  errorCount: number;
+  /** The window held more events than one read counts: both counts are lower bounds. */
+  countsAreCapped: boolean;
+  /** Most recently seen first. */
+  releases: string[];
+}
+
 /** One row on the Applications roster: all instances of a single logical application rolled up. */
 export interface ApplicationSummaryModel {
   name: string;
@@ -27,6 +45,8 @@ export interface ApplicationSummaryModel {
   totalMemoryWorkingSetBytes: number | null;
   versions: string[];
   environments: string[];
+  /** Set when a frontend reports under this name; with an instanceCount of 0 the application is a frontend only. */
+  client?: ClientApplicationModel | null;
 }
 
 /** A single running Warp process — server or non-server — merged into one shape for the roster. */
@@ -55,6 +75,7 @@ export interface ApplicationDetailModel {
   instances: InstanceView[];
   versions: string[];
   environments: string[];
+  client?: ClientApplicationModel | null;
 }
 
 /** One lifecycle event row (register / heartbeat-lost / recovered / stopped / stale-swept). */

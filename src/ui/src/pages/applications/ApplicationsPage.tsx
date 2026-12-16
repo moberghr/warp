@@ -7,12 +7,15 @@ import * as api from '@/api';
 import { encodeAppId } from '@/types/applications';
 import type { ApplicationSummaryModel } from '@/types/applications';
 import { InstancesTable, Spread } from './shared';
+import { ClientApplicationFacts, ClientBadge } from './ClientApplicationFacts';
+import { isClientOnly } from './clientApplicationModel';
 import { formatCpu, formatMem, fromInstanceView, fromServer } from './instanceModel';
 import { PageHeading } from '@/components/PageHeading';
 import { INSTANCE_ROSTER_POLL_MS } from '@/lib/queryClient';
 
 // The renamed Servers surface. When the multi-app roster has data we group instances (server ∪ non-server)
-// per application; otherwise we degrade to a flat server list so single-app deployments keep working.
+// per application; otherwise we degrade to a flat server list so single-app deployments keep working. A frontend alone
+// does not count as multi-app data: its card is added under the flat list, so the servers stay visible.
 export default function ApplicationsPage() {
   const appsQuery = useQuery({
     queryKey: ['applications', 'list'] as const,
@@ -25,23 +28,45 @@ export default function ApplicationsPage() {
   if (appsQuery.isError) return <ErrorState message="Unable to load applications" />;
   if (appsQuery.isLoading) return <LoadingState />;
 
-  if (apps.length === 0) {
-    return <FlatServerList />;
+  if (apps.every((x) => isClientOnly(x, x.instanceCount))) {
+    return <FlatServerList clients={apps} />;
   }
 
   return (
     <div>
       <PageHeading className="mb-1">Applications</PageHeading>
       <p className="text-sm text-muted-foreground mb-4">
-        Every running Warp process — servers and non-server processes (publishers, APIs, dashboards) — grouped by application.
+        Every running Warp process — servers and non-server processes (publishers, APIs, dashboards) — grouped by application,
+        and the frontends that report client events.
       </p>
 
       <div className="space-y-4">
         {apps.map((app) => (
-          <ApplicationGroup key={app.name} app={app} />
+          isClientOnly(app, app.instanceCount)
+            ? <ClientApplicationCard key={app.name} app={app} />
+            : <ApplicationGroup key={app.name} app={app} />
         ))}
       </div>
     </div>
+  );
+}
+
+// A frontend with no process of its own: what its events say, and no instance table, CPU or memory to leave empty.
+function ClientApplicationCard({ app }: { app: ApplicationSummaryModel }) {
+  return (
+    <Card>
+      <CardHeader>
+        <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
+          <div className="flex items-center gap-2">
+            <Link to={`/applications/${encodeURIComponent(encodeAppId(app.name))}`} className="text-base font-semibold text-primary hover:underline">
+              {app.name}
+            </Link>
+            <ClientBadge />
+          </div>
+          {app.client && <ClientApplicationFacts application={app.name} client={app.client} />}
+        </div>
+      </CardHeader>
+    </Card>
   );
 }
 
@@ -81,13 +106,20 @@ function ApplicationGroup({ app }: { app: ApplicationSummaryModel }) {
         ) : (
           <InstancesTable instances={instances} />
         )}
+        {/* A frontend reporting under the same name: its own labelled row, outside the instance totals above. */}
+        {app.client && (
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 border-t px-4 pt-3">
+            <ClientBadge />
+            <ClientApplicationFacts application={app.name} client={app.client} />
+          </div>
+        )}
       </CardContent>
     </Card>
   );
 }
 
 // Fallback for deployments without multi-app data (no ApplicationName set): the old flat server list.
-function FlatServerList() {
+function FlatServerList({ clients }: { clients: ApplicationSummaryModel[] }) {
   const serversQuery = useQuery({
     queryKey: ['servers', 'list'] as const,
     queryFn: () => api.getServers(),
@@ -117,6 +149,12 @@ function FlatServerList() {
             <InstancesTable instances={instances} />
           </CardContent>
         </Card>
+      )}
+
+      {clients.length > 0 && (
+        <div className="space-y-4 mt-4">
+          {clients.map((app) => <ClientApplicationCard key={app.name} app={app} />)}
+        </div>
       )}
     </div>
   );

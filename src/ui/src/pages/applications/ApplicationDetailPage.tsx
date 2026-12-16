@@ -6,6 +6,8 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { LoadingState, ErrorState } from '@/components/PageState';
 import * as api from '@/api';
 import { Spread, InstancesTable } from './shared';
+import { ClientApplicationFacts, ClientBadge } from './ClientApplicationFacts';
+import { isClientOnly } from './clientApplicationModel';
 import { fromInstanceView } from './instanceModel';
 import { withPreviousVersion, type DeployRow } from './deployModel';
 import {
@@ -57,11 +59,14 @@ export default function ApplicationDetailPage() {
   // Post-deploy verdict of the latest deploy, from the same endpoint a CI step calls. Asked once there is a deploy to
   // judge (or the deploy history failed to load, so the verdict can still answer); it polls while pending so the panel
   // settles on its own.
+  // A frontend-only application records no deploys, so it gets a verdict only when the history does hold one (its
+  // processes are gone): never because the history failed to load.
   const applicationName = detailQuery.data?.name;
+  const clientOnly = !!detailQuery.data && isClientOnly(detailQuery.data, detailQuery.data.instances.length);
   const verdictQuery = useQuery({
     queryKey: ['applications', 'verdict', applicationName] as const,
     queryFn: () => api.getDeployVerdict({ application: applicationName! }),
-    enabled: shouldLoadVerdict(applicationName, { isError: deploysQuery.isError, count: deploys.length }),
+    enabled: shouldLoadVerdict(applicationName, { isError: deploysQuery.isError && !clientOnly, count: deploys.length }),
     refetchInterval: (query) => verdictRefetchMs(query.state.data?.verdict),
   });
   const verdict = verdictPanel({ data: verdictQuery.data, isError: verdictQuery.isError, error: verdictQuery.error });
@@ -98,7 +103,7 @@ export default function ApplicationDetailPage() {
         </div>
         <Card>
           <CardContent className="py-8 text-center text-muted-foreground">
-            No application <code className="font-mono text-xs">{id}</code> has any registered instances.
+            No application <code className="font-mono text-xs">{id}</code> has any registered instances or stored client events.
           </CardContent>
         </Card>
       </div>
@@ -112,9 +117,11 @@ export default function ApplicationDetailPage() {
     <div>
       <div className="mb-4">
         <Link to="/applications" className="text-sm text-muted-foreground hover:underline">← Applications</Link>
-        <h1 className="text-2xl font-bold mt-1">{detail.name}</h1>
+        <h1 className="flex items-center gap-2 text-2xl font-bold mt-1">{detail.name}{clientOnly && <ClientBadge />}</h1>
         <div className="flex flex-wrap items-center gap-x-4 gap-y-1 mt-1">
-          <span className="text-sm text-muted-foreground">{liveCount}/{detail.instances.length} live instances</span>
+          {!clientOnly && (
+            <span className="text-sm text-muted-foreground">{liveCount}/{detail.instances.length} live instances</span>
+          )}
           <Spread label="Versions" values={detail.versions} />
           <Spread label="Envs" values={detail.environments} />
         </div>
@@ -133,16 +140,28 @@ export default function ApplicationDetailPage() {
         </div>
       )}
 
-      <Card>
-        <CardHeader><CardTitle className="text-base">Instances</CardTitle></CardHeader>
-        <CardContent className="p-0">
-          <InstancesTable instances={instances} />
-        </CardContent>
-      </Card>
+      {!clientOnly && (
+        <Card>
+          <CardHeader><CardTitle className="text-base">Instances</CardTitle></CardHeader>
+          <CardContent className="p-0">
+            <InstancesTable instances={instances} />
+          </CardContent>
+        </Card>
+      )}
+
+      {detail.client && (
+        <Card className={clientOnly ? undefined : 'mt-4'}>
+          <CardHeader><CardTitle className="text-base">Client</CardTitle></CardHeader>
+          <CardContent>
+            <ClientApplicationFacts application={detail.name} client={detail.client} />
+          </CardContent>
+        </Card>
+      )}
 
       {verdict.kind !== 'hidden' && <VerdictCard panel={verdict} />}
 
-      <Card className="mt-4">
+      {/* Deploys are recorded by a process at startup: a frontend's releases are on its Client card instead. */}
+      {(!clientOnly || deploys.length > 0) && <Card className="mt-4">
         <CardHeader><CardTitle className="text-base">Deploys</CardTitle></CardHeader>
         <CardContent className="p-0">
           {deploysQuery.isError ? (
@@ -155,7 +174,7 @@ export default function ApplicationDetailPage() {
             <DeploysTable deploys={deploys} />
           )}
         </CardContent>
-      </Card>
+      </Card>}
     </div>
   );
 }

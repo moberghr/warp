@@ -12,7 +12,8 @@ namespace Warp.Core.Services;
 /// (§5.2 two-step read, no cross-table SQL union). A single liveness window —
 /// <c>WarpConfiguration.ApplicationInstanceStaleGrace</c> — classifies both server and non-server instances
 /// as live/stale (servers heartbeat faster on the 3s server <c>Heartbeat</c>, but the same generous grace
-/// still marks a healthy server live, so one window keeps the projection simple).
+/// still marks a healthy server live, so one window keeps the projection simple). Frontend applications come from
+/// the stored client events through <see cref="ClientApplicationReader"/>.
 /// </summary>
 public class ApplicationQueryService<TContext> : IApplicationQueryService, IApplicationDeployQueryService
     where TContext : DbContext
@@ -41,20 +42,27 @@ public class ApplicationQueryService<TContext> : IApplicationQueryService, IAppl
     public async Task<IReadOnlyList<ApplicationSummaryModel>> GetApplications(CancellationToken ct = default)
     {
         var instances = await LoadInstancesAsync(application: null, ct);
+        var clients = await ClientApplicationReader.GetAll(_context, _timeProvider.GetUtcNow().UtcDateTime, ct);
+
+        // One row per name: a frontend that shares a server process's name is that row's Client part, and its events never
+        // count toward the instance totals.
+        var instancesByName = instances.ToLookup(x => x.Application, StringComparer.Ordinal);
 
         return
         [
-            .. instances
-                .GroupBy(x => x.Application, StringComparer.Ordinal)
-                .OrderBy(x => x.Key, StringComparer.Ordinal)
-                .Select(x => Summarize(x.Key, [.. x])),
+            .. instancesByName
+                .Select(x => x.Key)
+                .Union(clients.Keys, StringComparer.Ordinal)
+                .OrderBy(x => x, StringComparer.Ordinal)
+                .Select(x => Summarize(x, [.. instancesByName[x]], clients.GetValueOrDefault(x))),
         ];
     }
 
     public async Task<ApplicationDetailModel?> GetApplicationDetail(string application, CancellationToken ct = default)
     {
         var instances = await LoadInstancesAsync(application, ct);
-        if (instances.Count == 0)
+        var client = await ClientApplicationReader.Get(_context, application, _timeProvider.GetUtcNow().UtcDateTime, ct);
+        if (instances.Count == 0 && client is null)
         {
             return null;
         }
@@ -65,6 +73,7 @@ public class ApplicationQueryService<TContext> : IApplicationQueryService, IAppl
             Instances = instances,
             Versions = DistinctSorted(instances, x => x.Version),
             Environments = DistinctSorted(instances, x => x.Environment),
+            Client = client,
         };
     }
 
@@ -255,7 +264,7 @@ public class ApplicationQueryService<TContext> : IApplicationQueryService, IAppl
         return result;
     }
 
-    private static ApplicationSummaryModel Summarize(string name, List<InstanceView> instances)
+    private static ApplicationSummaryModel Summarize(string name, List<InstanceView> instances, ClientApplicationModel? client)
     {
         var live = instances.Where(x => x.IsLive).ToList();
 
@@ -271,6 +280,7 @@ public class ApplicationQueryService<TContext> : IApplicationQueryService, IAppl
             TotalMemoryWorkingSetBytes = memory.Count == 0 ? null : memory.Sum(x => x.MemoryWorkingSetBytes!.Value),
             Versions = DistinctSorted(instances, x => x.Version),
             Environments = DistinctSorted(instances, x => x.Environment),
+            Client = client,
         };
     }
 

@@ -38,6 +38,10 @@ sidebar_position: 6
 
 **Fix: on SQL Server with database push, a server could start on new jobs seconds late.** With `UseDispatcher = false` and several servers, every finished job is announced to every server, and each server read those announcements one per round trip. Under load they could arrive faster than they were read, so the wake for newly enqueued jobs waited behind them, and a server other than the one that enqueued the jobs stayed idle meanwhile. A server now reads everything waiting for it in one round trip. No job was lost: the other servers ran them ([#369](https://github.com/moberghr/warp/issues/369)).
 
+**Frontends are on the Applications page.** A frontend that reports through [client observability](./features/client-observability.md) now has a card there, marked **Client**, as the docs already said it did. It shows whether events are arriving, the last event received, events and errors in the last hour, the latest releases and a link to the Client page, which can now be narrowed to one application (`/client?application=`). A frontend that shares a backend's name is a separate row in that backend's card. It appears once an event of it is stored and never affects instance counts, deploys or verdicts ([Frontend applications](./features/applications.md#frontend-applications)). No migration, and nothing new is written when events arrive.
+
+- **API, additive:** `ApplicationSummaryModel.Client` and `ApplicationDetailModel.Client` (`client` in the JSON). `GET {prefix}/api/applications` now also returns frontends without a process, with `instanceCount: 0`: a script that alerts on `liveInstanceCount == 0` should also check `instanceCount > 0`.
+
 ## 9.1.0
 
 *2026-12-14*

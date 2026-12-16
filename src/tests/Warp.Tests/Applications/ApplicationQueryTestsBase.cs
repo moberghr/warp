@@ -130,6 +130,143 @@ public abstract class ApplicationQueryTestsBase : IAsyncLifetime
         (await CreateService().GetInstanceDetail("orders", Guid.NewGuid(), Ct)).ShouldBeNull();
     }
 
+    [TimedFact]
+    public async Task GetApplications_FrontendOnly_IsListedFromItsEventsWithNoInstances()
+    {
+        var now = DateTime.UtcNow;
+        var lastReceived = now.AddMinutes(-1);
+        await InsertClientEventsAsync(
+            ClientEvent("shop-web", ClientEventType.Vital, lastReceived, release: "1.4.2"),
+            ClientEvent("shop-web", ClientEventType.Error, now.AddMinutes(-10), release: "1.4.1"),
+            ClientEvent("shop-web", ClientEventType.Error, now.AddMinutes(-20), release: null),
+            ClientEvent("shop-web", ClientEventType.Error, now.AddHours(-3), release: "1.4.0"),
+            ClientEvent("admin-web", ClientEventType.Log, now.AddMinutes(-2), release: null),
+            ClientEvent(application: null, ClientEventType.Log, now.AddMinutes(-2), release: null));
+
+        var roster = await CreateService().GetApplications(Ct);
+
+        roster.Select(x => x.Name).ShouldBe(["admin-web", "shop-web"]);
+
+        var shop = roster[1];
+        shop.InstanceCount.ShouldBe(0);
+        shop.LiveInstanceCount.ShouldBe(0);
+        shop.TotalCpuUsagePercent.ShouldBeNull();
+        shop.Versions.ShouldBeEmpty();
+
+        var client = shop.Client.ShouldNotBeNull();
+        client.LastEventAt.ShouldBe(lastReceived, TimeSpan.FromMilliseconds(1));
+        client.IsLive.ShouldBeTrue();
+
+        // The three-hour-old error is outside the count window, but its release is still one of the latest.
+        client.EventCount.ShouldBe(3);
+        client.ErrorCount.ShouldBe(2);
+        client.CountsAreCapped.ShouldBeFalse();
+        client.Releases.ShouldBe(["1.4.2", "1.4.1", "1.4.0"]);
+
+        var detail = (await CreateService().GetApplicationDetail("shop-web", Ct)).ShouldNotBeNull();
+        detail.Instances.ShouldBeEmpty();
+        detail.Client.ShouldNotBeNull().EventCount.ShouldBe(3);
+    }
+
+    [TimedFact]
+    public async Task GetApplications_FrontendSharesABackendsName_IsOneRowWithSeparateFacts()
+    {
+        await InsertServerAsync("shop", version: "2.0.0", environment: "prod", live: true, cpu: 10, memory: 100);
+        await InsertInstanceAsync("billing", version: null, environment: null, live: true, cpu: null, memory: null);
+        await InsertClientEventsAsync(ClientEvent("shop", ClientEventType.Error, DateTime.UtcNow.AddMinutes(-1), release: "web-7"));
+
+        var roster = await CreateService().GetApplications(Ct);
+
+        roster.Select(x => x.Name).ShouldBe(["billing", "shop"]);
+        roster[0].Client.ShouldBeNull();
+
+        var shop = roster[1];
+        shop.InstanceCount.ShouldBe(1);
+        shop.LiveInstanceCount.ShouldBe(1);
+        shop.Versions.ShouldBe(["2.0.0"]);
+        shop.Client.ShouldNotBeNull().Releases.ShouldBe(["web-7"]);
+
+        var detail = (await CreateService().GetApplicationDetail("shop", Ct)).ShouldNotBeNull();
+        detail.Instances.Count.ShouldBe(1);
+        detail.Client.ShouldNotBeNull().ErrorCount.ShouldBe(1);
+    }
+
+    [TimedFact]
+    public async Task GetApplications_QuietFrontend_StaysListedAndIsNotLive()
+    {
+        var lastReceived = DateTime.UtcNow.AddHours(-5);
+        await InsertClientEventsAsync(ClientEvent("shop-web", ClientEventType.Event, lastReceived, release: "1.0.0"));
+
+        var client = (await CreateService().GetApplications(Ct)).ShouldHaveSingleItem().Client.ShouldNotBeNull();
+
+        client.IsLive.ShouldBeFalse();
+        client.LastEventAt.ShouldBe(lastReceived, TimeSpan.FromMilliseconds(1));
+        client.EventCount.ShouldBe(0);
+        client.ErrorCount.ShouldBe(0);
+        client.Releases.ShouldBe(["1.0.0"]);
+    }
+
+    [TimedFact]
+    public async Task GetApplications_BrowserClockBehind_LastEventIsTheReceiveTime()
+    {
+        // The newest event by the browsers' clocks was received ten hours ago; the one received just now comes from a
+        // browser whose clock is twelve hours behind.
+        var now = DateTime.UtcNow;
+        await InsertClientEventsAsync(
+            ClientEvent("shop-web", ClientEventType.Log, now.AddHours(-10), release: null),
+            ClientEvent("shop-web", ClientEventType.Log, receivedAt: now, release: null, timestamp: now.AddHours(-12)));
+
+        var client = (await CreateService().GetApplications(Ct)).ShouldHaveSingleItem().Client.ShouldNotBeNull();
+
+        client.LastEventAt.ShouldBe(now, TimeSpan.FromMilliseconds(1));
+        client.IsLive.ShouldBeTrue();
+    }
+
+    [TimedFact]
+    public async Task ClientApplicationReader_MoreEventsThanOneReadCounts_SaysTheCountsAreCapped()
+    {
+        var now = DateTime.UtcNow;
+        await InsertClientEventsAsync(
+            ClientEvent("shop-web", ClientEventType.Log, now.AddMinutes(-1), release: null),
+            ClientEvent("shop-web", ClientEventType.Log, now.AddMinutes(-2), release: null),
+            ClientEvent("shop-web", ClientEventType.Error, now.AddMinutes(-3), release: null));
+
+        var capped = await ClientApplicationReader.Get(_fixture.CreateContext(), "shop-web", now, Ct, maxCountedEvents: 2);
+        capped.ShouldNotBeNull().EventCount.ShouldBe(2);
+        capped.CountsAreCapped.ShouldBeTrue();
+
+        var exact = await ClientApplicationReader.Get(_fixture.CreateContext(), "shop-web", now, Ct, maxCountedEvents: 3);
+        exact.ShouldNotBeNull().EventCount.ShouldBe(3);
+        exact.CountsAreCapped.ShouldBeFalse();
+    }
+
+    [TimedFact]
+    public async Task GetApplications_NoClientEvents_NoProcesses_IsEmpty()
+    {
+        (await CreateService().GetApplications(Ct)).ShouldBeEmpty();
+        (await CreateService().GetApplicationDetail("shop-web", Ct)).ShouldBeNull();
+    }
+
+    private static ClientEventLog ClientEvent(string? application, ClientEventType type, DateTime receivedAt, string? release, DateTime? timestamp = null)
+    {
+        return new ClientEventLog
+        {
+            Application = application,
+            Type = type,
+            Release = release,
+            Timestamp = timestamp ?? receivedAt,
+            ReceivedAt = receivedAt,
+        };
+    }
+
+    private async Task InsertClientEventsAsync(params ClientEventLog[] events)
+    {
+        var ctx = _fixture.CreateContext();
+        ctx.Set<ClientEventLog>().AddRange(events);
+
+        await ctx.SaveChangesAsync(Ct);
+    }
+
     private static CancellationToken Ct => Xunit.TestContext.Current.CancellationToken;
 
     private ApplicationQueryService<TestContext> CreateService()
