@@ -148,6 +148,10 @@ public abstract class FailedFinalizationCounterTestsBase : IntegrationTestBase
 
                 // The fault is injected into single-worker finalization (EF SaveChanges); dispatcher completions are one SQL statement.
                 config.UseDispatcher = false;
+
+                // No monitor tick, so the rows ride the finalizing write, which is what this test is about (rule 6.14).
+                config.LogFlushInterval = TimeSpan.FromMinutes(1);
+                config.CancellationCheckInterval = TimeSpan.FromMinutes(1);
             },
             FailTheFirstCompletionCommit);
         var publisher = server.CreatePublisher();
