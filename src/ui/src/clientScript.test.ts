@@ -249,14 +249,15 @@ describe('URL patterns', () => {
     expect(performance.now() - started).toBeLessThan(1000);
   });
 
-  it('cover property names, the release and the session, and leave the ingest key alone', () => {
+  it('cover property names and the session, leave out a release that repeats a secret, and leave the ingest key alone', () => {
     const page = openPage({ config: patterns, attributes: { 'data-release': SECRET_PAGE, 'data-key': '/success/pk' } });
     page.storage.set('warp.session', SECRET_PAGE);
     page.warp.track('x', { [SECRET_PAGE]: { [SECRET_PAGE]: [SECRET_PAGE] }, ['__proto__']: 1, at: new Date(0), left: undefined });
     page.send();
 
     expect(page.posts[0].body).not.toContain('SECRET');
-    expect(page.posts[0].batch).toMatchObject({ key: '/success/pk', release: '/success/{key}' });
+    expect(page.posts[0].batch).toMatchObject({ key: '/success/pk' });
+    expect(page.posts[0].batch).not.toHaveProperty('release');
     expect(page.posts[0].batch.events[0].props).toMatchObject({
       '/success/{key}': { '/success/{key}': ['/success/{key}'] }, at: '1970-01-01T00:00:00.000Z',
     });

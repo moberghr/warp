@@ -1366,9 +1366,10 @@ public static class ServiceConfiguration
 
         // Per-application recent-events listing. It carries what a frontend's page counts by, so those reads stay off the
         // wide rows (§8.27). Core references no provider, so the INCLUDE is the providers' own annotation, by name; each
-        // ignores the other's, and SQLite, which has no INCLUDE, keeps the plain index.
-        string[] included = [nameof(ClientEventLog.Type), nameof(ClientEventLog.SessionId), nameof(ClientEventLog.Release)];
-        log.HasIndex(p => new { p.Application, p.Timestamp })
+        // ignores the other's (SQLite has none). Type is in the key, not only included, so the index has a name of its
+        // own: an upgrade creates it beside the plain (Application, Timestamp) index it replaces, never in its place.
+        string[] included = [nameof(ClientEventLog.SessionId), nameof(ClientEventLog.Release)];
+        log.HasIndex(p => new { p.Application, p.Timestamp, p.Type })
             .HasAnnotation("Npgsql:IndexInclude", included)
             .HasAnnotation("SqlServer:Include", included);
 

@@ -170,6 +170,19 @@ public sealed class ClientIngestRedactionTests
         host.Records.ShouldAllBe(x => !JsonSerializer.Serialize(x).Contains("SECRET", StringComparison.Ordinal));
         host.Records[0].Message.ShouldBe("order {key} not found");
         host.Records[0].Properties.ShouldBe("""{"id-{key}":{"href":"success/{key}","x":["{key}"]}}""");
+        host.Records.ShouldAllBe(x => x.Release == null);
+    }
+
+    [Fact]
+    public async Task Post_ReleaseRepeatsAValueOfTheBatchUrl_IsDroppedThere_AndKeptWholeElsewhere()
+    {
+        await using var host = await ClientIngestTestHost.StartAsync(x => x.RedactUrl("/success/{key}"));
+
+        await host.PostAsync("""{"release":"2026.12.1","events":[{"type":"error","message":"x","url":"/success/2026.12.1"}]}""");
+        await host.PostAsync("""{"release":"2026.12.1","events":[{"type":"error","message":"x","url":"/orders"}]}""");
+
+        // Never "{key}": the release is stored as the application wrote it, or not at all.
+        host.Records.Select(x => x.Release).ShouldBe([null, "2026.12.1"]);
     }
 
     [Theory]

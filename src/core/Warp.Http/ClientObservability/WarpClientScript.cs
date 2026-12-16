@@ -344,6 +344,8 @@ public static class WarpClientScript
       var batch = clean({ app: app, session: session, release: release, events: events });
       // A changed name repeats a secret of a URL. Without one the page is shown by its host; the changed one is refused.
       if (batch.app !== app) { batch.app = undefined; }
+      // The release the same way: a redacted copy would be a second spelling of it, so a changed one is left out.
+      if (batch.release !== release) { batch.release = undefined; }
       batch.key = key;
       var body = JSON.stringify(batch);
       if (typeof fetch === 'function') {

@@ -16,7 +16,7 @@ public class ClientEventIndexTests
             .UseSnakeCaseNamingConvention()
             .Options;
 
-        Index(options, "ix_client_event_log_application_timestamp").ShouldEndWith("(application, timestamp) INCLUDE (type, session_id, release);");
+        Index(options, "ix_client_event_log_application_timestamp_type").ShouldEndWith("(application, timestamp, type) INCLUDE (session_id, release);");
     }
 
     [Fact]
@@ -26,17 +26,17 @@ public class ClientEventIndexTests
             .UseSqlServer("Server=dummy")
             .Options;
 
-        Index(options, "IX_ClientEventLog_Application_Timestamp").ShouldEndWith("([Application], [Timestamp]) INCLUDE ([Type], [SessionId], [Release]);");
+        Index(options, "IX_ClientEventLog_Application_Timestamp_Type").ShouldEndWith("([Application], [Timestamp], [Type]) INCLUDE ([SessionId], [Release]);");
     }
 
     [Fact]
-    public void Sqlite_HasNoInclude_AndKeepsThePlainIndex()
+    public void Sqlite_HasNoInclude()
     {
         var options = new DbContextOptionsBuilder<TestContext>()
             .UseSqlite("Data Source=dummy")
             .Options;
 
-        Index(options, "IX_ClientEventLog_Application_Timestamp").ShouldEndWith("(\"Application\", \"Timestamp\");");
+        Index(options, "IX_ClientEventLog_Application_Timestamp_Type").ShouldEndWith("(\"Application\", \"Timestamp\", \"Type\");");
     }
 
     private static string Index(DbContextOptions<TestContext> options, string name)

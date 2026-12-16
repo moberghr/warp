@@ -64,7 +64,7 @@ public abstract class ClientSchemaUpgradeTestsBase : IAsyncLifetime
         await using var before = new BeforeContext(BeforeOptions(current));
         report.AppendLine(CultureInfo.InvariantCulture, $"#### {_fixture.GetType().Name}");
 
-        await ApplyAsync(report, "back to the schema before", current, from: current, to: before);
+        await ApplyAsync(report, "back to the schema before", current, Differences(current, current, before), before);
 
         var now = DateTime.UtcNow;
         var oldError = await SeedAsync(before, now);
@@ -75,17 +75,19 @@ public abstract class ClientSchemaUpgradeTestsBase : IAsyncLifetime
             "CreateTableOperation ErrorGroupRelease",
             "CreateIndexOperation ClientEventLog(Application,Fingerprint,Timestamp)",
             "CreateIndexOperation ErrorGroupRelease(ErrorGroupId)",
+            "CreateIndexOperation ClientEventLog(Application,Timestamp,Type)",
+            "DropIndexOperation ClientEventLog",
         ];
-
-        // SQLite has no INCLUDE, so its (Application, Timestamp) index does not change.
-        if (!current.Database.ProviderName!.Contains("Sqlite", StringComparison.Ordinal))
-        {
-            expected.AddRange(["CreateIndexOperation ClientEventLog(Application,Timestamp)", "DropIndexOperation ClientEventLog"]);
-        }
-
         upgrade.Select(Describe).ShouldBe(expected, ignoreOrder: true);
 
-        await ApplyAsync(report, $"upgrade with {EventsPerApp * 2:N0} stored events", current, from: before, to: current);
+        // EF puts every drop first. The release note tells a host to move this one to the end of Up(), so the old index
+        // serves reads until the new one is built: applied here in that order. If EF ever orders it last by itself,
+        // this fails and the note's instruction can go.
+        var drop = upgrade[0].ShouldBeOfType<DropIndexOperation>();
+        drop.Name.ShouldEndWith("_timestamp", Case.Insensitive);
+        List<MigrationOperation> ordered = [.. upgrade.Skip(1), drop];
+
+        await ApplyAsync(report, $"upgrade with {EventsPerApp * 2:N0} stored events", current, ordered, current);
 
         // Old rows: kept, without a fingerprint, and still found for their issue.
         (await current.Set<ClientEventLog>().CountAsync(Ct)).ShouldBe(EventsPerApp * 2);
@@ -133,9 +135,9 @@ public abstract class ClientSchemaUpgradeTestsBase : IAsyncLifetime
             from.GetService<IDesignTimeModel>().Model.GetRelationalModel(),
             to.GetService<IDesignTimeModel>().Model.GetRelationalModel());
 
-    private static async Task ApplyAsync(StringBuilder report, string title, DbContext target, DbContext from, DbContext to)
+    private static async Task ApplyAsync(StringBuilder report, string title, DbContext target, IReadOnlyList<MigrationOperation> operations, DbContext to)
     {
-        var commands = target.GetService<IMigrationsSqlGenerator>().Generate(Differences(target, from, to), to.GetService<IDesignTimeModel>().Model);
+        var commands = target.GetService<IMigrationsSqlGenerator>().Generate(operations, to.GetService<IDesignTimeModel>().Model);
         report.AppendLine(CultureInfo.InvariantCulture, $"-- {title}");
         await target.Database.OpenConnectionAsync(Ct);
         foreach (var command in commands)
@@ -216,9 +218,9 @@ public abstract class ClientSchemaUpgradeTestsBase : IAsyncLifetime
             log.RemoveIndex(fingerprint);
             modelBuilder.Entity<ClientEventLog>().Ignore(x => x.Fingerprint);
 
-            var recent = log.GetIndexes().Single(x => x.Properties.Select(y => y.Name).SequenceEqual([nameof(ClientEventLog.Application), nameof(ClientEventLog.Timestamp)]));
-            recent.RemoveAnnotation("Npgsql:IndexInclude");
-            recent.RemoveAnnotation("SqlServer:Include");
+            var covering = log.GetIndexes().Single(x => x.Properties.Select(y => y.Name).SequenceEqual([nameof(ClientEventLog.Application), nameof(ClientEventLog.Timestamp), nameof(ClientEventLog.Type)]));
+            log.RemoveIndex(covering);
+            modelBuilder.Entity<ClientEventLog>().HasIndex(x => new { x.Application, x.Timestamp });
         }
     }
 }

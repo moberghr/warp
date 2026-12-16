@@ -118,7 +118,7 @@ A matching URL is replaced by the pattern: `/success/Zk3x9` is stored as `/succe
 - **In the browser**, before the event is sent, so the script does not send the secret.
 - **At ingest**, before anything is counted, metered or stored, under every [sink](./observability-sinks.md). An old cached script or a hand-made request does not get past it.
 
-At ingest it covers every text the browser sends: the URL, the message and stack, breadcrumbs, event and error names (which become counter keys), log levels, the release and session id, the name in `data-app` (if it repeats a secret, the page is shown by its host instead), and property names and values at any depth. [Issues](./error-grouping.md) are built from the redacted event.
+At ingest it covers every text the browser sends: the URL, the message and stack, breadcrumbs, event and error names (which become counter keys), log levels, the session id, the name in `data-app` and the release. The name and the release are the application's own: one that repeats a secret is left out (the page is then shown by its host, and its events have no release), never stored redacted, so a release is never listed under two spellings, and property names and values at any depth. [Issues](./error-grouping.md) are built from the redacted event.
 
 ### The value is removed, not only the URL
 

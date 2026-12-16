@@ -182,7 +182,9 @@ public static class WarpClientObservabilityEndpoints
         }
 
         var session = ReadString(envelope!.Session);
-        var release = ReadString(envelope.Release);
+
+        // The release is the application's own word, kept whole or not at all: a redacted copy would list one release twice.
+        var release = KeptWhole(ReadString(envelope.Release), urls);
 
         var recorder = ctx.RequestServices.GetService<IClientEventRecorder>();
         var time = ctx.RequestServices.GetRequiredService<TimeProvider>();
@@ -195,7 +197,7 @@ public static class WarpClientObservabilityEndpoints
         var batch = new BatchContext(
             application,
             Truncate(urls.RedactText(session), 128),
-            Truncate(urls.RedactText(release), 128),
+            Truncate(release, 128),
             remoteIp,
             Truncate(urls.RedactText(userAgent), 1024),
             urls,
@@ -249,12 +251,12 @@ public static class WarpClientObservabilityEndpoints
 
     // A name that repeats a secret of the batch's URLs is not kept: the frontend is then shown by its host. The redacted text
     // is no valid name, so passing it on would cost the whole batch. The script does the same.
-    private static string? ReadAppName(JsonElement? app, ClientUrlRedaction urls)
-    {
-        var name = ReadString(app);
+    private static string? ReadAppName(JsonElement? app, ClientUrlRedaction urls) => KeptWhole(ReadString(app), urls);
 
-        return string.Equals(urls.RedactText(name), name, StringComparison.Ordinal) ? name : null;
-    }
+    // A text the application sets (its name, its release) that repeats a secret of the batch's URLs is dropped, not
+    // redacted: the redacted text would be a second spelling of the same name or release.
+    private static string? KeptWhole(string? text, ClientUrlRedaction urls) =>
+        string.Equals(urls.RedactText(text), text, StringComparison.Ordinal) ? text : null;
 
     // One event a client got wrong must not cost the rest of the batch. It is dropped whole: storing what could not
     // be redacted is the one thing not to fall back to.
