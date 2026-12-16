@@ -26,6 +26,7 @@ using Warp.Core.Testing;
 using Warp.Core.Webhooks;
 using Warp.Provider.PostgreSql;
 using Warp.Provider.SqlServer;
+using Warp.Tests.Helpers;
 using Warp.Tests.TestData.Handlers;
 using Warp.Worker;
 
@@ -138,8 +139,10 @@ public sealed class WarpContextSelectionTests
     {
         // Arrange
         var database = $"selection-{Guid.NewGuid():N}";
+
+        // Not cached: no host ignores the in-memory transaction warning, so a shape of its own (EfServiceProviderCaching).
         var services = AddWarpOnly(
-            x => x.UseInMemoryDatabase(database).ConfigureWarnings(y => y.Ignore(InMemoryEventId.TransactionIgnoredWarning)),
+            x => x.UseInMemoryDatabase(database).ConfigureWarnings(y => y.Ignore(InMemoryEventId.TransactionIgnoredWarning)).Uncached(),
             x => x.UsePostgreSql());
         var deadlock = new InvalidOperationException("deadlock");
         var queries = new Mock<IWarpSqlQueries<TestContext>>();
