@@ -138,6 +138,34 @@ public abstract class WebhookStuckRecoveryTestsBase : IntegrationTestBase
         delivery.NextAttemptAt!.Value.ShouldBeLessThan(DateTime.UtcNow);
     }
 
+    // An application's own job may carry the delivery id on the same queue, for as long as it likes: it is not the executor.
+    // An executor job another Warp version staged is.
+    [TimedTheory]
+    [InlineData("Shop.FollowUpOnWebhook, Shop, Version=1.0.0.0", 1)]
+    [InlineData("Warp.Core.Webhooks.ExecuteWebhookDelivery, Warp.Core, Version=1.0.0.0", 0)]
+    public async Task Recover_AScheduledJobCarriesTheDeliveryId_OnlyAnExecutorJobHoldsRecoveryBack(string type, int expected)
+    {
+        await using var server = await StartIdleServerAsync();
+        var deliveryId = await SeedDeliveryAsync(server, nextAttemptAt: DateTime.UtcNow.AddHours(-1));
+        var ctx = server.CreateContext();
+        ctx.Set<Job>().Add(new Job
+        {
+            Id = Guid.NewGuid(),
+            Type = type,
+            Message = JsonSerializer.Serialize(new { DeliveryId = deliveryId }),
+            Queue = IdleWebhookQueue,
+            CurrentState = State.Scheduled,
+            CreateTime = DateTime.UtcNow,
+            ScheduleTime = DateTime.UtcNow.AddDays(1),
+        });
+        await ctx.SaveChangesAsync(Ct);
+
+        using var scope = server.GetService<IServiceScopeFactory>().CreateScope();
+        var recovered = await CreateRecovery(scope).RecoverStuckWebhookDeliveriesAsync(Ct);
+
+        recovered.ShouldBe(expected);
+    }
+
     [TimedFact]
     public async Task Recover_StaleExecutorJobInSameSweep_CompletesWithoutBlocking()
     {
