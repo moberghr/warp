@@ -88,7 +88,7 @@ Browser payloads are PII-dense, so capture is tiered and host-owned (§1.2): cal
 
 ## Multi-application
 
-Each ingest key maps to an application name, and a frontend appears on the [Applications](./applications.md#frontend-applications) page under that name once an event of it is stored. It is marked **Client** and shows when the last event was received, events and errors in the last hour and the latest releases (`data-release`), not instances, CPU or memory, which a browser does not have. It stays listed while it has stored `ClientEventLog` rows (`ClientEventLogRetention`, 7 days by default). A key that never received an event is not listed, and with `o.Sink = Otel` no frontend is, because nothing is stored. Per-type event counts are sliced per app; vital percentiles and top-error lists are global in v1.
+Each ingest key maps to an application name, and a frontend appears on the [Applications](./applications.md#frontend-applications) page under that name once an event of it is stored. It is marked **Client** and shows when the last event was received, events and errors in the last hour and the latest releases (`data-release`), not instances, CPU or memory, which a browser does not have. It stays listed while it has stored `ClientEventLog` rows (`ClientEventLogRetention`, 7 days by default). A key that never received an event is not listed, and with `o.Sink = Otel` no frontend is, because nothing is stored. Clicking it opens the [frontend's own page](./applications.md#a-frontends-page) with its issues, releases, vitals and requests. On the **Client** page the per-type event counts can be narrowed to one app; its vital percentiles and top-error lists cover every app, because those lifetime counters are not kept per app.
 
 ## Session correlation (client ↔ server)
 
@@ -107,5 +107,7 @@ A trace id identifies *one action* end-to-end; a session id groups *all the acti
 - `GET {prefix}/api/client/events` — recent event stream (filter by `application`/`type`/`session`, paged).
 - `GET {prefix}/api/client/events/{id}` — a single event (stack, properties, breadcrumbs, redacted).
 - `GET {prefix}/api/client/applications` — the apps reporting client events.
+- `GET {prefix}/api/client/overview?application=` — one frontend's health, issues, releases, vitals, requests, server failures and recent error sessions. 404 when no event of it is stored.
+- `GET {prefix}/api/client/issues/{fingerprint}/events?application=` — the latest stored browser errors of an issue, at most 20.
 
 All resolve in any `AddWarp` process (dashboard-only / publisher-only included).

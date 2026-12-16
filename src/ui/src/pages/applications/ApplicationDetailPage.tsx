@@ -7,6 +7,7 @@ import { LoadingState, ErrorState } from '@/components/PageState';
 import * as api from '@/api';
 import { Spread, InstancesTable } from './shared';
 import { ClientApplicationFacts, ClientBadge } from './ClientApplicationFacts';
+import { ClientOverviewSection } from './ClientOverviewSection';
 import { isClientOnly } from './clientApplicationModel';
 import { fromInstanceView } from './instanceModel';
 import { withPreviousVersion, type DeployRow } from './deployModel';
@@ -157,6 +158,8 @@ export default function ApplicationDetailPage() {
           </CardContent>
         </Card>
       )}
+
+      {detail.client && <ClientOverviewSection application={detail.name} />}
 
       {verdict.kind !== 'hidden' && <VerdictCard panel={verdict} />}
 

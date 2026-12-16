@@ -101,8 +101,8 @@ public sealed class ErrorGroupQueryService<TContext> : IErrorGroupQueryService
                 LastSeenAt = x.LastSeenAt,
                 Count = x.Count,
                 Status = x.Status,
-                IsNew = IsNew(x.FirstSeenAt, now),
-                IsRegressed = IsRegressed(x.Status, x.StatusChangedAt),
+                IsNew = ErrorGroupFlags.IsNew(x.FirstSeenAt, now),
+                IsRegressed = ErrorGroupFlags.IsRegressed(x.Status, x.StatusChangedAt),
             });
 
         return new ErrorGroupListModel { Items = items, Total = total };
@@ -136,8 +136,8 @@ public sealed class ErrorGroupQueryService<TContext> : IErrorGroupQueryService
             LastSeenAt = group.LastSeenAt,
             Count = group.Count,
             Status = group.Status,
-            IsNew = IsNew(group.FirstSeenAt, now),
-            IsRegressed = IsRegressed(group.Status, group.StatusChangedAt),
+            IsNew = ErrorGroupFlags.IsNew(group.FirstSeenAt, now),
+            IsRegressed = ErrorGroupFlags.IsRegressed(group.Status, group.StatusChangedAt),
             LastSample = group.LastSample,
             SampleTraceId = group.SampleTraceId,
             FirstSeenVersion = group.FirstSeenVersion,
@@ -194,16 +194,20 @@ public sealed class ErrorGroupQueryService<TContext> : IErrorGroupQueryService
             .Select(x =>
                 new ErrorGroupTrendPoint { Hour = x.Key, Count = x.Value }),];
     }
-
-    private static bool IsNew(DateTime firstSeenAt, DateTime now)
-        => firstSeenAt >= now.AddHours(-24);
-
-    private static bool IsRegressed(ErrorGroupStatus status, DateTime? statusChangedAt)
-        => status == ErrorGroupStatus.Unresolved && statusChangedAt is not null;
 }
 
 /// <summary>Shared camelCase options for the <c>RecentSamples</c> JSON (§8.29) — non-generic to avoid a static field in a generic type (S2743).</summary>
 internal static class ErrorSampleJson
 {
     public static readonly JsonSerializerOptions Options = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
+}
+
+/// <summary>The two derived issue flags (§8.29), shared by every read that lists issues.</summary>
+internal static class ErrorGroupFlags
+{
+    public static bool IsNew(DateTime firstSeenAt, DateTime now)
+        => firstSeenAt >= now.AddHours(-24);
+
+    public static bool IsRegressed(ErrorGroupStatus status, DateTime? statusChangedAt)
+        => status == ErrorGroupStatus.Unresolved && statusChangedAt is not null;
 }

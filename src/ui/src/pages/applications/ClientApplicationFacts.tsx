@@ -31,7 +31,7 @@ export function ClientApplicationFacts({ application, client }: { application: s
       <span>Last event <RelativeTime date={client.lastEventAt} display="relative" /></span>
       <span>{activityLabel(client)}</span>
       <Spread label="Releases" values={client.releases} />
-      <Link to={clientPageHref(application)} className="text-primary hover:underline">Client events →</Link>
+      <Link to={clientPageHref(application)} className="relative z-10 text-primary hover:underline">Client events →</Link>
     </div>
   );
 }

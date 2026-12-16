@@ -234,6 +234,10 @@ public static class ServiceConfiguration
         // ClientEventLog table is always in the schema (§2.11); AddClientObservability() gates only the
         // recorder/flusher/ingest endpoint plus the addons flag (§8.27).
         services.TryAddScoped<IClientEventQueryService>(x => new ClientEventQueryService<TContext>(x.GetRequiredService<IWarpContext>().Context));
+        services.TryAddScoped<IClientApplicationQueryService>(x => new ClientApplicationQueryService(
+            x.GetRequiredService<IWarpContext>().Context,
+            x.GetRequiredService<TimeProvider>(),
+            x.GetRequiredService<IOptions<WarpConfiguration>>()));
 
         // Records an error no job, request or call carries (an unmappable bridge message) into the issue pipeline (§8.29).
         services.TryAddSingleton<IErrorOccurrenceRecorder, ErrorOccurrenceRecorder>();

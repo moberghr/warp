@@ -292,15 +292,14 @@ public sealed class ErrorGroupAggregator<TContext> : IServerTask
 
     private ResolvedOccurrence Resolve(ErrorOccurrence occurrence)
     {
+        var fingerprint = ErrorFingerprint.ComputeForOccurrence(occurrence, [.. _configuration.InAppNamespaceDenylist]);
         if (occurrence.Kind == ErrorKind.StatusCode)
         {
             var type = $"HTTP {occurrence.StatusCode}";
 
-            return new ResolvedOccurrence(occurrence, ErrorFingerprint.ComputeForStatusCode(occurrence.StatusCode ?? 0, occurrence.Culprit), type, occurrence.Culprit, occurrence.Culprit);
+            return new ResolvedOccurrence(occurrence, fingerprint, type, occurrence.Culprit, occurrence.Culprit);
         }
 
-        var locus = ErrorFingerprint.ExtractTopFrame(occurrence.Stack, [.. _configuration.InAppNamespaceDenylist]) ?? occurrence.Culprit;
-        var fingerprint = ErrorFingerprint.Compute(occurrence.Source, occurrence.ExceptionType, locus);
         var title = ErrorFingerprint.NormalizeMessage(occurrence.Message);
 
         return new ResolvedOccurrence(occurrence, fingerprint, occurrence.ExceptionType, title, occurrence.Culprit);

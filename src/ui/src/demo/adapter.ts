@@ -997,6 +997,13 @@ function routeGet(url: string, params: Record<string, unknown>): unknown {
   if (url === '/client/applications') {
     return ['warp-demo-spa'];
   }
+  if (url === '/client/overview') {
+    return data.getClientOverviewDemo(String(params.application ?? ''));
+  }
+  const clientIssueMatch = url.match(/^\/client\/issues\/([^/?]+)\/events$/);
+  if (clientIssueMatch) {
+    return data.getClientIssueEventsDemo();
+  }
   // Detail must be matched before the list — both start with /client/events.
   const clientEventMatch = url.match(/^\/client\/events\/([^/?]+)$/);
   if (clientEventMatch) {

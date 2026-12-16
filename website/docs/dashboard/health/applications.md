@@ -19,8 +19,9 @@ server:
 A frontend that reports [client events](/docs/features/client-observability) has its own card marked **Client**, or
 its own row in the card of a backend with the same name. It has no instances: the card shows whether events are
 arriving (one received in the last 15 minutes), the last event, events and errors in the last hour, the latest
-releases and a link to its Client page. A quiet frontend is grey, never red. See
-[Frontend applications](/docs/features/applications#frontend-applications).
+releases and a link to its Client page. A quiet frontend is grey, never red. Click it for its
+[own page](/docs/features/applications#a-frontends-page): what is broken, which release broke it, how slow it is and
+the sessions that hit it. See [Frontend applications](/docs/features/applications#frontend-applications).
 
 <Screenshot light="/img/screenshots/08-applications.png" dark="/img/screenshots/08-applications-dark.png" alt="Applications page listing every running Warp process grouped by application, and a frontend that reports client events" />
 
@@ -62,6 +63,8 @@ up to that grace: "should I worry?" is not the same question as "should this row
 Click an application to see its instances, and an instance to see its detail.
 
 <Screenshot light="/img/screenshots/27-application-detail.png" dark="/img/screenshots/27-application-detail-dark.png" alt="Application detail showing instances and job execution stats" />
+
+<Screenshot light="/img/screenshots/48-client-application.png" dark="/img/screenshots/48-client-application-dark.png" alt="A frontend's page: errors against the day before, issues with trends, releases, web vitals and failed requests" />
 
 ## Background tasks
 

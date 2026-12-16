@@ -1,0 +1,342 @@
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
+using Shouldly;
+using Warp.Core;
+using Warp.Core.Data.Entities;
+using Warp.Core.Entities;
+using Warp.Core.Enums;
+using Warp.Core.ErrorGrouping;
+using Warp.Core.Models;
+using Warp.Core.Services;
+using Warp.Tests.Fixtures;
+using Warp.Tests.Helpers;
+using Warp.Worker;
+using Warp.Worker.Services;
+
+namespace Warp.Tests.ClientObservability;
+
+/// <summary>
+/// One frontend's overview (§8.27). Issues are grouped by the real <see cref="ErrorGroupAggregator{TContext}"/>, so these
+/// tests also hold the fingerprint recomputed on read to the one the aggregator stored.
+/// </summary>
+[GenerateDatabaseTests]
+public abstract class ClientApplicationQueryTestsBase : IAsyncLifetime
+{
+    private const string App = "shop-web";
+
+    private readonly IDatabaseFixture _fixture;
+
+    protected ClientApplicationQueryTestsBase(IDatabaseFixture fixture) => _fixture = fixture;
+
+    private static CancellationToken Ct => Xunit.TestContext.Current.CancellationToken;
+
+    public async ValueTask InitializeAsync() => await _fixture.ResetAsync();
+
+    public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+
+    [TimedFact]
+    public async Task GetOverview_NoStoredEvents_IsNull()
+    {
+        await InsertAsync(Event("other-web", ClientEventType.Error, DateTime.UtcNow));
+
+        (await CreateService().GetOverview(App, Ct)).ShouldBeNull();
+    }
+
+    [TimedFact]
+    public async Task GetOverview_ComparesWithThePeriodBefore()
+    {
+        var now = DateTime.UtcNow;
+        await InsertAsync(
+            Event(App, ClientEventType.Error, now.AddHours(-1), session: "a"),
+            Event(App, ClientEventType.Log, now.AddHours(-1), session: "a"),
+            Event(App, ClientEventType.Log, now.AddHours(-2), session: "b"),
+            Event(App, ClientEventType.Event, now.AddHours(-2), session: "b"),
+            Event(App, ClientEventType.Request, now.AddHours(-2), session: "b"),
+            Event(App, ClientEventType.Error, now.AddHours(-30), session: "c"),
+            Event(App, ClientEventType.Error, now.AddHours(-30), session: "c"),
+            Event(App, ClientEventType.Log, now.AddHours(-60), session: "d"),
+            Event("other-web", ClientEventType.Error, now.AddHours(-1), session: "e"));
+
+        var overview = (await CreateService().GetOverview(App, Ct)).ShouldNotBeNull();
+
+        overview.Current.ErrorCount.ShouldBe(1);
+        overview.Current.EventCount.ShouldBe(4); // the request is not counted
+        overview.Current.ErrorRate.ShouldBe(0.25);
+        overview.Current.SessionCount.ShouldBe(2);
+        overview.Current.SessionsWithErrors.ShouldBe(1);
+
+        var previous = overview.Previous.ShouldNotBeNull();
+        previous.ErrorCount.ShouldBe(2);
+        previous.SessionCount.ShouldBe(1);
+        previous.SessionsWithErrors.ShouldBe(1);
+
+        overview.Hours.Count.ShouldBe(24);
+        overview.Hours.Sum(x => x.Errors).ShouldBe(1);
+        overview.Hours.Sum(x => x.Events).ShouldBe(4);
+    }
+
+    [TimedFact]
+    public async Task GetOverview_EventsDoNotReachThePeriodBefore_HasNothingToCompareWith()
+    {
+        await InsertAsync(Event(App, ClientEventType.Log, DateTime.UtcNow.AddHours(-30)));
+
+        var overview = (await CreateService().GetOverview(App, Ct)).ShouldNotBeNull();
+
+        overview.Previous.ShouldBeNull();
+    }
+
+    [TimedFact]
+    public async Task GetOverview_Issues_CarrySessionsAndTheReleaseThatBroughtThem()
+    {
+        var now = Now();
+        var old = Error("TypeError", "/cart", now.AddHours(-40), "a", "1.0");
+        var oldAgain = Error("TypeError", "/cart", now.AddHours(-2), "b", "2.0");
+        var brandNew = Error("RangeError", "/checkout", now.AddHours(-1), "b", "2.0");
+        await InsertAsync(old, oldAgain, brandNew);
+        await GroupAsync(old, oldAgain, brandNew);
+
+        var overview = (await CreateService().GetOverview(App, Ct)).ShouldNotBeNull();
+
+        overview.IssueCount.ShouldBe(2);
+        overview.Issues.Select(x => x.ExceptionType).ShouldBe(["RangeError", "TypeError"]);
+
+        var range = overview.Issues[0];
+        range.FirstRelease.ShouldBe("2.0");
+        range.IsNewInLatestRelease.ShouldBeTrue();
+        range.SessionsAffected.ShouldBe(1);
+        range.LastEventId.ShouldBe(brandNew.Id);
+        range.LastSessionId.ShouldBe("b");
+
+        var type = overview.Issues[1];
+        type.Count.ShouldBe(2);
+        type.FirstRelease.ShouldBe("1.0");
+        type.IsNewInLatestRelease.ShouldBeFalse();
+        type.SessionsAffected.ShouldBe(2);
+
+        overview.Releases.Select(x => (x.Release, x.ErrorCount, x.SessionsWithErrors, x.NewIssueCount))
+            .ShouldBe([("2.0", 2, 1, 1), ("1.0", 1, 1, 1)]);
+        overview.ErrorSessions.Select(x => (x.SessionId, x.ErrorCount, x.LastError))
+            .ShouldBe([("b", 2, "RangeError"), ("a", 1, "TypeError")]);
+    }
+
+    [TimedFact]
+    public async Task GetOverview_FirstOccurrenceNoLongerStored_DoesNotGuessItsRelease()
+    {
+        var now = Now();
+        var trimmed = Error("TypeError", "/cart", now.AddDays(-3), "a", "1.0");
+        var stored = Error("TypeError", "/cart", now.AddHours(-1), "b", "2.0");
+        await InsertAsync(stored, Event(App, ClientEventType.Log, now.AddHours(-5), release: "1.0"));
+        await GroupAsync(trimmed, stored);
+
+        var overview = (await CreateService().GetOverview(App, Ct)).ShouldNotBeNull();
+
+        var issue = overview.Issues.ShouldHaveSingleItem();
+        issue.Count.ShouldBe(2);
+        issue.FirstRelease.ShouldBeNull();
+        issue.IsNewInLatestRelease.ShouldBeFalse();
+    }
+
+    [TimedFact]
+    public async Task GetOverview_IssueAnotherApplicationHadFirst_IsListedWithOnlyItsOwnTrend()
+    {
+        var now = Now();
+        var theirs = Error("TypeError", "/cart", now.AddHours(-3), "x", release: null, app: "admin-web");
+        var ours = Error("TypeError", "/cart", now.AddHours(-1), "y", release: null);
+        var foreign = Error("RangeError", "/admin", now.AddHours(-1), "x", release: null, app: "admin-web");
+        await InsertAsync(theirs, ours, foreign);
+        await GroupAsync(theirs, ours, foreign);
+
+        var fingerprint = ErrorFingerprint.Compute(ErrorSource.Client, "TypeError", "/cart");
+        await InsertAsync(
+            new Statistic { Key = ErrorGroupKeys.HourlyAppKey(fingerprint, App, now.AddHours(-1)), Value = 3 },
+            new Statistic { Key = ErrorGroupKeys.HourlyAppKey(fingerprint, "admin-web", now.AddHours(-1)), Value = 40 });
+
+        var overview = (await CreateService().GetOverview(App, Ct)).ShouldNotBeNull();
+
+        var issue = overview.Issues.ShouldHaveSingleItem();
+        issue.Fingerprint.ShouldBe(fingerprint);
+        issue.RecentCount.ShouldBe(3);
+        issue.Trend.Count.ShouldBe(24);
+        issue.Trend[^2].ShouldBe(3);
+        issue.SessionsAffected.ShouldBe(1);
+    }
+
+    [TimedFact]
+    public async Task GetOverview_ResolvedIssue_IsNotListed()
+    {
+        var error = Error("TypeError", "/cart", Now().AddHours(-1), "a", "1.0");
+        await InsertAsync(error);
+        await GroupAsync(error);
+
+        var ctx = _fixture.CreateContext();
+        ctx.Set<ErrorGroup>().Single().Status = ErrorGroupStatus.Resolved;
+        await ctx.SaveChangesAsync(Ct);
+
+        var overview = (await CreateService().GetOverview(App, Ct)).ShouldNotBeNull();
+
+        overview.Issues.ShouldBeEmpty();
+        overview.IssueCount.ShouldBe(0);
+    }
+
+    [TimedFact]
+    public async Task GetOverview_VitalsAndRequests_AreThisApplicationsOwn()
+    {
+        var now = DateTime.UtcNow;
+        var trace = Guid.NewGuid();
+        await InsertAsync(
+            Vital(App, "LCP", 1000, now.AddHours(-1)),
+            Vital(App, "LCP", 2000, now.AddHours(-1)),
+            Vital(App, "LCP", 3000, now.AddHours(-1)),
+            Vital(App, "LCP", 4000, now.AddHours(-1)),
+            Vital(App, "made-up", 1, now.AddHours(-1)),
+            Vital("other-web", "LCP", 90_000, now.AddHours(-1)),
+            Request("/api/orders/17", 100, """{"status":500}""", now.AddMinutes(-3), trace),
+            Request("/api/orders/18", 300, """{"status":0}""", now.AddMinutes(-4), traceId: null),
+            Request("/api/orders/19", 200, """{"status":404}""", now.AddMinutes(-5), traceId: null),
+            Request("/api/cart", 900, "not json", now.AddMinutes(-5), traceId: null));
+
+        var overview = (await CreateService().GetOverview(App, Ct)).ShouldNotBeNull();
+
+        var vital = overview.Vitals.ShouldHaveSingleItem();
+        vital.Name.ShouldBe("LCP");
+        vital.SampleCount.ShouldBe(4);
+        vital.P75Value.ShouldBe(3000);
+
+        overview.Requests.Count.ShouldBe(2);
+        var orders = overview.Requests[0];
+        orders.Path.ShouldBe("/api/orders/<num>");
+        orders.Count.ShouldBe(3);
+        orders.FailedCount.ShouldBe(2); // 500 and no response; a 404 is an answer
+        orders.P75Ms.ShouldBe(300);
+        orders.LastFailedTraceId.ShouldBe(trace);
+        overview.Requests[1].FailedCount.ShouldBe(0);
+    }
+
+    [TimedFact]
+    public async Task GetOverview_ServerWorkFailedOnARequestsTrace_IsListed()
+    {
+        var now = DateTime.UtcNow;
+        var trace = Guid.NewGuid();
+        var jobId = Guid.NewGuid();
+        await InsertAsync(
+            Request("/api/orders", 100, """{"status":202}""", now.AddMinutes(-3), trace),
+            new EndpointCallLog { Method = "POST", RouteTemplate = "/api/orders", Outcome = AdapterCallOutcome.Failed, Timestamp = now.AddMinutes(-2), TraceId = trace, Application = "shop-api" },
+            new EndpointCallLog { Method = "GET", RouteTemplate = "/unrelated", Outcome = AdapterCallOutcome.Failed, Timestamp = now.AddMinutes(-2), TraceId = Guid.NewGuid() },
+            FailedJob(jobId, trace, now.AddMinutes(-1)),
+            FailedJob(Guid.NewGuid(), Guid.NewGuid(), now.AddMinutes(-1)));
+
+        var overview = (await CreateService().GetOverview(App, Ct)).ShouldNotBeNull();
+
+        overview.ServerFailures.Select(x => (x.Source, x.TraceId, x.JobId, x.SessionId))
+            .ShouldBe([(ErrorSource.Job, trace, jobId, "r"), (ErrorSource.Endpoint, trace, null, "r")]);
+        overview.ServerFailures[1].Name.ShouldBe("POST /api/orders");
+    }
+
+    [TimedFact]
+    public async Task GetIssueEvents_ReturnsOnlyThatIssuesErrorsNewestFirst()
+    {
+        var now = Now();
+        var first = Error("TypeError", "/cart", now.AddHours(-2), "a", "1.0");
+        var second = Error("TypeError", "/cart", now.AddHours(-1), "b", "1.0");
+        await InsertAsync(
+            first,
+            second,
+            Error("RangeError", "/cart", now, "b", "1.0"),
+            Error("TypeError", "/cart", now, "x", release: null, app: "admin-web"));
+
+        var events = await CreateService().GetIssueEvents(App, ErrorFingerprint.Compute(ErrorSource.Client, "TypeError", "/cart"), Ct);
+
+        events.Select(x => x.Id).ShouldBe([second.Id, first.Id]);
+    }
+
+    // Whole seconds: SQL Server and PostgreSQL round finer ones differently, and these tests compare a first occurrence.
+    private static DateTime Now()
+    {
+        var now = DateTime.UtcNow;
+
+        return now.AddTicks(-(now.Ticks % TimeSpan.TicksPerSecond));
+    }
+
+    private static ClientEventLog Event(string app, ClientEventType type, DateTime at, string? session = null, string? release = null)
+        => new()
+        {
+            Id = Guid.NewGuid(),
+            Application = app,
+            Type = type,
+            Timestamp = at,
+            ReceivedAt = at,
+            SessionId = session,
+            Release = release,
+        };
+
+    private static ClientEventLog Error(string name, string url, DateTime at, string session, string? release, string app = App)
+    {
+        var row = Event(app, ClientEventType.Error, at, session, release);
+        row.Name = name;
+        row.Message = "boom 42";
+        row.Url = url;
+
+        return row;
+    }
+
+    private static ClientEventLog Vital(string app, string name, double value, DateTime at)
+    {
+        var row = Event(app, ClientEventType.Vital, at);
+        row.Name = name;
+        row.Value = value;
+
+        return row;
+    }
+
+    private static ClientEventLog Request(string url, double duration, string properties, DateTime at, Guid? traceId)
+    {
+        var row = Event(App, ClientEventType.Request, at, session: "r");
+        row.Name = "POST";
+        row.Url = url;
+        row.Value = duration;
+        row.Properties = properties;
+        row.TraceId = traceId;
+
+        return row;
+    }
+
+    private static Job FailedJob(Guid id, Guid traceId, DateTime at)
+        => new()
+        {
+            Id = id,
+            Kind = JobKind.Job,
+            Type = "Shop.ShipOrder",
+            CurrentState = State.Failed,
+            CreateTime = at,
+            ScheduleTime = at,
+            TraceId = traceId,
+        };
+
+    private ClientApplicationQueryService CreateService()
+        => new(_fixture.CreateContext(), TimeProvider.System, Options.Create(new WarpConfiguration()));
+
+    private async Task InsertAsync(params object[] rows)
+    {
+        var ctx = _fixture.CreateContext();
+        ctx.AddRange(rows);
+
+        await ctx.SaveChangesAsync(Ct);
+    }
+
+    // The occurrences the client-event flusher appends for these errors, grouped by the real task.
+    private async Task GroupAsync(params ClientEventLog[] errors)
+    {
+        await InsertAsync(
+        [
+            .. errors.Select(x => ErrorOccurrenceFactory.FromError(
+                ErrorSource.Client, x.Name, x.Message, x.Stack, x.Url ?? string.Empty, traceId: null, x.Application, x.Timestamp)),
+        ]);
+
+        await new ErrorGroupAggregator<TestContext>(
+            new TestServerContext(_fixture.CreateContext()),
+            Options.Create(new WarpServerConfiguration()),
+            TimeProvider.System,
+            TestNotifiers.EmptyDispatcher(),
+            NullLogger<ErrorGroupAggregator<TestContext>>.Instance).ExecuteAsync(Ct);
+    }
+}

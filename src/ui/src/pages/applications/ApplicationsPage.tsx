@@ -52,13 +52,14 @@ export default function ApplicationsPage() {
 }
 
 // A frontend with no process of its own: what its events say, and no instance table, CPU or memory to leave empty.
+// The name link covers the card, so a click anywhere opens the application's details.
 function ClientApplicationCard({ app }: { app: ApplicationSummaryModel }) {
   return (
-    <Card>
+    <Card className="relative transition-colors hover:bg-accent/40">
       <CardHeader>
         <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
           <div className="flex items-center gap-2">
-            <Link to={`/applications/${encodeURIComponent(encodeAppId(app.name))}`} className="text-base font-semibold text-primary hover:underline">
+            <Link to={`/applications/${encodeURIComponent(encodeAppId(app.name))}`} className="text-base font-semibold text-primary hover:underline after:absolute after:inset-0">
               {app.name}
             </Link>
             <ClientBadge />
@@ -109,7 +110,7 @@ function ApplicationGroup({ app }: { app: ApplicationSummaryModel }) {
         {/* A frontend reporting under the same name: its own labelled row, outside the instance totals above. */}
         {app.client && (
           <div className="flex flex-wrap items-center gap-x-4 gap-y-1 border-t px-4 pt-3">
-            <ClientBadge />
+            <Link to={`/applications/${encodeURIComponent(id)}`} aria-label={`Frontend details of ${app.name}`}><ClientBadge /></Link>
             <ClientApplicationFacts application={app.name} client={app.client} />
           </div>
         )}

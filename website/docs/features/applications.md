@@ -64,6 +64,22 @@ A browser has no instance, heartbeat, CPU or memory, so a frontend shows what it
 
 **When it is listed.** From its first stored event until its last one is removed by retention (`ClientEventLogRetention`, 7 days by default). An ingest key that never received an event is not listed, and with `o.Sink = Otel` nothing is stored, so no frontend is.
 
+#### A frontend's page
+
+Click the card to see what is wrong with that frontend, in this order:
+
+- **Last 24 hours**: errors, error rate, error-free sessions and sessions with errors, each against the 24 hours before, with errors and events per hour. A session is one browser tab, not a person. There is no comparison when the stored events do not reach back that far.
+- **Issues**: the unresolved [issues](./error-grouping.md) its errors are grouped into, by last seen, newest or most frequent. Each has its event count since it was first seen, an hourly trend, the sessions affected, and the release it first appeared in while that first event is still stored. **since 1.4.2** marks one that is new in the latest release. An issue opens to its browser events, and each event to its stack, breadcrumbs and session.
+- **Releases**: errors, sessions with errors and new issues for each `data-release`.
+- **Core Web Vitals**: p75 of this frontend only, read against Google's good and poor thresholds.
+- **API requests**: the paths with the most failures, then the slowest. A request failed when it got no response or a 5xx.
+- **Server failures behind its requests**: endpoints and jobs that failed on a trace one of its requests started, linked to the trace.
+- **Recent sessions with errors**, each linked to its timeline.
+
+Issue counts and trends come from the error groups, so they outlive the events. Everything else is read from the stored events and reaches back as far as `ClientEventLogRetention` and `ClientEventLogRetentionCount` keep them. To stay cheap, one read takes the newest 1,000 errors, 5,000 vitals and 5,000 requests, and the page says so when the errors or requests are cut.
+
+An issue belongs to every application that has the error, but its total count is for all of them together; the hourly trend is this frontend's own.
+
 **A name used by both a backend and an ingest key** is one application with one card. The frontend is a separate row in it, marked **Client**, and is not counted in the card's instances, CPU, memory or versions. Give the frontend a name of its own (`shop-web` beside `shop-api`) to get two cards.
 
 **Deploys, verdict and alerts.** A frontend records no [deploy](#deploy-history) and so gets no [verdict](#post-deploy-verdict); its detail page leaves both out. Its events change no verdict, it is never an offline instance, and going quiet sends no `InstanceDown` notification.

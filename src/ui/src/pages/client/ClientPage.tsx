@@ -8,9 +8,10 @@ import { DataTable } from '@/components/DataTable';
 import { RelativeTime } from '@/components/RelativeTime';
 import * as api from '@/api';
 import { ClientEventType } from '@/types/client';
-import type { ClientEventItem, ClientVitalStat } from '@/types/client';
+import type { ClientEventItem } from '@/types/client';
 import { PageHeading } from '@/components/PageHeading';
 import { DASHBOARD_LOCALE } from '@/utils/format';
+import { VitalTile } from './VitalTile';
 
 // Client (browser) observability (§8.27): errors, logs, web vitals and custom events reported by a frontend
 // app through the Warp ingest endpoint. Summary tiles + web-vital p75s (Google-colored) come from the durable
@@ -160,32 +161,6 @@ export default function ClientPage() {
         <DataTable columns={columns} data={events.data.items} emptyMessage="No client events recorded yet" getRowId={(row) => row.id} />
       )}
     </div>
-  );
-}
-
-// Google Core Web Vitals p75 thresholds (ms; CLS unitless): good / needs-improvement / poor.
-const THRESHOLDS: Record<string, { good: number; poor: number }> = {
-  LCP: { good: 2500, poor: 4000 },
-  INP: { good: 200, poor: 500 },
-  CLS: { good: 0.1, poor: 0.25 },
-  FCP: { good: 1800, poor: 3000 },
-  TTFB: { good: 800, poor: 1800 },
-};
-
-function VitalTile({ vital }: { vital: ClientVitalStat }) {
-  const t = THRESHOLDS[vital.name];
-  const rating = !t ? 'muted' : vital.p75Value <= t.good ? 'good' : vital.p75Value <= t.poor ? 'ni' : 'poor';
-  const color = rating === 'good' ? 'text-green-600 dark:text-green-400' : rating === 'ni' ? 'text-amber-600 dark:text-amber-400' : rating === 'poor' ? 'text-destructive' : '';
-  const display = vital.name === 'CLS' ? vital.p75Value.toFixed(3) : `${Math.round(vital.p75Value)}ms`;
-
-  return (
-    <Card>
-      <CardContent className="p-3">
-        <div className="text-xs text-muted-foreground">{vital.name}</div>
-        <div className={`text-xl font-bold tabular-nums ${color}`}>{display}</div>
-        <div className="text-xs text-muted-foreground">{vital.sampleCount.toLocaleString(DASHBOARD_LOCALE)} samples</div>
-      </CardContent>
-    </Card>
   );
 }
 

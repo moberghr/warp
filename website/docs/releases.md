@@ -40,7 +40,10 @@ sidebar_position: 6
 
 **Frontends are on the Applications page.** A frontend that reports through [client observability](./features/client-observability.md) now has a card there, marked **Client**, as the docs already said it did. It shows whether events are arriving, the last event received, events and errors in the last hour, the latest releases and a link to the Client page, which can now be narrowed to one application (`/client?application=`). A frontend that shares a backend's name is a separate row in that backend's card. It appears once an event of it is stored and never affects instance counts, deploys or verdicts ([Frontend applications](./features/applications.md#frontend-applications)). No migration, and nothing new is written when events arrive.
 
+Clicking a frontend opens its own page: errors and error-free sessions against the day before, its issues with trends and the release that brought them, releases, web vitals, failed and slow API requests, the server failures behind those requests, and recent sessions with errors ([A frontend's page](./features/applications.md#a-frontends-page)). An issue from the browser now lists its stored events, each linked to its session.
+
 - **API, additive:** `ApplicationSummaryModel.Client` and `ApplicationDetailModel.Client` (`client` in the JSON). `GET {prefix}/api/applications` now also returns frontends without a process, with `instanceCount: 0`: a script that alerts on `liveInstanceCount == 0` should also check `instanceCount > 0`.
+- **API, additive:** `IClientApplicationQueryService`, `GET {prefix}/api/client/overview` and `GET {prefix}/api/client/issues/{fingerprint}/events`. `ErrorFingerprint.ComputeForOccurrence` gives the issue an occurrence belongs to.
 
 ## 9.1.0
 
