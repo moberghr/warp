@@ -431,24 +431,19 @@ public static partial class PerfCompare
                 }
             }
 
-            // Not a regression gate but a validity check, so it fails whatever the calibration on PostgreSQL: a
-            // two-server case in which one server completed almost nothing measured one server. On SQL Server the
-            // split is that uneven between identical builds, so there it is a warning (PerfGates.LopsidedFails).
+            // Not a regression gate but a validity check, so it fails whatever the calibration, on a report-only
+            // SQL Server row too: a two-server case in which one server completed almost nothing measured one server.
             if (b.SmallestServerShare is not null || h.SmallestServerShare is not null)
             {
                 notes.AppendLine(CultureInfo.InvariantCulture, $"<sub>{prefix.TrimEnd(' ', '|').Replace(" | ", ", ", StringComparison.Ordinal)}: the server that completed fewer jobs did {Share(b)} (base) and {Share(h)} (head).</sub>");
                 notes.AppendLine();
                 var lopsided = PerfGates.LopsidedSides(b.SmallestServerShare, h.SmallestServerShare);
-                if (lopsided.Count > 0 && PerfGates.LopsidedFails(gateCase.SqlServer))
+                if (lopsided.Count > 0)
                 {
                     gate = string.Create(CultureInfo.InvariantCulture, $"❌ one server did under {PerfGates.MinServerShare * 100:0}% of the jobs ({string.Join(", ", lopsided)})");
                     failures.Add(string.Create(
                         CultureInfo.InvariantCulture,
                         $"{benchmark.Short}: one server completed under {PerfGates.MinServerShare * 100:0}% of the jobs on {string.Join(" and ", lopsided)}, so two servers were not measured"));
-                }
-                else if (lopsided.Count > 0 && !gate.StartsWith('❌'))
-                {
-                    gate += string.Create(CultureInfo.InvariantCulture, $" · ⚠️ one server did under {PerfGates.MinServerShare * 100:0}% of the jobs ({string.Join(", ", lopsided)}; warning on SQL Server)");
                 }
             }
 
