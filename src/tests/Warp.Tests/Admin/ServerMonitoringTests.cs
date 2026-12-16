@@ -57,6 +57,38 @@ public abstract class ServerMonitoringTestsBase : IAsyncLifetime
     }
 
     [TimedFact]
+    public async Task GetServers_ServersWithAndWithoutAnApplication_CarryTheirApplicationName()
+    {
+        // Arrange
+        var ctx = _fixture.CreateContext();
+        var namedId = Guid.NewGuid();
+        var unnamedId = Guid.NewGuid();
+
+        ctx.Set<Server>().Add(new Server
+        {
+            Id = namedId,
+            Application = "orders-api",
+            StartedTime = DateTime.UtcNow.AddMinutes(-2),
+            LastHeartbeatTime = DateTime.UtcNow,
+        });
+        ctx.Set<Server>().Add(new Server
+        {
+            Id = unnamedId,
+            StartedTime = DateTime.UtcNow.AddMinutes(-1),
+            LastHeartbeatTime = DateTime.UtcNow,
+        });
+        await ctx.SaveChangesAsync(Xunit.TestContext.Current.CancellationToken);
+
+        // Act
+        var svc = new DashboardStatsService<TestContext>(_fixture.CreateContext(), TimeProvider.System);
+        var servers = await svc.GetServers();
+
+        // Assert
+        servers.Single(x => x.Id == namedId).Application.ShouldBe("orders-api");
+        servers.Single(x => x.Id == unnamedId).Application.ShouldBeNull();
+    }
+
+    [TimedFact]
     public async Task GetServerById_ReturnsServerDetail()
     {
         // Arrange
@@ -88,6 +120,7 @@ public abstract class ServerMonitoringTestsBase : IAsyncLifetime
         server.ShouldNotBeNull();
         server.Id.ShouldBe(serverId);
         server.ServiceCount.ShouldBe(1);
+        server.Application.ShouldBeNull();
         server.Workers.Count.ShouldBe(1);
         server.Workers[0].WorkerId.ShouldBe(workerId);
     }

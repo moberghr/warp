@@ -9,13 +9,13 @@ import type { ApplicationSummaryModel } from '@/types/applications';
 import { InstancesTable, Spread } from './shared';
 import { formatCpu, formatMem, fromInstanceView, fromServer } from './instanceModel';
 import { PageHeading } from '@/components/PageHeading';
-import { INSTANCE_ROSTER_POLL_MS } from '@/lib/queryClient';
+import { INSTANCE_ROSTER_POLL_MS, queryKeys } from '@/lib/queryClient';
 
 // The renamed Servers surface. When the multi-app roster has data we group instances (server ∪ non-server)
 // per application; otherwise we degrade to a flat server list so single-app deployments keep working.
 export default function ApplicationsPage() {
   const appsQuery = useQuery({
-    queryKey: ['applications', 'list'] as const,
+    queryKey: queryKeys.applications,
     queryFn: () => api.getApplications(),
     refetchInterval: INSTANCE_ROSTER_POLL_MS,
   });
@@ -89,7 +89,7 @@ function ApplicationGroup({ app }: { app: ApplicationSummaryModel }) {
 // Fallback for deployments without multi-app data (no ApplicationName set): the old flat server list.
 function FlatServerList() {
   const serversQuery = useQuery({
-    queryKey: ['servers', 'list'] as const,
+    queryKey: queryKeys.serverList,
     queryFn: () => api.getServers(),
     refetchInterval: INSTANCE_ROSTER_POLL_MS,
   });
