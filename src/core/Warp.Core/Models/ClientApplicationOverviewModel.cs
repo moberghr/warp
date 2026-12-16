@@ -42,7 +42,7 @@ public sealed class ClientApplicationOverviewModel
     /// <summary>The sessions of the latest errors, newest first, at most ten.</summary>
     public IReadOnlyList<ClientErrorSessionModel> ErrorSessions { get; init; } = [];
 
-    /// <summary>True when more errors are stored than one read takes: the per-issue and per-session numbers cover the newest ones.</summary>
+    /// <summary>True when more errors are stored than one read takes (10,000, or 1,000 of those stored without a fingerprint): the per-issue and per-session numbers cover the newest ones.</summary>
     public bool ErrorsAreCapped { get; init; }
 
     /// <summary>True when the 48 hours hold more errors than one read counts: the error counts are then lower bounds.</summary>

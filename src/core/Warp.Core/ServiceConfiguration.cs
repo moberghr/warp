@@ -1355,12 +1355,16 @@ public static class ServiceConfiguration
         log.Property(p => p.Timestamp);
         log.Property(p => p.ReceivedAt);
         log.Property(p => p.ExpireAt);
+        log.Property(p => p.Fingerprint).HasMaxLength(64);
 
         // Per-application recent-events listing.
         log.HasIndex(p => new { p.Application, p.Timestamp });
 
         // Filter the event stream by kind.
         log.HasIndex(p => new { p.Type, p.Timestamp });
+
+        // The stored events of one issue in one application, newest first.
+        log.HasIndex(p => new { p.Application, p.Fingerprint, p.Timestamp });
 
         // Session-timeline query (all events for one browser session, chronological).
         log.HasIndex(p => new { p.SessionId, p.Timestamp });

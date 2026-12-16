@@ -6,6 +6,7 @@ using Warp.Core.ClientObservability;
 using Warp.Core.Data.Entities;
 using Warp.Core.Endpoints;
 using Warp.Core.Enums;
+using Warp.Core.ErrorGrouping;
 using Warp.Tests.Fixtures;
 
 namespace Warp.Tests.ErrorGrouping;
@@ -89,6 +90,9 @@ public abstract class SourceAppendTestsBase : IAsyncLifetime
         var occurrence = await _fixture.CreateContext().Set<ErrorOccurrence>().SingleAsync(Ct);
         occurrence.Source.ShouldBe(ErrorSource.Client);
         occurrence.Culprit.ShouldBe("/checkout");
+
+        var row = await _fixture.CreateContext().Set<ClientEventLog>().SingleAsync(Ct);
+        row.Fingerprint.ShouldBe(ErrorFingerprint.ComputeForOccurrence(occurrence, ErrorFingerprint.DefaultInAppDenylist));
     }
 
     [TimedFact]
@@ -120,6 +124,7 @@ public abstract class SourceAppendTestsBase : IAsyncLifetime
             _fixture.CreateContext(), [record], Guard(), new WarpConfiguration(), TimeProvider.System, Ct);
 
         (await _fixture.CreateContext().Set<ErrorOccurrence>().CountAsync(Ct)).ShouldBe(0);
+        (await _fixture.CreateContext().Set<ClientEventLog>().SingleAsync(Ct)).Fingerprint.ShouldBeNull();
     }
 
     [TimedFact]

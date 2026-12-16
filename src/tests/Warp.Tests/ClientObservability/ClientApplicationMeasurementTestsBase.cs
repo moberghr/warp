@@ -10,6 +10,7 @@ using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.Extensions.Options;
 using Shouldly;
 using Warp.Core;
+using Warp.Core.ClientObservability;
 using Warp.Core.Data.Entities;
 using Warp.Core.Enums;
 using Warp.Core.ErrorGrouping;
@@ -36,6 +37,7 @@ public abstract partial class ClientApplicationMeasurementTestsBase : IAsyncLife
     private const string Breadcrumb = """{"type":"click","data":"BUTTON#pay"}""";
 
     private static readonly string[] Vitals = ["LCP", "INP", "CLS", "FCP", "TTFB"];
+    private static readonly List<string> Issues = [.. Enumerable.Range(0, Fingerprints).Select(FingerprintOf)];
 
     private readonly IDatabaseFixture _fixture;
 
@@ -80,6 +82,9 @@ public abstract partial class ClientApplicationMeasurementTestsBase : IAsyncLife
 
         await MeasureAsync(report, "GET applications", async x => (await new ApplicationQueryService<TestContext>(x, TimeProvider.System, options).GetApplications(Ct)).Count.ShouldBe(2));
 
+        await MeasureIndexesAsync(report);
+        await MeasureFlushAsync(report, now);
+
         Xunit.TestContext.Current.TestOutputHelper?.WriteLine(report.ToString());
         await File.AppendAllTextAsync(Path.Combine(Path.GetTempPath(), "warp-client-measure.txt"), report.ToString(), Ct);
     }
@@ -120,6 +125,7 @@ public abstract partial class ClientApplicationMeasurementTestsBase : IAsyncLife
             row.Message = $"failed to render item {i}";
             row.Stack = ErrorStack(k);
             row.Url = $"/page/{k % 40}";
+            row.Fingerprint = Issues[k];
             row.Breadcrumbs = "[" + string.Join(',', Enumerable.Repeat(Breadcrumb, 25)) + "]";
         }
         else if (kind < 38)
@@ -243,6 +249,70 @@ public abstract partial class ClientApplicationMeasurementTestsBase : IAsyncLife
         return "   " + Describe(XDocument.Parse(lines.Last(x => x.StartsWith("<ShowPlanXML", StringComparison.Ordinal))));
     }
 
+    private async Task MeasureIndexesAsync(StringBuilder report)
+    {
+        await using var ctx = _fixture.CreateContext();
+        var sql = IsPostgres(ctx)
+            ? """SELECT indexrelname || ': ' || pg_relation_size(indexrelid) / 1024 || ' KB' AS "Value" FROM pg_stat_user_indexes WHERE relname = 'client_event_log' ORDER BY 1"""
+            : "SELECT CONCAT(i.name, ': ', SUM(s.used_page_count) * 8, ' KB') AS Value FROM sys.indexes i JOIN sys.dm_db_partition_stats s ON s.object_id = i.object_id AND s.index_id = i.index_id WHERE i.object_id = OBJECT_ID('warp.ClientEventLog') GROUP BY i.name";
+        var sizes = await ctx.Database.SqlQueryRaw<string>(sql).ToListAsync(Ct);
+        report.AppendLine(CultureInfo.InvariantCulture, $"\n#### {_fixture.GetType().Name} index sizes: {string.Join(", ", sizes)}");
+    }
+
+    // The real flusher with a batch of its default size. The log bytes are what a busy machine does not change.
+    private async Task MeasureFlushAsync(StringBuilder report, DateTime now)
+    {
+        const int Batches = 20;
+        var configuration = new WarpConfiguration();
+        var cardinality = new ClientEventCardinality(100, 100, 100);
+        var times = new List<double>();
+        var before = await LogPositionAsync();
+        for (var batch = 0; batch < Batches; batch++)
+        {
+            var records = Enumerable.Range(batch * configuration.CallLogFlushBatchSize, configuration.CallLogFlushBatchSize)
+                .Select(x => Event("busy-web", x, now.AddSeconds(x / 100d)))
+                .Select(x =>
+                    new ClientEventRecord
+                    {
+                        Application = x.Application!,
+                        Type = x.Type,
+                        Name = x.Name,
+                        Message = x.Message,
+                        Stack = x.Stack,
+                        Value = x.Value,
+                        Url = x.Url,
+                        TraceId = x.TraceId,
+                        SessionId = x.SessionId,
+                        Release = x.Release,
+                        UserAgent = x.UserAgent,
+                        Properties = x.Properties,
+                        Breadcrumbs = x.Breadcrumbs,
+                        Timestamp = x.Timestamp,
+                    })
+                .ToList();
+            await using var ctx = _fixture.CreateContext();
+            var watch = Stopwatch.StartNew();
+            await ClientEventFlusher<TestContext>.PersistBatchAsync(ctx, records, cardinality, configuration, TimeProvider.System, Ct);
+            times.Add(watch.Elapsed.TotalMilliseconds);
+        }
+
+        var written = await LogPositionAsync() - before;
+        times.Sort();
+        report.AppendLine(CultureInfo.InvariantCulture, $"\n#### {_fixture.GetType().Name} flush of {configuration.CallLogFlushBatchSize} events: median {times[Batches / 2]:F1} ms (min {times[0]:F1}), {written / (double)(Batches * configuration.CallLogFlushBatchSize):F0} log bytes per event");
+    }
+
+    private async Task<long> LogPositionAsync()
+    {
+        await using var ctx = _fixture.CreateContext();
+        var sql = IsPostgres(ctx)
+            ? "SELECT pg_wal_lsn_diff(pg_current_wal_insert_lsn(), '0/0')::bigint AS \"Value\""
+            : "SELECT num_of_bytes_written AS Value FROM sys.dm_io_virtual_file_stats(DB_ID(), 2)";
+
+        return (await ctx.Database.SqlQueryRaw<long>(sql).ToListAsync(Ct))[0];
+    }
+
+    private static bool IsPostgres(DbContext ctx) => ctx.Database.ProviderName!.Contains("Npgsql", StringComparison.Ordinal);
+
     private async Task SeedAsync(DateTime now)
     {
         for (var from = 0; from < EventsPerApp; from += 5_000)
@@ -284,8 +354,7 @@ public abstract partial class ClientApplicationMeasurementTestsBase : IAsyncLife
             }
 
             await ctx.SaveChangesAsync(Ct);
-            var postgres = ctx.Database.ProviderName!.Contains("Npgsql", StringComparison.Ordinal);
-            await ctx.Database.ExecuteSqlRawAsync(postgres ? "VACUUM ANALYZE" : "EXEC sp_updatestats", Ct);
+            await ctx.Database.ExecuteSqlRawAsync(IsPostgres(ctx) ? "VACUUM ANALYZE" : "EXEC sp_updatestats", Ct);
         }
     }
 

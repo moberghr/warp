@@ -76,7 +76,7 @@ All on `WarpConfiguration`:
 | `ErrorGroupRetentionCount` | `null` | Row-count cap (keep newest N), off by default. |
 | `MaxDistinctErrorGroups` | `2000` | Per-source cap; overflow collapses into a per-source `{other}` group. |
 | `CaptureErrorSamples` | `true` | Store a raw (truncated) sample alongside the normalized Title. |
-| `InAppNamespaceDenylist` | framework list | Namespaces skipped when picking the top in-app frame. |
+| `InAppNamespaceDenylist` | framework list | Namespaces skipped when picking the top in-app frame. Set the same list in every process: the one that receives a browser error and the server that groups it each work out its issue. |
 
 Retention is enforced by `ExpirationCleanup` on **both** age and count (whichever trims first), plus a defensive orphan-occurrence sweep. The trend `Statistic`s outlive the groups.
 

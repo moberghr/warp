@@ -285,6 +285,48 @@ public abstract class ClientApplicationQueryTestsBase : IAsyncLifetime
         events.Select(x => (x.Id, x.RelatedTraceId)).ShouldBe([(second.Id, second.TraceId), (first.Id, null)]);
     }
 
+    [TimedFact]
+    public async Task GetIssueEvents_RowsFromBeforeTheColumn_AreFoundBesideStoredFingerprints()
+    {
+        var now = Now();
+        var fingerprint = ErrorFingerprint.Compute(ErrorSource.Client, "TypeError", "/cart");
+        var before = Error("TypeError", "/cart", now.AddHours(-2), "a", "1.0");
+
+        // Its own columns would give another fingerprint, so finding it proves the stored one was read.
+        var stored = Error("Renamed", "/elsewhere", now.AddHours(-1), "b", "1.0");
+        stored.Fingerprint = fingerprint;
+        await InsertAsync(before, stored, Error("RangeError", "/cart", now.AddHours(-3), "c", "1.0"));
+
+        var events = await CreateService().GetIssueEvents(App, fingerprint, Ct);
+
+        events.Select(x => x.Id).ShouldBe([stored.Id, before.Id]);
+    }
+
+    [TimedFact]
+    public async Task GetOverview_StoredFingerprints_ReachPastTheNewestThousandErrors()
+    {
+        var now = Now();
+        var rare = Error("TypeError", "/cart", now.AddHours(-5), "rare", "1.0");
+        rare.Fingerprint = ErrorFingerprint.Compute(ErrorSource.Client, "TypeError", "/cart");
+        var noise = Enumerable.Range(0, 1_001)
+            .Select(x =>
+            {
+                var row = Error("RangeError", "/noise", now.AddSeconds(-x), "noise", "1.0");
+                row.Fingerprint = ErrorFingerprint.Compute(ErrorSource.Client, "RangeError", "/noise");
+
+                return row;
+            });
+        await InsertAsync([rare, .. noise]);
+        await GroupAsync(rare);
+
+        var overview = (await CreateService().GetOverview(App, Ct)).ShouldNotBeNull();
+
+        var issue = overview.Issues.ShouldHaveSingleItem();
+        issue.SessionsAffected.ShouldBe(1);
+        issue.LastEventId.ShouldBe(rare.Id);
+        overview.ErrorsAreCapped.ShouldBeFalse();
+    }
+
     // Whole seconds: SQL Server and PostgreSQL round finer ones differently, and these tests compare a first occurrence.
     private static DateTime Now()
     {

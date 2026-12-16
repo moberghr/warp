@@ -13,13 +13,13 @@ namespace Warp.Core.Services;
 /// <summary>
 /// <see cref="IClientApplicationQueryService"/> over the stored client events and error groups. An application may hold
 /// 100,000 wide rows, so each statement is either answered by an index alone or takes a bounded number of rows, and the
-/// result says when a bound was reached: never group all of an application's rows by a column no index has (§8.27). A
-/// browser error carries no stored fingerprint, so its issue is recomputed with the aggregator's own function.
+/// result says when a bound was reached: never group all of an application's rows by a column no index has (§8.27). An
+/// error stored before the fingerprint column existed has none, so its issue is recomputed with the aggregator's function.
 /// </summary>
 internal sealed class ClientApplicationQueryService : IClientApplicationQueryService
 {
     private const int PeriodHours = 24;
-    private const int MaxErrors = 1_000;
+    private const int MaxRecomputed = 1_000;
     private const int MaxCountedErrors = 10_000;
     private const int MaxLatestEvents = 3_000;
     private const int ReleaseSample = 1_000;
@@ -72,19 +72,7 @@ internal sealed class ClientApplicationQueryService : IClientApplicationQuerySer
         var hours = Enumerable.Range(0, PeriodHours)
             .Select(x => currentHour.AddHours(x - PeriodHours + 1))
             .ToList();
-
-        // By id: the rows are known by now, and asking for them by type and application again reads far more.
-        var errorIds = recent
-            .Take(MaxErrors)
-            .Select(x => x.Id)
-            .ToList();
-        var errors = await LoadErrorsAsync(
-            application,
-            _context.Set<ClientEventLog>()
-                .AsNoTracking()
-                .Where(x => EF.Parameter(errorIds).Contains(x.Id))
-                .OrderByDescending(x => x.Timestamp),
-            ct);
+        var (errors, errorsAreCapped) = await ResolveIssuesAsync(application, recent, ct);
         var latest = await LoadLatestEventsAsync(application, ct);
         var releases = BuildReleases(latest, compared);
         var (issues, issueCount) = await LoadIssuesAsync(application, errors, releases, hours, now, ct);
@@ -127,8 +115,8 @@ internal sealed class ClientApplicationQueryService : IClientApplicationQuerySer
             Vitals = BuildVitals(lastDay),
             Requests = BuildRequests(requests),
             ServerFailures = await LoadServerFailuresAsync(requests, ct),
-            ErrorSessions = BuildErrorSessions(errors),
-            ErrorsAreCapped = errors.Count == MaxErrors,
+            ErrorSessions = await LoadErrorSessionsAsync(errors, ct),
+            ErrorsAreCapped = errorsAreCapped,
             ErrorCountsAreCapped = errorCountsAreCapped,
             LatestEventsAreCapped = latestAreCapped,
         };
@@ -136,32 +124,57 @@ internal sealed class ClientApplicationQueryService : IClientApplicationQuerySer
 
     public async Task<IReadOnlyList<ClientIssueEventModel>> GetIssueEvents(string application, string fingerprint, CancellationToken ct = default)
     {
-        var errors = await LoadErrorsAsync(
+        var stored = await SelectIssueEvents(Events(application)
+                .Where(x => x.Fingerprint == fingerprint)
+                .OrderByDescending(x => x.Timestamp)
+                .Take(MaxIssueEvents))
+            .ToListAsync(ct);
+
+        if (stored.Count == MaxIssueEvents || !await HasErrorsWithoutFingerprintAsync(application, ct))
+        {
+            return stored;
+        }
+
+        var older = await RecomputeAsync(
             application,
             Events(application)
                 .Where(x => x.Type == ClientEventType.Error)
+                .Where(x => x.Fingerprint == null)
                 .OrderByDescending(x => x.Timestamp)
-                .Take(MaxErrors),
+                .Take(MaxRecomputed),
             ct);
+        var ids = older
+            .Where(x => string.Equals(x.Value, fingerprint, StringComparison.Ordinal))
+            .Select(x => x.Key)
+            .ToList();
+        var recomputed = await SelectIssueEvents(_context.Set<ClientEventLog>()
+                .AsNoTracking()
+                .Where(x => EF.Parameter(ids).Contains(x.Id))
+                .OrderByDescending(x => x.Timestamp)
+                .Take(MaxIssueEvents))
+            .ToListAsync(ct);
 
         return
         [
-            .. errors
-                .Where(x => string.Equals(x.Fingerprint, fingerprint, StringComparison.Ordinal))
-                .Take(MaxIssueEvents)
-                .Select(x =>
-                    new ClientIssueEventModel
-                    {
-                        Id = x.Id,
-                        Timestamp = x.Timestamp,
-                        Message = x.Message,
-                        Url = x.Url,
-                        Release = x.Release,
-                        SessionId = x.SessionId,
-                        RelatedTraceId = x.TraceId,
-                    }),
+            .. stored
+                .Concat(recomputed)
+                .OrderByDescending(x => x.Timestamp)
+                .Take(MaxIssueEvents),
         ];
     }
+
+    private static IQueryable<ClientIssueEventModel> SelectIssueEvents(IQueryable<ClientEventLog> events)
+        => events.Select(x =>
+            new ClientIssueEventModel
+            {
+                Id = x.Id,
+                Timestamp = x.Timestamp,
+                Message = x.Message,
+                Url = x.Url,
+                Release = x.Release,
+                SessionId = x.SessionId,
+                RelatedTraceId = x.TraceId,
+            });
 
     private static List<ClientRequestStatModel> BuildRequests(List<StoredRequest> requests)
     {
@@ -185,26 +198,6 @@ internal sealed class ClientApplicationQueryService : IClientApplicationQuerySer
                 .OrderByDescending(x => x.FailedCount)
                 .ThenByDescending(x => x.P75Ms)
                 .Take(MaxRows),
-        ];
-    }
-
-    private static List<ClientErrorSessionModel> BuildErrorSessions(List<StoredError> errors)
-    {
-        return
-        [
-            .. errors
-                .Where(x => x.SessionId is not null)
-                .GroupBy(x => x.SessionId!, StringComparer.Ordinal)
-                .Take(MaxRows)
-                .Select(x =>
-                    new ClientErrorSessionModel
-                    {
-                        SessionId = x.Key,
-                        ErrorCount = x.Count(),
-                        LastErrorAt = x.First().Timestamp,
-                        LastError = x.First().ExceptionType,
-                        Release = x.First().Release,
-                    }),
         ];
     }
 
@@ -343,10 +336,10 @@ internal sealed class ClientApplicationQueryService : IClientApplicationQuerySer
             .Where(x => x.Type == ClientEventType.Error)
             .OrderByDescending(x => x.Timestamp)
             .Take(take)
-            .Select(x => new { x.Id, x.Timestamp, x.SessionId, x.Release })
+            .Select(x => new { x.Id, x.Timestamp, x.SessionId, x.Release, x.Fingerprint })
             .ToListAsync(ct);
 
-        return rows.ConvertAll(x => new RecentError(x.Id, x.Timestamp, x.SessionId, x.Release));
+        return rows.ConvertAll(x => new RecentError(x.Id, x.Timestamp, x.SessionId, x.Release, x.Fingerprint));
     }
 
     // One read for the vitals, the requests and the releases. Filtering it by type makes SQL Server walk the type index
@@ -397,48 +390,98 @@ internal sealed class ClientApplicationQueryService : IClientApplicationQuerySer
         };
     }
 
-    private async Task<List<StoredError>> LoadErrorsAsync(string application, IQueryable<ClientEventLog> errors, CancellationToken ct)
+    // The oldest error tells: they expire first. Looking for one without a fingerprint would read every error once they
+    // are gone.
+    private async Task<bool> HasErrorsWithoutFingerprintAsync(string application, CancellationToken ct)
+    {
+        var oldest = await Events(application)
+            .Where(x => x.Type == ClientEventType.Error)
+            .OrderBy(x => x.Timestamp)
+            .Select(x => new { x.Fingerprint })
+            .FirstOrDefaultAsync(ct);
+
+        return oldest is { Fingerprint: null };
+    }
+
+    private async Task<(List<StoredError> Errors, bool AreCapped)> ResolveIssuesAsync(string application, List<RecentError> recent, CancellationToken ct)
+    {
+        var counted = recent
+            .Take(_maxCountedErrors)
+            .ToList();
+        var missing = counted
+            .Where(x => x.Fingerprint is null)
+            .Select(x => x.Id)
+            .ToList();
+        var ids = missing
+            .Take(MaxRecomputed)
+            .ToList();
+        var recomputed = ids.Count == 0
+            ? []
+            : await RecomputeAsync(
+                application,
+                _context.Set<ClientEventLog>()
+                    .AsNoTracking()
+                    .Where(x => EF.Parameter(ids).Contains(x.Id)),
+                ct);
+
+        var errors = counted
+            .Select(x => new { Row = x, Fingerprint = x.Fingerprint ?? recomputed.GetValueOrDefault(x.Id) })
+            .Where(x => x.Fingerprint is not null)
+            .Select(x => new StoredError(
+                x.Row.Id,
+                x.Fingerprint!,
+                x.Row.Timestamp,
+                x.Row.SessionId,
+                string.IsNullOrEmpty(x.Row.Release) ? null : x.Row.Release))
+            .ToList();
+
+        return (errors, recent.Count > _maxCountedErrors || missing.Count > MaxRecomputed);
+    }
+
+    private async Task<Dictionary<Guid, string>> RecomputeAsync(string application, IQueryable<ClientEventLog> errors, CancellationToken ct)
     {
         var rows = await errors
-            .Select(x =>
-                new
-                {
-                    x.Id,
-                    x.Name,
-                    x.Message,
-                    x.Stack,
-                    x.Url,
-                    x.Timestamp,
-                    x.SessionId,
-                    x.Release,
-                    x.TraceId,
-                })
+            .Select(x => new { x.Id, x.Name, x.Message, x.Stack, x.Url, x.Timestamp })
             .ToListAsync(ct);
 
-        return rows.ConvertAll(x =>
-        {
-            // Through the factory the flusher uses, so the same truncated text reaches the fingerprint.
-            var occurrence = ErrorOccurrenceFactory.FromError(
-                ErrorSource.Client,
-                x.Name,
-                x.Message,
-                x.Stack,
-                x.Url ?? string.Empty,
-                traceId: null,
-                application,
-                x.Timestamp);
+        // Through the factory the flusher uses, so the same truncated text reaches the fingerprint.
+        return rows.ToDictionary(
+            x => x.Id,
+            x => ErrorFingerprint.ComputeForOccurrence(
+                ErrorOccurrenceFactory.FromError(ErrorSource.Client, x.Name, x.Message, x.Stack, x.Url ?? string.Empty, traceId: null, application, x.Timestamp),
+                _inAppDenylist));
+    }
 
-            return new StoredError(
-                x.Id,
-                ErrorFingerprint.ComputeForOccurrence(occurrence, _inAppDenylist),
-                occurrence.ExceptionType,
-                x.Message,
-                x.Url,
-                x.Timestamp,
-                x.SessionId,
-                string.IsNullOrEmpty(x.Release) ? null : x.Release,
-                x.TraceId);
-        });
+    private async Task<IReadOnlyList<ClientErrorSessionModel>> LoadErrorSessionsAsync(List<StoredError> errors, CancellationToken ct)
+    {
+        var sessions = errors
+            .Where(x => x.SessionId is not null)
+            .GroupBy(x => x.SessionId!, StringComparer.Ordinal)
+            .Take(MaxRows)
+            .Select(x => new { SessionId = x.Key, Count = x.Count(), Last = x.First() })
+            .ToList();
+
+        if (sessions.Count == 0)
+        {
+            return [];
+        }
+
+        var ids = sessions.ConvertAll(x => x.Last.Id);
+        var names = await _context.Set<ClientEventLog>()
+            .AsNoTracking()
+            .Where(x => EF.Parameter(ids).Contains(x.Id))
+            .Select(x => new { x.Id, x.Name })
+            .ToDictionaryAsync(x => x.Id, x => x.Name, ct);
+
+        return sessions.ConvertAll(x =>
+            new ClientErrorSessionModel
+            {
+                SessionId = x.SessionId,
+                ErrorCount = x.Count,
+                LastErrorAt = x.Last.Timestamp,
+                LastError = names.GetValueOrDefault(x.Last.Id) ?? "Error",
+                Release = x.Last.Release,
+            });
     }
 
     private async Task<(List<ClientIssueModel> Issues, int Total)> LoadIssuesAsync(
@@ -626,11 +669,11 @@ internal sealed class ClientApplicationQueryService : IClientApplicationQuerySer
 
     private sealed record LatestEvent(ClientEventType Type, DateTime Timestamp, string? Name, string? Url, double? Value, string? Properties, Guid? TraceId, string? SessionId, string? Release);
 
-    private sealed record RecentError(Guid Id, DateTime Timestamp, string? SessionId, string? Release);
+    private sealed record RecentError(Guid Id, DateTime Timestamp, string? SessionId, string? Release, string? Fingerprint);
 
     private sealed record ReleaseRow(string Release, bool IsCurrent, DateTime LastSeenAt, int ErrorCount, int SessionsWithErrors);
 
     private sealed record StoredRequest(string Method, string Path, double DurationMs, bool HasFailed, Guid? TraceId, string? SessionId);
 
-    private sealed record StoredError(Guid Id, string Fingerprint, string ExceptionType, string? Message, string? Url, DateTime Timestamp, string? SessionId, string? Release, Guid? TraceId);
+    private sealed record StoredError(Guid Id, string Fingerprint, DateTime Timestamp, string? SessionId, string? Release);
 }

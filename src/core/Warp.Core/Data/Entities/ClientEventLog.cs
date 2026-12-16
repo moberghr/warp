@@ -68,4 +68,7 @@ public class ClientEventLog
     public DateTime ReceivedAt { get; set; }
 
     public DateTime? ExpireAt { get; set; }
+
+    /// <summary>The issue (<see cref="ErrorGroup.Fingerprint"/>) of an error. Null for other events, and for errors stored before the column existed: those are recomputed on read.</summary>
+    public string? Fingerprint { get; set; }
 }
