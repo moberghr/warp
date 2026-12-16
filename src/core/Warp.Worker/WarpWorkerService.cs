@@ -71,10 +71,7 @@ public class WarpWorkerService<TContext> : IWarpWorkerService
     // The run id the claim stamped on the current job (#347): what a re-finalization's guard compares with.
     private Guid? _claimedRunId;
 
-    // Resolved from the first job's scope: the announcements are internal to Core, and this class's public
-    // constructor cannot take them.
-    private EnqueueAnnouncements? _announcements;
-    private bool _announcementsResolved;
+    private readonly EnqueueAnnouncements? _announcements;
 
     public WarpWorkerService(Guid workerId, IServiceScopeFactory serviceScopeFactory, ILogger<WarpWorkerService<TContext>> logger, IOptions<WarpServerConfiguration> configuration, WorkerGroupConfiguration groupConfiguration, TimeProvider timeProvider, IWarpSqlQueries<TContext> sqlQueries, IWarpNotificationTransport notificationTransport, ServerTaskSignals<TContext> signals, WarpCounterBuffer counterBuffer)
         : this(workerId, serviceScopeFactory, logger, configuration, groupConfiguration, timeProvider, sqlQueries, notificationTransport, signals, counterBuffer, monitor: null)
@@ -96,6 +93,11 @@ public class WarpWorkerService<TContext> : IWarpWorkerService
         _signals = signals;
 
         _counterBuffer = counterBuffer;
+
+        // Resolved here and not when first needed: a handler that outlived its host finishes after the service
+        // provider is disposed (#446). Not a parameter: the type is internal to Core, the constructor is public.
+        using var scope = serviceScopeFactory.CreateScope();
+        _announcements = scope.ServiceProvider.GetService<EnqueueAnnouncements>();
     }
 
     public async Task<bool> GetAndProcessJob(CancellationToken cancellationToken)
@@ -522,19 +524,15 @@ public class WarpWorkerService<TContext> : IWarpWorkerService
         // one notification: published here, it was one round trip per job on this path, and on SQL Server
         // a fan-out to every listening process per job (~2 statements per job more than one per batch).
         var finalized = new Notification(NotificationKind.JobFinalized, FinalizedParentsPayload.Encode(job.ParentJobId, settled));
-        if (!_announcementsResolved)
-        {
-            _announcements = workerScope.ServiceProvider.GetService<EnqueueAnnouncements>();
-            _announcementsResolved = true;
-        }
-
         if (_announcements is { IsActive: true })
         {
             _announcements.Announce([finalized]);
         }
         else
         {
-            await NotificationDispatch.FireAsync(_notificationTransport, [finalized], cancellationToken);
+            // No relay, or it stopped with the host before this handler returned (#446). Not the stopping token:
+            // it has fired by then, and the job is already committed.
+            await NotificationDispatch.FireAsync(_notificationTransport, [finalized], CancellationToken.None);
         }
 
         PerfTrace.Mark(PerfTrace.Done);
