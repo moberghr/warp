@@ -41,13 +41,15 @@ sidebar_position: 6
 **Client observability: keep secrets in URLs out of what is stored.** A public page such as `/success/{key}` carries a secret in its path, and the browser script recorded it: in the page and request URLs, in breadcrumbs, and in error messages and stacks. `RedactedKeys` did not cover any of them ([Secrets in URLs](./features/client-observability.md#secrets-in-urls)).
 
 - **URL patterns.** `o.RedactUrl("/success/{key}")` stores every matching URL as the pattern. The script applies it before it sends an event, and the ingest endpoint applies it again to every field before anything is counted, metered or stored, so an old cached script or a hand-made request cannot bypass it. Without patterns, page and request URLs are stored as before.
+- **The secret itself is replaced too**, wherever else it turns up in the events: in a message that repeats only the key, a property or a breadcrumb. Values shorter than 6 characters are left alone there.
 - **Changed default: breadcrumbs no longer keep query strings and fragments**, as request events already did not. A breadcrumb that read `GET /api/orders?page=2 -> 200` now reads `GET /api/orders -> 200`. Applied at ingest too.
 - **`window.warp.beforeSend`** changes or drops an event in the browser.
 - **`CaptureRequests`, `CaptureBreadcrumbs` and `PersistSessionId`** (all on by default) turn those parts off for a public site, for the whole server or per page with a `data-` attribute on the script tag.
 - **`client.js` is served with `Cache-Control: no-cache` and an `ETag`**, so a changed pattern reaches browsers at their next page load.
-- **One unreadable event no longer costs its batch.** An event the ingest endpoint cannot process is dropped and counted, and the rest of the batch is kept.
+- **One unreadable event no longer costs its batch.** An event the ingest endpoint cannot read (a field of the wrong type, half an emoji) is dropped and counted, and the rest of the batch is kept. It used to be a 400 for the whole batch.
 - **Rows stored before you add a pattern keep their raw URLs** until they expire: by default client events for 7 days, and client issues for 30 days after they were last seen. If they hold secrets, [delete them](./features/client-observability.md#rows-stored-before-you-added-a-pattern) after the upgrade.
-- **API, additive:** `WarpClientObservabilityOptions.RedactUrl`, `UrlRedactor`, `CaptureRequests`, `CaptureBreadcrumbs`, `PersistSessionId`; `ClientUrlRedactor`, `ClientUrlRule`. No migration.
+- **Relative `fetch` calls on a page with a `<base>` tag** are reported under the URL the browser really asks for, and one that goes to another origin no longer gets the trace and session headers.
+- **API, additive:** `WarpClientObservabilityOptions.RedactUrl`, `UrlRedactor`, `CaptureRequests`, `CaptureBreadcrumbs`, `PersistSessionId`; `ClientUrlRedactor`, `ClientUrlRedaction`, `ClientUrlRule`. No migration.
 
 **Docs fix:** the client observability page said a frontend app appears on the Applications roster. It does not: the roster lists running processes. A frontend app's name shows on the Client pages.
 

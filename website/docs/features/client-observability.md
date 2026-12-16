@@ -87,6 +87,24 @@ A matching URL is replaced by the pattern: `/success/Zk3x9` is stored as `/succe
 
 At ingest it covers every text the browser sends: the URL, the message and stack, breadcrumbs, event and error names (which become counter keys), log levels, the release and session id, and property names and values at any depth. [Issues](./error-grouping.md) are built from the redacted event.
 
+### The value is removed, not only the URL
+
+When a URL of an event matches, Warp also takes the secret out of it and replaces that exact value everywhere else: `order Zk3x9abc not found` is stored as `order {key} not found`. The URLs it reads are the page's address, the event's `url`, and the URL in a navigation or fetch breadcrumb. The value is found as written, decoded and percent-encoded. The browser remembers the last 200 such values of the page view; the server looks at the events of one request.
+
+The remembered values stay in the page's memory. They are not written to browser storage, and not sent.
+
+So that ordinary text survives, some values are replaced in their URL only. Know what each rule leaves uncovered:
+
+| Not replaced outside its URL | Why | What stays visible |
+|---|---|---|
+| A value shorter than 6 characters | `12` or `eur` is in too many texts. | A 4-digit code from `/verify/{code}` in a message such as `code 4711 is wrong`. |
+| A segment covered by `{**rest}` that has no digit | Those are mostly plain words, such as `download`. | A secret of letters only under `{**rest}`. Give it its own `{parameter}`, which has no such rule. |
+| A value that is part of a pattern's own text | `public` in `/api/orders/public/{key}` would hide the URLs the pattern is there to find. | That word. |
+
+For what stays visible, use [`beforeSend`](#change-or-drop-an-event) or keep the value out of the message.
+
+The patterns are matched against other text as a second net, which is **best effort**. It finds the usual ways to write a URL in a message or stack, not every deliberate disguise of one.
+
 ### Pattern syntax
 
 Patterns look like route templates:
@@ -103,15 +121,16 @@ How they match:
 - **A longer path matches too**, with its extra segments kept: `/success/Zk3x9/print` becomes `/success/{key}/print`. If what follows is also secret, or the value can hold a `/` of its own, add `{**rest}`.
 - **The query string and fragment of a match are dropped.** They often repeat the secret.
 - **In a message or stack a secret runs to the next `/`, whitespace, double quote, backtick or angle bracket.** Punctuation right after it goes too, and so do the line and column of a stack frame that ends in a redacted segment: `(https://shop.example.com/success/Zk3x9:12:34)` becomes `(https://shop.example.com/success/{key}`. They cannot be told from the end of the secret. A frame in a script file keeps its position.
-- **`.` and `..` segments are resolved first**: `/success/./Zk3x9` is stored as `/success/{key}`.
-- **Every pattern that matches applies, the longest first.** The order you register them in does not matter.
+- **`.` and `..` segments are resolved first**: `/success/./Zk3x9` is stored as `/success/{key}`. If only the unresolved spelling matches (`/success/Zk3x9/../../orders`), the whole URL is stored as `[redacted]`.
+- **Other spellings match too**: a backslash for the slash, percent-encoding, and the `\u002f` style escapes of JSON text inside a message.
+- **Every match of every pattern applies**, also where two overlap: `/success/success/Zk3x9` becomes `/success/{key}/{key}`. The order you register them in does not matter.
 - When in doubt more is removed, not less: `/blog/success/stories` also becomes `/blog/success/{key}`.
 
 A pattern is checked when you register it, and an invalid one throws at startup. It must start with `/` and a literal segment, and have at least one parameter, in at most 256 characters. Not supported: `/{key}` (it would match every path), constraints (`{id:guid}`), optional parameters (`{key?}`), default values, a single-star `{*rest}`, a parameter inside a segment (`order-{key}`), and a scheme, host or query string.
 
 The patterns are part of the public script, so write the parameter's name, never a real value.
 
-The limits: a URL that no pattern covers is stored as it is, and a secret outside a URL (a message that says `order Zk3x9 not found`) is not recognised. Use [`beforeSend`](#change-or-drop-an-event) for those.
+The limits: a URL that no pattern covers is stored as it is, and a secret that is in no URL of the same events is not recognised. That includes a path without a leading slash in a property (`success/Zk3x9`), which looks like any other text with a slash. Use [`beforeSend`](#change-or-drop-an-event) for those.
 
 A script cached from before the upgrade can also send a breadcrumb with a relative path, such as `GET public/Zk3x9 -> 200` for a call made from `/api/orders/`. The server does not know the page it was relative to, so `/api/orders/public/{key}` does not match it. If your pages call relative URLs, also register the end of the path (`o.RedactUrl("/public/{key}")`), which does match, or set `CaptureRequests` or `CaptureBreadcrumbs` to `false`: both are enforced at ingest. The current script sends the full path.
 
@@ -127,20 +146,28 @@ Patterns apply to new events. What was stored earlier keeps the raw URLs until i
 
 - **`ClientEventLog`**: up to `ClientEventLogRetention` (7 days by default).
 - **`ErrorGroup`** rows with source Client (the Issues page): title, location and samples, up to `ErrorGroupRetention` (30 days by default) after the issue was last seen, so longer for one that keeps happening.
+- **`ErrorOccurrence`** rows with source Client: errors that are waiting to be added to an issue, normally for seconds. Left in place, they bring a deleted issue back.
 
-If they hold secrets, delete them once every server runs with the patterns. Nothing else refers to these rows; the counts and trends are kept in `Statistic` and stay.
+If they hold secrets, delete them once every server runs with the patterns and the processes of the old version have stopped. Ingest can stay on: from then on every new row is redacted. Run the statements in this order, so that an error still waiting is gone before its issue is. Nothing else refers to these rows; the counts and trends are kept in `Statistic` and stay.
 
 ```sql
--- PostgreSQL
+-- PostgreSQL (snake_case names); source 4 = Client
 DELETE FROM warp.client_event_log;
-DELETE FROM warp.error_group WHERE source = 4;   -- 4 = Client
+DELETE FROM warp.error_occurrence WHERE source = 4;
+DELETE FROM warp.error_group WHERE source = 4;
 
 -- SQL Server
 DELETE FROM [warp].[ClientEventLog];
+DELETE FROM [warp].[ErrorOccurrence] WHERE [Source] = 4;
 DELETE FROM [warp].[ErrorGroup] WHERE [Source] = 4;
+
+-- SQLite
+DELETE FROM "ClientEventLog";
+DELETE FROM "ErrorOccurrence" WHERE "Source" = 4;
+DELETE FROM "ErrorGroup" WHERE "Source" = 4;
 ```
 
-The names above are the defaults; use your own schema and naming convention if you changed them. This also removes the triage state (resolved, ignored) of the client issues. On a large table delete in batches, or narrow it by application. If your own `warp.track()` names or error names held a URL, look for it in the `Statistic` keys that start with `clientevent:name:` as well. Backups, and an OpenTelemetry backend you export to, are yours to clean.
+The statements use the default schema; adapt them to your own schema and naming convention. This also removes the triage state (resolved, ignored) of the client issues. On a large table delete in batches, or narrow it by application. If your own `warp.track()` names or error names held a URL, look for it in the `Statistic` keys that start with `clientevent:name:` as well. Backups, and an OpenTelemetry backend you export to, are yours to clean.
 
 ## Change or drop an event
 

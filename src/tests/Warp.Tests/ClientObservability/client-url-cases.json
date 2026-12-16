@@ -6,37 +6,8 @@
     "/share/{**path}",
     "/files/{id}",
     "/files/archive/{token}",
-    "/café%20menu/{key}"
-  ],
-  "rules": [
-    {
-      "template": "/api/orders/public/{key}/{**rest}",
-      "expression": "(?:\\\\?/|\\\\u002F|%(?:25)*2F)(?:a|%(?:25)*61|%(?:25)*41)(?:p|%(?:25)*70|%(?:25)*50)(?:i|%(?:25)*69|%(?:25)*49)(?:\\\\?/|\\\\u002F|%(?:25)*2F)+(?:o|%(?:25)*6F|%(?:25)*4F)(?:r|%(?:25)*72|%(?:25)*52)(?:d|%(?:25)*64|%(?:25)*44)(?:e|%(?:25)*65|%(?:25)*45)(?:r|%(?:25)*72|%(?:25)*52)(?:s|%(?:25)*73|%(?:25)*53)(?:\\\\?/|\\\\u002F|%(?:25)*2F)+(?:p|%(?:25)*70|%(?:25)*50)(?:u|%(?:25)*75|%(?:25)*55)(?:b|%(?:25)*62|%(?:25)*42)(?:l|%(?:25)*6C|%(?:25)*4C)(?:i|%(?:25)*69|%(?:25)*49)(?:c|%(?:25)*63|%(?:25)*43)(?:\\\\?/|\\\\u002F|%(?:25)*2F)+[^/?#\\x00-\\x20\"<>`]+(?:(?:\\\\?/|\\\\u002F|%(?:25)*2F)+[^?#\\x00-\\x20\"<>`]*)?"
-    },
-    {
-      "template": "/invites/{team}/join/{code}",
-      "expression": "(?:\\\\?/|\\\\u002F|%(?:25)*2F)(?:i|%(?:25)*69|%(?:25)*49)(?:n|%(?:25)*6E|%(?:25)*4E)(?:v|%(?:25)*76|%(?:25)*56)(?:i|%(?:25)*69|%(?:25)*49)(?:t|%(?:25)*74|%(?:25)*54)(?:e|%(?:25)*65|%(?:25)*45)(?:s|%(?:25)*73|%(?:25)*53)(?:\\\\?/|\\\\u002F|%(?:25)*2F)+[^/?#\\x00-\\x20\"<>`]+(?:\\\\?/|\\\\u002F|%(?:25)*2F)+(?:j|%(?:25)*6A|%(?:25)*4A)(?:o|%(?:25)*6F|%(?:25)*4F)(?:i|%(?:25)*69|%(?:25)*49)(?:n|%(?:25)*6E|%(?:25)*4E)(?:\\\\?/|\\\\u002F|%(?:25)*2F)+[^/?#\\x00-\\x20\"<>`]+"
-    },
-    {
-      "template": "/files/archive/{token}",
-      "expression": "(?:\\\\?/|\\\\u002F|%(?:25)*2F)(?:f|%(?:25)*66|%(?:25)*46)(?:i|%(?:25)*69|%(?:25)*49)(?:l|%(?:25)*6C|%(?:25)*4C)(?:e|%(?:25)*65|%(?:25)*45)(?:s|%(?:25)*73|%(?:25)*53)(?:\\\\?/|\\\\u002F|%(?:25)*2F)+(?:a|%(?:25)*61|%(?:25)*41)(?:r|%(?:25)*72|%(?:25)*52)(?:c|%(?:25)*63|%(?:25)*43)(?:h|%(?:25)*68|%(?:25)*48)(?:i|%(?:25)*69|%(?:25)*49)(?:v|%(?:25)*76|%(?:25)*56)(?:e|%(?:25)*65|%(?:25)*45)(?:\\\\?/|\\\\u002F|%(?:25)*2F)+[^/?#\\x00-\\x20\"<>`]+"
-    },
-    {
-      "template": "/success/{key}",
-      "expression": "(?:\\\\?/|\\\\u002F|%(?:25)*2F)(?:s|%(?:25)*73|%(?:25)*53)(?:u|%(?:25)*75|%(?:25)*55)(?:c|%(?:25)*63|%(?:25)*43)(?:c|%(?:25)*63|%(?:25)*43)(?:e|%(?:25)*65|%(?:25)*45)(?:s|%(?:25)*73|%(?:25)*53)(?:s|%(?:25)*73|%(?:25)*53)(?:\\\\?/|\\\\u002F|%(?:25)*2F)+[^/?#\\x00-\\x20\"<>`]+"
-    },
-    {
-      "template": "/share/{**path}",
-      "expression": "(?:\\\\?/|\\\\u002F|%(?:25)*2F)(?:s|%(?:25)*73|%(?:25)*53)(?:h|%(?:25)*68|%(?:25)*48)(?:a|%(?:25)*61|%(?:25)*41)(?:r|%(?:25)*72|%(?:25)*52)(?:e|%(?:25)*65|%(?:25)*45)(?:\\\\?/|\\\\u002F|%(?:25)*2F)+[^?#\\x00-\\x20\"<>`]*"
-    },
-    {
-      "template": "/files/{id}",
-      "expression": "(?:\\\\?/|\\\\u002F|%(?:25)*2F)(?:f|%(?:25)*66|%(?:25)*46)(?:i|%(?:25)*69|%(?:25)*49)(?:l|%(?:25)*6C|%(?:25)*4C)(?:e|%(?:25)*65|%(?:25)*45)(?:s|%(?:25)*73|%(?:25)*53)(?:\\\\?/|\\\\u002F|%(?:25)*2F)+[^/?#\\x00-\\x20\"<>`]+"
-    },
-    {
-      "template": "/café%20menu/{key}",
-      "expression": "(?:\\\\?/|\\\\u002F|%(?:25)*2F)(?:c|%(?:25)*63|%(?:25)*43)(?:a|%(?:25)*61|%(?:25)*41)(?:f|%(?:25)*66|%(?:25)*46)(?:\\u00E9|%(?:25)*C3%(?:25)*A9|\\\\u00E9|%(?:25)*C3%(?:25)*89|\\\\u00C9)(?:\\u0020|%(?:25)*20|\\\\u0020)(?:m|%(?:25)*6D|%(?:25)*4D)(?:e|%(?:25)*65|%(?:25)*45)(?:n|%(?:25)*6E|%(?:25)*4E)(?:u|%(?:25)*75|%(?:25)*55)(?:\\\\?/|\\\\u002F|%(?:25)*2F)+[^/?#\\x00-\\x20\"<>`]+"
-    }
+    "/café%20menu/{key}",
+    "/links/{accesskey}"
   ],
   "urlInputs": [
     {
@@ -140,7 +111,7 @@
       "expected": "/invites/{team}/join/{code}"
     },
     {
-      "name": "every overlapping pattern applies, the longest first",
+      "name": "overlapping patterns",
       "input": "/files/archive/SECRET",
       "expected": "/files/{id}/{token}"
     },
@@ -217,12 +188,107 @@
     {
       "name": "parent segment that removes the secret",
       "input": "/success/SECRET/../../orders",
-      "expected": "/success/{key}/../../orders"
+      "expected": "[redacted]"
     },
     {
       "name": "dot segments without a match",
       "input": "/orders/./5/../6",
       "expected": "/orders/./5/../6"
+    },
+    {
+      "name": "dot segment in place of the secret",
+      "input": "/success/./SECRET/..",
+      "expected": "[redacted]"
+    },
+    {
+      "name": "parent segment in place of the secret",
+      "input": "/success/../SECRET/..",
+      "expected": "[redacted]"
+    },
+    {
+      "name": "parent segment does not take the host",
+      "input": "https://shop.example/../../success/SECRET",
+      "expected": "https://shop.example/success/{key}"
+    },
+    {
+      "name": "the literal twice",
+      "input": "/success/success/SECRET",
+      "expected": "/success/{key}/{key}"
+    },
+    {
+      "name": "the literal three times",
+      "input": "/success/success/success/SECRET",
+      "expected": "/success/{key}/{key}/{key}"
+    },
+    {
+      "name": "a pattern that starts inside another match",
+      "input": "/invites/success/join/SECRET",
+      "expected": "/invites/{team}/{key}/{code}"
+    },
+    {
+      "name": "a pattern that ends inside another match",
+      "input": "/success/invites/SECRET/join/SECRET",
+      "expected": "/success/{key}/{team}/join/{code}"
+    },
+    {
+      "name": "backslash",
+      "input": "/success\\SECRET",
+      "expected": "/success/{key}"
+    },
+    {
+      "name": "backslashes only",
+      "input": "\\success\\SECRET",
+      "expected": "/success/{key}"
+    },
+    {
+      "name": "mixed separators",
+      "input": "https:\\\\shop.example/x\\..\\success\\/SECRET",
+      "expected": "https:\\\\shop.example/success/{key}"
+    },
+    {
+      "name": "backslash and dot segment",
+      "input": "/success\\.\\SECRET",
+      "expected": "/success/{key}"
+    },
+    {
+      "name": "backslash inside the secret",
+      "input": "/success/SEC\\RET/print",
+      "expected": "/success/{key}/print"
+    },
+    {
+      "name": "encoded backslash",
+      "input": "/login?next=%5Csuccess%5CSECRET",
+      "expected": "/login?next=/success/{key}"
+    },
+    {
+      "name": "encoded separator inside the first of two secrets",
+      "input": "/invites/SEC%2FRET/join/SECRET",
+      "expected": "/invites/{team}/join/{code}"
+    },
+    {
+      "name": "encoded separator before the catch-all",
+      "input": "/api/orders/public/SEC%2FRET",
+      "expected": "/api/orders/public/{key}/{**rest}"
+    },
+    {
+      "name": "only a spelling with dot segments matches",
+      "input": "/success/./SECRET/../../orders",
+      "expected": "[redacted]"
+    },
+    {
+      "name": "a key hidden behind more than one parent segment",
+      "input": "/success/a/../SECRET/../../orders",
+      "expected": "[redacted]"
+    },
+    {
+      "name": "overlap across patterns",
+      "input": "/success/files/SECRET",
+      "expected": "/success/{key}/{id}"
+    },
+    {
+      "name": "line break inside a URL",
+      "input": "/succ\ness/SEC\tRET",
+      "expected": "/success/{key}"
     }
   ],
   "textInputs": [
@@ -320,6 +386,261 @@
       "name": "JSON with a literal as a Unicode escape",
       "input": "{\"url\":\"/caf\\u00e9%20menu/SECRET\"}",
       "expected": "{\"url\":\"/café%20menu/{key}\"}"
+    },
+    {
+      "name": "backslashes",
+      "input": "open https:\\\\shop.example\\success\\SECRET now",
+      "expected": "open https:\\\\shop.example/success/{key} now"
+    },
+    {
+      "name": "JSON with an ASCII letter as a Unicode escape",
+      "input": "{\"url\":\"/\\u0073uccess/SECRET\"}",
+      "expected": "{\"url\":\"/success/{key}\"}"
+    },
+    {
+      "name": "JSON with every letter as a Unicode escape",
+      "input": "{\"url\":\"\\/\\u0073\\u0075\\u0063\\u0063\\u0065\\u0073\\u0073\\/SECRET\"}",
+      "expected": "{\"url\":\"/success/{key}\"}"
+    },
+    {
+      "name": "JSON inside JSON with a Unicode escape",
+      "input": "{\\\"url\\\":\\\"/\\\\u0073uccess/SECRET\\\"}",
+      "expected": "{\\\"url\\\":\\\"/success/{key}\"}"
+    },
+    {
+      "name": "JSON with an escape inside the secret",
+      "input": "{\"url\":\"/success/SEC\\u0052ET\"}",
+      "expected": "{\"url\":\"/success/{key}\"}"
+    },
+    {
+      "name": "no match keeps the escapes",
+      "input": "{\"url\":\"/\\u006frders/5%2f6\"}",
+      "expected": "{\"url\":\"/\\u006frders/5%2f6\"}"
+    },
+    {
+      "name": "everything encoded",
+      "input": "%2Finvites%2FSECRET%2Fjoin%2FSECRET",
+      "expected": "/invites/{team}/join/{code}"
+    },
+    {
+      "name": "only a spelling with dot segments matches",
+      "input": "open /success/./SECRET/../../orders now",
+      "expected": "open [redacted] now"
+    }
+  ],
+  "longInputs": [
+    {
+      "name": "encoded separators",
+      "start": "/invites/",
+      "repeat": "%2F"
+    },
+    {
+      "name": "encoded segments",
+      "start": "/invites/",
+      "repeat": "a%2F"
+    },
+    {
+      "name": "encoded segments with the next literal",
+      "start": "/invites/",
+      "repeat": "a%2Fjoin%2F"
+    },
+    {
+      "name": "the first literal again and again",
+      "start": "",
+      "repeat": "/invites"
+    },
+    {
+      "name": "Unicode-escaped letters",
+      "start": "/",
+      "repeat": "\\u0069"
+    },
+    {
+      "name": "Unicode-escaped literal",
+      "start": "/",
+      "repeat": "\\u0069nvites/a\\u002f"
+    },
+    {
+      "name": "percent-encoded percent signs",
+      "start": "/invites/%",
+      "repeat": "25"
+    },
+    {
+      "name": "separators",
+      "start": "",
+      "repeat": "/"
+    },
+    {
+      "name": "backslashes",
+      "start": "",
+      "repeat": "\\"
+    },
+    {
+      "name": "dot segments",
+      "start": "/invites",
+      "repeat": "/a/.."
+    }
+  ],
+  "valueInputs": [
+    {
+      "name": "the key alone",
+      "urls": [
+        "/success/SECRET"
+      ],
+      "input": "order SECRET not found",
+      "expected": "order {key} not found"
+    },
+    {
+      "name": "the key inside a word",
+      "urls": [
+        "/success/SECRET"
+      ],
+      "input": "id=SECRET; idSECRETx",
+      "expected": "id={key}; id{key}x"
+    },
+    {
+      "name": "a relative path",
+      "urls": [
+        "/success/SECRET"
+      ],
+      "input": "success/SECRET",
+      "expected": "success/{key}"
+    },
+    {
+      "name": "a spelling no pattern matches",
+      "urls": [
+        "/success/SECRET"
+      ],
+      "input": "at /succe-ss/SECRET",
+      "expected": "at /succe-ss/{key}"
+    },
+    {
+      "name": "another URL with the same key",
+      "urls": [
+        "/success/SECRET"
+      ],
+      "input": "GET /receipts/SECRET/pdf",
+      "expected": "GET /receipts/{key}/pdf"
+    },
+    {
+      "name": "decoded",
+      "urls": [
+        "/success/SEC%20RET%2F1"
+      ],
+      "input": "order SEC RET/1 not found",
+      "expected": "order {key} not found"
+    },
+    {
+      "name": "encoded",
+      "urls": [
+        "/success/SEC RET"
+      ],
+      "input": "next=/x/SEC%20RET&y",
+      "expected": "next=/x/{key}&y"
+    },
+    {
+      "name": "encoded in lower case",
+      "urls": [
+        "/success/SEC%2FRET"
+      ],
+      "input": "x=SEC%2fRET",
+      "expected": "x={key}"
+    },
+    {
+      "name": "two parameters",
+      "urls": [
+        "/invites/SECRET-A/join/SECRET-B"
+      ],
+      "input": "SECRET-B of SECRET-A",
+      "expected": "{code} of {team}"
+    },
+    {
+      "name": "the longest first",
+      "urls": [
+        "/success/SECRET",
+        "/files/SECRET-LONG"
+      ],
+      "input": "SECRET-LONG and SECRET",
+      "expected": "{id} and {key}"
+    },
+    {
+      "name": "from a spelling with dot segments",
+      "urls": [
+        "/success/x/../SECRET"
+      ],
+      "input": "order SECRET",
+      "expected": "order {key}"
+    },
+    {
+      "name": "from a URL in a query",
+      "urls": [
+        "/login?next=%2Fsuccess%2FSECRET"
+      ],
+      "input": "order SECRET",
+      "expected": "order {key}"
+    },
+    {
+      "name": "a short value is left alone",
+      "urls": [
+        "/success/eur12"
+      ],
+      "input": "paid in eur12",
+      "expected": "paid in eur12"
+    },
+    {
+      "name": "a short value after decoding is left alone",
+      "urls": [
+        "/success/%61%62"
+      ],
+      "input": "ab %61%62",
+      "expected": "ab %61%62"
+    },
+    {
+      "name": "the words of a pattern are left alone",
+      "urls": [
+        "/invites/public/join/archive"
+      ],
+      "input": "the public archive",
+      "expected": "the public archive"
+    },
+    {
+      "name": "a word under a catch-all is left alone",
+      "urls": [
+        "/api/orders/public/SECRET/download"
+      ],
+      "input": "download of SECRET",
+      "expected": "download of {key}"
+    },
+    {
+      "name": "a key under a catch-all",
+      "urls": [
+        "/share/folder/SECRET-1"
+      ],
+      "input": "folder SECRET-1",
+      "expected": "folder {**path}"
+    },
+    {
+      "name": "a URL without a match",
+      "urls": [
+        "/orders/123456"
+      ],
+      "input": "order 123456",
+      "expected": "order 123456"
+    },
+    {
+      "name": "an already redacted URL",
+      "urls": [
+        "/success/{key}"
+      ],
+      "input": "the {key} of",
+      "expected": "the {key} of"
+    },
+    {
+      "name": "a word of the parameter name is left alone",
+      "urls": [
+        "/links/accessKey"
+      ],
+      "input": "no accessKey given",
+      "expected": "no accessKey given"
     }
   ]
 }

@@ -1,48 +1,22 @@
 using System.Globalization;
-using System.Text;
-using System.Text.RegularExpressions;
 
 namespace Warp.Core.ClientObservability;
 
-/// <summary>
-/// One validated URL pattern of <see cref="WarpClientObservabilityOptions.RedactUrl"/> (§8.27), compiled once.
-/// <see cref="Expression"/> is the single matching implementation: the server runs it at ingest and the shipped
-/// browser script runs the same source, so it may only use syntax that .NET (non-backtracking) and JavaScript
-/// read the same way: no lookarounds, no backreferences.
-/// </summary>
+/// <summary>One validated URL pattern of <see cref="WarpClientObservabilityOptions.RedactUrl"/> (§8.27).</summary>
 public sealed class ClientUrlRule
 {
     private const int MaxLength = 256;
 
-    // A path separator: plain, JSON-escaped (\/ or \u002F), or percent-encoded at any depth (%2F, %252F), because
-    // a URL is often carried inside a JSON text or another URL's query string.
-    private const string Separator = @"(?:\\?/|\\u002F|%(?:25)*2F)";
-
-    // A parameter takes everything up to the next separator, query, fragment or end of the URL.
-    private const string Parameter = """[^/?#\x00-\x20"<>`]+""";
-
-    private const string Remainder = """[^?#\x00-\x20"<>`]*""";
-
-    private ClientUrlRule(string template, int segmentCount, string expression)
+    private ClientUrlRule(string template, ClientUrlRuleSegment[] segments)
     {
         Template = template;
-        SegmentCount = segmentCount;
-        Expression = expression;
-
-        // Non-backtracking: this runs on a public endpoint over caller-supplied strings, so it must stay linear. That
-        // also makes a timeout pointless, so a host's REGEX_DEFAULT_MATCH_TIMEOUT is not taken over.
-        Regex = new Regex(expression, RegexOptions.NonBacktracking | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, Regex.InfiniteMatchTimeout);
+        Segments = segments;
     }
 
     /// <summary>The pattern as registered; a matching value is stored as this text.</summary>
     public string Template { get; }
 
-    /// <summary>The regular expression source, matched ignoring case.</summary>
-    public string Expression { get; }
-
-    internal int SegmentCount { get; }
-
-    internal Regex Regex { get; }
+    internal ClientUrlRuleSegment[] Segments { get; }
 
     internal static ClientUrlRule Parse(string pattern)
     {
@@ -59,130 +33,67 @@ public sealed class ClientUrlRule
         }
 
         var template = pattern.TrimEnd('/');
-        var segments = template.Split('/')[1..];
-        var expression = new StringBuilder();
-        var hasParameter = false;
+        var texts = template.Split('/')[1..];
+        var segments = texts
+            .Select((x, i) => ParseSegment(pattern, x, isFirst: i == 0, isLast: i == texts.Length - 1))
+            .ToArray();
 
-        for (var i = 0; i < segments.Length; i++)
-        {
-            var segment = segments[i];
-            expression.Append(Separator);
-            if (i > 0)
-            {
-                expression.Append('+');
-            }
-
-            if (segment.StartsWith('{') && segment.EndsWith('}'))
-            {
-                if (i == 0)
-                {
-                    throw Invalid(pattern, "its first segment must be literal, or it would match every path");
-                }
-
-                var name = segment[1..^1];
-                var isCatchAll = name.StartsWith("**", StringComparison.Ordinal);
-                if (isCatchAll && i != segments.Length - 1)
-                {
-                    throw Invalid(pattern, $"'{segment}' must be the last segment");
-                }
-
-                if (!IsParameterName(isCatchAll ? name[2..] : name))
-                {
-                    throw Invalid(pattern, $"'{segment}' is not a parameter; use {{name}} or a last {{**name}}, without constraint, default value or '?'");
-                }
-
-                hasParameter = true;
-                expression.Append(isCatchAll ? Remainder : Parameter);
-
-                continue;
-            }
-
-            AppendLiteral(expression, pattern, segment);
-        }
-
-        if (!hasParameter)
+        if (Array.TrueForAll(segments, x => x.Kind == ClientUrlRuleSegmentKind.Literal))
         {
             throw Invalid(pattern, "it has no {parameter}, so there is nothing to redact");
         }
 
-        return new ClientUrlRule(template, segments.Length, MakeCatchAllOptional(expression.ToString(), segments));
+        return new ClientUrlRule(template, segments);
     }
 
-    // /orders/{key}/{**rest} also covers /orders/SECRET on its own. Not after a literal: /share/{**path} would
-    // then match the start of /shared.
-    private static string MakeCatchAllOptional(string expression, string[] segments)
+    private static ClientUrlRuleSegment ParseSegment(string pattern, string text, bool isFirst, bool isLast)
     {
-        if (!segments[^1].StartsWith("{**", StringComparison.Ordinal) || !segments[^2].StartsWith('{'))
+        if (!text.StartsWith('{') || !text.EndsWith('}'))
         {
-            return expression;
+            return new ClientUrlRuleSegment(ClientUrlRuleSegmentKind.Literal, text, ParseLiteral(pattern, text));
         }
 
-        var tail = $"{Separator}+{Remainder}";
+        if (isFirst)
+        {
+            throw Invalid(pattern, "its first segment must be literal, or it would match every path");
+        }
 
-        return $"{expression[..^tail.Length]}(?:{tail})?";
+        var name = text[1..^1];
+        var isCatchAll = name.StartsWith("**", StringComparison.Ordinal);
+        if (isCatchAll && !isLast)
+        {
+            throw Invalid(pattern, $"'{text}' must be the last segment");
+        }
+
+        if (!IsParameterName(isCatchAll ? name[2..] : name))
+        {
+            throw Invalid(pattern, $"'{text}' is not a parameter; use {{name}} or a last {{**name}}, without constraint, default value or '?'");
+        }
+
+        return new ClientUrlRuleSegment(isCatchAll ? ClientUrlRuleSegmentKind.CatchAll : ClientUrlRuleSegmentKind.Parameter, text, string.Empty);
     }
 
-    private static void AppendLiteral(StringBuilder expression, string pattern, string segment)
+    private static string ParseLiteral(string pattern, string text)
     {
-        if (segment.Length == 0)
+        if (text.Length == 0)
         {
             throw Invalid(pattern, "it has an empty segment");
         }
 
-        if (segment.Any(x => char.IsWhiteSpace(x) || char.IsControl(x) || "{}*?#\"<>`\\".Contains(x, StringComparison.Ordinal)))
+        if (text.Any(x => char.IsWhiteSpace(x) || char.IsControl(x) || "{}*?#\"<>`\\".Contains(x, StringComparison.Ordinal)))
         {
-            throw Invalid(pattern, $"'{segment}' mixes literal text with a character that is not allowed there; a parameter must be a whole segment");
+            throw Invalid(pattern, $"'{text}' mixes literal text with a character that is not allowed there; a parameter must be a whole segment");
         }
 
-        // Every character also matches its percent-encoded form: a browser keeps %73 for 's' as it was typed,
-        // and the server still routes it.
-        foreach (var rune in Uri.UnescapeDataString(segment).EnumerateRunes())
+        // A URL is split at separators and loses its dot segments before it is compared, so this would silently
+        // match nothing.
+        var literal = Uri.UnescapeDataString(text);
+        if (literal is "." or ".." || literal.AsSpan().ContainsAny('/', '\\'))
         {
-            var encoded = new[] { Rune.ToLowerInvariant(rune), Rune.ToUpperInvariant(rune) }
-                .Distinct()
-                .SelectMany(Encoded);
-
-            expression
-                .Append("(?:")
-                .Append(Escaped(rune))
-                .Append('|')
-                .AppendJoin('|', encoded)
-                .Append(')');
-        }
-    }
-
-    private static IEnumerable<string> Encoded(Rune rune)
-    {
-        yield return PercentEncoded(rune);
-
-        // A JSON writer may spell anything but plain letters and digits as \uXXXX.
-        if (!rune.IsAscii || !Rune.IsLetterOrDigit(rune))
-        {
-            yield return string.Concat(rune.ToString().Select(x => string.Create(CultureInfo.InvariantCulture, $@"\\u{(int)x:X4}")));
-        }
-    }
-
-    private static string PercentEncoded(Rune rune)
-    {
-        Span<byte> utf8 = stackalloc byte[4];
-        var length = rune.EncodeToUtf8(utf8);
-        var result = new StringBuilder();
-        foreach (var value in utf8[..length])
-        {
-            result.Append(CultureInfo.InvariantCulture, $"%(?:25)*{value:X2}");
+            throw Invalid(pattern, $"'{text}' is a dot segment or holds an encoded separator");
         }
 
-        return result.ToString();
-    }
-
-    private static string Escaped(Rune rune)
-    {
-        if (rune.IsAscii && Rune.IsLetterOrDigit(rune))
-        {
-            return rune.ToString();
-        }
-
-        return string.Concat(rune.ToString().Select(x => string.Create(CultureInfo.InvariantCulture, $"\\u{(int)x:X4}")));
+        return literal;
     }
 
     private static bool IsParameterName(string name)

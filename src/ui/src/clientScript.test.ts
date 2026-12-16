@@ -18,7 +18,7 @@ interface SentEvent {
   breadcrumbs?: { type: string; data?: string }[];
   props?: Record<string, unknown>;
 }
-interface SentBatch { key: string; session: string; events: SentEvent[] }
+interface SentBatch { key: string; session: string; release?: string; events: SentEvent[] }
 interface Warp {
   log(level: string, message: string, props?: object): void;
   track(name: string, props?: object): void;
@@ -26,11 +26,12 @@ interface Warp {
 }
 type Handler = (event: unknown) => void;
 
-function openPage({ config = {}, attributes = {}, pathname = SECRET_PAGE, warp }: {
-  config?: object; attributes?: Record<string, string>; pathname?: string; warp?: object;
+function openPage({ config = {}, attributes = {}, pathname = SECRET_PAGE, warp, baseURI, hasFetch = true }: {
+  config?: object; attributes?: Record<string, string>; pathname?: string; warp?: object; baseURI?: string; hasFetch?: boolean;
 } = {}) {
   const posts: { body: string; batch: SentBatch }[] = [];
   const pageCalls: { url: string; headers: Headers }[] = [];
+  const beacons: string[] = [];
   const storage = new Map<string, string>();
   const handlers: Record<string, Handler> = {};
   const timers: (() => void)[] = [];
@@ -53,22 +54,23 @@ function openPage({ config = {}, attributes = {}, pathname = SECRET_PAGE, warp }
   const history = { pushState: (...args: unknown[]) => { void args; } };
 
   new Function(
-    'window', 'document', 'location', 'history', 'sessionStorage', 'fetch', 'addEventListener', 'setTimeout',
+    'window', 'document', 'location', 'history', 'sessionStorage', 'fetch', 'addEventListener', 'setTimeout', 'navigator',
     script.replace('/*warp-config*/{}', JSON.stringify(config)),
   )(
     window,
-    { currentScript: { getAttribute: (name: string) => attrs[name] ?? null, src: '' }, addEventListener: on, baseURI: location.href },
+    { currentScript: { getAttribute: (name: string) => attrs[name] ?? null, src: '' }, addEventListener: on, baseURI: baseURI ?? location.href },
     location,
     history,
     { getItem: (key: string) => storage.get(key) ?? null, setItem: (key: string, value: string) => storage.set(key, value) },
-    nativeFetch,
+    hasFetch ? nativeFetch : undefined,
     on,
     (callback: () => void) => timers.push(callback),
+    { sendBeacon: (url: string) => beacons.push(url) },
   );
 
   return {
     warp: window.warp as Warp,
-    posts, pageCalls, storage, handlers, history,
+    posts, pageCalls, beacons, storage, location, handlers, history,
     fetch: (url: string) => window.fetch(url, {}),
     fail: (message: string, stack?: string) => handlers.error({ message, error: { name: 'TypeError', message, stack } }),
     send: () => {
@@ -78,7 +80,7 @@ function openPage({ config = {}, attributes = {}, pathname = SECRET_PAGE, warp }
   };
 }
 
-const patterns = { urls: cases.rules };
+const patterns = { urls: cases.patterns };
 
 describe('URL patterns', () => {
   it.each(cases.urlInputs)('URL: $name', ({ input, expected }) => {
@@ -91,6 +93,99 @@ describe('URL patterns', () => {
     const page = openPage({ config: patterns });
     page.warp.log('info', input);
     expect(page.send()[0].message).toBe(expected);
+  });
+
+  it.each(cases.valueInputs)('values of the URLs: $name', ({ urls, input, expected }) => {
+    const page = openPage({ config: patterns, pathname: '/orders', warp: { beforeSend: (event: SentEvent) => ({ ...event, breadcrumbs: urls.map(data => ({ type: 'navigation', data })) }) } });
+    page.warp.log('info', input);
+    // A breadcrumb keeps no query, so a URL inside one is only seen in the page's own address.
+    if (urls[0].includes('?')) { page.location.href = `https://shop.example${urls[0]}`; page.warp.log('info', input); }
+    expect(page.send().at(-1)!.message).toBe(expected);
+  });
+
+  it('remember the key of a page after the page has moved on', () => {
+    const page = openPage({ config: patterns });
+    page.location.href = 'https://shop.example/orders';
+    page.location.pathname = '/orders';
+    page.warp.track('late SECRET', { SECRET: { href: 'success/SECRET' } });
+    const [event] = page.send();
+    expect(event).toMatchObject({ name: 'late {key}', url: '/orders', props: { '{key}': { href: 'success/{key}' } } });
+  });
+
+  it('keep the remembered keys in memory: not stored in the browser, and not sent', () => {
+    const page = openPage({ config: patterns });
+    page.history.pushState({}, '', '/files/OTHER-SECRET');
+    page.fail('SECRET and OTHER-SECRET');
+    page.send();
+    expect([...page.storage.keys()]).toEqual(['warp.session']);
+    expect(JSON.stringify([...page.storage])).not.toContain('SECRET');
+    expect(page.posts).toHaveLength(1);
+    expect(page.posts[0].body).not.toContain('SECRET');
+    expect(Object.keys(page.posts[0].batch).filter(name => name !== 'release').sort()).toEqual(['events', 'key', 'session']);
+    // The other places a browser offers.
+    expect(script).not.toMatch(/localStorage|indexedDB|document\.cookie|caches\b|window\.name/);
+  });
+
+  it('take the key of a request, also one the pattern sees only once the URL is resolved', async () => {
+    const page = openPage({ config: patterns, pathname: '/orders', baseURI: 'https://shop.example/api/orders/' });
+    await page.fetch('public/SECRET?x=1');
+    page.fail('SECRET failed');
+    expect(page.send()[1].message).toBe('{key} failed');
+  });
+
+  it.each([
+    ['navigation', '/success/SEC RET', '/success/{key}'],
+    ['navigation', '/orders?token=x -> SECRET', '/orders'],
+    ['navigation', '/orders?token=x -> 200', '/orders'],
+    ['fetch', 'GET /success/SEC RET -> 200', 'GET /success/{key} -> 200'],
+    ['fetch', 'GET /orders?token=x -> SECRET', 'GET /orders'],
+    ['click', 'A#x -> y', 'A#x -> y'],
+  ])('read the data of a %s breadcrumb as the URL it is: %s', (type, data, expected) => {
+    const page = openPage({ config: patterns, warp: { beforeSend: (event: SentEvent) => ({ ...event, breadcrumbs: [{ type, data }] }) } });
+    page.fail('x');
+    expect(page.send()[0].breadcrumbs![0].data).toBe(expected);
+  });
+
+  // The browser's own thread runs this, so a crafted path must not be able to hold it up.
+  it.each(cases.longInputs)('take linear time: $name', ({ start, repeat }) => {
+    const page = openPage({ config: patterns });
+    page.warp.log('info', start + repeat.repeat(64 * 1024 / repeat.length));
+    const started = performance.now();
+    page.send();
+    expect(performance.now() - started).toBeLessThan(1000);
+  });
+
+  it('cover property names, the release and the session, and leave the ingest key alone', () => {
+    const page = openPage({ config: patterns, attributes: { 'data-release': SECRET_PAGE, 'data-key': '/success/pk' } });
+    page.storage.set('warp.session', SECRET_PAGE);
+    page.warp.track('x', { [SECRET_PAGE]: { [SECRET_PAGE]: [SECRET_PAGE] }, ['__proto__']: 1, at: new Date(0), left: undefined });
+    page.send();
+
+    expect(page.posts[0].body).not.toContain('SECRET');
+    expect(page.posts[0].batch).toMatchObject({ key: '/success/pk', release: '/success/{key}' });
+    expect(page.posts[0].batch.events[0].props).toMatchObject({
+      '/success/{key}': { '/success/{key}': ['/success/{key}'] }, at: '1970-01-01T00:00:00.000Z',
+    });
+    expect(page.posts[0].batch.events[0].props).not.toHaveProperty('left');
+  });
+
+  it.each([
+    [SECRET_PAGE, 0],
+    ['/orders', 1],
+  ])('keep the referrer of a beacon from carrying the page URL: %s', (pathname, sent) => {
+    const page = openPage({ config: patterns, pathname, hasFetch: false });
+    page.warp.log('info', 'x');
+    page.send();
+    expect(page.beacons).toHaveLength(sent);
+  });
+
+  it('match a request the page makes relative to its <base>', async () => {
+    const page = openPage({ config: patterns, pathname: '/page/index', baseURI: 'https://shop.example/api/orders/' });
+    await page.fetch('public/SECRET');
+    page.fail('x');
+    const [request, error] = page.send();
+    expect(request.url).toBe('/api/orders/public/{key}/{**rest}');
+    expect(error.breadcrumbs![0].data).toBe('GET /api/orders/public/{key}/{**rest} -> 200');
   });
 
   it('keep a secret out of everything a page sends', async () => {
@@ -144,6 +239,15 @@ describe('without options', () => {
     expect(error.breadcrumbs!.map(x => x.data)).toEqual(['GET /api/orders/5 -> 200', '/orders', undefined]);
     expect(page.pageCalls[0].headers.has('traceparent')).toBe(true);
     expect(page.storage.get('warp.session')).toBe(page.posts[0].batch.session);
+  });
+});
+
+describe('a <base> on another origin', () => {
+  it('gets no trace or session headers on a relative call', async () => {
+    const page = openPage({ baseURI: 'https://cdn.example/' });
+    await page.fetch('lib.js');
+    expect(page.pageCalls[0].headers.has('traceparent')).toBe(false);
+    expect(page.pageCalls[0].headers.has('baggage')).toBe(false);
   });
 });
 

@@ -110,8 +110,13 @@ public sealed class ClientIngestRedactionTests
         Crumbs(host).ShouldBe(["/success/{key}"]);
     }
 
-    [Fact]
-    public async Task Post_OneEventCannotBeRead_IsDroppedAndCountedAndTheRestIsKept()
+    [Theory]
+    [InlineData("null")]
+    [InlineData("42")]
+    [InlineData("""{"type":"log","message":42}""")]
+    [InlineData("""{"type":"log","message":"cut \ud83d"}""")]
+    [InlineData("""{"type":"log","mess\ud83dage":"x"}""")]
+    public async Task Post_OneEventCannotBeRead_IsDroppedAndCountedAndTheRestIsKept(string malformed)
     {
         var dropped = 0L;
         using var listener = new MeterListener
@@ -128,10 +133,73 @@ public sealed class ClientIngestRedactionTests
         listener.Start();
         await using var host = await ClientIngestTestHost.StartAsync(x => x.RedactUrl("/success/{key}"));
 
-        await host.PostAsync("""{"events":[{"type":"log","message":"first"},null,{"type":"log","message":"last"}]}""");
+        await host.PostAsync($$"""{"events":[{"type":"log","message":"first"},{{malformed}},{"type":"log","message":"last"}]}""");
 
         host.Records.Select(x => x.Message).ShouldBe(["first", "last"]);
         dropped.ShouldBeGreaterThanOrEqualTo(1);
+    }
+
+    [Theory]
+    [InlineData("42")]
+    [InlineData("\"\\ud83d\"")]
+    public async Task Post_SessionAndReleaseAreUnreadable_KeepsTheEventsWithoutThem(string value)
+    {
+        await using var host = await ClientIngestTestHost.StartAsync();
+
+        await host.PostAsync($$"""{"session":{{value}},"release":{{value}},"events":[{"type":"log","message":"x"}]}""");
+
+        var record = host.Records.ShouldHaveSingleItem();
+        record.SessionId.ShouldBeNull();
+        record.Release.ShouldBeNull();
+    }
+
+    [Fact]
+    public async Task Post_UrlOfOneEventHoldsTheKey_IsReplacedInEveryFieldOfTheBatch()
+    {
+        await using var host = await ClientIngestTestHost.StartAsync(x => x.RedactUrl("/success/{key}"));
+
+        await host.PostAsync("""
+            {"session":"s-SECRET","release":"r-SECRET","events":[
+              {"type":"error","name":"E-SECRET","message":"order SECRET not found","stack":"at f (SECRET)","url":"/receipts/SECRET",
+               "props":{"id-SECRET":{"href":"success/SECRET","x":["SECRET"]}},
+               "breadcrumbs":[{"type":"click","data":"A#SECRET"},{"type":"navigation","data":"/receipts/SECRET"},{"type":"x","SECRET":"SECRET"}]},
+              {"type":"log","level":"SECRET","message":"x","url":"/success/SECRET"}]}
+            """);
+
+        host.Records.Count.ShouldBe(2);
+        host.Records.ShouldAllBe(x => !JsonSerializer.Serialize(x).Contains("SECRET", StringComparison.Ordinal));
+        host.Records[0].Message.ShouldBe("order {key} not found");
+        host.Records[0].Properties.ShouldBe("""{"id-{key}":{"href":"success/{key}","x":["{key}"]}}""");
+    }
+
+    [Theory]
+    [InlineData("fetch", "GET /success/SECRET?x=1 -> 200")]
+    [InlineData("navigation", "/success/SECRET")]
+    public async Task Post_OnlyABreadcrumbHoldsTheKey_IsReplacedInTheMessage(string type, string data)
+    {
+        await using var host = await ClientIngestTestHost.StartAsync(x => x.RedactUrl("/success/{key}"));
+
+        await host.PostAsync($$"""{"events":[{"type":"error","message":"order SECRET","breadcrumbs":[{"type":"{{type}}","data":"{{data}}"}]}]}""");
+
+        host.Records.ShouldHaveSingleItem().Message.ShouldBe("order {key}");
+    }
+
+    [Theory]
+    [InlineData("navigation", "/success/SEC RET", "/success/{key}")]
+    [InlineData("navigation", "/orders?token=x -> SECRET", "/orders")]
+    [InlineData("navigation", "/orders?token=x -> 200", "/orders")]
+    [InlineData("fetch", "GET /success/SEC RET -> 200", "GET /success/{key} -> 200")]
+    [InlineData("fetch", "GET /orders?token=x -> SECRET", "GET /orders")]
+    [InlineData("fetch", "GET /orders?token=x -> 404", "GET /orders -> 404")]
+    [InlineData("fetch", "/orders?token=x", "/orders")]
+    [InlineData("click", "A#x -> y", "A#x -> y")]
+    public async Task Post_BreadcrumbOfAnOlderScript_IsReadAsTheUrlItIs(string type, string data, string expected)
+    {
+        await using var host = await ClientIngestTestHost.StartAsync(x => x.RedactUrl("/success/{key}"));
+
+        await host.PostAsync($$"""{"events":[{"type":"error","breadcrumbs":[{"type":"{{type}}","data":"{{data}}"}]}]}""");
+
+        Crumbs(host).ShouldBe([expected]);
     }
 
     [Fact]
@@ -199,7 +267,7 @@ public sealed class ClientIngestRedactionTests
         using var response = await host.Client.GetAsync(ClientIngestTestHost.IngestPath + "/client.js", ct);
         var script = await response.Content.ReadAsStringAsync(ct);
 
-        script.ShouldContain("\"template\":\"/success/{key}\"");
+        script.ShouldContain("\"urls\":[\"/success/{key}\"]");
         script.ShouldContain("\"requests\":false");
         script.ShouldNotContain("warp-config");
 

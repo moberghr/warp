@@ -7,7 +7,7 @@ namespace Warp.Core.ClientObservability;
 /// Replaces the URLs that match a registered pattern with the pattern itself (§8.27), in a value that is a URL
 /// and in free text that holds URLs. Built from <see cref="WarpClientObservabilityOptions.RedactUrl"/>; the
 /// ingest endpoint applies it before anything is metered, counted or stored. The shipped browser script mirrors
-/// the token handling below; the matching itself is shared (<see cref="ClientUrlRule.Expression"/>).
+/// this class and <see cref="ClientUrlPath"/>.
 /// </summary>
 public sealed class ClientUrlRedactor
 {
@@ -18,9 +18,11 @@ public sealed class ClientUrlRedactor
     // Every spelling of a path separator starts with one of these.
     private static readonly SearchValues<char> PathMarks = SearchValues.Create("/%\\");
 
+    private const string Placeholder = "[redacted]";
+
     private readonly List<ClientUrlRule> _rules = [];
 
-    /// <summary>The registered patterns in the order they are applied: the longest first, so a general pattern never hides a more specific one.</summary>
+    /// <summary>The registered patterns the longest first: where two of them name the same segment, the name of the first is stored.</summary>
     public IReadOnlyList<ClientUrlRule> Rules => _rules;
 
     /// <summary>Redacts a value that is one URL or path, relative ones included.</summary>
@@ -31,13 +33,15 @@ public sealed class ClientUrlRedactor
             return value;
         }
 
-        // The whole value is the URL, so a character that would end it in free text is part of it here.
-        var url = value.AsSpan().ContainsAny(Terminators)
-            ? string.Concat(value.Select(x => Terminators.Contains(x) ? "%20" : x.ToString()))
-            : value;
-
-        return RedactToken(url, isUrl: true) ?? value;
+        return RedactToken(AsOneToken(value), isUrl: true) ?? value;
     }
+
+    /// <summary>
+    /// The redaction of one batch: besides the patterns, it replaces the values that <paramref name="urls"/> (the
+    /// URL fields of the batch) hold where a pattern has a parameter, wherever they turn up.
+    /// </summary>
+    public ClientUrlRedaction ForUrls(IEnumerable<string?> urls)
+        => new(this, urls);
 
     /// <summary>
     /// Redacts every matching URL in free text. A URL runs to the next whitespace, double quote, backtick or angle
@@ -74,6 +78,17 @@ public sealed class ClientUrlRedactor
         return result?.Append(value, copied, value.Length - copied).ToString() ?? value;
     }
 
+    internal List<ClientUrlValue> ValuesOf(string? url)
+    {
+        var values = new List<ClientUrlValue>();
+        if (MayMatch(url))
+        {
+            RedactToken(AsOneToken(url), isUrl: true, values);
+        }
+
+        return values;
+    }
+
     internal void Add(string pattern)
     {
         var rule = ClientUrlRule.Parse(pattern);
@@ -82,80 +97,70 @@ public sealed class ClientUrlRedactor
             return;
         }
 
-        var index = _rules.FindIndex(x => x.SegmentCount < rule.SegmentCount);
+        var index = _rules.FindIndex(x => x.Segments.Length < rule.Segments.Length);
         _rules.Insert(index < 0 ? _rules.Count : index, rule);
     }
 
     private bool MayMatch([System.Diagnostics.CodeAnalysis.NotNullWhen(true)] string? value)
         => _rules.Count > 0 && value is not null && value.AsSpan().ContainsAny(PathMarks);
 
+    // The whole value is the URL, so a character that would end it in free text is part of it here. A browser drops
+    // tabs and line breaks from a URL.
+    private static string AsOneToken(string value)
+        => value.AsSpan().ContainsAny(Terminators)
+            ? string.Concat(value.Where(x => x is not ('\t' or '\r' or '\n')).Select(x => Terminators.Contains(x) ? "%20" : x.ToString()))
+            : value;
+
     // Null when no pattern matches, so the caller keeps the original.
-    private string? RedactToken(string token, bool isUrl)
+    private string? RedactToken(string token, bool isUrl, ICollection<ClientUrlValue>? values = null)
     {
-        var isRelative = isUrl && token[0] != '/';
+        var isRelative = isUrl && token.Length > 0 && token[0] is not ('/' or '\\');
         var url = isRelative ? $"/{token}" : token;
-        var resolved = ResolveDotSegments(url);
 
-        // The URL as written too: /success/SECRET/../x resolves to a path without the secret, but still shows it.
-        var redacted = Apply(resolved) ?? (ReferenceEquals(resolved, url) ? null : Apply(url));
+        // Each path in the token on its own: a URL's query can hold another URL. The query string and fragment of a
+        // matched URL go too: they often repeat the secret.
+        var start = 0;
+        while (start < url.Length)
+        {
+            var length = url.AsSpan(start).IndexOfAny('?', '#');
+            var end = length < 0 ? url.Length : start + length;
+            if (RedactPath(url[start..end], values) is { } path)
+            {
+                if (ReferenceEquals(path, Placeholder))
+                {
+                    return Placeholder;
+                }
 
-        return isRelative ? redacted?[1..] : redacted;
+                var redacted = url[..start] + path;
+
+                return isRelative ? redacted[1..] : redacted;
+            }
+
+            start = end + 1;
+        }
+
+        return null;
     }
 
-    private string? Apply(string url)
+    private string? RedactPath(string text, ICollection<ClientUrlValue>? values)
     {
-        var isMatch = false;
-        foreach (var rule in _rules)
+        if (!text.AsSpan().ContainsAny(PathMarks))
         {
-            var match = rule.Regex.Match(url);
-            if (!match.Success)
-            {
-                continue;
-            }
-
-            isMatch = true;
-
-            // The query string and fragment of a matched URL go too: they often repeat the secret.
-            var query = url.AsSpan(match.Index).IndexOfAny('?', '#');
-            if (query >= 0)
-            {
-                url = url[..(match.Index + query)];
-            }
-
-            url = rule.Regex.Replace(url, _ => rule.Template);
+            return null;
         }
 
-        return isMatch ? url : null;
-    }
+        var path = ClientUrlPath.Parse(text);
+        var resolved = path.WithoutDotSegments(resolve: true);
 
-    // /success/./SECRET and /success/x/../SECRET are /success/SECRET to the server that answers them. Only a plain
-    // '/' needs this: a parameter that starts after an encoded separator takes all that follows.
-    private static string ResolveDotSegments(string url)
-    {
-        if (!url.Contains("/.", StringComparison.Ordinal) && !url.Contains("/%", StringComparison.Ordinal))
+        if (resolved.Redact(_rules, values) is { } redacted)
         {
-            return url;
+            return redacted;
         }
 
-        var kept = new List<string>();
-        var isChanged = false;
-        foreach (var segment in url.Split('/'))
-        {
-            var name = segment.Replace("%2E", ".", StringComparison.OrdinalIgnoreCase).TrimEnd('\\');
-            if (name is not ("." or ".."))
-            {
-                kept.Add(segment);
-
-                continue;
-            }
-
-            isChanged = true;
-            if (name.Length == 2 && kept.Count > 1)
-            {
-                kept.RemoveAt(kept.Count - 1);
-            }
-        }
-
-        return isChanged ? string.Join('/', kept) : url;
+        // /success/SECRET/../../orders resolves to a path without the secret, but still shows it. Which of its
+        // segments is the secret cannot be said, so the whole URL goes.
+        return !ReferenceEquals(resolved, path) && path.WithoutDotSegments(resolve: false).Redact(_rules, values) is not null
+            ? Placeholder
+            : null;
     }
 }

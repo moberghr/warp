@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text.Json;
 using Shouldly;
 using Warp.Core.ClientObservability;
@@ -16,12 +17,40 @@ public sealed class ClientUrlRedactorTests
         File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "ClientObservability", "client-url-cases.json")),
         JsonSerializerOptions.Web)!;
 
-    public static TheoryData<string, string, string> Urls => ToTheoryData(Cases.UrlInputs);
+    public static TheoryData<string, string, string> WholeUrls => ToTheoryData(Cases.UrlInputs);
 
     public static TheoryData<string, string, string> Texts => ToTheoryData(Cases.TextInputs);
 
+    public static TheoryData<string, string[], string, string> UrlValues
+    {
+        get
+        {
+            var data = new TheoryData<string, string[], string, string>();
+            foreach (var item in Cases.ValueInputs)
+            {
+                data.Add(item.Name, item.Urls, item.Input, item.Expected);
+            }
+
+            return data;
+        }
+    }
+
+    public static TheoryData<string, string, string> LongTexts
+    {
+        get
+        {
+            var data = new TheoryData<string, string, string>();
+            foreach (var item in Cases.LongInputs)
+            {
+                data.Add(item.Name, item.Start, item.Repeat);
+            }
+
+            return data;
+        }
+    }
+
     [Theory]
-    [MemberData(nameof(Urls))]
+    [MemberData(nameof(WholeUrls))]
     public void RedactUrl_SharedCase_GivesTheExpectedValue(string name, string input, string expected)
         => Redactor(Cases.Patterns).RedactUrl(input).ShouldBe(expected, name);
 
@@ -30,15 +59,49 @@ public sealed class ClientUrlRedactorTests
     public void RedactText_SharedCase_GivesTheExpectedValue(string name, string input, string expected)
         => Redactor(Cases.Patterns).RedactText(input).ShouldBe(expected, name);
 
-    [Fact]
-    public void Rules_AreTheOnesTheBrowserTestsRun()
+    [Theory]
+    [MemberData(nameof(WholeUrls))]
+    [MemberData(nameof(Texts))]
+    public void RedactText_AlreadyRedacted_ChangesNothing(string name, string input, string expected)
     {
-        var rules = Redactor(Cases.Patterns).Rules
-            .Select(x => new UrlRule(x.Template, x.Expression))
-            .ToList();
+        // The server repeats what the browser did.
+        var redactor = Redactor(Cases.Patterns);
+        var once = redactor.RedactText(input);
 
-        // Changed the matching? Copy the new expressions into client-url-cases.json, so the browser tests run them.
-        rules.ShouldBe(Cases.Rules);
+        redactor.RedactText(once).ShouldBe(once, $"{name}: {expected}");
+    }
+
+    [Theory]
+    [MemberData(nameof(UrlValues))]
+    public void ForUrls_SharedCase_ReplacesTheValuesOfTheUrls(string name, string[] urls, string input, string expected)
+        => Redactor(Cases.Patterns).ForUrls(urls).RedactText(input).ShouldBe(expected, name);
+
+    [Fact]
+    public void ForUrls_VeryManyValues_StopsCollecting()
+    {
+        var urls = Enumerable.Range(0, 5000).Select(x => $"/success/SECRET-{x:D5}");
+
+        // The cost of a batch is its text times its values, and both are the caller's choice.
+        var redaction = Redactor(Cases.Patterns).ForUrls(urls);
+
+        redaction.RedactText("SECRET-00000").ShouldBe("{key}");
+        redaction.RedactText("SECRET-04999").ShouldBe("SECRET-04999");
+        redaction.RedactText("/success/SECRET-04999").ShouldBe("/success/{key}");
+    }
+
+    [Theory]
+    [MemberData(nameof(LongTexts))]
+    public void RedactText_LongInput_TakesLinearTime(string name, string start, string repeat)
+    {
+        var redactor = Redactor(Cases.Patterns);
+        var text = start + string.Concat(Enumerable.Repeat(repeat, 64 * 1024 / repeat.Length));
+        redactor.RedactText(text);
+
+        var watch = Stopwatch.StartNew();
+        redactor.RedactText(text);
+
+        // Milliseconds when linear. Anything quadratic in the number of segments takes far longer than this.
+        watch.Elapsed.ShouldBeLessThan(TimeSpan.FromSeconds(1), name);
     }
 
     [Theory]
@@ -61,6 +124,8 @@ public sealed class ClientUrlRedactorTests
     [InlineData("/success//{key}")]
     [InlineData("/success/{key}?x={x}")]
     [InlineData("/success page/{key}")]
+    [InlineData("/success/../{key}")] // a URL has no dot segment left when it is compared
+    [InlineData("/a%2Fb/{key}")] // nor a separator inside a segment
     public void RedactUrl_InvalidPattern_ThrowsAtRegistration(string pattern)
     {
         var error = Should.Throw<ArgumentException>(() => new WarpClientObservabilityOptions().RedactUrl(pattern));
@@ -75,14 +140,9 @@ public sealed class ClientUrlRedactorTests
     {
         var longest = "/" + new string(character, 249) + "/{key}";
 
-        // The longest one accepted still compiles; a longer one would reach the engine's own limit.
         new WarpClientObservabilityOptions().RedactUrl(longest).UrlRedactor.Rules.ShouldHaveSingleItem();
         Should.Throw<ArgumentException>(() => new WarpClientObservabilityOptions().RedactUrl("/" + new string(character, 1000) + "/{key}"));
     }
-
-    [Fact]
-    public void Rule_HostSetsADefaultRegexTimeout_IsNotTakenOver()
-        => Redactor(["/success/{key}"]).Rules[0].Regex.MatchTimeout.ShouldBe(System.Text.RegularExpressions.Regex.InfiniteMatchTimeout);
 
     [Fact]
     public void RedactUrl_SamePatternTwice_IsRegisteredOnce()
@@ -132,9 +192,11 @@ public sealed class ClientUrlRedactorTests
         return data;
     }
 
-    private sealed record UrlCases(List<string> Patterns, List<UrlRule> Rules, List<UrlCase> UrlInputs, List<UrlCase> TextInputs);
+    private sealed record UrlCases(List<string> Patterns, List<UrlCase> UrlInputs, List<UrlCase> TextInputs, List<ValueCase> ValueInputs, List<LongInput> LongInputs);
 
-    private sealed record UrlRule(string Template, string Expression);
+    private sealed record ValueCase(string Name, string[] Urls, string Input, string Expected);
+
+    private sealed record LongInput(string Name, string Start, string Repeat);
 
     private sealed record UrlCase(string Name, string Input, string Expected);
 }
