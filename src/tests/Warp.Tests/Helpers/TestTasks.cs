@@ -32,7 +32,7 @@ public static class TestTasks
     /// Statistic rows must drain the buffer first rather than race that interval.
     /// </para>
     /// </summary>
-    public static async Task FlushCountersAsync(WarpCounterBuffer buffer, DbContext context, CancellationToken ct = default)
+    internal static async Task FlushCountersAsync(WarpCounterBuffer buffer, DbContext context, CancellationToken ct = default)
     {
         await CreateCounterBufferFlusher(buffer, context).FlushOnceAsync(ct);
     }

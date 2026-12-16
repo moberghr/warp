@@ -31,7 +31,7 @@ public interface IWarpWorkerService
     Task<bool> GetAndProcessJob(CancellationToken cancellationToken);
 }
 
-public sealed class WarpWorkerService<TContext> : IWarpWorkerService
+internal sealed class WarpWorkerService<TContext> : IWarpWorkerService
     where TContext : DbContext
 {
     private readonly Guid _workerId;

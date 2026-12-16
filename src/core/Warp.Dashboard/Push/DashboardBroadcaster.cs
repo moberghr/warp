@@ -25,7 +25,7 @@ namespace Warp.Dashboard.Push;
 /// its own broadcast. Used by tests that want deterministic counts.
 /// </para>
 /// </remarks>
-public sealed class DashboardBroadcaster<TContext> : BackgroundService
+internal sealed class DashboardBroadcaster<TContext> : BackgroundService
     where TContext : DbContext
 {
     private const string JobFinalizedEvent = "JobFinalized";

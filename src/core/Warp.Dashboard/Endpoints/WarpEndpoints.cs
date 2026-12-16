@@ -23,7 +23,7 @@ using Warp.Dashboard.Push;
 
 namespace Warp.Dashboard.Endpoints;
 
-public static class WarpEndpoints
+internal static class WarpEndpoints
 {
     /// <summary>
     /// Maps the dashboard's REST API. Returns the group so <c>MapWarpDashboard</c> can hand the host's endpoint
@@ -1833,10 +1833,10 @@ internal sealed record MetricAnnotationUpsertRequest(
 
 internal sealed record SloAckRequest(int Minutes);
 
-public sealed record UpsertConcurrencyLimitRequest(string Name, int Limit);
+internal sealed record UpsertConcurrencyLimitRequest(string Name, int Limit);
 
-public sealed record UpdateConcurrencyLimitRequest(int Limit);
+internal sealed record UpdateConcurrencyLimitRequest(int Limit);
 
-public sealed record UpsertRateLimitRequest(string Name, int Count, int WindowSeconds);
+internal sealed record UpsertRateLimitRequest(string Name, int Count, int WindowSeconds);
 
-public sealed record UpdateRateLimitRequest(int Count, int WindowSeconds);
+internal sealed record UpdateRateLimitRequest(int Count, int WindowSeconds);
