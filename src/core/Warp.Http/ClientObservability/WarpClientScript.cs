@@ -1,3 +1,6 @@
+using System.Text.Json;
+using Warp.Core.ClientObservability;
+
 namespace Warp.Http.ClientObservability;
 
 /// <summary>
@@ -6,10 +9,17 @@ namespace Warp.Http.ClientObservability;
 /// <c>data-release</c> / <c>data-sample-rate</c>; it auto-captures unhandled errors + Core Web Vitals, keeps a
 /// breadcrumb trail, and exposes <c>window.warp.log(level, message, props)</c> / <c>window.warp.track(name,
 /// props)</c>. Events batch and flush via <c>fetch(keepalive)</c> (or <c>sendBeacon</c>) on an interval and on
-/// page hide. Sampling is per-session and consistent (a sampled-out session sends nothing).
+/// page hide. Sampling is per-session and consistent (a sampled-out session sends nothing). The served copy
+/// carries the server's URL patterns and capture switches; <c>data-capture-requests</c>,
+/// <c>data-capture-breadcrumbs</c> and <c>data-persist-session</c> set to <c>false</c> turn a feature off for one
+/// page. <c>window.warp.beforeSend = function (event) { ... }</c> changes or drops an event.
 /// </summary>
 public static class WarpClientScript
 {
+    // Replaced by the server's options when the script is served.
+    private const string ConfigPlaceholder = "/*warp-config*/{}";
+
+    /// <summary>The script with default options. The endpoint serves it with the server's own.</summary>
     public const string Content = """
 (function () {
   var s = document.currentScript;
@@ -20,19 +30,65 @@ public static class WarpClientScript
   var sampleRate = parseFloat(s.getAttribute('data-sample-rate') || '1');
   if (!key || !endpoint) { return; }
 
+  var config = /*warp-config*/{};
+  // Each switch is on unless the server's options or this page's script tag turn it off.
+  function enabled(name, attribute) { return config[name] !== false && s.getAttribute(attribute) !== 'false'; }
+  var captureRequests = enabled('requests', 'data-capture-requests');
+  var captureBreadcrumbs = enabled('breadcrumbs', 'data-capture-breadcrumbs');
+  var persistSession = enabled('persistSession', 'data-persist-session');
+
+  // URL patterns: a matching URL is replaced by its pattern before anything leaves the browser. The server applies
+  // the same expressions again (ClientUrlRedactor, which this mirrors).
+  var urlRules = (config.urls || []).map(function (r) { return { find: new RegExp(r.expression, 'i'), all: new RegExp(r.expression, 'gi'), template: r.template }; });
+  function redactToken(token, isUrl) {
+    var tail = isUrl ? '' : /(?::\d{1,7}:\d{1,7})?[)\]'\\,;:.!]*$/.exec(token)[0];
+    var relative = isUrl && token.charAt(0) !== '/';
+    var body = (relative ? '/' : '') + token.slice(0, token.length - tail.length);
+    var matched = false;
+    urlRules.forEach(function (rule) {
+      var at = body.search(rule.find);
+      if (at < 0) { return; }
+      matched = true;
+      var query = body.slice(at).search(/[?#]/);
+      if (query >= 0) { body = body.slice(0, at + query); }
+      body = body.replace(rule.all, function () { return rule.template; });
+    });
+    if (!matched) { return token; }
+    return (relative ? body.slice(1) : body) + tail;
+  }
+  function redactText(text, hasRelativeUrls) { return text.replace(/[^\x00-\x20"<>`]+/g, function (token) { return /[\/%]/.test(token) ? redactToken(token, hasRelativeUrls) : token; }); }
+  function redactUrl(url) {
+    var escaped = url.replace(/[\x00-\x20"<>`]/g, '%20');
+    var redacted = redactToken(escaped, true);
+    return redacted === escaped ? url : redacted;
+  }
+
   function rand() { return Math.random().toString(36).slice(2) + Date.now().toString(36); }
   var session;
-  try {
-    session = sessionStorage.getItem('warp.session') || rand();
-    sessionStorage.setItem('warp.session', session);
-  } catch (e) { session = rand(); }
+  if (persistSession) {
+    try {
+      session = sessionStorage.getItem('warp.session') || rand();
+      sessionStorage.setItem('warp.session', session);
+    } catch (e) { session = rand(); }
+  } else {
+    session = rand();
+  }
 
   // Consistent per-session sampling: hash the session to a stable [0,1) and compare once.
   function hash(str) { var h = 2166136261; for (var i = 0; i < str.length; i++) { h ^= str.charCodeAt(i); h = Math.imul(h, 16777619); } return ((h >>> 0) % 10000) / 10000; }
   var sampled = hash(session) < sampleRate;
 
   var crumbs = [];
-  function crumb(type, data) { crumbs.push({ t: Date.now(), type: type, data: data }); if (crumbs.length > 20) { crumbs.shift(); } }
+  function crumb(type, data) { if (!captureBreadcrumbs) { return; } crumbs.push({ t: Date.now(), type: type, data: data }); if (crumbs.length > 20) { crumbs.shift(); } }
+  function trail() { return captureBreadcrumbs ? crumbs.slice() : undefined; }
+  // A breadcrumb keeps the path only: query strings and fragments carry tokens and search terms.
+  function crumbUrl(url) {
+    if (url === undefined || url === null) { return url; }
+    var path = String(url).split(/[?#]/)[0];
+    // A pattern can only match the full path.
+    if (urlRules.length && !/^(\/|[a-z][a-z\d+.\-]*:)/i.test(path)) { try { path = new URL(path || location.pathname, document.baseURI || location.href).pathname; } catch (e) { } }
+    return path || location.pathname;
+  }
 
   var queue = [];
   var timer = null;
@@ -47,41 +103,57 @@ public static class WarpClientScript
   function flush() {
     timer = null;
     if (!queue.length) { return; }
-    var batch = { key: key, session: session, release: release, events: queue.splice(0, 100) };
-    var body = JSON.stringify(batch);
+    var events = queue.splice(0, 100).map(beforeSend).filter(function (evt) { return evt && typeof evt === 'object'; });
+    if (!events.length) { return; }
+    var batch = { key: key, session: session, release: release, events: events };
     try {
+      // After beforeSend, so a URL the page's own hook puts back is redacted too.
+      var body = JSON.stringify(batch, function (name, value) {
+        if (typeof value !== 'string' || this === batch || !urlRules.length) { return value; }
+        return name === 'url' ? redactUrl(value) : redactText(value, name === 'data');
+      });
       if (typeof fetch === 'function') {
-        fetch(endpoint, { method: 'POST', headers: { 'content-type': 'application/json', 'x-warp-key': key }, body: body, keepalive: true, mode: 'cors' });
+        fetch(endpoint, { method: 'POST', headers: { 'content-type': 'application/json', 'x-warp-key': key }, body: body, keepalive: true, mode: 'cors', referrerPolicy: 'origin' });
       } else if (navigator.sendBeacon) {
         navigator.sendBeacon(endpoint, new Blob([body], { type: 'application/json' }));
       }
     } catch (e) { /* lossy by design */ }
   }
 
+  // The page's hook: return the event (changed or not) to send it, anything else drops it. A hook that throws
+  // drops the event: it is often there to keep something private.
+  function beforeSend(evt) {
+    if (typeof warp.beforeSend !== 'function') { return evt; }
+    try { return warp.beforeSend(evt); } catch (e) { return null; }
+  }
+
   var warp = {
+    beforeSend: window.warp && window.warp.beforeSend,
     log: function (level, message, props) { enqueue({ type: 'log', level: level || 'info', message: String(message), props: props }); },
     track: function (name, props) { enqueue({ type: 'event', name: String(name), props: props }); }
   };
   window.warp = warp;
 
   window.addEventListener('error', function (e) {
-    enqueue({ type: 'error', name: (e.error && e.error.name) || 'Error', message: (e.message || (e.error && e.error.message)), stack: e.error && e.error.stack, breadcrumbs: crumbs.slice() });
+    enqueue({ type: 'error', name: (e.error && e.error.name) || 'Error', message: (e.message || (e.error && e.error.message)), stack: e.error && e.error.stack, breadcrumbs: trail() });
   });
   window.addEventListener('unhandledrejection', function (e) {
     var r = e.reason || {};
-    enqueue({ type: 'error', name: r.name || 'UnhandledRejection', message: String(r.message || r), stack: r.stack, breadcrumbs: crumbs.slice() });
+    enqueue({ type: 'error', name: r.name || 'UnhandledRejection', message: String(r.message || r), stack: r.stack, breadcrumbs: trail() });
   });
 
-  document.addEventListener('click', function (e) { var t = e.target; crumb('click', t && t.tagName ? (t.tagName + (t.id ? '#' + t.id : '')) : 'node'); }, true);
-  var pushState = history.pushState;
-  history.pushState = function () { crumb('navigation', arguments[2]); return pushState.apply(this, arguments); };
+  if (captureBreadcrumbs) {
+    document.addEventListener('click', function (e) { var t = e.target; crumb('click', t && t.tagName ? (t.tagName + (t.id ? '#' + t.id : '')) : 'node'); }, true);
+    var pushState = history.pushState;
+    history.pushState = function () { crumb('navigation', crumbUrl(arguments[2])); return pushState.apply(this, arguments); };
+  }
 
   // Distributed tracing: on same-origin API calls, inject a W3C traceparent and emit a 'request' event carrying
   // the trace id. The server adopts that trace id (its endpoint/job telemetry keys on it), so a session's
   // client requests stitch to the server work they triggered — the unified client<->server timeline.
   function hex(n) { var s = ''; for (var i = 0; i < n; i++) { s += Math.floor(Math.random() * 16).toString(16); } return s; }
   function sameOrigin(u) { try { return new URL(u, location.href).origin === location.origin; } catch (e) { return false; } }
-  if (typeof fetch === 'function') {
+  if (captureRequests && typeof fetch === 'function') {
     var nativeFetch = fetch;
     window.fetch = function (input, init) {
       init = init || {};
@@ -102,7 +174,7 @@ public static class WarpClientScript
       var start = (window.performance && performance.now) ? performance.now() : Date.now();
       function done(status) {
         var dur = ((window.performance && performance.now) ? performance.now() : Date.now()) - start;
-        crumb('fetch', method + ' ' + reqUrl + ' -> ' + status);
+        crumb('fetch', method + ' ' + crumbUrl(reqUrl) + ' -> ' + status);
         // Never record posts to the ingest endpoint itself (feedback loop).
         if (reqUrl.indexOf(endpoint) === -1) {
           var pathOnly = reqUrl; try { pathOnly = new URL(reqUrl, location.href).pathname; } catch (e) { }
@@ -136,4 +208,23 @@ public static class WarpClientScript
   addEventListener('pagehide', function () { reportVitals(); flush(); });
 })();
 """;
+
+    internal static string Render(WarpClientObservabilityOptions options)
+    {
+        // The default encoder escapes '<' and the line separators, so the JSON is safe as script text.
+        var config = JsonSerializer.Serialize(new
+        {
+            urls = options.UrlRedactor.Rules.Select(x =>
+                new
+                {
+                    template = x.Template,
+                    expression = x.Expression,
+                }),
+            requests = options.CaptureRequests,
+            breadcrumbs = options.CaptureBreadcrumbs,
+            persistSession = options.PersistSessionId,
+        });
+
+        return Content.Replace(ConfigPlaceholder, config, StringComparison.Ordinal);
+    }
 }

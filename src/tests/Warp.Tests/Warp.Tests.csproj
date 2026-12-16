@@ -30,6 +30,8 @@
 
 	<ItemGroup>
 		<None Update="xunit.runner.json" CopyToOutputDirectory="PreserveNewest" />
+		<!-- Shared with the browser script's tests (src/ui/src/clientScript.test.ts). -->
+		<None Update="ClientObservability\client-url-cases.json" CopyToOutputDirectory="PreserveNewest" />
 	</ItemGroup>
 
 	<ItemGroup>

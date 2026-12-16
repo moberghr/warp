@@ -1,0 +1,265 @@
+{
+  "patterns": [
+    "/success/{key}",
+    "/api/orders/public/{key}/{**rest}",
+    "/invites/{team}/join/{code}",
+    "/share/{**path}",
+    "/files/{id}",
+    "/files/archive/{token}",
+    "/café%20menu/{key}"
+  ],
+  "rules": [
+    {
+      "template": "/api/orders/public/{key}/{**rest}",
+      "expression": "(?:\\\\?/|%(?:25)*2F)(?:a|%(?:25)*61|%(?:25)*41)(?:p|%(?:25)*70|%(?:25)*50)(?:i|%(?:25)*69|%(?:25)*49)(?:\\\\?/|%(?:25)*2F)+(?:o|%(?:25)*6F|%(?:25)*4F)(?:r|%(?:25)*72|%(?:25)*52)(?:d|%(?:25)*64|%(?:25)*44)(?:e|%(?:25)*65|%(?:25)*45)(?:r|%(?:25)*72|%(?:25)*52)(?:s|%(?:25)*73|%(?:25)*53)(?:\\\\?/|%(?:25)*2F)+(?:p|%(?:25)*70|%(?:25)*50)(?:u|%(?:25)*75|%(?:25)*55)(?:b|%(?:25)*62|%(?:25)*42)(?:l|%(?:25)*6C|%(?:25)*4C)(?:i|%(?:25)*69|%(?:25)*49)(?:c|%(?:25)*63|%(?:25)*43)(?:\\\\?/|%(?:25)*2F)+[^/?#\\x00-\\x20\"<>`]+(?:(?:\\\\?/|%(?:25)*2F)+[^?#\\x00-\\x20\"<>`]*)?"
+    },
+    {
+      "template": "/invites/{team}/join/{code}",
+      "expression": "(?:\\\\?/|%(?:25)*2F)(?:i|%(?:25)*69|%(?:25)*49)(?:n|%(?:25)*6E|%(?:25)*4E)(?:v|%(?:25)*76|%(?:25)*56)(?:i|%(?:25)*69|%(?:25)*49)(?:t|%(?:25)*74|%(?:25)*54)(?:e|%(?:25)*65|%(?:25)*45)(?:s|%(?:25)*73|%(?:25)*53)(?:\\\\?/|%(?:25)*2F)+[^/?#\\x00-\\x20\"<>`]+(?:\\\\?/|%(?:25)*2F)+(?:j|%(?:25)*6A|%(?:25)*4A)(?:o|%(?:25)*6F|%(?:25)*4F)(?:i|%(?:25)*69|%(?:25)*49)(?:n|%(?:25)*6E|%(?:25)*4E)(?:\\\\?/|%(?:25)*2F)+[^/?#\\x00-\\x20\"<>`]+"
+    },
+    {
+      "template": "/files/archive/{token}",
+      "expression": "(?:\\\\?/|%(?:25)*2F)(?:f|%(?:25)*66|%(?:25)*46)(?:i|%(?:25)*69|%(?:25)*49)(?:l|%(?:25)*6C|%(?:25)*4C)(?:e|%(?:25)*65|%(?:25)*45)(?:s|%(?:25)*73|%(?:25)*53)(?:\\\\?/|%(?:25)*2F)+(?:a|%(?:25)*61|%(?:25)*41)(?:r|%(?:25)*72|%(?:25)*52)(?:c|%(?:25)*63|%(?:25)*43)(?:h|%(?:25)*68|%(?:25)*48)(?:i|%(?:25)*69|%(?:25)*49)(?:v|%(?:25)*76|%(?:25)*56)(?:e|%(?:25)*65|%(?:25)*45)(?:\\\\?/|%(?:25)*2F)+[^/?#\\x00-\\x20\"<>`]+"
+    },
+    {
+      "template": "/success/{key}",
+      "expression": "(?:\\\\?/|%(?:25)*2F)(?:s|%(?:25)*73|%(?:25)*53)(?:u|%(?:25)*75|%(?:25)*55)(?:c|%(?:25)*63|%(?:25)*43)(?:c|%(?:25)*63|%(?:25)*43)(?:e|%(?:25)*65|%(?:25)*45)(?:s|%(?:25)*73|%(?:25)*53)(?:s|%(?:25)*73|%(?:25)*53)(?:\\\\?/|%(?:25)*2F)+[^/?#\\x00-\\x20\"<>`]+"
+    },
+    {
+      "template": "/share/{**path}",
+      "expression": "(?:\\\\?/|%(?:25)*2F)(?:s|%(?:25)*73|%(?:25)*53)(?:h|%(?:25)*68|%(?:25)*48)(?:a|%(?:25)*61|%(?:25)*41)(?:r|%(?:25)*72|%(?:25)*52)(?:e|%(?:25)*65|%(?:25)*45)(?:\\\\?/|%(?:25)*2F)+[^?#\\x00-\\x20\"<>`]*"
+    },
+    {
+      "template": "/files/{id}",
+      "expression": "(?:\\\\?/|%(?:25)*2F)(?:f|%(?:25)*66|%(?:25)*46)(?:i|%(?:25)*69|%(?:25)*49)(?:l|%(?:25)*6C|%(?:25)*4C)(?:e|%(?:25)*65|%(?:25)*45)(?:s|%(?:25)*73|%(?:25)*53)(?:\\\\?/|%(?:25)*2F)+[^/?#\\x00-\\x20\"<>`]+"
+    },
+    {
+      "template": "/café%20menu/{key}",
+      "expression": "(?:\\\\?/|%(?:25)*2F)(?:c|%(?:25)*63|%(?:25)*43)(?:a|%(?:25)*61|%(?:25)*41)(?:f|%(?:25)*66|%(?:25)*46)(?:\\u00E9|%(?:25)*C3%(?:25)*A9|%(?:25)*C3%(?:25)*89)(?:\\u0020|%(?:25)*20)(?:m|%(?:25)*6D|%(?:25)*4D)(?:e|%(?:25)*65|%(?:25)*45)(?:n|%(?:25)*6E|%(?:25)*4E)(?:u|%(?:25)*75|%(?:25)*55)(?:\\\\?/|%(?:25)*2F)+[^/?#\\x00-\\x20\"<>`]+"
+    }
+  ],
+  "urlInputs": [
+    {
+      "name": "plain path",
+      "input": "/success/SECRET",
+      "expected": "/success/{key}"
+    },
+    {
+      "name": "trailing slash is kept",
+      "input": "/success/SECRET/",
+      "expected": "/success/{key}/"
+    },
+    {
+      "name": "case is ignored",
+      "input": "/Success/SECRET",
+      "expected": "/success/{key}"
+    },
+    {
+      "name": "longer path keeps the rest",
+      "input": "/success/SECRET/print",
+      "expected": "/success/{key}/print"
+    },
+    {
+      "name": "encoded separator inside the secret",
+      "input": "/success/SEC%2FRET",
+      "expected": "/success/{key}"
+    },
+    {
+      "name": "other encoded characters in the secret",
+      "input": "/success/SEC%20R%C3%A9T%3D%3D",
+      "expected": "/success/{key}"
+    },
+    {
+      "name": "encoded literal",
+      "input": "/%73ucces%53/SECRET",
+      "expected": "/success/{key}"
+    },
+    {
+      "name": "query and fragment of a match go too",
+      "input": "/success/SECRET?x=SECRET#SECRET",
+      "expected": "/success/{key}"
+    },
+    {
+      "name": "query after the extra segments goes too",
+      "input": "/success/SECRET/print?x=SECRET",
+      "expected": "/success/{key}/print"
+    },
+    {
+      "name": "absolute URL",
+      "input": "https://shop.example/success/SECRET",
+      "expected": "https://shop.example/success/{key}"
+    },
+    {
+      "name": "application under a path base",
+      "input": "/shop/success/SECRET",
+      "expected": "/shop/success/{key}"
+    },
+    {
+      "name": "doubled slash",
+      "input": "/success//SECRET",
+      "expected": "/success/{key}"
+    },
+    {
+      "name": "relative URL",
+      "input": "success/SECRET",
+      "expected": "success/{key}"
+    },
+    {
+      "name": "space in a hand-made URL",
+      "input": "/success/SEC RET",
+      "expected": "/success/{key}"
+    },
+    {
+      "name": "colon and digits in a URL belong to the secret",
+      "input": "/success/SECRET:12:34",
+      "expected": "/success/{key}"
+    },
+    {
+      "name": "catch-all",
+      "input": "/api/orders/public/SECRET/items/SECRET",
+      "expected": "/api/orders/public/{key}/{**rest}"
+    },
+    {
+      "name": "catch-all without more segments",
+      "input": "/api/orders/public/SECRET",
+      "expected": "/api/orders/public/{key}/{**rest}"
+    },
+    {
+      "name": "catch-all after a literal",
+      "input": "/share/a/SECRET",
+      "expected": "/share/{**path}"
+    },
+    {
+      "name": "catch-all after a literal needs the separator",
+      "input": "/shared/report",
+      "expected": "/shared/report"
+    },
+    {
+      "name": "two parameters",
+      "input": "/invites/SECRET/join/SECRET",
+      "expected": "/invites/{team}/join/{code}"
+    },
+    {
+      "name": "every overlapping pattern applies, the longest first",
+      "input": "/files/archive/SECRET",
+      "expected": "/files/{id}/{token}"
+    },
+    {
+      "name": "non-ASCII and encoded literal",
+      "input": "/caf%C3%A9%20menu/SECRET",
+      "expected": "/café%20menu/{key}"
+    },
+    {
+      "name": "inside the query of another URL",
+      "input": "/login?returnUrl=/success/SECRET&lang=en",
+      "expected": "/login?returnUrl=/success/{key}"
+    },
+    {
+      "name": "encoded inside the query of another URL",
+      "input": "/login?returnUrl=%2Fsuccess%2FSECRET%3Fx%3DSECRET&lang=en",
+      "expected": "/login?returnUrl=/success/{key}"
+    },
+    {
+      "name": "encoded twice",
+      "input": "/login?next=%252Fsuccess%252FSECRET",
+      "expected": "/login?next=/success/{key}"
+    },
+    {
+      "name": "already the pattern",
+      "input": "/success/{key}",
+      "expected": "/success/{key}"
+    },
+    {
+      "name": "already the catch-all pattern",
+      "input": "/api/orders/public/{key}/{**rest}",
+      "expected": "/api/orders/public/{key}/{**rest}"
+    },
+    {
+      "name": "no match: no secret segment",
+      "input": "/success",
+      "expected": "/success"
+    },
+    {
+      "name": "no match: empty segment",
+      "input": "/success/",
+      "expected": "/success/"
+    },
+    {
+      "name": "no match: other path",
+      "input": "/orders/5?tab=items",
+      "expected": "/orders/5?tab=items"
+    },
+    {
+      "name": "no match: literal is a longer word",
+      "input": "/successful/5",
+      "expected": "/successful/5"
+    }
+  ],
+  "textInputs": [
+    {
+      "name": "message",
+      "input": "Failed to load /success/SECRET: 404",
+      "expected": "Failed to load /success/{key}: 404"
+    },
+    {
+      "name": "quoted",
+      "input": "Failed to parse URL from '/success/SECRET'.",
+      "expected": "Failed to parse URL from '/success/{key}'."
+    },
+    {
+      "name": "Chrome stack line",
+      "input": "    at pay (https://shop.example/success/SECRET:12:34)",
+      "expected": "    at pay (https://shop.example/success/{key}:12:34)"
+    },
+    {
+      "name": "Firefox stack line",
+      "input": "pay@https://shop.example/success/SECRET:12:34",
+      "expected": "pay@https://shop.example/success/{key}:12:34"
+    },
+    {
+      "name": "stack line with a query",
+      "input": "    at https://shop.example/success/SECRET?x=SECRET:12:34",
+      "expected": "    at https://shop.example/success/{key}:12:34"
+    },
+    {
+      "name": "several secrets",
+      "input": "GET /success/SECRET then /api/orders/public/SECRET/items, then https://shop.example/success/SECRET?x=SECRET",
+      "expected": "GET /success/{key} then /api/orders/public/{key}/{**rest}, then https://shop.example/success/{key}"
+    },
+    {
+      "name": "several secrets without a space",
+      "input": "['/success/SECRET','/success/SECRET']",
+      "expected": "['/success/{key}/success/{key}']"
+    },
+    {
+      "name": "JSON in a message",
+      "input": "{\"url\":\"/success/SECRET\",\"next\":\"\\/success\\/SECRET\"}",
+      "expected": "{\"url\":\"/success/{key}\",\"next\":\"/success/{key}\"}"
+    },
+    {
+      "name": "escaped JSON in a message",
+      "input": "\"{\\\"url\\\":\\\"/success/SECRET\\\"}\"",
+      "expected": "\"{\\\"url\\\":\\\"/success/{key}\\\"}\""
+    },
+    {
+      "name": "multiple lines",
+      "input": "Error: x\n    at /success/SECRET\n    at /orders/5",
+      "expected": "Error: x\n    at /success/{key}\n    at /orders/5"
+    },
+    {
+      "name": "ordinary words are left alone",
+      "input": "success/failure is either/or 50%",
+      "expected": "success/failure is either/or 50%"
+    },
+    {
+      "name": "no match keeps the text",
+      "input": "at load (https://shop.example/app.js?v=3:1:20)",
+      "expected": "at load (https://shop.example/app.js?v=3:1:20)"
+    },
+    {
+      "name": "fold is idempotent",
+      "input": "at /success/{key}:1:2",
+      "expected": "at /success/{key}:1:2"
+    }
+  ]
+}

@@ -38,6 +38,18 @@ sidebar_position: 6
 
 **Fix: on SQL Server with database push, a server could start on new jobs seconds late.** With `UseDispatcher = false` and several servers, every finished job is announced to every server, and each server read those announcements one per round trip. Under load they could arrive faster than they were read, so the wake for newly enqueued jobs waited behind them, and a server other than the one that enqueued the jobs stayed idle meanwhile. A server now reads everything waiting for it in one round trip. No job was lost: the other servers ran them ([#369](https://github.com/moberghr/warp/issues/369)).
 
+**Client observability: keep secrets in URLs out of what is stored.** A public page such as `/success/{key}` carries a secret in its path, and the browser script recorded it: in the page and request URLs, in breadcrumbs, and in error messages and stacks. `RedactedKeys` did not cover any of them ([Secrets in URLs](./features/client-observability.md#secrets-in-urls)).
+
+- **URL patterns.** `o.RedactUrl("/success/{key}")` stores every matching URL as the pattern. The script applies it before it sends an event, and the ingest endpoint applies it again to every field before anything is counted, metered or stored, so an old cached script or a hand-made request cannot bypass it. Without patterns, page and request URLs are stored as before.
+- **Changed default: breadcrumbs no longer keep query strings and fragments**, as request events already did not. A breadcrumb that read `GET /api/orders?page=2 -> 200` now reads `GET /api/orders -> 200`. Applied at ingest too.
+- **`window.warp.beforeSend`** changes or drops an event in the browser.
+- **`CaptureRequests`, `CaptureBreadcrumbs` and `PersistSessionId`** (all on by default) turn those parts off for a public site, for the whole server or per page with a `data-` attribute on the script tag.
+- **`client.js` is served with `Cache-Control: no-cache` and an `ETag`**, so a changed pattern reaches browsers at their next page load.
+- **Rows stored before you add a pattern keep their raw URLs** until they expire: by default client events for 7 days, and client issues for 30 days after they were last seen. If they hold secrets, [delete them](./features/client-observability.md#rows-stored-before-you-added-a-pattern) after the upgrade.
+- **API, additive:** `WarpClientObservabilityOptions.RedactUrl`, `UrlRedactor`, `CaptureRequests`, `CaptureBreadcrumbs`, `PersistSessionId`; `ClientUrlRedactor`, `ClientUrlRule`. No migration.
+
+**Docs fix:** the client observability page said a frontend app appears on the Applications roster. It does not: the roster lists running processes. A frontend app's name shows on the Client pages.
+
 **Fix: API requests the browser reports were counted as `unknown`.** A request event of [client observability](./features/client-observability.md) had no name of its own in the counters, so `clientevent:total:unknown:count` (with its hourly history and the per-application total) was really the number of requests, and so was the `unknown` value of the `warp.client.events` meter's `type` tag. They are counted under `request` from this release on. Stored counts are not rewritten: requests counted before the upgrade stay under `unknown`, and a chart or alert that reads the `unknown` value should read `request` instead.
 
 ## 9.1.0

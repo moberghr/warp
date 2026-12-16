@@ -14,12 +14,13 @@ It's Sentry-lite for the front end, built on the same pipeline as the rest of Wa
 
 ## What it captures
 
-One primitive — a `ClientEvent` — with four types:
+One primitive — a `ClientEvent` — with five types:
 
 - **Error** — unhandled errors and promise rejections (message, stack, breadcrumb trail).
 - **Vital** — Core Web Vitals (LCP, CLS, INP, FCP, TTFB).
 - **Log** — explicit `warp.log(level, message, props)`.
 - **Event** — custom `warp.track(name, props)`.
+- **Request** — an API call the page made with `fetch` (method, path, status, duration), with the trace id it was sent with.
 
 `log()` and `track()` are thin sugar over the same row; auto-captured errors and vitals are the same row with a reserved type. There is no second subsystem to learn.
 
@@ -62,6 +63,109 @@ Then include the shipped script on your pages:
 
 That's it — the script auto-captures errors and web vitals, keeps a breadcrumb trail, and exposes `window.warp.log(...)` / `window.warp.track(...)`. It batches events and flushes via `fetch(keepalive)` / `sendBeacon` on an interval and on page hide.
 
+The script is served with `Cache-Control: no-cache` and an `ETag`, so a browser checks for a newer copy on each page load and downloads it only when it changed. It carries this server's URL patterns and capture switches (both below), so a change to them reaches browsers with the next page load after your deploy.
+
+## Secrets in URLs
+
+Some public pages carry a secret in the path: `/success/{key}`, where the key opens a person's order without signing in. The script records the page's path, the paths of its API calls and whatever URLs an error message or stack holds. Without more configuration the key is stored, and shown to everyone who can open the dashboard. `RedactedKeys` does not help here: it covers property names, not URLs.
+
+Register the paths that carry a secret:
+
+```csharp
+opt.AddClientObservability(o =>
+{
+    o.AddIngestKey("shop-web", "pk_live_abc123");
+    o.RedactUrl("/success/{key}");
+    o.RedactUrl("/api/orders/public/{key}/{**rest}");
+});
+```
+
+A matching URL is replaced by the pattern: `/success/Zk3x9` is stored as `/success/{key}`. This happens twice:
+
+- **In the browser**, before the event is sent, so the script does not send the secret.
+- **At ingest**, before anything is counted, metered or stored, under every [sink](./observability-sinks.md). An old cached script or a hand-made request does not get past it.
+
+At ingest it covers every text the browser sends: the URL, the message and stack, breadcrumbs, event and error names (which become counter keys), log levels, the release and session id, and property names and values at any depth. [Issues](./error-grouping.md) are built from the redacted event.
+
+### Pattern syntax
+
+Patterns look like route templates:
+
+| Segment | Matches |
+|---|---|
+| `success` | That text. Case is ignored, and a percent-encoded spelling (`%73uccess`) matches too. |
+| `{key}` | One whole, non-empty segment, encoded characters included (`a%2Fb` is one segment). |
+| `{**rest}` | All that follows, or nothing after a `{parameter}`. Only as the last segment. |
+
+How they match:
+
+- **Anywhere in the path.** `https://shop.example.com/success/Zk3x9` and `/shop/success/Zk3x9` (an app under a path base) both match, and so does a URL inside another URL's query string, encoded or not.
+- **A longer path matches too**, with its extra segments kept: `/success/Zk3x9/print` becomes `/success/{key}/print`. If what follows is also secret, or the value can hold a `/` of its own, add `{**rest}`.
+- **The query string and fragment of a match are dropped.** They often repeat the secret.
+- **The line and column of a stack frame are kept**: `(https://shop.example.com/success/{key}:12:34)`.
+- **Every pattern that matches applies, the longest first.** The order you register them in does not matter.
+- When in doubt more is removed, not less: `/blog/success/stories` also becomes `/blog/success/{key}`.
+
+A pattern is checked when you register it, and an invalid one throws at startup. It must start with `/` and a literal segment, and have at least one parameter. Not supported: `/{key}` (it would match every path), constraints (`{id:guid}`), optional parameters (`{key?}`), default values, a single-star `{*rest}`, a parameter inside a segment (`order-{key}`), and a scheme, host or query string.
+
+The patterns are part of the public script, so write the parameter's name, never a real value.
+
+The limits: a URL that no pattern covers is stored as it is, and a secret outside a URL (a message that says `order Zk3x9 not found`) is not recognised. Use [`beforeSend`](#change-or-drop-an-event) for those. Warp also controls only what it records itself: your web server's access log has the same URLs.
+
+### Query strings
+
+Request events and breadcrumbs keep the path only: the script never sends their query strings and fragments, and the server also removes them from breadcrumbs, whether or not a pattern is set. URLs in a message or stack keep their query string unless a pattern matches.
+
+### Rows stored before you added a pattern
+
+Patterns apply to new events. What was stored earlier keeps the raw URLs until it expires:
+
+- **`ClientEventLog`**: up to `ClientEventLogRetention` (7 days by default).
+- **`ErrorGroup`** rows with source Client (the Issues page): title, location and samples, up to `ErrorGroupRetention` (30 days by default) after the issue was last seen, so longer for one that keeps happening.
+
+If they hold secrets, delete them once every server runs with the patterns. Nothing else refers to these rows; the counts and trends are kept in `Statistic` and stay.
+
+```sql
+-- PostgreSQL
+DELETE FROM warp.client_event_log;
+DELETE FROM warp.error_group WHERE source = 4;   -- 4 = Client
+
+-- SQL Server
+DELETE FROM [warp].[ClientEventLog];
+DELETE FROM [warp].[ErrorGroup] WHERE [Source] = 4;
+```
+
+The names above are the defaults; use your own schema and naming convention if you changed them. This also removes the triage state (resolved, ignored) of the client issues. On a large table delete in batches, or narrow it by application. If your own `warp.track()` names or error names held a URL, look for it in the `Statistic` keys that start with `clientevent:name:` as well. Backups, and an OpenTelemetry backend you export to, are yours to clean.
+
+## Change or drop an event
+
+`window.warp.beforeSend` sees every event before it is sent. Return the event, changed or not, to send it. Anything else (`null`, or no return value) drops it, and so does a hook that throws.
+
+```html
+<script src="https://shop.example.com/warp/ingest/client.js" data-key="pk_live_abc123"></script>
+<script>
+  window.warp.beforeSend = function (event) {
+    if (event.type === 'error' && /ResizeObserver/.test(event.message)) { return null; }
+    if (event.message) { event.message = event.message.replace(/order \w+/, 'order [removed]'); }
+    return event;
+  };
+</script>
+```
+
+An event has `type` (`error`, `vital`, `log`, `event` or `request`), `url`, `ts` and, depending on the type, `name`, `level`, `message`, `stack`, `value`, `traceId`, `props` and `breadcrumbs`. The hook runs when a batch is sent, up to 3 seconds after the event. If you load the script with `async`, set the hook before it: `window.warp = { beforeSend: ... }`. The URL patterns are applied after the hook, so it sees the raw URL and cannot put one back.
+
+`beforeSend` runs in the browser only. For a secret that must never be stored, use `RedactUrl`, which the server enforces.
+
+## Record less on a public site
+
+| Option | Script tag | Off means |
+|---|---|---|
+| `CaptureRequests` | `data-capture-requests="false"` | The script does not touch `fetch`: no request events, no fetch breadcrumbs, and no `traceparent` or `baggage` header, so the [session timeline](#session-correlation-client--server) has no server half. |
+| `CaptureBreadcrumbs` | `data-capture-breadcrumbs="false"` | No click, navigation or fetch trail on errors. |
+| `PersistSessionId` | `data-persist-session="false"` | The session id stays in memory instead of `sessionStorage`. The script stores nothing in the browser, and each page load is a new session (also for `data-sample-rate`). |
+
+All three are on by default. The option applies to every page the server serves the script to. With the first two off, the ingest endpoint also ignores request events and breadcrumbs, so an older cached script cannot add them. The attribute turns a feature off for one site when several share the endpoint; it cannot turn on what the server turned off.
+
 ## The public endpoint (a hostile client)
 
 The ingest endpoint is browser-facing, so it's guarded accordingly:
@@ -80,7 +184,7 @@ Two tiers, so the database never grows unbounded:
 
 ## PII
 
-Browser payloads are PII-dense, so capture is tiered and host-owned (§1.2): caller IP is off by default; property maps are redacted through a denylist (`authorization`/`cookie`/`password`/`token`/`secret`/…) and truncated; nothing is logged at Info+. **Consent/GDPR for behavioral data is the host's responsibility** — Warp stores only what your script sends.
+Browser payloads are PII-dense, so capture is tiered and host-owned (§1.2): caller IP is off by default; property maps are redacted through a denylist (`authorization`/`cookie`/`password`/`token`/`secret`/…) and truncated; [URL patterns](#secrets-in-urls) take secrets out of paths; nothing is logged at Info+. **Consent/GDPR for behavioral data is the host's responsibility** — Warp stores only what your script sends.
 
 ## Sinks
 
@@ -88,7 +192,7 @@ Browser payloads are PII-dense, so capture is tiered and host-owned (§1.2): cal
 
 ## Multi-application
 
-Each ingest key maps to an application name, so a frontend app appears on the [Applications](./applications.md) roster like any server process. Per-type event counts are sliced per app; vital percentiles and top-error lists are global in v1.
+Each ingest key maps to an application name, so a frontend app has a name of its own on the **Client** pages. It is not on the [Applications](./applications.md) roster: that lists running processes (servers, and other instances that send a heartbeat), and a browser is not one. Per-type event counts are sliced per app; vital percentiles and top-error lists are global in v1.
 
 ## Session correlation (client ↔ server)
 
