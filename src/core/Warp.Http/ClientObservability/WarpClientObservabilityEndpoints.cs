@@ -6,6 +6,7 @@ using System.Text.Json;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
+using Microsoft.AspNetCore.Routing.Patterns;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 using Microsoft.Net.Http.Headers;
@@ -41,9 +42,18 @@ public static class WarpClientObservabilityEndpoints
             ?? throw new InvalidOperationException("MapWarpClientObservability() requires AddWarp<TContext>() or AddWarpServer<TContext>().");
         var options = app.ServiceProvider.GetRequiredService<IOptions<WarpClientObservabilityOptions>>().Value;
         var path = options.IngestPath;
-        frontends.MarkMapped(path);
+        frontends.MarkMapped(null);
 
-        app.MapPost(path, (Delegate)IngestAsync).AllowAnonymous();
+        // The path the page posts to, MapGroup prefixes included: only the built endpoint knows it.
+        app.MapPost(path, (Delegate)IngestAsync)
+            .AllowAnonymous()
+            .Add(x =>
+            {
+                if (x is RouteEndpointBuilder route)
+                {
+                    frontends.MarkMapped(LiteralPath(route.RoutePattern));
+                }
+            });
         app.MapMethods(path, ["OPTIONS"], (Delegate)Preflight).AllowAnonymous();
         app.MapGet(path + "/client.js", ScriptHandler(options)).AllowAnonymous();
 
@@ -65,11 +75,19 @@ public static class WarpClientObservabilityEndpoints
         };
     }
 
+    // Null for a pattern with a parameter (a prefix such as /{tenant}): it is no single address to put in a script tag.
+    private static string? LiteralPath(RoutePattern pattern)
+        => pattern.Parameters.Count > 0
+            ? null
+            : "/" + string.Join('/', pattern.PathSegments.SelectMany(x => x.Parts).OfType<RoutePatternLiteralPart>().Select(x => x.Content));
+
     private static IResult Preflight(HttpContext ctx)
     {
         var frontends = ctx.RequestServices.GetRequiredService<ClientFrontends>();
         var origin = ctx.Request.Headers.Origin.ToString();
-        if (!string.IsNullOrEmpty(origin) && !IsAllowedOrigin(ctx, frontends, origin))
+
+        // A browser sends no preflight to its own origin: what ApplyCors grants is the whole answer.
+        if (!string.IsNullOrEmpty(origin) && !frontends.IsOriginAllowed(origin))
         {
             // A browser stops here and never sends the events, so this is the only sign of a site that is not allowed.
             Track(ctx, ClientIngestRejection.OriginNotAllowed);
@@ -153,7 +171,7 @@ public static class WarpClientObservabilityEndpoints
         {
             return Reject(ctx, ClientIngestRejection.OriginMissing, StatusCodes.Status403Forbidden);
         }
-        else if (!frontends.TryResolve(ReadAppName(envelope?.App, urls), NamingOrigin(ctx, origin), out application, out var rejection))
+        else if (!frontends.TryResolve(ReadAppName(envelope?.App, urls), NamingOrigin(ctx, origin), claim: read.Count > 0, out application, out var rejection))
         {
             return Reject(ctx, rejection, rejection == ClientIngestRejection.InvalidName ? StatusCodes.Status400BadRequest : StatusCodes.Status403Forbidden);
         }
@@ -352,14 +370,22 @@ public static class WarpClientObservabilityEndpoints
     private static bool IsAllowedOrigin(HttpContext ctx, ClientFrontends frontends, string origin)
         => IsSameOrigin(ctx, origin) || frontends.IsOriginAllowed(origin);
 
-    // A page on the endpoint's own origin needs no entry and no CORS grant. The browser's own word comes first: behind a
-    // proxy that ends TLS or rewrites Host, the request does not show the address the page was loaded from. Without the
-    // header (a plain-http page, an old browser) the host decides, whatever the scheme.
+    // A page on the endpoint's own origin needs no entry and no CORS grant. The browser's word decides when it gives one:
+    // behind a proxy that ends TLS or rewrites Host, the request does not show the address the page was loaded from, and
+    // a page on http://shop.test posting to https://shop.test is cross-site whatever the hosts say. Only without the
+    // header (a plain-http endpoint, an old browser) do host and port decide, whatever the scheme.
     private static bool IsSameOrigin(HttpContext ctx, string origin)
-        => string.Equals(ctx.Request.Headers["Sec-Fetch-Site"].ToString(), "same-origin", StringComparison.Ordinal)
-            || (Uri.TryCreate(origin, UriKind.Absolute, out var uri)
-                && string.Equals(uri.Host, ctx.Request.Host.Host, StringComparison.OrdinalIgnoreCase)
-                && (ctx.Request.Host.Port is { } port ? port == uri.Port : uri.IsDefaultPort));
+    {
+        var fetchSite = ctx.Request.Headers["Sec-Fetch-Site"].ToString();
+        if (fetchSite.Length > 0)
+        {
+            return string.Equals(fetchSite, "same-origin", StringComparison.Ordinal);
+        }
+
+        return Uri.TryCreate(origin, UriKind.Absolute, out var uri)
+            && string.Equals(uri.Host, ctx.Request.Host.Host, StringComparison.OrdinalIgnoreCase)
+            && (ctx.Request.Host.Port is { } port ? port == uri.Port : uri.IsDefaultPort);
+    }
 
     // A page with a strict referrer policy can send "null" to its own origin.
     private static string NamingOrigin(HttpContext ctx, string origin)

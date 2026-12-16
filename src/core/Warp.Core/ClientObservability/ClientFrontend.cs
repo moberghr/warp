@@ -17,6 +17,9 @@ internal static class ClientFrontend
 
     public const int MaxOriginLength = 200;
 
+    /// <summary>Whether <paramref name="application"/> is the stored form of a frontend that sends no name.</summary>
+    public static bool IsUnnamed(string application) => application.StartsWith(Marker);
+
     /// <summary>The stored application of a frontend that sends no name: <c>https://shop.test:8443</c> is <c>~shop.test~8443</c>.</summary>
     public static string Unnamed(string normalizedOrigin)
         => Marker + normalizedOrigin[(normalizedOrigin.IndexOf("://", StringComparison.Ordinal) + 3)..].Replace(':', Marker);

@@ -31,7 +31,12 @@ internal static class ClientIngestRejectionKeys
         => $"{Prefix}:{Token(reason)}:{Uri.EscapeDataString(origin)}{MetricTiers.Suffix(MetricTier.Hourly, now, fineMinutes: 5)}";
 
     public static bool TryParse(string key, out ClientIngestRejection reason, [NotNullWhen(true)] out string? origin, out DateTime bucketStart)
+        => TryParse(key, out reason, out origin, out _, out bucketStart);
+
+    /// <summary>Also a key that <c>StatisticRollup</c> rolled to a daily bucket.</summary>
+    public static bool TryParse(string key, out ClientIngestRejection reason, [NotNullWhen(true)] out string? origin, out MetricTier tier, out DateTime bucketStart)
     {
+        tier = default;
         reason = default;
         origin = null;
         bucketStart = default;
@@ -47,6 +52,6 @@ internal static class ClientIngestRejectionKeys
             .FirstOrDefault();
         origin = Uri.UnescapeDataString(parts[2]);
 
-        return reason != default && MetricTiers.TryParse(parts[3], parts[4], out _, out bucketStart);
+        return reason != default && MetricTiers.TryParse(parts[3], parts[4], out tier, out bucketStart);
     }
 }

@@ -13,17 +13,31 @@ namespace Warp.Core.ClientObservability;
 [EditorBrowsable(EditorBrowsableState.Never)]
 public sealed class ClientFrontends
 {
+    /// <summary>How long a name must be silent before its place goes to another one.</summary>
+    internal static readonly TimeSpan SilenceBeforeReuse = TimeSpan.FromHours(1);
+
     private readonly int _maxNames;
+    private readonly TimeProvider _timeProvider;
     private readonly FrozenSet<string> _allowedOrigins;
     private readonly FrozenSet<string> _unnamedOnAllowedOrigins;
-    private readonly HashSet<string> _names = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, DateTimeOffset> _names = new(StringComparer.Ordinal);
     private readonly Lock _gate = new();
 
-    public ClientFrontends(IOptions<WarpClientObservabilityOptions> options)
+    public ClientFrontends(IOptions<WarpClientObservabilityOptions> options, TimeProvider timeProvider)
     {
         ArgumentNullException.ThrowIfNull(options);
 
+#pragma warning disable CS0618 // Keys keep working until they are removed.
+        var marked = options.Value.IngestKeys.Values.FirstOrDefault(ClientFrontend.IsUnnamed);
+#pragma warning restore CS0618
+        if (marked is not null)
+        {
+            throw new InvalidOperationException(
+                $"The ingest key application name '{marked}' starts with '~', which marks a frontend that sends no name. Rename it in AddIngestKey.");
+        }
+
         _maxNames = options.Value.MaxFrontendNames;
+        _timeProvider = timeProvider;
         _allowedOrigins = options.Value.AllowedOrigins
             .Select(x => ClientFrontend.TryNormalizeOrigin(x, out var normalized) ? normalized : x)
             .ToFrozenSet(StringComparer.OrdinalIgnoreCase);
@@ -33,18 +47,27 @@ public sealed class ClientFrontends
             .ToFrozenSet(StringComparer.Ordinal);
     }
 
-    /// <summary>The path this process maps the ingest endpoint at; null until it does.</summary>
+    /// <summary>The path this process maps the ingest endpoint at; null until it does, or where it has no single path.</summary>
     public string? IngestPath { get; private set; }
 
-    public void MarkMapped(string ingestPath) => IngestPath = ingestPath;
+    /// <summary>Whether this process maps the ingest endpoint, so its allowed origins are the endpoint's.</summary>
+    public bool IsMapped { get; private set; }
+
+    public void MarkMapped(string? ingestPath)
+    {
+        IngestPath = ingestPath;
+        IsMapped = true;
+    }
 
     public bool IsOriginAllowed(string origin) => _allowedOrigins.Contains(origin);
 
     /// <summary>
-    /// The application a request without an ingest key is stored under: <paramref name="app"/> (<c>data-app</c>), else the
-    /// host of <paramref name="origin"/>, marked as unnamed. The caller has checked that the origin may post.
+    /// The application a request without an ingest key is stored under: <paramref name="app"/> (<c>data-app</c>) in lowercase,
+    /// else the host of <paramref name="origin"/>, marked as unnamed. Only a request that stores something
+    /// (<paramref name="claim"/>) takes one of the <c>MaxFrontendNames</c> places. The caller has checked that the origin may
+    /// post.
     /// </summary>
-    public bool TryResolve(string? app, string origin, [NotNullWhen(true)] out string? application, out ClientIngestRejection rejection)
+    public bool TryResolve(string? app, string origin, bool claim, [NotNullWhen(true)] out string? application, out ClientIngestRejection rejection)
     {
         application = null;
         rejection = default;
@@ -58,6 +81,9 @@ public sealed class ClientFrontends
 
                 return false;
             }
+
+            // One stored form: a database that compares keys ignoring case would otherwise see two keys as one row.
+            name = name.ToLowerInvariant();
         }
         else
         {
@@ -71,7 +97,7 @@ public sealed class ClientFrontends
             name = ClientFrontend.Unnamed(normalized);
         }
 
-        if (!_unnamedOnAllowedOrigins.Contains(name) && !TryAdmit(name))
+        if (claim && !_unnamedOnAllowedOrigins.Contains(name) && !TryAdmit(name))
         {
             rejection = ClientIngestRejection.TooManyNames;
 
@@ -83,16 +109,28 @@ public sealed class ClientFrontends
         return true;
     }
 
+    // Forged names hold their places only while they keep coming; the check runs only when every place is taken.
     private bool TryAdmit(string name)
     {
+        var now = _timeProvider.GetUtcNow();
         lock (_gate)
         {
-            if (_names.Contains(name))
+            if (!_names.ContainsKey(name) && _names.Count >= _maxNames)
             {
-                return true;
+                foreach (var silent in _names.Where(x => now - x.Value >= SilenceBeforeReuse).Select(x => x.Key).ToList())
+                {
+                    _names.Remove(silent);
+                }
+
+                if (_names.Count >= _maxNames)
+                {
+                    return false;
+                }
             }
 
-            return _names.Count < _maxNames && _names.Add(name);
+            _names[name] = now;
+
+            return true;
         }
     }
 }

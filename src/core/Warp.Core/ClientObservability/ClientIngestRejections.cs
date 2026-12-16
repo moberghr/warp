@@ -46,7 +46,7 @@ public sealed class ClientIngestRejections
     private readonly Lock _gate = new();
     private readonly TimeProvider _timeProvider;
     private readonly HashSet<string> _origins = new(StringComparer.Ordinal);
-    private Dictionary<(ClientIngestRejection Reason, string Origin), int> _counts = [];
+    private Dictionary<(ClientIngestRejection Reason, string Origin, DateTime Hour), int> _counts = [];
     private long _hour;
 
     public ClientIngestRejections(TimeProvider timeProvider) => _timeProvider = timeProvider;
@@ -56,12 +56,13 @@ public sealed class ClientIngestRejections
         WarpTelemetry.RecordClientRequestRejected(ClientIngestRejectionKeys.Token(reason));
 
         var name = Describe(origin);
-        var hour = _timeProvider.GetUtcNow().Ticks / TimeSpan.TicksPerHour;
+        var now = _timeProvider.GetUtcNow().UtcDateTime;
+        var hour = new DateTime(now.Year, now.Month, now.Day, now.Hour, 0, 0, DateTimeKind.Utc);
         lock (_gate)
         {
-            if (hour != _hour)
+            if (hour.Ticks != _hour)
             {
-                _hour = hour;
+                _hour = hour.Ticks;
                 _origins.Clear();
             }
 
@@ -77,11 +78,11 @@ public sealed class ClientIngestRejections
                 }
             }
 
-            _counts[(reason, name)] = _counts.GetValueOrDefault((reason, name)) + 1;
+            _counts[(reason, name, hour)] = _counts.GetValueOrDefault((reason, name, hour)) + 1;
         }
     }
 
-    internal IReadOnlyDictionary<(ClientIngestRejection Reason, string Origin), int> Drain()
+    internal IReadOnlyDictionary<(ClientIngestRejection Reason, string Origin, DateTime Hour), int> Drain()
     {
         lock (_gate)
         {
@@ -92,11 +93,13 @@ public sealed class ClientIngestRejections
         }
     }
 
-    internal void PutBack(IReadOnlyDictionary<(ClientIngestRejection Reason, string Origin), int> counts)
+    // A count keeps the hour of its refusals. One older than the dashboard's day is shown nowhere, so it goes.
+    internal void PutBack(IReadOnlyDictionary<(ClientIngestRejection Reason, string Origin, DateTime Hour), int> counts)
     {
+        var oldest = _timeProvider.GetUtcNow().UtcDateTime - TimeSpan.FromHours(24);
         lock (_gate)
         {
-            foreach (var (key, count) in counts)
+            foreach (var (key, count) in counts.Where(x => x.Key.Hour >= oldest))
             {
                 _counts[key] = _counts.GetValueOrDefault(key) + count;
             }

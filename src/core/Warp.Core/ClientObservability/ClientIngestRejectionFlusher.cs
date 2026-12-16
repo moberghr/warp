@@ -53,11 +53,10 @@ internal sealed class ClientIngestRejectionFlusher<TContext> : BackgroundService
         {
             await using var scope = _scopeFactory.CreateAsyncScope();
             var context = scope.ServiceProvider.GetRequiredService<IWarpContext>().Context;
-            var now = _timeProvider.GetUtcNow().UtcDateTime;
             context.Set<Counter>().AddRange(counts.Select(x =>
                 new Counter
                 {
-                    Key = ClientIngestRejectionKeys.Build(x.Key.Reason, x.Key.Origin, now),
+                    Key = ClientIngestRejectionKeys.Build(x.Key.Reason, x.Key.Origin, x.Key.Hour),
                     Value = x.Value,
                 }));
             await context.SaveChangesAsync(ct);

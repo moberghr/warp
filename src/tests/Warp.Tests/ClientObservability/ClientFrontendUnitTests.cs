@@ -12,6 +12,10 @@ namespace Warp.Tests.ClientObservability;
 [Trait("Category", "NoDb")]
 public sealed class ClientFrontendUnitTests
 {
+    private const string Origin = "https://shop.test";
+
+    private static readonly DateTime Hour = new DateTime(2026, 12, 16, 12, 0, 0, DateTimeKind.Utc);
+
     private readonly FakeTimeProvider _time = new(new DateTimeOffset(2026, 12, 16, 12, 10, 0, TimeSpan.Zero));
 
     [TimedTheory]
@@ -79,7 +83,55 @@ public sealed class ClientFrontendUnitTests
         var options = new WarpClientObservabilityOptions();
         options.AllowedOrigins.Add("https://Shop.test:443/");
 
-        new ClientFrontends(Options.Create(options)).IsOriginAllowed("https://shop.test").ShouldBeTrue();
+        new ClientFrontends(Options.Create(options), _time).IsOriginAllowed("https://shop.test").ShouldBeTrue();
+    }
+
+    [TimedFact]
+    public void Constructor_KeyNameMarkedAsUnnamed_Throws()
+    {
+        var options = new WarpClientObservabilityOptions();
+#pragma warning disable CS0618 // Keys keep working until they are removed.
+        options.AddIngestKey("~shop.test", "pk_test");
+#pragma warning restore CS0618
+
+        Should.Throw<InvalidOperationException>(() => new ClientFrontends(Options.Create(options), _time)).Message.ShouldContain("'~shop.test'");
+    }
+
+    [TimedFact]
+    public void TryResolve_NameInAnotherCase_IsOneFrontendStoredInLowercase()
+    {
+        var frontends = Frontends(maxNames: 1);
+
+        frontends.TryResolve("Shop-Web", Origin, claim: true, out var first, out _).ShouldBeTrue();
+        frontends.TryResolve("shop-web", Origin, claim: true, out var second, out _).ShouldBeTrue();
+
+        first.ShouldBe("shop-web");
+        second.ShouldBe("shop-web");
+    }
+
+    [TimedFact]
+    public void TryResolve_NothingToStore_TakesNoPlace()
+    {
+        var frontends = Frontends(maxNames: 1);
+
+        frontends.TryResolve("forged", Origin, claim: false, out _, out _).ShouldBeTrue();
+
+        frontends.TryResolve("shop-web", Origin, claim: true, out _, out _).ShouldBeTrue();
+    }
+
+    [TimedFact]
+    public void TryResolve_NameSilentForAnHour_GivesItsPlaceToANewOne()
+    {
+        var frontends = Frontends(maxNames: 1);
+        frontends.TryResolve("forged", Origin, claim: true, out _, out _).ShouldBeTrue();
+        _time.Advance(ClientFrontends.SilenceBeforeReuse - TimeSpan.FromMinutes(1));
+        frontends.TryResolve("shop-web", Origin, claim: true, out _, out var rejection).ShouldBeFalse();
+        rejection.ShouldBe(ClientIngestRejection.TooManyNames);
+
+        _time.Advance(TimeSpan.FromMinutes(1));
+
+        frontends.TryResolve("shop-web", Origin, claim: true, out _, out _).ShouldBeTrue();
+        frontends.TryResolve("forged", Origin, claim: true, out _, out _).ShouldBeFalse();
     }
 
     [TimedFact]
@@ -93,7 +145,7 @@ public sealed class ClientFrontendUnitTests
 
         var counts = rejections.Drain();
         counts.Count.ShouldBe(ClientIngestRejections.MaxOriginsPerHour + 1);
-        counts[(ClientIngestRejection.OriginNotAllowed, ClientIngestRejections.OtherOrigin)].ShouldBe(5);
+        counts[(ClientIngestRejection.OriginNotAllowed, ClientIngestRejections.OtherOrigin, Hour)].ShouldBe(5);
 
         // A drain does not open the cap again; the next hour does.
         rejections.Track(ClientIngestRejection.OriginNotAllowed, "https://new.test");
@@ -116,6 +168,32 @@ public sealed class ClientFrontendUnitTests
         rejections.Drain().ShouldHaveSingleItem().Value.ShouldBe(2);
     }
 
+    [TimedFact]
+    public void PutBack_AnHourLater_KeepsTheHourOfTheRefusal()
+    {
+        var rejections = new ClientIngestRejections(_time);
+        rejections.Track(ClientIngestRejection.TooLarge, "https://shop.test");
+        var drained = rejections.Drain();
+        _time.Advance(TimeSpan.FromHours(1));
+
+        rejections.PutBack(drained);
+
+        rejections.Drain().ShouldHaveSingleItem().Key.Hour.ShouldBe(Hour);
+    }
+
+    [TimedFact]
+    public void PutBack_OlderThanADay_IsDropped()
+    {
+        var rejections = new ClientIngestRejections(_time);
+        rejections.Track(ClientIngestRejection.TooLarge, "https://shop.test");
+        var drained = rejections.Drain();
+        _time.Advance(TimeSpan.FromHours(25));
+
+        rejections.PutBack(drained);
+
+        rejections.Drain().ShouldBeEmpty();
+    }
+
     [TimedTheory]
     [InlineData("https://shop.test:8443")]
     [InlineData("http://[::1]:5173")]
@@ -130,7 +208,10 @@ public sealed class ClientFrontendUnitTests
             ClientIngestRejectionKeys.TryParse(key, out var parsedReason, out var parsedOrigin, out var hour).ShouldBeTrue();
             parsedReason.ShouldBe(reason);
             parsedOrigin.ShouldBe(origin);
-            hour.ShouldBe(new DateTime(2026, 12, 16, 12, 0, 0, DateTimeKind.Utc));
+            hour.ShouldBe(Hour);
         }
     }
+
+    private ClientFrontends Frontends(int maxNames)
+        => new(Options.Create(new WarpClientObservabilityOptions { MaxFrontendNames = maxNames }), _time);
 }

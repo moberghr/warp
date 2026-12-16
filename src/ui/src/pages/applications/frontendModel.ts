@@ -44,7 +44,10 @@ export function buildSnippet(ingestPath: string, name: string): string {
   return `<script src="${escapeAttribute(ingestPath)}/client.js"${app}></script>`;
 }
 
-/** The line that allows a refused origin; null where the origin itself is not known. */
+/**
+ * The line that allows a refused origin, to add inside the AddClientObservability callback of the process that maps the
+ * endpoint (a second call composes with the first, so a new one works too); null where the origin itself is not known.
+ */
 export function allowOriginCode(origin: string): string | null {
-  return origin.startsWith('{') ? null : `opt.AddClientObservability(o => o.AllowOrigin("${origin}"));`;
+  return origin.startsWith('{') ? null : `o.AllowOrigin("${origin}");`;
 }

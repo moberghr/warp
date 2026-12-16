@@ -45,31 +45,42 @@ public sealed class ClientFrontendQueryService<TContext> : IClientFrontendQueryS
     {
         const string prefix = ClientIngestRejectionKeys.Prefix + ":";
 
-        // The window ends in SQL: older rows are kept for months, as many as forged origins could add.
+        // The window ends in SQL: older rows are kept for months, as many as forged origins could add. Hourly buckets that
+        // overlap the last 24 hours, and the daily rows of those two days for a host that keeps hourly statistics less
+        // than a day.
         var now = _timeProvider.GetUtcNow().UtcDateTime;
         var since = now - _rejectionWindow;
-        var today = $":{MetricTiers.HourlyMarker}:{MetricTiers.Stamp(MetricTier.Daily, now, fineMinutes: 5)}-";
-        var yesterday = $":{MetricTiers.HourlyMarker}:{MetricTiers.Stamp(MetricTier.Daily, since, fineMinutes: 5)}-";
+        var today = MetricTiers.Stamp(MetricTier.Daily, now, fineMinutes: 5);
+        var yesterday = MetricTiers.Stamp(MetricTier.Daily, since, fineMinutes: 5);
+        var hourlyToday = $":{MetricTiers.HourlyMarker}:{today}-";
+        var hourlyYesterday = $":{MetricTiers.HourlyMarker}:{yesterday}-";
+        var dailyToday = $":{MetricTiers.DailyMarker}:{today}";
+        var dailyYesterday = $":{MetricTiers.DailyMarker}:{yesterday}";
 
-        // Both tables: a count stays a Counter row until the aggregator folds it.
-        var folded = await _context.Set<Statistic>()
+        // Both tables in one statement, as the metric reads do: the aggregator moves a count from Counter to Statistic in
+        // one transaction, and two reads could see it in neither. Under locking READ COMMITTED (SQL Server without RCSI)
+        // a read that races the move can still see it in both, briefly.
+        var read = await _context.Set<Statistic>()
+            .AsNoTracking()
             .Where(x => x.Key.StartsWith(prefix))
-            .Where(x => x.Key.Contains(today) || x.Key.Contains(yesterday))
-            .Select(x => new { x.Key, x.Value })
-            .ToListAsync(ct);
-        var pending = await _context.Set<Counter>()
-            .Where(x => x.Key.StartsWith(prefix))
-            .Where(x => x.Key.Contains(today) || x.Key.Contains(yesterday))
-            .GroupBy(x => x.Key)
-            .Select(x => new { x.Key, Value = x.Sum(y => (long)y.Value) })
+            .Where(x => x.Key.Contains(hourlyToday) || x.Key.Contains(hourlyYesterday) || x.Key.Contains(dailyToday) || x.Key.Contains(dailyYesterday))
+            .Select(x =>
+                new { x.Key, x.Value })
+            .Concat(_context.Set<Counter>()
+                .AsNoTracking()
+                .Where(x => x.Key.StartsWith(prefix))
+                .Where(x => x.Key.Contains(hourlyToday) || x.Key.Contains(hourlyYesterday))
+                .Select(x =>
+                    new { x.Key, Value = (long)x.Value }))
             .ToListAsync(ct);
 
         var rows = new List<(ClientIngestRejection Reason, string Origin, DateTime Hour, long Value)>();
-        foreach (var row in folded.Concat(pending))
+        foreach (var row in read)
         {
-            if (ClientIngestRejectionKeys.TryParse(row.Key, out var reason, out var origin, out var hour) && hour > since)
+            if (ClientIngestRejectionKeys.TryParse(row.Key, out var reason, out var origin, out var tier, out var bucketStart)
+                && bucketStart + (tier == MetricTier.Daily ? TimeSpan.FromDays(1) : TimeSpan.FromHours(1)) > since)
             {
-                rows.Add((reason, origin, hour, row.Value));
+                rows.Add((reason, origin, bucketStart, row.Value));
             }
         }
 
@@ -84,7 +95,9 @@ public sealed class ClientFrontendQueryService<TContext> : IClientFrontendQueryS
                         Origin = x.Key.Origin,
                         Count = x.Sum(y => y.Value),
                         LastHour = x.Max(y => y.Hour),
-                        IsAllowedNow = x.Key.Reason == ClientIngestRejection.OriginNotAllowed && _frontends.IsOriginAllowed(x.Key.Origin),
+                        IsAllowedNow = x.Key.Reason == ClientIngestRejection.OriginNotAllowed
+                            && _frontends.IsMapped
+                            && _frontends.IsOriginAllowed(x.Key.Origin),
                     })
                 .OrderByDescending(x => x.Count)
                 .ThenBy(x => x.Origin, StringComparer.Ordinal)

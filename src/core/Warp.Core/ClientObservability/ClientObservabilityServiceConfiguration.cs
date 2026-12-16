@@ -19,18 +19,9 @@ public static class ClientObservabilityServiceConfiguration
     {
         ArgumentNullException.ThrowIfNull(builder);
 
-        var options = new WarpClientObservabilityOptions();
-        configure?.Invoke(options);
-
-        if (!builder.Services.Any(x => x.ServiceType == typeof(IClientObservabilityMarker)))
-        {
-            // An earlier AddWarp registered the defaults: this call decides the sink and the context.
-            RemoveDefaultPipeline(builder.Services);
-        }
-
         // Presence marker for the dashboard "client" flag, registered regardless of sink.
         builder.Services.TryAddSingleton<IClientObservabilityMarker, ClientObservabilityMarker>();
-        AddPipeline(builder.Services, ResolveContextType(builder), options.Sink);
+        Apply(builder.Services, ResolveContextType(builder), configure);
 
         if (configure is not null)
         {
@@ -43,25 +34,44 @@ public static class ClientObservabilityServiceConfiguration
     /// <summary>The pipeline with its defaults, for a host that only maps the endpoint. The first context wins: the queue has one reader.</summary>
     internal static void AddDefaultPipeline(IServiceCollection services, Type contextType)
     {
-        if (!services.Any(x => x.ServiceType == typeof(ClientFrontends)))
+        if (Registration.Find(services) is null)
         {
-            AddPipeline(services, contextType, RecordingSink.Database);
+            Apply(services, contextType, configure: null);
         }
     }
 
-    private static void RemoveDefaultPipeline(IServiceCollection services)
+    // Every call registers the pipeline again from all the calls so far, so the sink is the one the combined options end
+    // with, as IOptions will see them. Only what Warp itself added is taken away: a recorder the host registered, before
+    // AddWarp or after it, stays, and TryAdd leaves it in charge.
+    private static void Apply(IServiceCollection services, Type contextType, Action<WarpClientObservabilityOptions>? configure)
     {
-        services.RemoveAll<DbClientEventRecorder>();
-        services.RemoveAll<IClientEventRecorder>();
-        foreach (var descriptor in services.Where(x => IsPipelineService(x.ImplementationType)).ToList())
+        var registration = Registration.Find(services);
+        if (registration is null)
+        {
+            registration = new Registration();
+            services.AddSingleton(registration);
+        }
+
+        if (configure is not null)
+        {
+            registration.Configures.Add(configure);
+        }
+
+        foreach (var descriptor in registration.Added)
         {
             services.Remove(descriptor);
         }
-    }
 
-    private static bool IsPipelineService(Type? type)
-        => type is { IsGenericType: true }
-            && (type.GetGenericTypeDefinition() == typeof(ClientEventFlusher<>) || type.GetGenericTypeDefinition() == typeof(ClientIngestRejectionFlusher<>));
+        var options = new WarpClientObservabilityOptions();
+        foreach (var x in registration.Configures)
+        {
+            x(options);
+        }
+
+        var before = new HashSet<ServiceDescriptor>(services, ReferenceEqualityComparer.Instance);
+        AddPipeline(services, contextType, options.Sink);
+        registration.Added = [.. services.Where(x => !before.Contains(x))];
+    }
 
     private static void AddPipeline(IServiceCollection services, Type contextType, RecordingSink sink)
     {
@@ -74,7 +84,9 @@ public static class ClientObservabilityServiceConfiguration
             return new ClientIngestRateLimiter(o.RateLimitPerMinute, x.GetRequiredService<TimeProvider>());
         });
 
-        services.TryAddSingleton(x => new ClientFrontends(x.GetRequiredService<IOptions<WarpClientObservabilityOptions>>()));
+        services.TryAddSingleton(x => new ClientFrontends(
+            x.GetRequiredService<IOptions<WarpClientObservabilityOptions>>(),
+            x.GetRequiredService<TimeProvider>()));
         services.TryAddSingleton(x => new ClientIngestRejections(x.GetRequiredService<TimeProvider>()));
         services.TryAddEnumerable(ServiceDescriptor.Singleton(typeof(IHostedService), typeof(ClientIngestRejectionFlusher<>).MakeGenericType(contextType)));
 
@@ -111,5 +123,20 @@ public static class ClientObservabilityServiceConfiguration
             "AddClientObservability() could not determine the DbContext type from the Warp builder. Call it "
             + "inside the AddWarp<TContext>() / AddWarpServer<TContext>() configuration lambda so the client "
             + "event flusher can resolve your context.");
+    }
+
+    // What the calls so far asked for and what Warp registered for them. Kept in the collection, never resolved.
+    private sealed class Registration
+    {
+        public List<Action<WarpClientObservabilityOptions>> Configures { get; } = [];
+
+        public List<ServiceDescriptor> Added { get; set; } = [];
+
+        public static Registration? Find(IServiceCollection services)
+            => services
+                .Where(x => x.ServiceType == typeof(Registration))
+                .Select(x => x.ImplementationInstance)
+                .OfType<Registration>()
+                .FirstOrDefault();
     }
 }

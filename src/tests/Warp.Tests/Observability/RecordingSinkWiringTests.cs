@@ -1,6 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 using Moq;
 using Shouldly;
 using Warp.Adapters.Http;
@@ -239,6 +240,55 @@ public class RecordingSinkWiringTests
 
         // The rate limiter is registered regardless of sink (it guards the public endpoint, not the DB write).
         sp.GetService<ClientIngestRateLimiter>().ShouldNotBeNull();
+    }
+
+    [TimedTheory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AddClientObservability_HostRecorderBeforeOrAfterAddWarp_Survives(bool before)
+    {
+        var mine = Mock.Of<IClientEventRecorder>();
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddDbContext<TestContext>(o => o.UseInMemoryDatabase($"sink-{Guid.NewGuid():N}"));
+        services.AddSingleton(Mock.Of<IWarpSqlQueries<TestContext>>());
+        services.AddSingleton(Mock.Of<IWarpLockProvider>());
+        if (before)
+        {
+            services.AddSingleton(mine);
+        }
+        else
+        {
+            // The defaults are in already when the host adds its own recorder.
+            services.AddWarp<TestContext>();
+            services.AddSingleton(mine);
+        }
+
+        services.AddWarp<TestContext>(x => x.AddClientObservability(o => o.AllowOrigin("https://shop.test")));
+
+        using var sp = services.BuildServiceProvider();
+        sp.GetRequiredService<IClientEventRecorder>().ShouldBeSameAs(mine);
+    }
+
+    [TimedTheory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AddClientObservability_TwoCalls_TheSinkOfTheCombinedOptionsHolds(bool sinkFirst)
+    {
+        var services = BuildServices(x => x
+            .AddClientObservability(sinkFirst ? Sink : Origin)
+            .AddClientObservability(sinkFirst ? Origin : Sink));
+
+        services.ShouldNotContain(x => x.ImplementationType == typeof(ClientEventFlusher<TestContext>));
+        services.ShouldNotContain(x => x.ServiceType == typeof(DbClientEventRecorder));
+        services.Count(x => x.ImplementationType == typeof(ClientIngestRejectionFlusher<TestContext>)).ShouldBe(1);
+        using var sp = services.BuildServiceProvider();
+        sp.GetService<IClientEventRecorder>().ShouldBeNull();
+        sp.GetRequiredService<IOptions<WarpClientObservabilityOptions>>().Value.AllowedOrigins.ShouldBe(["https://shop.test"]);
+
+        static void Sink(WarpClientObservabilityOptions o) => o.Sink = RecordingSink.Otel;
+
+        static void Origin(WarpClientObservabilityOptions o) => o.AllowOrigin("https://shop.test");
     }
 
     private static void AddProbeAdapter(WarpBuilder<TestContext> opt, string binding)

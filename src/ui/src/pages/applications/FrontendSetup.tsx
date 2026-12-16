@@ -51,7 +51,8 @@ function Rejection({ rejection }: { rejection: ClientRejection }) {
       </div>
       {fix && (
         <p className="mt-1 text-xs text-muted-foreground">
-          If this is your site, allow it in code: <code className="break-all font-mono text-foreground">{fix}</code>
+          If this is your site, add <code className="break-all font-mono text-foreground">{fix}</code> inside{' '}
+          <code className="font-mono text-foreground">opt.AddClientObservability(o =&gt; …)</code> where the endpoint is mapped.
         </p>
       )}
     </li>

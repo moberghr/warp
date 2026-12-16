@@ -8,7 +8,7 @@ public sealed record ClientFrontendSetupModel
     /// <summary>Where the answering process maps the ingest endpoint; null when it does not.</summary>
     public string? IngestPath { get; init; }
 
-    /// <summary>Refused requests of the last 24 hours, most frequent first, at most 50 rows.</summary>
+    /// <summary>Refused requests of the last 24 hours, by the hour, most frequent first, at most 50 rows.</summary>
     public IReadOnlyList<ClientIngestRejectionModel> Rejections { get; init; } = [];
 }
 
@@ -27,6 +27,9 @@ public sealed class ClientIngestRejectionModel
     /// <summary>The start of the last hour with a refused request.</summary>
     public DateTime LastHour { get; init; }
 
-    /// <summary>The answering process allows the origin now, so the count only says what happened before.</summary>
+    /// <summary>
+    /// The answering process maps the ingest endpoint and allows the origin now, so the count only says what happened before.
+    /// False where this process cannot know: it does not map the endpoint.
+    /// </summary>
     public bool IsAllowedNow { get; init; }
 }

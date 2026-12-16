@@ -34,8 +34,9 @@ public sealed class WarpClientObservabilityOptions
     public ISet<string> AllowedOrigins { get; } = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
-    /// How many different <c>data-app</c> names a process accepts until it restarts. Requests for a further name are refused
-    /// and counted, so forged requests cannot fill the dashboard.
+    /// How many different <c>data-app</c> names a process accepts at a time. A name that sent nothing for an hour gives its
+    /// place to a new one, and a request without events takes none. Requests for a further name are refused and counted, so
+    /// forged requests cannot fill the dashboard.
     /// </summary>
     public int MaxFrontendNames { get; set; } = 50;
 

@@ -50,7 +50,8 @@ describe('refused client events', () => {
 
     expect(card.textContent).toContain('https://beta.shop.example.com: the origin is not allowed');
     expect(card.textContent).toContain('214 requests');
-    expect(card.textContent).toContain('opt.AddClientObservability(o => o.AllowOrigin("https://beta.shop.example.com"));');
+    // One line to add inside the existing callback, where the endpoint is mapped: a second call composes with the first.
+    expect(card.textContent).toContain('add o.AllowOrigin("https://beta.shop.example.com"); inside opt.AddClientObservability(o => …) where the endpoint is mapped');
   });
 
   it('shows no line for another reason, an unknown origin or one allowed since', async () => {

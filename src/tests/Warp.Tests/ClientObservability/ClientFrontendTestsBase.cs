@@ -111,6 +111,46 @@ public abstract class ClientFrontendTestsBase : IAsyncLifetime
     }
 
     [TimedFact]
+    public async Task Flush_AnHourAfterARefusedFlush_WritesTheHourOfTheRefusal()
+    {
+        await using var host = Build();
+        host.Services.GetRequiredService<ClientIngestRejections>().Track(ClientIngestRejection.OriginNotAllowed, "https://other.test");
+        await ActivatorUtilities.CreateInstance<ClientIngestRejectionFlusher<TestContext>>(host.Services, new BrokenScopeFactory()).FlushAsync(Ct);
+        _time.Advance(TimeSpan.FromHours(1));
+
+        await Flusher(host).FlushAsync(Ct);
+
+        var key = (await _fixture.CreateContext().Set<Counter>().AsNoTracking().Select(x => x.Key).ToListAsync(Ct)).ShouldHaveSingleItem();
+        key.ShouldBe(ClientIngestRejectionKeys.Build(ClientIngestRejection.OriginNotAllowed, "https://other.test", Now));
+    }
+
+    [TimedFact]
+    public async Task CounterAggregator_NameSentInTwoCases_FoldsIntoOneApplication()
+    {
+        // SQL Server compares keys ignoring case: two spellings of one key were one row to it and failed the fold.
+        await using var host = Build();
+        var frontends = host.Services.GetRequiredService<ClientFrontends>();
+        var context = _fixture.CreateContext();
+        foreach (var app in new[] { "Shop-Web", "shop-web" })
+        {
+            frontends.TryResolve(app, "https://code.test", claim: true, out var application, out _).ShouldBeTrue();
+            context.Set<Counter>().AddRange(ClientEventKeys.Build(ClientEventType.Log, "info", null, application, "2026-12-16-12"));
+        }
+
+        await context.SaveChangesAsync(Ct);
+
+        await TestTasks.CreateCounterAggregator(_fixture.CreateContext()).ExecuteAsync(Ct);
+
+        var keys = await _fixture.CreateContext().Set<Statistic>()
+            .AsNoTracking()
+            .Where(x => x.Key.StartsWith(ClientEventKeys.AppPrefix))
+            .Select(x => x.Key)
+            .ToListAsync(Ct);
+        keys.ShouldNotBeEmpty();
+        keys.ShouldAllBe(x => x.Contains(":shop-web:"));
+    }
+
+    [TimedFact]
     public async Task Flush_OtelOnly_WritesNoRow()
     {
         await using var host = Build(x => x.Sink = RecordingSink.Otel);
@@ -144,12 +184,50 @@ public abstract class ClientFrontendTestsBase : IAsyncLifetime
     }
 
     [TimedFact]
+    public async Task GetSetup_HourThatBeganBeforeTheWindow_IsCounted()
+    {
+        // The window is 24 hours to the hour: the bucket of 12:00 yesterday holds refusals after 12:10 too.
+        await SeedStatisticAsync(Now.AddHours(-24), 4);
+        await using var host = Build();
+
+        (await SetupAsync(host)).Rejections.ShouldHaveSingleItem().Count.ShouldBe(4);
+    }
+
+    [TimedFact]
+    public async Task GetSetup_HoursRolledUpToADay_AreCounted()
+    {
+        // A host that keeps hourly statistics less than a day: StatisticRollup has moved the hours to a daily row.
+        var hourly = ClientIngestRejectionKeys.Build(ClientIngestRejection.OriginNotAllowed, "https://other.test", Now);
+        var context = _fixture.CreateContext();
+        context.Set<Statistic>().Add(new Statistic
+        {
+            Key = hourly[..hourly.LastIndexOf($":{MetricTiers.HourlyMarker}:", StringComparison.Ordinal)] + MetricTiers.Suffix(MetricTier.Daily, Now, fineMinutes: 5),
+            Value = 6,
+        });
+        await context.SaveChangesAsync(Ct);
+        await using var host = Build();
+
+        (await SetupAsync(host)).Rejections.ShouldHaveSingleItem().Count.ShouldBe(6);
+    }
+
+    [TimedFact]
     public async Task GetSetup_OriginAllowedAfterItWasRefused_SaysSo()
     {
         await SeedStatisticAsync(Now, 3);
         await using var host = Build(x => x.AllowOrigin("https://other.test"));
+        host.Services.GetRequiredService<ClientFrontends>().MarkMapped("/warp/ingest");
 
         (await SetupAsync(host)).Rejections.ShouldHaveSingleItem().IsAllowedNow.ShouldBeTrue();
+    }
+
+    [TimedFact]
+    public async Task GetSetup_OriginAllowedInAProcessThatDoesNotMapTheEndpoint_ClaimsNothing()
+    {
+        // Its allowed origins need not be the endpoint's: the dashboard may run in another process.
+        await SeedStatisticAsync(Now, 3);
+        await using var host = Build(x => x.AllowOrigin("https://other.test"));
+
+        (await SetupAsync(host)).Rejections.ShouldHaveSingleItem().IsAllowedNow.ShouldBeFalse();
     }
 
     [TimedFact]

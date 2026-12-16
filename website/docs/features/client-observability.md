@@ -38,6 +38,8 @@ Each event on the stream opens to a full detail view — message, stack, redacte
    app.MapWarpClientObservability();
    ```
 
+   Inside `MapGroup("/api")` the path starts with the group's prefix (`/api/warp/ingest/client.js`); the Applications page gives the tag with it.
+
 2. Add the script tag to your pages. `data-app` names the application:
 
    ```html
@@ -54,6 +56,8 @@ If your pages are on `https://shop.example.com` and the endpoint is on `https://
 opt.AddClientObservability(o => o.AllowOrigin("https://shop.example.com"));
 ```
 
+If you call `AddClientObservability` already, add `o.AllowOrigin(...)` inside it; a second call adds to the first. The same host with another scheme or port is another origin: a page on `http://shop.example.com` needs the line too when the endpoint is on `https://shop.example.com`.
+
 The origin check stops other websites from sending events through their visitors' browsers. It does not stop a script, which can claim any origin and any name. The check runs before the request body is read, and a rate limit per IP address, size limits and a limit on the number of names bound what a script can do. Treat the events as what visitors say, not as fact.
 
 ## Advanced
@@ -62,7 +66,7 @@ The origin check stops other websites from sending events through their visitors
 
 | Attribute | What it does |
 |---|---|
-| `data-app` | The application name: 1 to 100 letters (a-z), digits, spaces, dots, underscores and hyphens, with a letter or digit at both ends. Without it the dashboard shows the page's host, marked **Unnamed**. |
+| `data-app` | The application name: 1 to 100 letters (a-z), digits, spaces, dots, underscores and hyphens, with a letter or digit at both ends. Case does not matter: names are stored and shown in lowercase. Without it the dashboard shows the page's host, marked **Unnamed**. |
 | `data-release` | Your version, to compare releases. |
 | `data-sample-rate` | The share of sessions that send events, from `0.0` to `1.0` (default `1.0`). |
 
@@ -74,14 +78,14 @@ A name you add later applies to new events. Events already stored stay under the
 
 ### When nothing arrives
 
-The **Applications** page shows the requests refused in the last 24 hours, by origin and reason. The meter `warp.client.requests.rejected` counts them by reason.
+The **Applications** page shows the requests refused in the last 24 hours, by origin and reason. Counts are kept by the hour, so the window starts at the beginning of the hour 24 hours ago. On SQL Server without `READ_COMMITTED_SNAPSHOT`, a count read while it is being folded into the totals can briefly show twice. The page says an origin is "allowed since" only when the process that serves the dashboard also maps the endpoint; elsewhere it cannot know, and it shows the line to add where the endpoint is mapped. The meter `warp.client.requests.rejected` counts them by reason.
 
 | Reason | Answer | What to do |
 |---|---|---|
 | The origin is not allowed | 403, or no CORS grant at the preflight | `AllowOrigin`, if it is your site |
 | No origin was sent | 403 | Browsers send one; another client must set the `Origin` header |
 | The name in `data-app` is not valid | 400 | See the attribute table |
-| Too many different names | 403 | Raise `MaxFrontendNames` (50). Each process counts the names since it started |
+| Too many different names | 403 | Raise `MaxFrontendNames` (50). Each process counts the names it saw in the last hour |
 | Rate limit, size, invalid JSON | 429, 413, 400 | `RateLimitPerMinute`, `MaxIngestBytes` |
 | Unknown ingest key | 401 | Remove `data-key` |
 
@@ -91,7 +95,9 @@ A full buffer in the server drops events without refusing the request, and count
 
 Earlier versions required a key: `o.AddIngestKey(name, key)` and `data-key` on the script tag. `AddIngestKey` and `IngestKeys` are obsolete and will be removed in a later major version. Until then they work as before: a configured key decides the name, whatever `data-app` says, and an unknown key is refused.
 
-To move, replace `data-key="…"` with `data-app="<the same name>"`, allow the origin if the pages are on another one, and then remove `AddIngestKey`. The name stays the same, so the history does too.
+A key's name may not start with `~`, which marks a frontend without a name: the app fails at startup with a message naming it.
+
+To move, replace `data-key="…"` with `data-app="<the same name in lowercase>"`, allow the origin if the pages are on another one, and then remove `AddIngestKey`. The name stays the same, so the history does too.
 
 ## Secrets in URLs
 

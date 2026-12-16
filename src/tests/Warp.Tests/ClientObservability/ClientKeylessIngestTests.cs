@@ -5,6 +5,7 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
+using Microsoft.Extensions.Time.Testing;
 using Shouldly;
 using Warp.Core.ClientObservability;
 using Warp.Http.ClientObservability;
@@ -102,6 +103,10 @@ public sealed class ClientKeylessIngestTests
     [TimedTheory]
     [InlineData("http://localhost:5173", "same-site")]
     [InlineData("https://localhost.other.test", "cross-site")]
+
+    // The same host, but the browser says otherwise: http and https on one host, or a proxy in between.
+    [InlineData("http://localhost", "cross-site")]
+    [InlineData("http://localhost", "same-site")]
     public async Task Post_AnotherPortOrHost_IsNotTheOwnOrigin(string origin, string fetchSite)
     {
         await using var host = await Host.StartAsync();
@@ -169,6 +174,66 @@ public sealed class ClientKeylessIngestTests
     }
 
     [TimedFact]
+    public async Task Post_EmptyBatch_TakesNoPlace()
+    {
+        await using var host = await Host.StartAsync(x => x.MaxFrontendNames = 1);
+
+        (await host.PostAsync(Origin, "forged", events: 0)).StatusCode.ShouldBe(HttpStatusCode.NoContent);
+        (await host.PostAsync(Origin, "shop-web")).StatusCode.ShouldBe(HttpStatusCode.NoContent);
+
+        host.Applications.ShouldBe(["shop-web"]);
+    }
+
+    [TimedFact]
+    public async Task Post_NameSilentForAnHour_GivesItsPlaceToANewOne()
+    {
+        var time = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        await using var host = await Host.StartAsync(x => x.MaxFrontendNames = 1, time);
+        (await host.PostAsync(Origin, "forged")).StatusCode.ShouldBe(HttpStatusCode.NoContent);
+        (await host.PostAsync(Origin, "shop-web")).StatusCode.ShouldBe(HttpStatusCode.Forbidden);
+
+        time.Advance(TimeSpan.FromHours(1));
+
+        (await host.PostAsync(Origin, "shop-web")).StatusCode.ShouldBe(HttpStatusCode.NoContent);
+    }
+
+    [TimedFact]
+    public async Task Post_NameInAnotherCase_IsTheSameFrontend()
+    {
+        await using var host = await Host.StartAsync(x => x.MaxFrontendNames = 1);
+
+        (await host.PostAsync(Origin, "Shop-Web")).StatusCode.ShouldBe(HttpStatusCode.NoContent);
+        (await host.PostAsync(Origin, "shop-web")).StatusCode.ShouldBe(HttpStatusCode.NoContent);
+
+        host.Applications.ShouldBe(["shop-web", "shop-web"]);
+    }
+
+    [TimedFact]
+    public async Task Preflight_OwnHostNotAllowed_IsCountedAndGetsNoGrant()
+    {
+        // A browser preflights only a cross-origin post, so the own host here is another scheme or a proxied address.
+        await using var host = await Host.StartAsync();
+
+        var response = await host.PreflightAsync(OwnOrigin);
+
+        response.Headers.Contains("Access-Control-Allow-Origin").ShouldBeFalse();
+        host.Rejected.ShouldHaveSingleItem().Key.ShouldBe((ClientIngestRejection.OriginNotAllowed, OwnOrigin));
+    }
+
+    [TimedFact]
+    public async Task Map_InsideRouteGroups_RecordsThePathTheScriptTagUses()
+    {
+        await using var host = await Host.StartAsync(map: x => x.MapGroup("/api").MapGroup("v1").MapWarpClientObservability());
+
+        // Routing builds the endpoints at the first request, as the dashboard's own read of the path is one.
+        await host.GetAsync("/");
+        var path = host.Frontends.IngestPath;
+
+        path.ShouldBe("/api/v1/warp/ingest");
+        (await host.GetAsync($"{path}/client.js")).StatusCode.ShouldBe(HttpStatusCode.OK);
+    }
+
+    [TimedFact]
     public async Task Preflight_OriginNotAllowed_IsCountedAndGetsNoGrant()
     {
         await using var host = await Host.StartAsync();
@@ -233,16 +298,25 @@ public sealed class ClientKeylessIngestTests
 
         public IReadOnlyList<string?> Applications => [.. _recorder.Records.Select(x => x.Application)];
 
-        // Reads and empties the counts, so a test asks once.
-        public IReadOnlyDictionary<(ClientIngestRejection Reason, string Origin), int> Rejected => _app.Services.GetRequiredService<ClientIngestRejections>().Drain();
+        public ClientFrontends Frontends => _app.Services.GetRequiredService<ClientFrontends>();
 
-        public static async Task<Host> StartAsync(Action<WarpClientObservabilityOptions>? configure = null)
+        // Reads and empties the counts, so a test asks once.
+        public Dictionary<(ClientIngestRejection Reason, string Origin), int> Rejected
+            => _app.Services.GetRequiredService<ClientIngestRejections>()
+                .Drain()
+                .GroupBy(x => (x.Key.Reason, x.Key.Origin))
+                .ToDictionary(x => x.Key, x => x.Sum(y => y.Value));
+
+        public static async Task<Host> StartAsync(
+            Action<WarpClientObservabilityOptions>? configure = null,
+            TimeProvider? time = null,
+            Action<WebApplication>? map = null)
         {
             var recorder = new CapturingRecorder();
             var builder = WebApplication.CreateSlimBuilder();
             builder.WebHost.UseTestServer();
             builder.Services.AddRouting();
-            builder.Services.AddSingleton(TimeProvider.System);
+            builder.Services.AddSingleton(time ?? TimeProvider.System);
             builder.Services.Configure<WarpClientObservabilityOptions>(x =>
             {
                 x.AllowOrigin(Origin);
@@ -255,7 +329,15 @@ public sealed class ClientKeylessIngestTests
             builder.Services.AddSingleton<ClientIngestRejections>();
             builder.Services.AddSingleton<IClientEventRecorder>(recorder);
             var app = builder.Build();
-            app.MapWarpClientObservability();
+            if (map is null)
+            {
+                app.MapWarpClientObservability();
+            }
+            else
+            {
+                map(app);
+            }
+
             await app.StartAsync(Ct);
 
             return new Host(app, recorder);
@@ -263,11 +345,13 @@ public sealed class ClientKeylessIngestTests
 
         public Task<HttpResponseMessage> SendAsync(HttpRequestMessage request) => _client.SendAsync(request, Ct);
 
-        public async Task<HttpResponseMessage> PostAsync(string? origin, string? app = null, string? key = null, string? fetchSite = null)
+        public Task<HttpResponseMessage> GetAsync(string path) => _client.GetAsync(path, Ct);
+
+        public async Task<HttpResponseMessage> PostAsync(string? origin, string? app = null, string? key = null, string? fetchSite = null, int events = 1)
         {
             var request = new HttpRequestMessage(HttpMethod.Post, Path)
             {
-                Content = JsonContent.Create(new { app, key, events = new[] { new { type = "log", message = "x" } } }),
+                Content = JsonContent.Create(new { app, key, events = Enumerable.Repeat(new { type = "log", message = "x" }, events).ToArray() }),
             };
             if (origin is not null)
             {
