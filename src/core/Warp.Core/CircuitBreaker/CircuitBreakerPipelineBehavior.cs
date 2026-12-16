@@ -1,3 +1,5 @@
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Warp.Core.Enums;
 using Warp.Core.Handlers;
@@ -12,17 +14,29 @@ public class CircuitBreakerPipelineBehavior<TRequest, TResponse> : IPipelineBeha
     private readonly IOptions<CircuitBreakerOptions> _options;
     private readonly TimeProvider _timeProvider;
     private readonly ICircuitBreakerStore _store;
+    private readonly ILogger _logger;
 
     public CircuitBreakerPipelineBehavior(
         IJobContext jobContext,
         IOptions<CircuitBreakerOptions> options,
         TimeProvider timeProvider,
         ICircuitBreakerStore store)
+        : this(jobContext, options, timeProvider, store, NullLogger<CircuitBreakerPipelineBehavior<TRequest, TResponse>>.Instance)
+    {
+    }
+
+    public CircuitBreakerPipelineBehavior(
+        IJobContext jobContext,
+        IOptions<CircuitBreakerOptions> options,
+        TimeProvider timeProvider,
+        ICircuitBreakerStore store,
+        ILogger<CircuitBreakerPipelineBehavior<TRequest, TResponse>> logger)
     {
         _jobContext = jobContext;
         _options = options;
         _timeProvider = timeProvider;
         _store = store;
+        _logger = logger;
     }
 
     public async Task<TResponse> HandleAsync(TRequest request, RequestHandlerDelegate<TRequest, TResponse> next, CancellationToken cancellationToken)
@@ -41,8 +55,9 @@ public class CircuitBreakerPipelineBehavior<TRequest, TResponse> : IPipelineBeha
 
         var state = await _store.GetAsync(groupKey, cancellationToken);
 
-        // HalfOpen: another worker is already probing. Reschedule; do not run the handler.
-        if (state?.State == CircuitState.HalfOpen)
+        // HalfOpen with a live lease: another worker is already probing. Reschedule; do not run the handler.
+        // Past the lease the probe is taken to be lost (its process died), and this job may take it over.
+        if (state?.State == CircuitState.HalfOpen && state.OpenUntil > now)
         {
             _jobContext.Outcome = BuildReschedule(now, now, attr, options, groupKey, "probe-in-progress");
 
@@ -59,12 +74,16 @@ public class CircuitBreakerPipelineBehavior<TRequest, TResponse> : IPipelineBeha
             return default!;
         }
 
-        // Open but expired: race for the HalfOpen probe slot. Only State == Open rows
+        // Open but expired, or an abandoned probe: race for the probe slot. Closed rows do not
         // participate — pre-column rows that happen to have OpenUntil in the past are
         // treated as closed (the implicit healing window has passed).
-        if (state?.State == CircuitState.Open && state.OpenUntil is { } expired && expired <= now)
+        DateTime? probeUntil = null;
+        if (state is { State: CircuitState.HalfOpen } or { State: CircuitState.Open, OpenUntil: not null })
         {
-            var probeWon = await _store.TryBeginProbeAsync(groupKey, now, cancellationToken);
+            var lease = attr?.GetDuration(options) ?? options.Duration;
+            probeUntil = now + (lease > CircuitBreakerOptions.MinProbeLease ? lease : CircuitBreakerOptions.MinProbeLease);
+
+            var probeWon = await _store.TryBeginProbeAsync(groupKey, now, probeUntil.Value, cancellationToken);
             if (!probeWon)
             {
                 _jobContext.Outcome = BuildReschedule(now, now, attr, options, groupKey, "probe-lost");
@@ -72,40 +91,39 @@ public class CircuitBreakerPipelineBehavior<TRequest, TResponse> : IPipelineBeha
                 return default!;
             }
 
-            // We won — fall through and execute the handler as the recovery probe.
+            // We won — fall through and execute the handler as the recovery probe. From here every exit
+            // must settle the slot: reset, reopen or release.
         }
 
+        TResponse response;
         try
         {
-            var response = await next(request, cancellationToken);
-
-            // Only reset on a real handler success. If another behavior (e.g. Mutex) set an Outcome,
-            // the handler didn't actually complete — treat as a non-event for the circuit counter.
-            // state is a pre-execution snapshot. Two acknowledged skews:
-            //   1. Concurrent failure during handler execution: if another worker incremented
-            //      FailureCount while next() was running, our snapshot may still read 0 → skip
-            //      reset. The next clean success corrects it.
-            //   2. Probe-winner reset after a concurrent failure: snapshot shows Open with
-            //      FailureCount > 0, handler succeeds, ResetAsync fires. A concurrent failure
-            //      recorded during the probe's handler is WIPED by that reset. Tolerated: the
-            //      probe succeeded, so treating the circuit as healthy is acceptable; a fresh
-            //      failure on the next request will re-open the circuit.
-            if (_jobContext.Outcome is null && state?.FailureCount > 0)
-            {
-                await _store.ResetAsync(groupKey, cancellationToken);
-            }
-
-            return response;
-        }
-        catch (Exception) when (cancellationToken.IsCancellationRequested)
-        {
-            // A cancelled attempt says nothing about the downstream's health, whatever it threw on the way
-            // out (#477), so it is not a failure of the circuit. The record below was also given the cancelled
-            // token, so it either counted the cancel as a failure or threw in place of the handler's exception.
-            throw;
+            response = await next(request, cancellationToken);
         }
         catch
         {
+            if (probeUntil is { } failedProbe)
+            {
+                if (IsProbeFailure(cancellationToken))
+                {
+                    await RecordFailureAsync(groupKey, attr, options, CancellationToken.None);
+                }
+                else
+                {
+                    await ReleaseProbeAsync(groupKey, failedProbe);
+                }
+
+                throw;
+            }
+
+            if (cancellationToken.IsCancellationRequested)
+            {
+                // A cancelled attempt says nothing about the downstream's health, whatever it threw on the way
+                // out (#477), so it is not a failure of the circuit. The record below was also given the cancelled
+                // token, so it either counted the cancel as a failure or threw in place of the handler's exception.
+                throw;
+            }
+
             // An inner behaviour's NON-FAILURE outcome means the attempt is not settled (a retry/rate-limit
             // reschedule — it will run again) or was deliberately discarded (a timeout/concurrency delete) —
             // neither is evidence about the downstream's health, so neither counts.
@@ -121,11 +139,93 @@ public class CircuitBreakerPipelineBehavior<TRequest, TResponse> : IPipelineBeha
                 throw;
             }
 
-            var threshold = attr?.GetThreshold(options) ?? options.Threshold;
-            var duration = attr?.GetDuration(options) ?? options.Duration;
-            await _store.RecordFailureAsync(groupKey, threshold, duration, now, cancellationToken);
+            await RecordFailureAsync(groupKey, attr, options, cancellationToken);
 
             throw;
+        }
+
+        if (probeUntil is { } returnedProbe)
+        {
+            await SettleReturnedProbeAsync(groupKey, returnedProbe, attr, options);
+
+            return response;
+        }
+
+        // Only reset on a real handler success. If another behavior (e.g. Mutex) set an Outcome,
+        // the handler didn't actually complete — treat as a non-event for the circuit counter.
+        // state is a pre-execution snapshot. Two acknowledged skews:
+        //   1. Concurrent failure during handler execution: if another worker incremented
+        //      FailureCount while next() was running, our snapshot may still read 0 → skip
+        //      reset. The next clean success corrects it.
+        //   2. Reset after a concurrent failure (this one or the probe's): the concurrent failure is
+        //      WIPED by the reset. Tolerated: the handler succeeded, so treating the circuit as healthy
+        //      is acceptable; a fresh failure on the next request will count again.
+        if (_jobContext.Outcome is null && state?.FailureCount > 0)
+        {
+            await _store.ResetAsync(groupKey, cancellationToken);
+        }
+
+        return response;
+    }
+
+    // Stricter than the closed-circuit rule: a probe's throw is an answer even when retry will run the job
+    // again (its reschedule outcome describes the JOB; the dependency still failed). Only a cancelled attempt
+    // and one deliberately discarded say nothing about the dependency. A cancelled attempt is decided by the
+    // token, not by the exception's type (#477): whatever the handler threw once it was cancelled is part of
+    // the cancellation, so the probe is released for the next job rather than counted.
+    private bool IsProbeFailure(CancellationToken cancellationToken)
+    {
+        if (cancellationToken.IsCancellationRequested)
+        {
+            return false;
+        }
+
+        return _jobContext.Outcome is null or { State: State.Failed or State.Enqueued or State.Scheduled };
+    }
+
+    private async Task SettleReturnedProbeAsync(string groupKey, DateTime probeUntil, CircuitBreakerAttribute? attr, CircuitBreakerOptions options)
+    {
+        switch (_jobContext.Outcome?.State)
+        {
+            case null or State.Completed:
+                await _store.ResetAsync(groupKey, CancellationToken.None);
+
+                break;
+
+            case State.Failed:
+                await RecordFailureAsync(groupKey, attr, options, CancellationToken.None);
+
+                break;
+
+            // Skipped, throttled, requeued or timed out by an inner behaviour: no answer.
+            default:
+                await ReleaseProbeAsync(groupKey, probeUntil);
+
+                break;
+        }
+    }
+
+    // Reads the clock itself: the attempt's start is as old as the handler was slow, and an open window counted
+    // from there is already over when a handler takes longer than Duration to fail.
+    private Task RecordFailureAsync(string groupKey, CircuitBreakerAttribute? attr, CircuitBreakerOptions options, CancellationToken cancellationToken)
+    {
+        var threshold = attr?.GetThreshold(options) ?? options.Threshold;
+        var duration = attr?.GetDuration(options) ?? options.Duration;
+
+        return _store.RecordFailureAsync(groupKey, threshold, duration, _timeProvider.GetUtcNow().UtcDateTime, cancellationToken);
+    }
+
+    // Never throws: it runs while the job's own exception or outcome is on its way out, and replacing that
+    // would turn a cancelled job into a failed one. The lease frees the slot if this write is lost.
+    private async Task ReleaseProbeAsync(string groupKey, DateTime probeUntil)
+    {
+        try
+        {
+            await _store.ReleaseProbeAsync(groupKey, probeUntil, _timeProvider.GetUtcNow().UtcDateTime, CancellationToken.None);
+        }
+        catch (Exception exception)
+        {
+            _logger.LogWarning(exception, "Could not release the probe of circuit breaker {GroupKey}; it frees itself at {ProbeUntil:O}", groupKey, probeUntil);
         }
     }
 
@@ -170,8 +270,8 @@ public class CircuitBreakerPipelineBehavior<TRequest, TResponse> : IPipelineBeha
 internal sealed class CircuitBreakerJobPipelineBehavior<TRequest, TResponse> : CircuitBreakerPipelineBehavior<TRequest, TResponse>
     where TRequest : IRequest<TResponse>, IJob
 {
-    public CircuitBreakerJobPipelineBehavior(IJobContext jobContext, IOptions<CircuitBreakerOptions> options, TimeProvider timeProvider, ICircuitBreakerStore store)
-        : base(jobContext, options, timeProvider, store)
+    public CircuitBreakerJobPipelineBehavior(IJobContext jobContext, IOptions<CircuitBreakerOptions> options, TimeProvider timeProvider, ICircuitBreakerStore store, ILoggerFactory loggerFactory)
+        : base(jobContext, options, timeProvider, store, loggerFactory.CreateLogger<CircuitBreakerPipelineBehavior<TRequest, TResponse>>())
     {
     }
 }
@@ -180,8 +280,8 @@ internal sealed class CircuitBreakerJobPipelineBehavior<TRequest, TResponse> : C
 internal sealed class CircuitBreakerMessagePipelineBehavior<TRequest, TResponse> : CircuitBreakerPipelineBehavior<TRequest, TResponse>
     where TRequest : IRequest<TResponse>, IMessage
 {
-    public CircuitBreakerMessagePipelineBehavior(IJobContext jobContext, IOptions<CircuitBreakerOptions> options, TimeProvider timeProvider, ICircuitBreakerStore store)
-        : base(jobContext, options, timeProvider, store)
+    public CircuitBreakerMessagePipelineBehavior(IJobContext jobContext, IOptions<CircuitBreakerOptions> options, TimeProvider timeProvider, ICircuitBreakerStore store, ILoggerFactory loggerFactory)
+        : base(jobContext, options, timeProvider, store, loggerFactory.CreateLogger<CircuitBreakerPipelineBehavior<TRequest, TResponse>>())
     {
     }
 }

@@ -219,6 +219,39 @@ public class BackgroundServiceLogCollectorTests
         await Should.NotThrowAsync(stopping);
     }
 
+    // The host deletes the instance rows at stop, which cascades to the log rows: a write beside it deadlocks on
+    // SQL Server and is lost either way.
+    [TimedFact]
+    public async Task FlushAsync_HostStopping_WritesNothing()
+    {
+        var store = new FakeLogStore();
+        var collector = CreateCollector(store: store);
+        var writesEnded = collector.MarkStopping();
+        collector.Enqueue(BackgroundServiceLogSource.User, LogLevel.Information, "stopping line", null);
+
+        await collector.FlushAsync(Xunit.TestContext.Current.CancellationToken);
+
+        writesEnded.IsCompleted.ShouldBeTrue("no write was running");
+        store.InsertCalls.ShouldBe(0);
+    }
+
+    [TimedFact]
+    public async Task MarkStopping_WriteInFlight_CompletesOnlyWhenTheWriteHasEnded()
+    {
+        var store = new FailFirstInsertLogStore();
+        var collector = CreateCollector(store: store);
+        collector.Enqueue(BackgroundServiceLogSource.User, LogLevel.Information, "in flight", null);
+        var flush = collector.FlushAsync(Xunit.TestContext.Current.CancellationToken);
+        await store.FirstInsertEntered.Task.WaitAsync(Xunit.TestContext.Current.CancellationToken);
+
+        var writesEnded = collector.MarkStopping();
+
+        writesEnded.IsCompleted.ShouldBeFalse("the write is still running");
+        store.ReleaseFirstInsert.SetResult();
+        await writesEnded.WaitAsync(Xunit.TestContext.Current.CancellationToken);
+        await flush;
+    }
+
     private sealed class FailFirstInsertLogStore : IBackgroundServiceLogStore
     {
         private int _calls;

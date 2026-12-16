@@ -157,35 +157,6 @@ public abstract class ApplicationRegistryTestsBase : IAsyncLifetime
     }
 
     [TimedFact]
-    public async Task Heartbeat_ClockHoursBehindWhileAServerFromBefore80IsAlive_WritesItsOwnTimeAs77Did()
-    {
-        // Arrange — a 7.7 server (no CoordinationVersion) sweeps instances on ITS clock, so the process writes its
-        // own time while one is alive, exactly as 7.7 did: never worse than a pure 7.7 cluster.
-        await using (var context = _fixture.CreateContext())
-        {
-            context.Set<Server>().Add(new Server { Id = Guid.NewGuid(), StartedTime = DateTime.UtcNow, LastHeartbeatTime = DateTime.UtcNow });
-            await context.SaveChangesAsync(Ct);
-        }
-
-        var local = DateTimeOffset.UtcNow - Skew;
-        var host = CreateHost("publisher", timeProvider: new FakeTimeProvider(local), heartbeatInterval: TimeSpan.FromHours(1), databaseProvider: true);
-        await host.StartAsync(Ct);
-        try
-        {
-            // Act
-            await host.HeartbeatAsync(Ct);
-
-            // Assert
-            var instance = await _fixture.CreateContext().Set<ApplicationInstance>().SingleAsync(Ct);
-            instance.LastHeartbeatAt.ShouldBe(local.UtcDateTime, TimeSpan.FromSeconds(1));
-        }
-        finally
-        {
-            await host.StopAsync(Ct);
-        }
-    }
-
-    [TimedFact]
     public async Task Heartbeat_InstanceSweptWhileAliveWithAProvider_WarnsExactlyOnce()
     {
         // The one-statement beat finds no row to update: the same warn-once, no-recreate contract.

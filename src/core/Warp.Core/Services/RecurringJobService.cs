@@ -82,7 +82,7 @@ public class RecurringJobService<TContext> : IRecurringJobService
     {
         var jobName = RecurringJobName.Normalize(name);
 
-        return await _context.Set<RecurringJob>()
+        var detail = await _context.Set<RecurringJob>()
             .Where(x => x.Name == jobName)
             .Select(x => new RecurringJobDetailModel
             {
@@ -98,6 +98,16 @@ public class RecurringJobService<TContext> : IRecurringJobService
                 DisabledAt = x.DisabledAt,
             })
             .FirstOrDefaultAsync();
+
+        if (detail is null)
+        {
+            return null;
+        }
+
+        // The same last run the list reports, so the two pages cannot disagree about it.
+        await AttachLastRun([detail]);
+
+        return detail;
     }
 
     public async Task<PagedList<RecurringJobHistoryModel>> GetRecurringJobHistory(string name, BaseListRequest request)
@@ -154,7 +164,7 @@ public class RecurringJobService<TContext> : IRecurringJobService
             EventType = "Created",
             Timestamp = now,
             Level = "Information",
-            Message = $"Job {job.Id} was created from recurring job {recurringJob.Id}",
+            Message = $"Job {job.Id} was created by a manual trigger of recurring job {recurringJob.Id}",
         });
         _context.Set<RecurringJobLog>().Add(new RecurringJobLog
         {
@@ -163,6 +173,8 @@ public class RecurringJobService<TContext> : IRecurringJobService
             CreatedAt = now,
         });
 
+        // RecurringJob.LastExecution is deliberately left alone: it is the scheduler's record of the
+        // cron occurrence it last fired. The read side takes "last run" from the log row above.
         await EnqueueNotifyingSave.SaveChangesAsync(_context, _signals, _notificationTransport, CancellationToken.None);
     }
 
@@ -201,6 +213,8 @@ public class RecurringJobService<TContext> : IRecurringJobService
 
     // Two-step fetch over the page's definitions (§5.2 — no Set<> subquery inside a projection):
     // newest non-skipped log id per definition, then those rows joined to their job via the nav property.
+    // Every last-run field comes from that ONE row — the time too, not RecurringJob.LastExecution,
+    // which only the scheduler advances and so knows nothing about a manual trigger.
     private async Task AttachLastRun(List<RecurringJobModel> items)
     {
         if (items.Count == 0)
@@ -224,6 +238,7 @@ public class RecurringJobService<TContext> : IRecurringJobService
                 {
                     x.RecurringJobId,
                     x.JobId,
+                    x.CreatedAt,
 
                     // Live state while the Job row is there, otherwise the outcome stamped onto the
                     // audit row when it was swept — so a low-frequency definition keeps its result.
@@ -242,6 +257,7 @@ public class RecurringJobService<TContext> : IRecurringJobService
             }
 
             item.HasLastRun = true;
+            item.LastRunAt = run.CreatedAt;
             item.LastJobId = run.JobId;
             item.LastState = run.State;
             item.LastRunCleanedUp = run.CleanedUp;

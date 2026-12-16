@@ -112,8 +112,8 @@ public abstract class DispatcherPrefetchTestsBase : IntegrationTestBase
 
         // The copy the guard dropped left nothing behind: one Processing and one Completed log, both from
         // the execution that ran, and the group still has its capacity (the pinned job finished too).
+        await server.WaitForJobLogCount(prefetchedId, "Processing", 1);
         var logs = await server.GetJobLogs(prefetchedId);
-        logs.Count(x => string.Equals(x.EventType, "Processing", StringComparison.Ordinal)).ShouldBe(1);
         logs.Count(x => string.Equals(x.EventType, "Completed", StringComparison.Ordinal)).ShouldBe(1);
         (await server.GetJob(prefetchedId)).CurrentState.ShouldBe(State.Completed);
     }

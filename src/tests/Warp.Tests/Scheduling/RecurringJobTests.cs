@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Time.Testing;
 using Shouldly;
 using Warp.Core;
 using Warp.Core.Data.Entities;
@@ -18,6 +19,10 @@ namespace Warp.Tests.Scheduling;
 [GenerateDatabaseTests]
 public abstract class RecurringJobTestsBase : IAsyncLifetime
 {
+    // Whole-second instants: every provider stores them exactly, so the last-run assertions compare
+    // without a tolerance.
+    private static readonly DateTime EarlierRunAt = new(2026, 11, 3, 2, 0, 0, DateTimeKind.Utc);
+    private static readonly DateTime LaterRunAt = new(2026, 11, 3, 9, 41, 0, DateTimeKind.Utc);
     private readonly IDatabaseFixture _fixture;
 
     protected RecurringJobTestsBase(IDatabaseFixture fixture) => _fixture = fixture;
@@ -630,6 +635,7 @@ public abstract class RecurringJobTestsBase : IAsyncLifetime
         // Assert
         var item = result.Items.ShouldHaveSingleItem();
         item.HasLastRun.ShouldBeFalse();
+        item.LastRunAt.ShouldBeNull();
         item.LastJobId.ShouldBeNull();
         item.LastState.ShouldBeNull();
     }
@@ -709,7 +715,7 @@ public abstract class RecurringJobTestsBase : IAsyncLifetime
     }
 
     [TimedFact]
-    public async Task TriggerRecurringJob_KnownJob_WritesACreatedInformationLogNamingBothIds()
+    public async Task TriggerRecurringJob_KnownJob_WritesACreatedLogSayingItWasAManualTrigger()
     {
         // Arrange
         var ctx = _fixture.CreateContext();
@@ -731,7 +737,179 @@ public abstract class RecurringJobTestsBase : IAsyncLifetime
             .SingleAsync(Xunit.TestContext.Current.CancellationToken);
         log.EventType.ShouldBe("Created");
         log.Level.ShouldBe("Information");
-        log.Message.ShouldBe($"Job {jobId} was created from recurring job {rj.Id}");
+        log.Message.ShouldBe($"Job {jobId} was created by a manual trigger of recurring job {rj.Id}");
+    }
+
+    // Issue #472: a definition only ever started with Trigger read "Last Execution: Never" beside
+    // "Last Result: Completed", because the time came from RecurringJob.LastExecution (scheduler-only)
+    // and the result from the newest RecurringJobLog. Both now describe that one log row.
+    [TimedFact]
+    public async Task GetRecurringJobs_OnlyManuallyTriggered_ReportsTheManualRunsTimeResultAndLink()
+    {
+        // Arrange: never fired by the scheduler (LastExecution null), one manual run
+        var ctx = _fixture.CreateContext();
+        var rj = AddRecurringJob(ctx, "manual-only", DateTime.UtcNow.AddMinutes(1));
+        await ctx.SaveChangesAsync(Xunit.TestContext.Current.CancellationToken);
+
+        var jobId = AddJob(ctx, State.Completed);
+        AddRun(ctx, rj.Id, jobId, LaterRunAt);
+        await ctx.SaveChangesAsync(Xunit.TestContext.Current.CancellationToken);
+
+        // Act
+        var svc = new RecurringJobService<TestContext>(_fixture.CreateContext(), TimeProvider.System, new NullNotificationTransport(), TestTasks.NullSignals);
+        var result = await svc.GetRecurringJobs(new BaseListRequest { Page = 0, PageSize = 20 });
+
+        // Assert: the scheduler's bookkeeping is untouched, and the last run is the manual one
+        var item = result.Items.ShouldHaveSingleItem();
+        item.LastExecution.ShouldBeNull();
+        item.HasLastRun.ShouldBeTrue();
+        item.LastRunAt.ShouldBe(LaterRunAt);
+        item.LastJobId.ShouldBe(jobId);
+        item.LastState.ShouldBe(State.Completed);
+    }
+
+    [TimedFact]
+    public async Task GetRecurringJobs_ScheduledRunThenLaterManualTrigger_ReportsTheManualRunThroughout()
+    {
+        // Arrange: the scheduler fired once (and stamped LastExecution), then someone triggered it
+        var ctx = _fixture.CreateContext();
+        var rj = AddRecurringJob(ctx, "scheduled-then-manual", DateTime.UtcNow.AddMinutes(1));
+        rj.LastExecution = EarlierRunAt;
+        await ctx.SaveChangesAsync(Xunit.TestContext.Current.CancellationToken);
+
+        var scheduledJobId = AddJob(ctx, State.Completed);
+        AddRun(ctx, rj.Id, scheduledJobId, EarlierRunAt);
+        await ctx.SaveChangesAsync(Xunit.TestContext.Current.CancellationToken);
+
+        var manualJobId = AddJob(ctx, State.Failed);
+        AddRun(ctx, rj.Id, manualJobId, LaterRunAt);
+        await ctx.SaveChangesAsync(Xunit.TestContext.Current.CancellationToken);
+
+        // Act
+        var svc = new RecurringJobService<TestContext>(_fixture.CreateContext(), TimeProvider.System, new NullNotificationTransport(), TestTasks.NullSignals);
+        var result = await svc.GetRecurringJobs(new BaseListRequest { Page = 0, PageSize = 20 });
+
+        // Assert: time, link and result all come from the manual run; LastExecution still
+        // names the scheduled occurrence
+        var item = result.Items.ShouldHaveSingleItem();
+        item.LastExecution.ShouldBe(EarlierRunAt);
+        item.LastRunAt.ShouldBe(LaterRunAt);
+        item.LastJobId.ShouldBe(manualJobId);
+        item.LastState.ShouldBe(State.Failed);
+    }
+
+    [TimedFact]
+    public async Task GetRecurringJobs_ManualRunThenNewerSkippedFiring_KeepsReportingTheManualRun()
+    {
+        // Arrange: a manual run, then the disabled definition's occurrence was skipped
+        var ctx = _fixture.CreateContext();
+        var rj = AddRecurringJob(ctx, "manual-then-skipped", DateTime.UtcNow.AddMinutes(1));
+        await ctx.SaveChangesAsync(Xunit.TestContext.Current.CancellationToken);
+
+        var jobId = AddJob(ctx, State.Completed);
+        AddRun(ctx, rj.Id, jobId, EarlierRunAt);
+        await ctx.SaveChangesAsync(Xunit.TestContext.Current.CancellationToken);
+
+        ctx.Set<RecurringJobLog>().Add(new RecurringJobLog
+        {
+            RecurringJobId = rj.Id,
+            Skipped = true,
+            CreatedAt = LaterRunAt,
+        });
+        await ctx.SaveChangesAsync(Xunit.TestContext.Current.CancellationToken);
+
+        // Act
+        var svc = new RecurringJobService<TestContext>(_fixture.CreateContext(), TimeProvider.System, new NullNotificationTransport(), TestTasks.NullSignals);
+        var result = await svc.GetRecurringJobs(new BaseListRequest { Page = 0, PageSize = 20 });
+
+        // Assert: a skip ran nothing, so its time does not replace the run's
+        var item = result.Items.ShouldHaveSingleItem();
+        item.LastRunAt.ShouldBe(EarlierRunAt);
+        item.LastJobId.ShouldBe(jobId);
+    }
+
+    [TimedFact]
+    public async Task GetRecurringJob_ScheduledRunThenLaterManualTrigger_ReportsTheSameLastRunAsTheList()
+    {
+        // Arrange
+        var ctx = _fixture.CreateContext();
+        var rj = AddRecurringJob(ctx, "detail-last-run", DateTime.UtcNow.AddMinutes(1));
+        rj.LastExecution = EarlierRunAt;
+        await ctx.SaveChangesAsync(Xunit.TestContext.Current.CancellationToken);
+
+        AddRun(ctx, rj.Id, AddJob(ctx, State.Completed), EarlierRunAt);
+        await ctx.SaveChangesAsync(Xunit.TestContext.Current.CancellationToken);
+
+        var manualJobId = AddJob(ctx, State.Processing);
+        AddRun(ctx, rj.Id, manualJobId, LaterRunAt);
+        await ctx.SaveChangesAsync(Xunit.TestContext.Current.CancellationToken);
+
+        // Act
+        var svc = new RecurringJobService<TestContext>(_fixture.CreateContext(), TimeProvider.System, new NullNotificationTransport(), TestTasks.NullSignals);
+        var detail = await svc.GetRecurringJob("detail-last-run");
+
+        // Assert
+        detail.ShouldNotBeNull();
+        detail.LastExecution.ShouldBe(EarlierRunAt);
+        detail.HasLastRun.ShouldBeTrue();
+        detail.LastRunAt.ShouldBe(LaterRunAt);
+        detail.LastJobId.ShouldBe(manualJobId);
+        detail.LastState.ShouldBe(State.Processing);
+        detail.LastRunCleanedUp.ShouldBeFalse();
+    }
+
+    [TimedFact]
+    public async Task GetRecurringJob_WithoutRuns_ReportsNoLastRun()
+    {
+        // Arrange
+        var ctx = _fixture.CreateContext();
+        AddRecurringJob(ctx, "detail-never-ran", DateTime.UtcNow.AddMinutes(1));
+        await ctx.SaveChangesAsync(Xunit.TestContext.Current.CancellationToken);
+
+        // Act
+        var svc = new RecurringJobService<TestContext>(_fixture.CreateContext(), TimeProvider.System, new NullNotificationTransport(), TestTasks.NullSignals);
+        var detail = await svc.GetRecurringJob("detail-never-ran");
+
+        // Assert
+        detail.ShouldNotBeNull();
+        detail.HasLastRun.ShouldBeFalse();
+        detail.LastRunAt.ShouldBeNull();
+    }
+
+    [TimedFact]
+    public async Task TriggerRecurringJob_KnownJob_RecordsARunAndLeavesLastExecutionAlone()
+    {
+        // Arrange
+        var ctx = _fixture.CreateContext();
+        var rj = AddRecurringJob(ctx, "trigger-records-run", DateTime.UtcNow.AddMinutes(1));
+        rj.LastExecution = EarlierRunAt;
+        await ctx.SaveChangesAsync(Xunit.TestContext.Current.CancellationToken);
+
+        // Act
+        var svc = new RecurringJobService<TestContext>(_fixture.CreateContext(), new FakeTimeProvider(new DateTimeOffset(LaterRunAt)), new NullNotificationTransport(), TestTasks.NullSignals);
+        await svc.TriggerRecurringJob("trigger-records-run");
+
+        // Assert: the run is recorded and timed by the trigger; LastExecution feeds the
+        // scheduler, so a manual trigger must not move it
+        var readCtx = _fixture.CreateContext();
+        var log = await readCtx.Set<RecurringJobLog>()
+            .Where(x => x.RecurringJobId == rj.Id)
+            .SingleAsync(Xunit.TestContext.Current.CancellationToken);
+        log.CreatedAt.ShouldBe(LaterRunAt);
+        log.Skipped.ShouldBeFalse();
+
+        // The row points at the triggered job: the last run's link and result
+        // are read through it
+        log.JobId.ShouldNotBeNull();
+        var triggeredJobs = await readCtx.Set<Job>()
+            .Where(x => x.Id == log.JobId)
+            .CountAsync(Xunit.TestContext.Current.CancellationToken);
+        triggeredJobs.ShouldBe(1);
+
+        var definition = await readCtx.Set<RecurringJob>()
+            .Where(x => x.Id == rj.Id)
+            .SingleAsync(Xunit.TestContext.Current.CancellationToken);
+        definition.LastExecution.ShouldBe(EarlierRunAt);
     }
 
     private static RecurringJob AddRecurringJob(TestContext ctx, string name, DateTime nextExecution)
@@ -769,11 +947,16 @@ public abstract class RecurringJobTestsBase : IAsyncLifetime
 
     private static void AddRun(TestContext ctx, int recurringJobId, Guid? jobId)
     {
+        AddRun(ctx, recurringJobId, jobId, DateTime.UtcNow);
+    }
+
+    private static void AddRun(TestContext ctx, int recurringJobId, Guid? jobId, DateTime createdAt)
+    {
         ctx.Set<RecurringJobLog>().Add(new RecurringJobLog
         {
             RecurringJobId = recurringJobId,
             JobId = jobId,
-            CreatedAt = DateTime.UtcNow,
+            CreatedAt = createdAt,
         });
     }
 }

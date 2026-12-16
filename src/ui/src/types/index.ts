@@ -227,10 +227,15 @@ export interface RecurringJobModel {
   cron: string;
   type: string;
   nextExecution: string | null;
+  // The scheduler's bookkeeping: the cron occurrence it last fired. A manual trigger never moves it,
+  // so the pages show lastRunAt and only fall back to this (see recurringModel.lastRunTime).
   lastExecution: string | null;
   createdAt: string;
   disabledAt: string | null;
+  // The last run is the newest non-skipped firing, scheduled or manual. lastRunAt, lastJobId,
+  // lastState and lastRunCleanedUp all describe that one firing.
   hasLastRun: boolean;
+  lastRunAt: string | null;
   lastJobId: string | null;
   // Live while the job row exists, then the outcome ExpirationCleanup stamped on the audit row.
   lastState: State | null;

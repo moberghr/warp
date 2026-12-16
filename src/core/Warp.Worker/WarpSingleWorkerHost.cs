@@ -35,6 +35,7 @@ public class WarpSingleWorkerHost<TContext> : IHostedService
     private readonly WarpCounterBuffer _counterBuffer;
     private readonly ILoggerFactory _loggerFactory;
     private readonly List<BackgroundService> _workers = [];
+    private readonly List<RunningJobMonitor> _monitors = [];
     private readonly GatedStart _gatedStart;
 
     // The 8.0 constructor, kept so code built against it still binds. Without a startup gate the host behaves as
@@ -94,6 +95,9 @@ public class WarpSingleWorkerHost<TContext> : IHostedService
 
         var tasks = _workers.Select(x => x.StopAsync(cancellationToken));
         await Task.WhenAll(tasks);
+
+        // The log rows a monitor took from a job that has finished since are in no completion.
+        await Task.WhenAll(_monitors.Select(x => x.StopAsync()));
     }
 
     private async Task StartWorkersAsync(CancellationToken cancellationToken)
@@ -110,6 +114,7 @@ public class WarpSingleWorkerHost<TContext> : IHostedService
                 _configuration,
                 _sqlQueries.RenewRunningJobsWithModeAsync,
                 _loggerFactory.CreateLogger<RunningJobMonitor>());
+            _monitors.Add(monitor);
 
             foreach (var workerId in registration.WorkerIds)
             {

@@ -106,4 +106,37 @@ internal sealed class CircuitBreakerStore : ICircuitBreakerStore
 
         return affected > 0;
     }
+
+    public async Task<bool> TryBeginProbeAsync(string groupKey, DateTime now, DateTime probeUntil, CancellationToken cancellationToken)
+    {
+        // Same single-winner UPDATE as above: the winner moves OpenUntil past now, so a concurrent caller's
+        // predicate no longer matches, whether it came for an open circuit or for an abandoned probe. A
+        // half-open row without a deadline can only be hand-edited; it must not block its group either.
+        var affected = await _warp.Context.Set<CircuitBreakerState>()
+            .Where(x => x.GroupKey == groupKey)
+            .Where(x =>
+                (x.State == CircuitState.Open && x.OpenUntil != null && x.OpenUntil <= now)
+                || (x.State == CircuitState.HalfOpen && (x.OpenUntil == null || x.OpenUntil <= now)))
+            .ExecuteUpdateAsync(
+                s => s
+                    .SetProperty(x => x.State, CircuitState.HalfOpen)
+                    .SetProperty(x => x.OpenUntil, probeUntil),
+                cancellationToken);
+
+        return affected > 0;
+    }
+
+    public async Task ReleaseProbeAsync(string groupKey, DateTime probeUntil, DateTime now, CancellationToken cancellationToken)
+    {
+        // The deadline identifies the probe: a takeover needs it to have passed, so it writes a later one.
+        await _warp.Context.Set<CircuitBreakerState>()
+            .Where(x => x.GroupKey == groupKey)
+            .Where(x => x.State == CircuitState.HalfOpen)
+            .Where(x => x.OpenUntil == probeUntil)
+            .ExecuteUpdateAsync(
+                s => s
+                    .SetProperty(x => x.State, CircuitState.Open)
+                    .SetProperty(x => x.OpenUntil, now),
+                cancellationToken);
+    }
 }

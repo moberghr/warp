@@ -206,13 +206,17 @@ This only registers the definition. The `RecurringJobScheduler` task creates job
 
 ## Cancellation
 
-Cancel a running job gracefully:
+Stop a running job gracefully, either by cancelling it or by deleting it:
 
 ```csharp
+// Stop the handler and keep the job: it ends Failed with the reason "cancelled", is not retried and does not expire.
+await jobCommandService.CancelJob(jobId);
+
+// Stop the handler and remove the job: it ends Deleted.
 await jobCommandService.DeleteJob(jobId);
 ```
 
-If the job is processing, this sets `CancellationMode = Graceful` instead of immediately changing state. The worker detects it and cancels the handler's `CancellationToken`. See [Job Cancellation](/docs/features/cancellation) for the full flow.
+Neither changes the job's state at once: `CancelJob` sets `CancellationMode = GracefulFail` and `DeleteJob` sets `CancellationMode = Graceful` on a processing job. The worker detects it and cancels the handler's `CancellationToken`. A cancelled job is never run again, even if its attempt fails or would be retried before the worker notices; a handler that ignores the token and finishes ends `Completed`. `CancelJob` does nothing to a job that is not processing. See [Job Cancellation](/docs/features/cancellation) for the full flow.
 
 ## Concurrency control (Mutex + Semaphore)
 

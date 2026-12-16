@@ -17,6 +17,7 @@ namespace Warp.Worker;
 /// finished it (the write is skipped once the row is no longer that run's, <see cref="JobRunOwner"/>),
 /// the counters to insert, and the log entries to insert (final state log + any drained handler logs). The
 /// per-type / per-handler statistics travel as one <see cref="JobStatSample"/>, expanded into keys at the flush.
+/// <c>IfCancelled</c> is set on a failed or requeued completion: how it ends if its job was cancelled or deleted meanwhile.
 /// </summary>
 internal readonly record struct PendingCompletion(
     Job Job,
@@ -24,7 +25,8 @@ internal readonly record struct PendingCompletion(
     IReadOnlyList<Counter> Counters,
     IReadOnlyList<JobLog> Logs,
     ErrorOccurrence? Occurrence = null,
-    JobStatSample? Stats = null);
+    JobStatSample? Stats = null,
+    PendingCancellation? IfCancelled = null);
 
 /// <summary>
 /// What a flush took, for the wake that follows it (rule 6.11): the distinct parents of the flushed
@@ -281,6 +283,7 @@ internal sealed class CompletionBatch
         // before falling through to the split-on-failure path so we don't fragment the batch
         // unnecessarily on a contention spike.
         var attempt = 0;
+        List<PendingCompletion>? refused = null;
         while (true)
         {
             try
@@ -342,6 +345,15 @@ internal sealed class CompletionBatch
                 {
                     if (writtenIds != null && !writtenIds.Contains(entries[i].Job.Id))
                     {
+                        // Refused because its job was cancelled or deleted while it ran, or because the row is
+                        // not this run's: the read below tells which (#490).
+                        if (entries[i].IfCancelled != null)
+                        {
+                            (refused ??= []).Add(entries[i]);
+
+                            continue;
+                        }
+
                         _logger.LogInformation(
                             "Discarding the completion of job {jobId}: its row no longer exists, or was taken back and claimed again while this run held it",
                             entries[i].Job.Id);
@@ -368,7 +380,7 @@ internal sealed class CompletionBatch
                     _counterBuffer.Add(key, value);
                 }
 
-                return;
+                break;
             }
             catch (Exception ex) when (attempt < MaxDeadlockRetries && (_exceptionClassifier.IsTransientDeadlock(ex) || ex is DbException { IsTransient: true }))
             {
@@ -401,5 +413,79 @@ internal sealed class CompletionBatch
                 return;
             }
         }
+
+        // Statements of their own, after the batch has committed and counted, so a failure here never repeats
+        // the batch. Sent only when a failed or requeued job was refused; the second time around none is.
+        if (refused != null && await AsCancelledAsync(refused, cancellationToken) is { Length: > 0 } resend)
+        {
+            await FlushRangeAsync(resend, 0, resend.Length, cancellationToken);
+        }
+    }
+
+    // The refused completions, written again as their requests ask (PendingCancellation). The mode is read from
+    // the rows, once for all of them, only because a completion was refused: the statement does not say why, and
+    // a cancel and a delete end a job differently. A row no longer this run's, or carrying no request, is not
+    // written again. When the read fails the jobs stay Processing, and StaleJobRecovery ends them as their
+    // requests ask.
+    private async Task<PendingCompletion[]> AsCancelledAsync(List<PendingCompletion> refused, CancellationToken cancellationToken)
+    {
+        Dictionary<Guid, (CancellationMode Mode, Guid? RunId)> stored;
+        try
+        {
+            using var scope = _scopeFactory.CreateScope();
+            var context = scope.ServiceProvider.GetRequiredService<IWarpServerContext>().Context;
+            var ids = refused.ConvertAll(x => x.Job.Id);
+            stored = await context.Set<Job>()
+                .AsNoTracking()
+                .Where(x => ids.Contains(x.Id))
+                .Where(x => x.CurrentState == State.Processing)
+                .Select(x => new { x.Id, x.CancellationMode, x.RunId })
+                .ToDictionaryAsync(x => x.Id, x => (x.CancellationMode, x.RunId), cancellationToken);
+        }
+        catch (Exception ex) when (ex is DbException or InvalidOperationException)
+        {
+            _logger.LogWarning(ex, "Could not read why the completion of {count} jobs was refused; StaleJobRecovery will end them", refused.Count);
+
+            return [];
+        }
+
+        var resend = new List<PendingCompletion>(refused.Count);
+        foreach (var entry in refused)
+        {
+            if (!stored.TryGetValue(entry.Job.Id, out var row) || row.RunId != entry.Owner.RunId || row.Mode == CancellationMode.None)
+            {
+                _logger.LogInformation(
+                    "Discarding the completion of job {jobId}: its row no longer exists, or was taken back and claimed again while this run held it",
+                    entry.Job.Id);
+
+                continue;
+            }
+
+            resend.Add(PendingCancellation.Overrides(entry.Job.CurrentState, row.Mode)
+                ? AsCancelled(entry, entry.IfCancelled!, row.Mode)
+                : entry with { IfCancelled = null });
+        }
+
+        return [.. resend];
+    }
+
+    // The dispatcher half of WarpWorkerService.FinalizeAsCancelled: the two move together. The error occurrence
+    // is left out because the refused write's transaction has already saved it.
+    private PendingCompletion AsCancelled(PendingCompletion entry, PendingCancellation ifCancelled, CancellationMode mode)
+    {
+        var cancelled = ifCancelled.Apply(entry.Job, mode, _timeProvider.GetUtcNow().UtcDateTime);
+
+        return new PendingCompletion(
+            entry.Job,
+            entry.Owner,
+            [
+                .. cancelled.CounterKeys.Select(x =>
+                    new Counter
+                    {
+                        Key = x,
+                        Value = 1,
+                    }),
+            ],
+            [.. entry.Logs.Where(x => !ifCancelled.IsReplaced(x)), cancelled.Log]);
     }
 }

@@ -136,8 +136,11 @@ public sealed class SqliteWarpSqlQueries<TContext> : IWarpSqlQueries<TContext>
         // The batched completion (rule 6.13), the nine columns finalization assigns (rule 6.10) and nothing else,
         // fed by a JSON document (SQLite has no array parameters). A row is written only while it is still
         // Processing and still this run's (JobRunOwner): the run's own run id (IS is SQLite's null-safe equality),
-        // and renewed by its worker or exactly as its claim left it. The log rows follow in a second statement,
-        // only for the jobs this one wrote, in the same transaction (CompleteJobsAsync).
+        // and renewed by its worker or exactly as its claim left it. A job deleted while it ran is written only as
+        // Completed or Deleted (#490), one cancelled while it ran also as Failed (rule 8.5): any other completion is
+        // refused, and the caller sends it again as the request asks.
+        // The log rows follow in a second statement, only for the jobs this one wrote, in the same transaction
+        // (CompleteJobsAsync).
         var log = names.JobLog ?? throw new InvalidOperationException("The JobLog table names were not resolved from the model.");
         _completeJobsSql = $@"
             UPDATE {table} AS t
@@ -162,6 +165,9 @@ public sealed class SqliteWarpSqlQueries<TContext> : IWarpSqlQueries<TContext>
               AND t.{runId} IS c.r
               AND (t.{worker} = c.o
                    OR (t.{worker} = c.b AND t.{keepAlive} = c.a))
+              AND (t.{cancellation} = {(int)CancellationMode.None}
+                   OR c.s IN ({(int)State.Completed}, {(int)State.Deleted})
+                   OR (t.{cancellation} = {(int)CancellationMode.GracefulFail} AND c.s = {(int)State.Failed}))
             RETURNING {id}";
 
         _insertCompletedLogsSql = $@"
@@ -203,8 +209,8 @@ public sealed class SqliteWarpSqlQueries<TContext> : IWarpSqlQueries<TContext>
             RETURNING {id}, {queue}, {schedule}";
 
         // The heartbeat: four statements in one transaction (HeartbeatAsync), where the other providers fold them into
-        // one. @written is the time written: the database's (here the host's), or this server's own while a server
-        // from before 8.0 is alive (rule 2.20). @leaseUntil is @written plus the lease TTL.
+        // one. @written is the time written, the database's (here the host's, rule 2.20). @leaseUntil is
+        // @written plus the lease TTL.
         var serverTable = SqliteNames.Quote(names.ServerTable);
         _heartbeatServerSql = $@"
             UPDATE {serverTable}
@@ -329,11 +335,9 @@ public sealed class SqliteWarpSqlQueries<TContext> : IWarpSqlQueries<TContext>
         DateTime now,
         long? memoryBytes,
         double? cpuPercent,
-        bool writeLocalTime,
         CancellationToken ct)
     {
         var databaseNow = DatabaseNow();
-        var written = writeLocalTime ? now : databaseNow;
 
         return await InTransactionAsync(
             context,
@@ -346,7 +350,7 @@ public sealed class SqliteWarpSqlQueries<TContext> : IWarpSqlQueries<TContext>
                     _heartbeatServerSql,
                     [
                         Parameter("@server", serverId),
-                        Parameter("@written", written),
+                        Parameter("@written", databaseNow),
                         Parameter("@offsetMs", (databaseNow - now).TotalMilliseconds),
                         Parameter("@memory", memoryBytes),
                         Parameter("@cpu", cpuPercent),
@@ -361,7 +365,7 @@ public sealed class SqliteWarpSqlQueries<TContext> : IWarpSqlQueries<TContext>
                 await ReadAsync(
                     raw,
                     _heartbeatInstancesSql,
-                    [Parameter("@server", serverId), Parameter("@written", written)],
+                    [Parameter("@server", serverId), Parameter("@written", databaseNow)],
                     _ => { },
                     ct);
 
@@ -369,7 +373,7 @@ public sealed class SqliteWarpSqlQueries<TContext> : IWarpSqlQueries<TContext>
                 await ReadAsync(
                     raw,
                     _heartbeatLeasesSql,
-                    [Parameter("@server", serverId), Parameter("@written", written), Parameter("@leaseUntil", written.AddSeconds(_leaseTtlSeconds))],
+                    [Parameter("@server", serverId), Parameter("@written", databaseNow), Parameter("@leaseUntil", databaseNow.AddSeconds(_leaseTtlSeconds))],
                     x => renewedLeases.Add(x.GetString(0)),
                     ct);
 
@@ -443,9 +447,8 @@ public sealed class SqliteWarpSqlQueries<TContext> : IWarpSqlQueries<TContext>
     /// <para>
     /// Any other writer is not the lock. The transaction waits for the write lock behind it, asynchronously behind
     /// Warp's own writers in this process (<see cref="SqliteWriteGate"/>), instead of answering false: a
-    /// <c>false</c> for unrelated write traffic made a server task started through the rolling-deploy lock skip its
-    /// run whenever a claim or a flush was writing at that instant, which lost the Orchestrator's wake for its whole
-    /// interval.
+    /// <c>false</c> for unrelated write traffic would tell a caller that somebody else holds its key whenever a claim
+    /// or a flush was writing at that instant.
     /// </para>
     /// </summary>
     /// <typeparam name="T">The work's result.</typeparam>
@@ -594,7 +597,7 @@ public sealed class SqliteWarpSqlQueries<TContext> : IWarpSqlQueries<TContext>
     {
         if (names.Count == 0)
         {
-            return new ClusterTaskClaims([], LegacyServersAlive: false);
+            return new ClusterTaskClaims([]);
         }
 
         var sql = ClusterTaskSql(context);
@@ -628,7 +631,6 @@ public sealed class SqliteWarpSqlQueries<TContext> : IWarpSqlQueries<TContext>
                 }
 
                 var tasks = new List<ClusterTaskState>(names.Count);
-                var legacy = false;
                 var others = false;
                 await ReadAsync(
                     raw,
@@ -648,12 +650,11 @@ public sealed class SqliteWarpSqlQueries<TContext> : IWarpSqlQueries<TContext>
                         // when its lease ends, whichever is later.
                         var dueAt = !claimed && !x.IsDBNull(2) && x.GetDateTime(2) > next ? x.GetDateTime(2) : next;
                         tasks.Add(new ClusterTaskState(name, claimed, dueAt - now) { Scheduled = claimed && dueBySchedule });
-                        legacy |= x.GetBoolean(3);
-                        others |= x.GetBoolean(4);
+                        others |= x.GetBoolean(3);
                     },
                     ct);
 
-                return new ClusterTaskClaims(tasks, legacy) { OtherServersAlive = others };
+                return new ClusterTaskClaims(tasks) { OtherServersAlive = others };
             },
             ct);
     }

@@ -346,7 +346,7 @@ Override chain (first non-null wins): per-publish `.WithRestart(bool)` > `[NoRes
 
 ### Circuit Breaker
 
-Opt-in addon: `opt.AddCircuitBreaker(o => ...)` on the `AddWarp`/`AddWarpServer` builder. The `CircuitBreakerState` entity is part of Warp's base schema (registered unconditionally), so no separate migration is required when you turn the addon on. Opens after `Threshold` consecutive failures, stays open for `Duration`, then transitions to **HalfOpen** where an atomic CAS guarantees exactly one worker probes while others reschedule.
+Opt-in addon: `opt.AddCircuitBreaker(o => ...)` on the `AddWarp`/`AddWarpServer` builder. The `CircuitBreakerState` entity is part of Warp's base schema (registered unconditionally), so no separate migration is required when you turn the addon on. Opens after `Threshold` consecutive failures, stays open for `Duration`, then transitions to **HalfOpen** where an atomic CAS guarantees one worker at a time probes while others reschedule. A probe that is cancelled, or ended by another policy, gives the slot back; one that never returns (server killed) loses it after `Duration` (at least 1 minute).
 
 ```csharp
 builder.Services.AddWarpServer<AppDbContext>(opt =>
@@ -641,6 +641,10 @@ This is stamped at cleanup rather than at finalization on purpose: recording it 
 
 Failed jobs never auto-expire, so everything reaching the sweep was `Completed` or `Deleted` — which is why this also un-hides `Deleted` recurring runs (a skip-mode concurrency/rate-limit refusal, or a graceful cancellation) that the old bare `Cleaned up` label made indistinguishable from a success.
 
+### The last run
+
+A definition's last run is its newest `RecurringJobLog` row that was not skipped, whether the scheduler or `IRecurringJobService.TriggerRecurringJob` created it. `RecurringJobModel` (from `GetRecurringJobs` and `GetRecurringJob`) describes that one row: `HasLastRun`, `LastRunAt` (when the firing was recorded), `LastJobId`, `LastState`, `LastRunCleanedUp`. `RecurringJobModel.LastExecution` is something else: the cron occurrence the scheduler last fired. A manual trigger never moves it (nor `NextExecution`), so read `LastRunAt` for "when did this last run".
+
 ### Cron expressions
 
 The dashboard's Schedule column shows the expression read back in plain English (`0 8 * * *` = "At 08:00 AM") with the raw expression on hover; the column header names whichever half is in the cell (Schedule / Cron) and clicking it swaps them, persisted per browser. Next/Last Execution show relative text ("in 10 minutes") with the exact instant on hover. Cron-derived timestamps render to the minute (a 6-part, seconds-based schedule's exact instant is on hover). An expression that cannot be parsed has no reading and displays as itself. The detail page header shows expression and reading together.
@@ -678,7 +682,7 @@ var svc = serviceProvider.GetRequiredService<IRecurringJobService>();
 await svc.TriggerRecurringJob("session-cleanup");
 ```
 
-The trigger stages one extra job at `ScheduleTime = now` and fires the JobEnqueued wake; the cron schedule and `NextExecution` are untouched. An explicit trigger ignores `DisabledAt` (operator override).
+The trigger stages one extra job at `ScheduleTime = now` and fires the JobEnqueued wake; the cron schedule and `NextExecution` are untouched. An explicit trigger ignores `DisabledAt` (operator override). The job's `Created` log entry says it was created by a manual trigger.
 
 ### Delete
 
@@ -935,7 +939,7 @@ Opt-in addon: `opt.AddRateLimit()`. Throttles jobs sharing a key to N starts per
 Opt-in addon: `opt.AddCircuitBreaker(o => { o.Threshold = 3; o.Duration = 1m; o.ResetJitter = 10s; })`. `CircuitBreakerState` entity is in the base schema.
 
 - `[CircuitBreaker(Group =, Threshold =, DurationSeconds =, ResetJitterSeconds =)]`, on the contract or the handler class. With no `Group`, a job's circuit keys on the **job type** and a routed message child's on its **handler type** (a message fans out to several handlers, each its own dependency); `Group` shares one circuit across handlers. Resolved but never stamped onto the row.
-- Three states: `Closed` (runs; failure count resets on success, opens at `Threshold` consecutive failures) → `Open` (`OpenUntil > now`; jobs rescheduled to `OpenUntil + jitter` without running) → `HalfOpen` (one worker wins a CAS probe; success → Closed, failure → Open).
+- Three states: `Closed` (runs; failure count resets on success, opens at `Threshold` consecutive failures) → `Open` (`OpenUntil > now`; jobs rescheduled to `OpenUntil + jitter` without running) → `HalfOpen` (one worker wins a CAS probe; success → Closed, failure → Open, also when Retry reschedules the job; no answer → slot released; lost probe → taken over after `Duration`, at least 1 minute).
 - Short-circuits **before** Retry — a job blocked by an open circuit does not increment `RetriedTimes` (retry budget preserved). Runs after the concurrency behavior.
 
 ## No-Restart (Stale-Recovery Opt-Out)
@@ -978,12 +982,14 @@ Base feature (no addon opt-in for the schema — `AddWarp<TContext>` always adds
 
 Warp takes two kinds of database lock, and only one survives transaction pooling:
 
-- **Transaction-scoped** (`pg_try_advisory_xact_lock` / `sp_getapplock` in a transaction, released at `COMMIT`) — most server tasks: `Heartbeat`, `Orchestrator`, `ScheduledJobActivation`, `RecurringJobScheduler`, `StaleJobRecovery`, `CounterAggregator`, `ServerCleanup`, `ExpirationCleanup`, `ErrorGroupAggregator`, `StatisticRollup`. Safe through any pooling mode.
-- **Session-scoped** (`pg_advisory_lock`, released by an explicit unlock on the same backend session) — work spanning more than one transaction: recurring-job registration, `MessageRouter`, sagas, rate limiting, concurrency slots. **Broken by transaction pooling.**
+- **Transaction-scoped** (`pg_try_advisory_xact_lock` / `sp_getapplock` in a transaction, released at `COMMIT`) — work that fits in one transaction, such as saving a metric board or seeding SLOs. Safe through any pooling mode.
+- **Session-scoped** (`pg_advisory_lock`, released by an explicit unlock on the same backend session) — work spanning more than one transaction: recurring-job registration, sagas, rate limiting, concurrency slots. **Broken by transaction pooling.**
+
+Server tasks take neither: a lease row in the database decides which server runs each one.
 
 A pooler in transaction mode gives a different backend session per transaction, so acquire and release land on different sessions: `pg_advisory_unlock` returns false and Medallion throws `InvalidOperationException: Attempted to release a lock that was not held`. The exception is the symptom — the real bug is that the acquire never provided mutual exclusion. Transaction pooling also breaks `UseDatabasePush()` on Postgres (`LISTEN`/`NOTIFY` is session-scoped).
 
-Because most server tasks use the transaction-scoped lock, a transaction-pooled deployment looks *mostly* healthy: jobs run and the heartbeat ticks while message routing silently stops and sagas requeue forever.
+Because only a few features use the session-scoped lock, a transaction-pooled deployment looks *mostly* healthy: jobs run and the heartbeat ticks while sagas requeue forever.
 
 **It is the pool mode, not the pooler.** `pool_mode = session` behaves exactly like a direct connection and is fully supported. Open-source PgBouncer defaults to session mode; managed poolers usually default to transaction mode.
 
@@ -1641,6 +1647,8 @@ The changes that need action when coming from 7.7:
 4. **Database requirements**: PostgreSQL 13 or newer with `timestamp with time zone` columns (no Npgsql legacy timestamp mode); SQL Server compatibility level 130 or higher.
 5. **Connections**: a third Npgsql pool (`:warp-server`) raises peak connections per process.
 6. **SQL Server with `UseDatabasePush()`**: the login needs `CREATE QUEUE` and `CREATE SERVICE`.
+
+Only 8.0 to 9.1 can run beside 7.7 servers. Later releases cannot, so from 7.x roll to 9.1 first.
 
 Full list, including the rolling-deploy notes: https://moberghr.github.io/warp/docs/operations/upgrading-to-8.md
 

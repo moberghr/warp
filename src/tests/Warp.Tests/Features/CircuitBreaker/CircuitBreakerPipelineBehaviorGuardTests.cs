@@ -160,6 +160,79 @@ public class CircuitBreakerPipelineBehaviorGuardTests
             Times.Once);
     }
 
+    [TimedFact]
+    public async Task ProbeCancelled_ReleaseFails_KeepsTheCancellation()
+    {
+        var ctx = new JobContext { JobId = Guid.NewGuid(), HandlerType = typeof(PlainHandler) };
+        var store = new Mock<ICircuitBreakerStore>();
+        store
+            .Setup(x => x.GetAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new CircuitBreakerState { State = CircuitState.Open, OpenUntil = DateTime.UtcNow.AddMinutes(-5), FailureCount = 3 });
+        store
+            .Setup(x => x.TryBeginProbeAsync(It.IsAny<string>(), It.IsAny<DateTime>(), It.IsAny<DateTime>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(true);
+        store
+            .Setup(x => x.ReleaseProbeAsync(It.IsAny<string>(), It.IsAny<DateTime>(), It.IsAny<DateTime>(), CancellationToken.None))
+            .ThrowsAsync(new InvalidOperationException("database gone"));
+        using var cts = new CancellationTokenSource();
+        await cts.CancelAsync();
+
+        // The worker tells a cancelled job from a failed one by this exception type.
+        await Should.ThrowAsync<OperationCanceledException>(() => Build<ExemptShapedMessage, Unit>(ctx, store.Object).HandleAsync(
+            new ExemptShapedMessage(),
+            (req, ct) => throw new OperationCanceledException(ct),
+            cts.Token));
+
+        store.Verify(x => x.ReleaseProbeAsync(nameof(PlainHandler), It.IsAny<DateTime>(), It.IsAny<DateTime>(), CancellationToken.None), Times.Once);
+    }
+
+    [TimedFact]
+    public async Task StoreWithoutTheLeaseMembers_StillProbesThroughTheOriginalMember()
+    {
+        var ctx = new JobContext { JobId = Guid.NewGuid(), HandlerType = typeof(PlainHandler) };
+        var store = new PreLeaseStore();
+
+        await Build<ExemptShapedMessage, Unit>(ctx, store).HandleAsync(
+            new ExemptShapedMessage(),
+            (req, ct) => Task.FromResult(Unit.Value),
+            CancellationToken.None);
+
+        store.Calls.ShouldBe(["probe", "reset"]);
+    }
+
+    // A cancelled probe is released for the next job, never counted, whatever the handler threw once its
+    // token was cancelled (#477); the handler's exception goes on unchanged.
+    [TimedFact]
+    public async Task ProbeCancelled_HandlerWrapsTheCancellation_ReleasesTheProbeWithoutRecordingAFailure()
+    {
+        var ctx = new JobContext { JobId = Guid.NewGuid(), HandlerType = typeof(PlainHandler) };
+        var store = new Mock<ICircuitBreakerStore>();
+        store
+            .Setup(x => x.GetAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new CircuitBreakerState { State = CircuitState.Open, OpenUntil = DateTime.UtcNow.AddMinutes(-5), FailureCount = 3 });
+        store
+            .Setup(x => x.TryBeginProbeAsync(It.IsAny<string>(), It.IsAny<DateTime>(), It.IsAny<DateTime>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(true);
+        using var jobCts = new CancellationTokenSource();
+        var thrown = new InvalidOperationException("wrapped", new TaskCanceledException());
+
+        var caught = await Should.ThrowAsync<InvalidOperationException>(
+            Build<ExemptShapedMessage, Unit>(ctx, store.Object).HandleAsync(
+                new ExemptShapedMessage(),
+                async (_, _) =>
+                {
+                    await jobCts.CancelAsync();
+                    throw thrown;
+                },
+                jobCts.Token));
+
+        caught.ShouldBeSameAs(thrown);
+        store.Verify(x => x.ReleaseProbeAsync(nameof(PlainHandler), It.IsAny<DateTime>(), It.IsAny<DateTime>(), CancellationToken.None), Times.Once);
+        store.Verify(
+            x => x.RecordFailureAsync(It.IsAny<string>(), It.IsAny<int>(), It.IsAny<TimeSpan>(), It.IsAny<DateTime>(), It.IsAny<CancellationToken>()),
+            Times.Never);
+    }
+
     private static CircuitBreakerPipelineBehavior<TRequest, TResponse> Build<TRequest, TResponse>(JobContext ctx, ICircuitBreakerStore store)
         where TRequest : IRequest<TResponse>
     {
@@ -175,4 +248,34 @@ public class CircuitBreakerPipelineBehaviorGuardTests
     private sealed class ExemptShapedMessage : IMessage;
 
     private sealed class PlainHandler;
+
+    // An application's own store written before the lease members existed: it must keep compiling and working.
+    private sealed class PreLeaseStore : ICircuitBreakerStore
+    {
+        public List<string> Calls { get; } = [];
+
+        public Task<CircuitBreakerState?> GetAsync(string groupKey, CancellationToken cancellationToken) =>
+            Task.FromResult<CircuitBreakerState?>(new() { State = CircuitState.Open, OpenUntil = DateTime.UtcNow.AddMinutes(-5), FailureCount = 3 });
+
+        public Task ResetAsync(string groupKey, CancellationToken cancellationToken)
+        {
+            Calls.Add("reset");
+
+            return Task.CompletedTask;
+        }
+
+        public Task RecordFailureAsync(string groupKey, int threshold, TimeSpan duration, DateTime now, CancellationToken cancellationToken)
+        {
+            Calls.Add("failure");
+
+            return Task.CompletedTask;
+        }
+
+        public Task<bool> TryBeginProbeAsync(string groupKey, DateTime now, CancellationToken cancellationToken)
+        {
+            Calls.Add("probe");
+
+            return Task.FromResult(true);
+        }
+    }
 }

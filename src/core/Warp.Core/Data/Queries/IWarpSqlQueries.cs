@@ -105,13 +105,6 @@ public interface IWarpSqlQueries<TContext>
     /// process's own clock reading: the statement stores the database clock minus it as the server's
     /// <c>ClockOffsetMs</c>, and returns the database clock as <see cref="HeartbeatResult.DatabaseUtcNow"/>.
     /// </para>
-    /// <para>
-    /// With <paramref name="writeLocalTime"/> (a server from before 8.0 is alive, rule 2.20) the three times
-    /// written, and the lease-expiry comparison, use <paramref name="now"/> instead, as 7.7 did: that server
-    /// compares its own clock, so this one must not mix in the database's. The offset is stored and the
-    /// database clock returned either way. A separate cached statement, not a CASE: each variant keeps one
-    /// plan, and the 7.7 one is removed with the bridge in the release after 8.x.
-    /// </para>
     /// </summary>
     Task<HeartbeatResult?> HeartbeatAsync(
         DbContext context,
@@ -119,7 +112,6 @@ public interface IWarpSqlQueries<TContext>
         DateTime now,
         long? memoryBytes,
         double? cpuPercent,
-        bool writeLocalTime,
         CancellationToken ct);
 
     /// <summary>
@@ -215,6 +207,12 @@ public interface IWarpSqlQueries<TContext>
     /// cannot finish the new run's row.
     /// </para>
     /// <para>
+    /// A job whose row asks for cancellation is written only as <c>Completed</c> or <c>Deleted</c>, or as
+    /// <c>Failed</c> when the row's <c>CancellationMode</c> is <see cref="CancellationMode.GracefulFail"/> (a
+    /// cancel): any other completion of a job deleted or cancelled while it ran is skipped too, and the caller
+    /// sends it again as the request asks.
+    /// </para>
+    /// <para>
     /// Through the change tracker the same flush is one UPDATE and one INSERT per row. Runs on the
     /// context's connection and joins its current transaction when there is one. Without one it is still
     /// atomic: the jobs and their log rows commit together or not at all (one statement on PostgreSQL; on
@@ -261,7 +259,7 @@ public interface IWarpSqlQueries<TContext>
     /// Claims, in one statement, every task of <paramref name="names"/> that is due (or asked for by a
     /// signal) and whose lease is free: stamps this server, moves its next run to the next multiple of its
     /// interval at least half an interval away, and leases it until then. Returns every named task with whether this call claimed it and how long
-    /// until it is next due, and whether a server from before the lease has heartbeated within
+    /// until it is next due, and whether a server other than <paramref name="serverId"/> has heartbeated within
     /// <paramref name="liveWindow"/>. Every time is the database's own (rule 6.23): a lease never depends on
     /// two servers' clocks agreeing.
     /// </summary>

@@ -198,6 +198,172 @@ public abstract class RunningJobMonitorFailureTestsBase : IAsyncLifetime
         cts.IsCancellationRequested.ShouldBeFalse();
     }
 
+    // A tick takes a job's rows before it writes them, so from then on the job's completion does not carry
+    // them: a host that stopped without waiting for the tick lost them with the process.
+    [TimedFact]
+    public async Task StopAsync_ATickHoldsTheRowsOfAFinishedJob_WaitsUntilTheyAreWritten()
+    {
+        // Arrange: the tick has taken the job's rows and is held in its renewal, before the save.
+        var ct = Xunit.TestContext.Current.CancellationToken;
+        var jobId = await InsertProcessingJobAsync();
+        var held = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var monitor = CreateMonitor(
+            async (_, _, _, _) =>
+            {
+                held.TrySetResult();
+                await release.Task;
+
+                return [];
+            },
+            new RecordingLogger());
+        using var cts = new CancellationTokenSource();
+        var entry = Register(monitor, jobId, cts, new DeferredJobLog(), OneLine(jobId));
+        await held.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+        entry.Dispose();
+
+        // Act
+        var stop = monitor.StopAsync();
+        var stoppedWhileHeld = stop.IsCompleted;
+        release.SetResult();
+        await stop;
+
+        // Assert
+        stoppedWhileHeld.ShouldBeFalse("the stop did not wait for the tick in flight");
+        (await CountLogsAsync(jobId)).ShouldBe(1);
+    }
+
+    [TimedFact]
+    public async Task Tick_TheSaveFailsAfterTheJobFinished_ALaterTickWritesTheRows()
+    {
+        // Arrange: between the tick taking the rows and saving them, the job finishes and the tick's context
+        // breaks. Nothing is registered any more, so only the monitor itself can still write them.
+        var ct = Xunit.TestContext.Current.CancellationToken;
+        var jobId = await InsertProcessingJobAsync();
+        var registered = new TaskCompletionSource<IDisposable>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var logger = new RecordingLogger();
+        var monitor = CreateMonitor(
+            async (context, _, _, _) =>
+            {
+                (await registered.Task).Dispose();
+                await context.DisposeAsync();
+
+                return [];
+            },
+            logger);
+        using var cts = new CancellationTokenSource();
+
+        // Act
+        registered.SetResult(Register(monitor, jobId, cts, new DeferredJobLog(), OneLine(jobId)));
+
+        // Assert
+        (await logger.Warnings.WaitAsync(TimeSpan.FromSeconds(5), ct)).ShouldBeTrue("the save never failed");
+        await WarpTestServer.WaitUntil("The finished job's log row", async () => await CountLogsAsync(jobId) == 1, TimeSpan.FromSeconds(5), ct);
+    }
+
+    [TimedFact]
+    public async Task Tick_TheScopeCannotBeCreated_TheNextTickWritesTheRows()
+    {
+        var ct = Xunit.TestContext.Current.CancellationToken;
+        var jobId = await InsertProcessingJobAsync();
+        var logger = new RecordingLogger();
+        var monitor = CreateMonitor(NoCancellations, logger, x => new FailFirstScopeFactory(x));
+        using var cts = new CancellationTokenSource();
+
+        using var entry = Register(monitor, jobId, cts, new DeferredJobLog(), OneLine(jobId));
+
+        (await logger.Warnings.WaitAsync(TimeSpan.FromSeconds(5), ct)).ShouldBeTrue("the scope never failed");
+        await WarpTestServer.WaitUntil("The job's log row", async () => await CountLogsAsync(jobId) == 1, TimeSpan.FromSeconds(5), ct);
+    }
+
+    [TimedFact]
+    public async Task Tick_AFinishedJobsRowsCanNeverBeWritten_TheyAreGivenUpAndOtherJobsStillWrite()
+    {
+        // Arrange: the database refuses every save with a row of job A, and A finishes while its tick runs.
+        var ct = Xunit.TestContext.Current.CancellationToken;
+        var jobA = await InsertProcessingJobAsync();
+        var jobB = await InsertProcessingJobAsync();
+        var registered = new TaskCompletionSource<IDisposable>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var logger = new RecordingLogger();
+        var monitor = CreateMonitor(
+            async (_, _, _, _) =>
+            {
+                (await registered.Task).Dispose();
+
+                return [];
+            },
+            logger,
+            onContext: x => x.SavingChanges += (_, _) => RefuseRowsOf(x, jobA));
+        using var cts = new CancellationTokenSource();
+        registered.SetResult(Register(monitor, jobA, cts, new DeferredJobLog(), OneLine(jobA)));
+        (await logger.Warnings.WaitAsync(TimeSpan.FromSeconds(5), ct)).ShouldBeTrue("the save never failed");
+
+        // Act + Assert: another job's rows do not wait for A's, and A's are given up with a second warning.
+        using var entryB = Register(monitor, jobB, cts, new DeferredJobLog(), OneLine(jobB));
+        await WarpTestServer.WaitUntil("Job B's log row", async () => await CountLogsAsync(jobB) == 1, TimeSpan.FromSeconds(5), ct);
+        (await logger.Warnings.WaitAsync(TimeSpan.FromSeconds(5), ct)).ShouldBeTrue("the rows were never given up");
+        (await CountLogsAsync(jobA)).ShouldBe(0);
+    }
+
+    // The connection can drop after the commit and before its acknowledgement: the rows are in the database and
+    // the save throws. Saved again as they were, they failed on their key on every later tick, and with them the
+    // logs of every other job of the group.
+    [TimedFact]
+    public async Task Tick_TheLogSaveCommitsAndThenThrows_LaterRowsOfTheGroupAreWrittenAndNoneTwice()
+    {
+        // Arrange
+        var ct = Xunit.TestContext.Current.CancellationToken;
+        var jobA = await InsertProcessingJobAsync();
+        var jobB = await InsertProcessingJobAsync();
+        var logger = new RecordingLogger();
+        using var ticks = new TickCounter();
+        var throws = 1;
+        var monitor = CreateMonitor(
+            ticks.Renew(NoCancellations),
+            logger,
+            onContext: x => x.SavedChanges += (_, _) =>
+            {
+                if (Interlocked.Exchange(ref throws, 0) == 1)
+                {
+                    throw new TimeoutException("Injected failure: the save committed, its acknowledgement was lost");
+                }
+            });
+        using var cts = new CancellationTokenSource();
+        var processing = new DeferredJobLog();
+        processing.Set(ProcessingRow(jobA));
+        var logsA = OneLine(jobA);
+        var progressA = new JobProgressCollector { JobId = jobA };
+        progressA.Report("bar", 10);
+        using var entryA = monitor.Register(Run(jobA), logsA, progressA, processing, cts, CancellationToken.None);
+        (await logger.Warnings.WaitAsync(TimeSpan.FromSeconds(5), ct)).ShouldBeTrue("the save never failed");
+
+        // Act
+        logsA.Add("Information", "a later line");
+        using var entryB = Register(monitor, jobB, cts, new DeferredJobLog(), OneLine(jobB));
+        await ticks.WaitForTickAfterNowAsync(ct);
+
+        // Assert: the "Processing" row, two lines and one progress row of A; and nothing failed again.
+        (await CountLogsAsync(jobA)).ShouldBe(4);
+        (await CountLogsAsync(jobB)).ShouldBe(1);
+        logger.Warnings.CurrentCount.ShouldBe(0);
+    }
+
+    private static void RefuseRowsOf(DbContext context, Guid jobId)
+    {
+        if (context.ChangeTracker.Entries<JobLog>().Any(x => x.Entity.JobId == jobId))
+        {
+            throw new InvalidOperationException("Injected failure: the database refuses this job's rows");
+        }
+    }
+
+    private static JobLogCollector OneLine(Guid jobId)
+    {
+        var logs = new JobLogCollector { JobId = jobId };
+        logs.Add("Information", "handler line");
+
+        return logs;
+    }
+
     private static Task<IReadOnlyCollection<RunningJobCancellation>> NoCancellations(DbContext context, IReadOnlyList<JobRunOwner> runs, DateTime now, CancellationToken ct) =>
         Task.FromResult<IReadOnlyCollection<RunningJobCancellation>>([]);
 
@@ -215,15 +381,25 @@ public abstract class RunningJobMonitorFailureTestsBase : IAsyncLifetime
     private static IDisposable Register(RunningJobMonitor monitor, Guid jobId, CancellationTokenSource cts, DeferredJobLog holder, JobLogCollector? logs = null) =>
         monitor.Register(Run(jobId), logs ?? new JobLogCollector { JobId = jobId }, new JobProgressCollector { JobId = jobId }, holder, cts, CancellationToken.None);
 
-    private RunningJobMonitor CreateMonitor(RunningJobMonitor.RenewRunningJobs renew, ILogger logger)
+    private RunningJobMonitor CreateMonitor(
+        RunningJobMonitor.RenewRunningJobs renew,
+        ILogger logger,
+        Func<IServiceScopeFactory, IServiceScopeFactory>? wrapScopes = null,
+        Action<TestContext>? onContext = null)
     {
         var services = new ServiceCollection();
-        services.AddScoped<TestContext>(_ => _fixture.CreateContext());
+        services.AddScoped<TestContext>(_ =>
+        {
+            var context = _fixture.CreateContext();
+            onContext?.Invoke(context);
+
+            return context;
+        });
         services.AddTestServerContext<TestContext>();
         var scopes = services.BuildServiceProvider().GetRequiredService<IServiceScopeFactory>();
         var configuration = new WarpServerConfiguration { LogFlushInterval = Tick, CancellationCheckInterval = Tick };
 
-        return new RunningJobMonitor(scopes, TimeProvider.System, configuration, renew, logger);
+        return new RunningJobMonitor(wrapScopes?.Invoke(scopes) ?? scopes, TimeProvider.System, configuration, renew, logger);
     }
 
     private async Task<Guid> InsertProcessingJobAsync(Guid? id = null)
@@ -295,6 +471,19 @@ public abstract class RunningJobMonitorFailureTestsBase : IAsyncLifetime
         }
 
         public void Dispose() => _renewed.Dispose();
+    }
+
+    private sealed class FailFirstScopeFactory : IServiceScopeFactory
+    {
+        private readonly IServiceScopeFactory _inner;
+        private int _calls;
+
+        public FailFirstScopeFactory(IServiceScopeFactory inner) => _inner = inner;
+
+        public IServiceScope CreateScope() =>
+            Interlocked.Increment(ref _calls) == 1
+                ? throw new InvalidOperationException("Injected failure: no scope")
+                : _inner.CreateScope();
     }
 
     private sealed class RecordingLogger : ILogger

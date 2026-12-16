@@ -39,6 +39,7 @@ public class WarpDispatcherHost<TContext> : IHostedService
     private readonly List<BackgroundService> _workers = [];
     private readonly GatedStart _gatedStart;
     private readonly List<CompletionFlusher<TContext>> _flushers = [];
+    private readonly List<RunningJobMonitor> _monitors = [];
 
     // The 8.0 constructor, kept so code built against it still binds. Without a startup gate the host behaves as
     // if registration had completed in StartAsync (RequireDatabaseAtStartup on).
@@ -105,8 +106,8 @@ public class WarpDispatcherHost<TContext> : IHostedService
         await Task.WhenAll(tasks);
 
         // Only once every worker has stopped: nothing is added after this, and the final flush writes
-        // the last completions.
-        await Task.WhenAll(_flushers.Select(x => x.StopAsync(cancellationToken)));
+        // the last completions. The monitors write the log rows they took from jobs that have finished since.
+        await Task.WhenAll([.. _flushers.Select(x => x.StopAsync(cancellationToken)), .. _monitors.Select(x => x.StopAsync())]);
         foreach (var flusher in _flushers)
         {
             flusher.Dispose();
@@ -161,6 +162,7 @@ public class WarpDispatcherHost<TContext> : IHostedService
                 _configuration,
                 _sqlQueries.RenewRunningJobsWithModeAsync,
                 _loggerFactory.CreateLogger<RunningJobMonitor>());
+            _monitors.Add(monitor);
 
             foreach (var workerId in registration.WorkerIds)
             {

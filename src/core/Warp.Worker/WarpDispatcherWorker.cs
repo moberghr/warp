@@ -309,8 +309,15 @@ public class WarpDispatcherWorker<TContext> : BackgroundService
             PerfTrace.Mark(PerfTrace.CancelKeepAlive);
             monitoring.Dispose();
 
+            // As the attempt leaves them, before its outcome plans a next one (PendingCancellation).
+            PendingCancellation? ifCancelled = null;
             if (successOutcome != null)
             {
+                if (PendingCancellation.CanBeOverridden(successOutcome.State))
+                {
+                    ifCancelled = new PendingCancellation(job.ScheduleTime, job.HandlerType, incomingAttempts, durationMs, _workerId, _configuration.JobExpirationTimeout);
+                }
+
                 job.CurrentState = successOutcome.State;
                 if (successOutcome.ClearHandlerType)
                 {
@@ -329,7 +336,7 @@ public class WarpDispatcherWorker<TContext> : BackgroundService
 
             var (counters, finalLogs, stats) = BuildFinalization(job, null, durationMs, successOutcome, totalDeadlineUtc, incomingAttempts);
             var logs = CollectLogs(finalLogs, logCollector, progressCollector, processingLog).ToArray();
-            await AddCompletionAsync(new PendingCompletion(job, owner, counters, logs, Stats: stats), cancellationToken);
+            await AddCompletionAsync(new PendingCompletion(job, owner, counters, logs, Stats: stats, IfCancelled: ifCancelled), cancellationToken);
         }
         catch (Exception e) when (jobCts.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
         {
@@ -360,7 +367,14 @@ public class WarpDispatcherWorker<TContext> : BackgroundService
             monitoring.Dispose();
 
             var cancelNow = _timeProvider.GetUtcNow().UtcDateTime;
-            var cancelled = CancelledFinalization.Build(requested, job.Id, _workerId, cancelNow, _configuration.JobExpirationTimeout, handlerStopwatch?.Elapsed.TotalMilliseconds);
+            var cancelDurationMs = handlerStopwatch?.Elapsed.TotalMilliseconds;
+            var cancelled = CancelledFinalization.Build(requested, job.Id, _workerId, cancelNow, _configuration.JobExpirationTimeout, cancelDurationMs);
+
+            // A delete that replaced the cancel after the monitor had read it ends the job Deleted all the same.
+            var ifReplaced = new PendingCancellation(job.ScheduleTime, job.HandlerType, incomingAttempts, cancelDurationMs, _workerId, _configuration.JobExpirationTimeout)
+            {
+                Replaces = cancelled.Log,
+            };
             job.CurrentState = cancelled.State;
             job.ExpireAt = cancelled.ExpireAt;
             job.CancellationMode = CancellationMode.None;
@@ -389,7 +403,7 @@ public class WarpDispatcherWorker<TContext> : BackgroundService
                     }),
             ];
             var logs = CollectLogs([cancelled.Log], logCollector, progressCollector, processingLog).ToArray();
-            await AddCompletionAsync(new PendingCompletion(job, owner, cancelCounters, logs), cancellationToken);
+            await AddCompletionAsync(new PendingCompletion(job, owner, cancelCounters, logs, IfCancelled: ifReplaced), cancellationToken);
         }
         catch (Exception e)
         {
@@ -399,6 +413,9 @@ public class WarpDispatcherWorker<TContext> : BackgroundService
 
             // Read pipeline outcome from handler scope before disposing
             var outcome = jobContext?.Outcome;
+            var ifCancelled = PendingCancellation.CanBeOverridden(outcome?.State ?? State.Failed)
+                ? new PendingCancellation(job.ScheduleTime, job.HandlerType, incomingAttempts, errorDurationMs, _workerId, _configuration.JobExpirationTimeout)
+                : null;
             if (outcome != null)
             {
                 job.CurrentState = outcome.State;
@@ -468,7 +485,7 @@ public class WarpDispatcherWorker<TContext> : BackgroundService
                 ? ErrorOccurrenceFactory.FromException(ErrorSource.Job, e, culprit, job.TraceId, _configuration.ApplicationName, _timeProvider.GetUtcNow().UtcDateTime, _configuration.ApplicationVersion, _configuration.ApplicationEnvironment)
                 : null;
 
-            await AddCompletionAsync(new PendingCompletion(job, owner, counters, logs, occurrence, stats), cancellationToken);
+            await AddCompletionAsync(new PendingCompletion(job, owner, counters, logs, occurrence, stats, ifCancelled), cancellationToken);
         }
         finally
         {

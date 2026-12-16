@@ -147,6 +147,29 @@ public class WarpTestServer : IAsyncDisposable
     }
 
     /// <summary>
+    /// Runs a server task once in the transaction the production runner gives it, post-commit hook included,
+    /// while its loop is off (a null interval, which <see cref="RunServerTaskThroughLoopAsync{TTask}"/> refuses),
+    /// so no pass of the host's own can run beside it.
+    /// </summary>
+    public async Task<string?> RunServerTaskInItsTransactionAsync<TTask>(CancellationToken ct = default)
+        where TTask : Warp.Worker.Services.IServerTask
+    {
+        Warp.Worker.Services.ServerTaskInfo info;
+        await using (var scope = _host.Services.CreateAsyncScope())
+        {
+            info = Warp.Worker.Services.ServerTaskInfo.From(scope.ServiceProvider
+                .GetServices<Warp.Worker.Services.IServerTask>()
+                .OfType<TTask>()
+                .Single());
+        }
+
+        var runner = new Warp.Worker.Services.ServerTaskRunner<TestContext>(
+            _host.Services.GetRequiredService<IServiceScopeFactory>());
+
+        return await runner.RunAsync(info, ct);
+    }
+
+    /// <summary>
     /// Runs the Heartbeat task once — refreshing <see cref="PauseStateHolder"/> from the DB. Use
     /// after a Pause/Resume DB write when the test config has disabled the auto Heartbeat
     /// (HealthCheckInterval = null), so pause propagation is deterministic. Heartbeat takes no
@@ -975,8 +998,7 @@ public class WarpTestServer : IAsyncDisposable
         return allowNull ? value : value ?? throw new InvalidOperationException($"{owner.GetType().Name}.{name} is null.");
     }
 
-    // The cluster task runs still in progress (a run is started through Task.Run, so its chain cannot be read from
-    // here) and whether the scheduler still took the pre-lease lock, which on SQLite is a file lock.
+    // The cluster task runs still in progress (a run is started through Task.Run, so its chain cannot be read from here).
     private static string ServerTaskRuns(object host)
     {
         var scheduler = PrivateField(host, "_scheduler", allowNull: true);
@@ -990,9 +1012,8 @@ public class WarpTestServer : IAsyncDisposable
             .Where(x => x.GetType().GetProperty("Running")!.GetValue(x) is Task { IsCompleted: false })
             .Select(x => x.GetType().GetProperty("Name")!.GetValue(x))
             .ToList();
-        var legacy = PrivateField(scheduler, "_legacyServersAlive");
 
-        return $"cluster task runs in progress: [{string.Join(", ", running)}]; legacyServersAlive={legacy}";
+        return $"cluster task runs in progress: [{string.Join(", ", running)}]";
     }
 
     private static string WriteGateState(SqliteClassFixture fixture)

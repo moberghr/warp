@@ -129,7 +129,7 @@ internal sealed class PerServerTaskLoop<TContext> : IDisposable
         span?.SetTag(WarpTelemetryAttributes.WarpTaskLockHeld, true);
         try
         {
-            var (_, message) = await _runner.RunAsync(_info, underLegacyLock: false, ct);
+            var message = await _runner.RunAsync(_info, ct);
             if (message != null)
             {
                 span?.SetTag(WarpTelemetryAttributes.WarpTaskMessage, message);

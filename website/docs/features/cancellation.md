@@ -19,6 +19,7 @@ Neither request changes the job's state at once: the job stays `Processing` unti
 2. **Worker detects**: the worker group's `RunningJobMonitor` checks every `CancellationCheckInterval` (default 5s). When it sees `CancellationMode != None`, it cancels the handler's `CancellationToken`.
 3. **Handler stops**: the handler observes the token and throws. The worker ends the job `Failed` (cancel) or `Deleted` (delete).
 4. **Handler ignores**: if the handler completes despite the cancellation, the job is marked `Completed`. The work happened, and that's the truth.
+5. **Handler fails, or the job would run again**: the request still wins, even when the attempt ends before the worker has noticed it. For a cancel, an attempt that a retry, a `Wait` limit, a rate limit or an open circuit would put back on the queue ends `Failed` with the reason `cancelled` instead; an attempt that fails with no retry left keeps its own failure. For a delete, a failed attempt or one that would run again ends `Deleted`. Either way the job never runs again, and the exception stays in the job's log.
 
 ```
 CancelJob(processingJobId)
@@ -27,6 +28,8 @@ CancelJob(processingJobId)
   → Handler's CancellationToken cancelled
   → Handler stops → state = Failed (reason cancelled), no ExpireAt
   → Handler finishes anyway → state = Completed
+  → Handler fails, a retry left → state = Failed (reason cancelled), not retried
+  → Handler fails, no retry left → state = Failed (its own failure)
 
 DeleteJob(processingJobId)
   → CancellationMode = Graceful (state stays Processing)
@@ -34,6 +37,7 @@ DeleteJob(processingJobId)
   → Handler's CancellationToken cancelled
   → Handler stops → state = Deleted, ExpireAt set
   → Handler finishes anyway → state = Completed
+  → Handler fails, or would run again → state = Deleted, not retried
 ```
 
 ### A cancelled attempt is never retried
@@ -94,7 +98,7 @@ If your handler ignores the token, cancellation still works, but the handler run
 
 `CancelBatch(batchId)` cancels a whole batch in one call (surfaced as a **Cancel** action on the batch detail page). It is **transitive**: it walks the `ParentJobId` tree breadth-first from the batch and gracefully cancels every non-terminal descendant: not just the direct children, but also pending continuations reached *through* children that have already finished. Jobs already in a terminal state (`Completed`, `Failed`, `Deleted`) are left untouched, so cancelling a mostly-finished batch only affects the work still outstanding.
 
-Each job of a cancelled batch follows the same path as a single `DeleteJob`, not `CancelJob`: `CancellationMode = Graceful`, the handler's token is cancelled on the next monitor tick, and the job settles to `Deleted` once the handler exits (or `Completed` if it ignores the token and finishes). Passing a non-batch id throws `ArgumentException`.
+Each job of a cancelled batch follows the same path as a single `DeleteJob`, not `CancelJob`: `CancellationMode = Graceful`, the handler's token is cancelled on the next monitor tick, and the job settles to `Deleted` once the handler exits (or `Completed` if it ignores the token and finishes). A job that fails in the meantime is not retried. Passing a non-batch id throws `ArgumentException`.
 
 ## CancellationMode Enum
 

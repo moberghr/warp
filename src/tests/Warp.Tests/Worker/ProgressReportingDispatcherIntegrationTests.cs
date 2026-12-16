@@ -21,6 +21,10 @@ public abstract class ProgressReportingDispatcherIntegrationTestsBase : Integrat
         config.WorkerCount = 2;
         config.CompletionBatchSize = 10;
         config.CompletionFlushInterval = TimeSpan.FromMilliseconds(50);
+
+        // No monitor tick, so the progress rows ride the batched completion (rule 6.14).
+        config.LogFlushInterval = TimeSpan.FromMinutes(1);
+        config.CancellationCheckInterval = TimeSpan.FromMinutes(1);
     }
 
     [TimedFact]
