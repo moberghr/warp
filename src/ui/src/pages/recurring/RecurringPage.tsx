@@ -6,6 +6,8 @@ import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { RelativeLabel, RelativeTime } from '@/components/RelativeTime';
+import { relativeSlotClass } from '@/lib/relativeTimeSlot';
+import { cn } from '@/lib/utils';
 import { StateBadge } from '@/components/StateBadge';
 import { Hint } from '@/components/ui/tooltip';
 import { ErrorState } from '@/components/PageState';
@@ -182,11 +184,11 @@ export default function RecurringPage() {
           return (
             <Hint text={hint}>
               {href ? (
-                <Link to={href} className="text-sm text-primary hover:underline">
+                <Link to={href} className={cn('text-sm text-primary hover:underline', relativeSlotClass())}>
                   <RelativeLabel date={ranAt} />
                 </Link>
               ) : (
-                <span className="text-sm text-muted-foreground decoration-dotted underline-offset-4 hover:underline">
+                <span className={cn('text-sm text-muted-foreground decoration-dotted underline-offset-4 hover:underline', relativeSlotClass())}>
                   <RelativeLabel date={ranAt} />
                 </span>
               )}
