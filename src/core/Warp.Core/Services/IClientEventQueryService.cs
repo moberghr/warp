@@ -51,7 +51,10 @@ public sealed class ClientObservabilitySummaryModel
 
     public long VitalCount { get; init; }
 
-    /// <summary>Errors ÷ total events across all types (0 when no events).</summary>
+    /// <summary>API requests the pages made. Requests ingested by 9.1 and earlier were counted under another key and are not included.</summary>
+    public long RequestCount { get; init; }
+
+    /// <summary>Errors ÷ (errors + logs + events + vitals), 0 when there are none. Requests are left out, so capturing them does not change the rate.</summary>
     public double ErrorRate { get; init; }
 
     public IReadOnlyList<ClientNameCountModel> TopErrors { get; init; } = [];
@@ -93,6 +96,8 @@ public sealed class ClientHistoryPointModel
     public long Events { get; init; }
 
     public long Vitals { get; init; }
+
+    public long Requests { get; init; }
 }
 
 public sealed class ClientEventPageModel

@@ -1,10 +1,14 @@
+using System.Globalization;
+using System.Security.Cryptography;
 using System.Text;
+using System.Text.Encodings.Web;
 using System.Text.Json;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
+using Microsoft.Net.Http.Headers;
 using Warp.Core.ClientObservability;
 using Warp.Core.Enums;
 using Warp.Core.Logging;
@@ -23,23 +27,43 @@ public static class WarpClientObservabilityEndpoints
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 
+    // Breadcrumbs are stored as JSON and read as JSON, never written into a page: keep them readable.
+    private static readonly JsonSerializerOptions BreadcrumbJsonOptions = new(JsonSerializerDefaults.Web)
+    {
+        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+    };
+
     public static IEndpointRouteBuilder MapWarpClientObservability(this IEndpointRouteBuilder app)
     {
         ArgumentNullException.ThrowIfNull(app);
 
         var frontends = app.ServiceProvider.GetService<ClientFrontends>()
             ?? throw new InvalidOperationException("MapWarpClientObservability() requires AddWarp<TContext>() or AddWarpServer<TContext>().");
-        var path = app.ServiceProvider.GetRequiredService<IOptions<WarpClientObservabilityOptions>>().Value.IngestPath;
+        var options = app.ServiceProvider.GetRequiredService<IOptions<WarpClientObservabilityOptions>>().Value;
+        var path = options.IngestPath;
         frontends.MarkMapped(path);
 
         app.MapPost(path, (Delegate)IngestAsync).AllowAnonymous();
         app.MapMethods(path, ["OPTIONS"], (Delegate)Preflight).AllowAnonymous();
-        app.MapGet(path + "/client.js", (Delegate)ServeScript).AllowAnonymous();
+        app.MapGet(path + "/client.js", ScriptHandler(options)).AllowAnonymous();
 
         return app;
     }
 
-    private static IResult ServeScript() => Results.Text(WarpClientScript.Content, "text/javascript; charset=utf-8");
+    // The script carries this server's options, so it is rendered once and revalidated on every use: a cached
+    // copy must not keep running without a pattern that was added since.
+    private static Delegate ScriptHandler(WarpClientObservabilityOptions options)
+    {
+        var script = Encoding.UTF8.GetBytes(WarpClientScript.Render(options));
+        var tag = new EntityTagHeaderValue($"\"{Convert.ToHexStringLower(SHA256.HashData(script).AsSpan(0, 8))}\"");
+
+        return (HttpContext ctx) =>
+        {
+            ctx.Response.Headers.CacheControl = "no-cache";
+
+            return Results.Bytes(script, "text/javascript; charset=utf-8", entityTag: tag);
+        };
+    }
 
     private static IResult Preflight(HttpContext ctx)
     {
@@ -92,21 +116,27 @@ public static class WarpClientObservabilityEndpoints
             return Reject(ctx, ClientIngestRejection.TooLarge, StatusCodes.Status413PayloadTooLarge);
         }
 
-        ClientIngestBatch? batch;
+        ClientIngestEnvelope? envelope;
         try
         {
-            batch = JsonSerializer.Deserialize<ClientIngestBatch>(body, JsonOptions);
+            envelope = JsonSerializer.Deserialize<ClientIngestEnvelope>(body, JsonOptions);
         }
         catch (JsonException)
         {
             return Reject(ctx, ClientIngestRejection.Malformed, StatusCodes.Status400BadRequest);
         }
 
+        // All events first: a secret in the URL of one can be in the message of another.
+        var events = envelope?.Events ?? [];
+        var accepted = Math.Min(events.Count, options.MaxEventsPerBatch);
+        var read = events.Take(accepted).Select(ReadEvent).ToList();
+        var urls = options.UrlRedactor.ForUrls(read.SelectMany(UrlsOf));
+
 #pragma warning disable CS0618 // Keys stay honoured until they are removed. Header wins; body is the sendBeacon fallback.
         var key = ctx.Request.Headers["x-warp-key"].ToString();
         if (string.IsNullOrEmpty(key))
         {
-            key = batch?.Key;
+            key = ReadString(envelope?.Key) ?? string.Empty;
         }
 
         string? application;
@@ -123,25 +153,36 @@ public static class WarpClientObservabilityEndpoints
         {
             return Reject(ctx, ClientIngestRejection.OriginMissing, StatusCodes.Status403Forbidden);
         }
-        else if (!frontends.TryResolve(batch?.App, NamingOrigin(ctx, origin), out application, out var rejection))
+        else if (!frontends.TryResolve(ReadAppName(envelope?.App, urls), NamingOrigin(ctx, origin), out application, out var rejection))
         {
             return Reject(ctx, rejection, rejection == ClientIngestRejection.InvalidName ? StatusCodes.Status400BadRequest : StatusCodes.Status403Forbidden);
         }
 
-        var events = batch?.Events;
-        if (events is null || events.Count == 0)
+        if (events.Count == 0)
         {
             return Results.NoContent();
         }
+
+        var session = ReadString(envelope!.Session);
+        var release = ReadString(envelope.Release);
 
         var recorder = ctx.RequestServices.GetService<IClientEventRecorder>();
         var time = ctx.RequestServices.GetRequiredService<TimeProvider>();
         var now = time.GetUtcNow().UtcDateTime;
 
         var remoteIp = options.CaptureRemoteIp ? ctx.Connection.RemoteIpAddress?.ToString() : null;
-        var userAgent = options.CaptureUserAgent ? Truncate(ctx.Request.Headers.UserAgent.ToString(), 1024) : null;
+        var userAgent = options.CaptureUserAgent ? ctx.Request.Headers.UserAgent.ToString() : null;
 
-        var accepted = Math.Min(events.Count, options.MaxEventsPerBatch);
+        // The same for every event, so redacted once.
+        var batch = new BatchContext(
+            application,
+            Truncate(urls.RedactText(session), 128),
+            Truncate(urls.RedactText(release), 128),
+            remoteIp,
+            Truncate(urls.RedactText(userAgent), 1024),
+            urls,
+            options,
+            now);
         if (events.Count > accepted)
         {
             // Batch-cap truncation is a drop too — count it so it isn't silent (mirrors the buffer-full and
@@ -150,15 +191,21 @@ public static class WarpClientObservabilityEndpoints
             DroppedRecordCounters.Track(DropPipeline.Client, events.Count - accepted);
         }
 
-        for (var i = 0; i < accepted; i++)
+        foreach (var evt in read)
         {
-            var record = BuildRecord(events[i], batch!, application, remoteIp, userAgent, options, now);
+            var record = TryBuildRecord(evt, batch);
             if (record is null)
             {
-                // Unrecognized event type — dropped, but counted so it isn't silent (mirrors the buffer-full drop).
+                // Unrecognized event type or an event that could not be read — dropped, but counted so it isn't silent (mirrors the buffer-full drop).
                 WarpTelemetry.ClientEventsDropped.Add(1);
                 DroppedRecordCounters.Track(DropPipeline.Client, 1);
 
+                continue;
+            }
+
+            // Switched off on purpose, so not a drop: an older cached script still sends them.
+            if (record.Type == ClientEventType.Request && !options.CaptureRequests)
+            {
                 continue;
             }
 
@@ -182,40 +229,97 @@ public static class WarpClientObservabilityEndpoints
         return Results.NoContent();
     }
 
-    private static ClientEventRecord? BuildRecord(
-        ClientIngestEvent evt,
-        ClientIngestBatch batch,
-        string application,
-        string? remoteIp,
-        string? userAgent,
-        WarpClientObservabilityOptions options,
-        DateTime now)
+    // A name that repeats a secret of the batch's URLs is not kept: the frontend is then shown by its host. The redacted text
+    // is no valid name, so passing it on would cost the whole batch. The script does the same.
+    private static string? ReadAppName(JsonElement? app, ClientUrlRedaction urls)
+    {
+        var name = ReadString(app);
+
+        return string.Equals(urls.RedactText(name), name, StringComparison.Ordinal) ? name : null;
+    }
+
+    // One event a client got wrong must not cost the rest of the batch. It is dropped whole: storing what could not
+    // be redacted is the one thing not to fall back to.
+    private static ClientEventRecord? TryBuildRecord(ClientIngestEvent? evt, BatchContext batch)
+    {
+        try
+        {
+            return evt is null ? null : BuildRecord(evt, batch);
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
+    private static ClientIngestEvent? ReadEvent(JsonElement json)
+    {
+        try
+        {
+            return json.Deserialize<ClientIngestEvent>(JsonOptions);
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
+    // The fields that are a URL by definition, not text that may hold one.
+    private static IEnumerable<string?> UrlsOf(ClientIngestEvent? evt)
+    {
+        if (evt is null)
+        {
+            yield break;
+        }
+
+        yield return evt.Url;
+
+        if (evt.Breadcrumbs is not { ValueKind: JsonValueKind.Array } breadcrumbs)
+        {
+            yield break;
+        }
+
+        foreach (var breadcrumb in breadcrumbs.EnumerateArray().Where(x => x.ValueKind == JsonValueKind.Object))
+        {
+            foreach (var property in breadcrumb.EnumerateObject().Where(x => IsUrlData(breadcrumb, x)))
+            {
+                yield return SplitUrlData(ReadText(property.Value.GetString), IsBreadcrumbOfType(breadcrumb, "fetch")).Url;
+            }
+        }
+    }
+
+    private static ClientEventRecord? BuildRecord(ClientIngestEvent evt, BatchContext batch)
     {
         if (!TryParseType(evt.Type, out var type))
         {
             return null;
         }
 
+        var options = batch.Options;
         var max = options.MaxCapturedBodySize;
+        var urls = batch.Urls;
 
+        // Every client-sent string goes through the URL patterns, whatever the script did with them: an old cached
+        // script or a hand-made post must not get past them. Redact before truncating, or a cut pattern no longer
+        // matches.
         return new ClientEventRecord
         {
-            Application = application,
+            Application = batch.Application,
             Type = type,
-            Name = Truncate(evt.Name, 512),
-            Level = Truncate(evt.Level, 32),
-            Message = Truncate(evt.Message, max),
-            Stack = Truncate(evt.Stack, max),
+            Name = Truncate(urls.RedactText(evt.Name), 512),
+            Level = Truncate(urls.RedactText(evt.Level), 32),
+            Message = Truncate(urls.RedactText(evt.Message), max),
+            Stack = Truncate(urls.RedactText(evt.Stack), max),
             Value = evt.Value,
-            Url = Truncate(evt.Url, 2048),
+            Url = Truncate(urls.RedactUrl(evt.Url), 2048),
             TraceId = ParseTraceId(evt.TraceId),
-            SessionId = Truncate(batch.Session, 128),
-            Release = Truncate(batch.Release, 128),
-            UserAgent = userAgent,
-            RemoteIp = remoteIp,
-            Properties = RedactAndSerialize(evt.Props, options.RedactedKeys, max),
-            Breadcrumbs = Truncate(Serialize(evt.Breadcrumbs), max),
-            Timestamp = ClampTimestamp(evt.Ts, now),
+            SessionId = batch.Session,
+            Release = batch.Release,
+            UserAgent = batch.UserAgent,
+            RemoteIp = batch.RemoteIp,
+            Properties = RedactAndSerialize(evt.Props, batch, max),
+            Breadcrumbs = options.CaptureBreadcrumbs ? Truncate(SerializeBreadcrumbs(evt.Breadcrumbs, batch), max) : null,
+            Timestamp = ClampTimestamp(evt.Ts, batch.Now),
         };
     }
 
@@ -299,44 +403,176 @@ public static class WarpClientObservabilityEndpoints
         return buffer.ToArray();
     }
 
-    private static string? RedactAndSerialize(JsonElement? props, ISet<string> denylist, int maxBytes)
+    private static string? RedactAndSerialize(JsonElement? props, BatchContext batch, int maxBytes)
     {
         if (props is null || props.Value.ValueKind != JsonValueKind.Object)
         {
             return null;
         }
 
-        return Truncate(JsonSerializer.Serialize(Redact(props.Value, denylist), JsonOptions), maxBytes);
+        return Truncate(JsonSerializer.Serialize(Redact(props.Value, batch), JsonOptions), maxBytes);
     }
 
     // Apply the denylist at EVERY nesting level — a secret named `password`/`authorization` nested one or more
     // levels deep (warp.track('x', { user: { password: '…' } })) must redact too, not just top-level keys (§1.2).
     // Depth is bounded by System.Text.Json's parse-time max depth, so the recursion can't be driven unbounded.
-    private static object? Redact(JsonElement element, ISet<string> denylist)
+    private static object? Redact(JsonElement element, BatchContext batch)
     {
         if (element.ValueKind == JsonValueKind.Object)
         {
-            var map = new Dictionary<string, object?>(StringComparer.Ordinal);
+            var properties = new RedactedProperties();
             foreach (var property in element.EnumerateObject())
             {
-                map[property.Name] = denylist.Contains(property.Name) ? "[redacted]" : Redact(property.Value, denylist);
+                var name = ReadText(() => property.Name);
+                properties.Add(batch.Urls.RedactText(name)!, batch.Options.RedactedKeys.Contains(name) ? "[redacted]" : Redact(property.Value, batch));
             }
 
-            return map;
+            return properties.Values;
         }
 
         if (element.ValueKind == JsonValueKind.Array)
         {
-            return element.EnumerateArray().Select(x => Redact(x, denylist)).ToList();
+            return element.EnumerateArray().Select(x => Redact(x, batch)).ToList();
         }
 
-        return element;
+        if (element.ValueKind == JsonValueKind.String && batch.Options.UrlRedactor.Rules.Count > 0)
+        {
+            return batch.Urls.RedactText(ReadText(element.GetString));
+        }
+
+        return RedactNumber(element, batch);
     }
 
-    private static string? Serialize(JsonElement? element)
+    private static string? SerializeBreadcrumbs(JsonElement? element, BatchContext batch)
         => element is null || element.Value.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined
             ? null
-            : element.Value.GetRawText();
+            : JsonSerializer.Serialize(CleanBreadcrumb(element.Value, batch, isClick: false), BreadcrumbJsonOptions);
+
+    // Works on the parsed strings, never on the raw JSON text, where an escape (\/ or \u002f) would hide a URL.
+    private static object? CleanBreadcrumb(JsonElement element, BatchContext batch, bool isClick)
+    {
+        if (element.ValueKind == JsonValueKind.Object)
+        {
+            // A click crumb is TAG#id: its '#' is not a URL fragment.
+            var isClickCrumb = IsBreadcrumbOfType(element, "click");
+            var properties = new RedactedProperties();
+            foreach (var property in element.EnumerateObject())
+            {
+                var value = IsUrlData(element, property)
+                    ? CleanUrlData(ReadText(property.Value.GetString), IsBreadcrumbOfType(element, "fetch"), batch)
+                    : CleanBreadcrumb(property.Value, batch, isClickCrumb);
+                properties.Add(batch.Urls.RedactText(ReadText(() => property.Name))!, value);
+            }
+
+            return properties.Values;
+        }
+
+        if (element.ValueKind == JsonValueKind.Array)
+        {
+            // An older cached script keeps fetch breadcrumbs whatever the server's switch says.
+            return element.EnumerateArray()
+                .Where(x => batch.Options.CaptureRequests || !IsBreadcrumbOfType(x, "fetch"))
+                .Select(x => CleanBreadcrumb(x, batch, isClick))
+                .ToList();
+        }
+
+        if (element.ValueKind == JsonValueKind.String)
+        {
+            var text = ReadText(element.GetString);
+
+            return batch.Urls.RedactText(isClick ? text : WithoutQuery(text), hasRelativeUrls: true);
+        }
+
+        return RedactNumber(element, batch);
+    }
+
+    // An order number in a URL is often a number in a property. Only as a whole: part of one says nothing.
+    private static object RedactNumber(JsonElement element, BatchContext batch)
+    {
+        if (element.ValueKind != JsonValueKind.Number)
+        {
+            return element;
+        }
+
+        // 12345678.0 and 1.2345678E7 are the same number.
+        var label = batch.Urls.LabelOf(element.GetRawText())
+            ?? (element.TryGetDecimal(out var number) ? batch.Urls.LabelOf(number.ToString("G29", CultureInfo.InvariantCulture)) : null);
+
+        return label is null ? element : label;
+    }
+
+    private static string CleanUrlData(string data, bool isFetch, BatchContext batch)
+    {
+        var (method, url, status) = SplitUrlData(data, isFetch);
+
+        return method + batch.Urls.RedactUrl(url) + status;
+    }
+
+    // Not TryGetProperty / ValueEquals: they throw on half a surrogate pair, in any name of the object.
+    private static bool IsBreadcrumbOfType(JsonElement element, string type)
+        => element.ValueKind == JsonValueKind.Object
+            && element.EnumerateObject().Any(x =>
+                x.Value.ValueKind == JsonValueKind.String
+                && string.Equals(ReadText(() => x.Name), "type", StringComparison.Ordinal)
+                && string.Equals(ReadText(x.Value.GetString), type, StringComparison.Ordinal));
+
+    private static bool IsUrlData(JsonElement breadcrumb, JsonProperty property)
+        => property.Value.ValueKind == JsonValueKind.String
+            && string.Equals(ReadText(() => property.Name), "data", StringComparison.Ordinal)
+            && (IsBreadcrumbOfType(breadcrumb, "navigation") || IsBreadcrumbOfType(breadcrumb, "fetch"));
+
+    private static string WithoutQuery(string url)
+    {
+        var end = url.AsSpan().IndexOfAny('?', '#');
+
+        return end < 0 ? url : url[..end];
+    }
+
+    // "GET /orders?x=1#top -> 200" is "GET ", "/orders" and " -> 200"; a navigation crumb is the URL alone. Only a
+    // number is a status: anything else after an arrow is part of the URL's query, which goes.
+    private static (string Method, string Url, string Status) SplitUrlData(string data, bool isFetch)
+    {
+        if (!isFetch)
+        {
+            return (string.Empty, WithoutQuery(data), string.Empty);
+        }
+
+        var space = data.IndexOf(' ', StringComparison.Ordinal);
+        var method = space > 0 && data.AsSpan(0, space).IndexOfAnyExceptInRange('A', 'Z') < 0 ? data[..(space + 1)] : string.Empty;
+
+        var arrow = data.LastIndexOf(" -> ", StringComparison.Ordinal);
+        var hasStatus = arrow >= method.Length && data.Length > arrow + 4 && data.AsSpan(arrow + 4).IndexOfAnyExceptInRange('0', '9') < 0;
+        var end = hasStatus ? arrow : data.Length;
+
+        return (method, WithoutQuery(data[method.Length..end]), data[end..]);
+    }
+
+    // Null when it is not a string or not readable: a session id or release nobody can read identifies nothing.
+    private static string? ReadString(JsonElement? element)
+    {
+        try
+        {
+            return element is { ValueKind: JsonValueKind.String } text ? text.GetString() : null;
+        }
+        catch (InvalidOperationException)
+        {
+            return null;
+        }
+    }
+
+    // JSON may carry half of a surrogate pair (a browser escapes one it cut), which is not readable as text. One
+    // odd string must not fail the batch.
+    private static string ReadText(Func<string?> read)
+    {
+        try
+        {
+            return read() ?? string.Empty;
+        }
+        catch (InvalidOperationException)
+        {
+            return "[unreadable]";
+        }
+    }
 
     private static DateTime ClampTimestamp(long? unixMs, DateTime now)
     {
@@ -376,4 +612,14 @@ public static class WarpClientObservabilityEndpoints
         // Single pass: this runs on a public endpoint over caller-supplied strings, so it must stay linear.
         return HttpCaptureHelpers.PrefixWithinBytes(value, maxBytes);
     }
+
+    private sealed record BatchContext(
+        string Application,
+        string? Session,
+        string? Release,
+        string? RemoteIp,
+        string? UserAgent,
+        ClientUrlRedaction Urls,
+        WarpClientObservabilityOptions Options,
+        DateTime Now);
 }

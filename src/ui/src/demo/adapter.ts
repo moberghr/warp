@@ -540,7 +540,7 @@ function routeIssues(
 
   // GET /issues — list.
   if (method === 'get' && (url === '/issues' || url.startsWith('/issues?'))) {
-    return resolve(data.getIssuesDemo(), config);
+    return resolve(data.getIssuesDemo((config.params ?? {}) as data.IssuesDemoParams), config);
   }
 
   return undefined;

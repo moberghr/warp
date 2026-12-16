@@ -71,6 +71,14 @@ export const queryKeys = {
   metrics: ['metrics', 'list'] as const,
   /** The application list (GET /applications), shared by every page that reads it. */
   applications: ['applications', 'list'] as const,
+  /**
+   * The newest open issues plus their total: one cache entry behind the nav's Issues badge and the
+   * dashboard's Open issues card. Under the ['issues'] prefix on purpose, so resolving or ignoring an
+   * issue (which invalidates that prefix) moves the badge at once. No realtime scope covers it.
+   */
+  openIssues: ['issues', 'open'] as const,
+  /** The flat server list the Applications page falls back to when no application is named. */
+  serverList: ['servers', 'list'] as const,
 };
 
 /**

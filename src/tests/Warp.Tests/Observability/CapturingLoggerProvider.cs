@@ -65,13 +65,13 @@ internal sealed class CapturingLoggerProvider : ILoggerProvider
                 }
             }
 
-            _owner.Add(new CapturedLog(_category, logLevel, formatter(state, exception), fields));
+            _owner.Add(new CapturedLog(_category, logLevel, formatter(state, exception), fields, exception));
         }
     }
 }
 
 /// <summary>A single captured log entry.</summary>
-internal sealed record CapturedLog(string Category, LogLevel Level, string Message, IReadOnlyDictionary<string, object?> Fields);
+internal sealed record CapturedLog(string Category, LogLevel Level, string Message, IReadOnlyDictionary<string, object?> Fields, Exception? Exception);
 
 /// <summary>
 /// Minimal <see cref="ILoggerFactory"/> over a <see cref="CapturingLoggerProvider"/> — avoids the

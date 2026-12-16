@@ -192,6 +192,25 @@ public sealed class ClientKeylessIngestTests
         host.Rejected[(ClientIngestRejection.RateLimited, Origin)].ShouldBe(1);
     }
 
+    [Theory]
+    [InlineData("shop-web", "shop-web")]
+    [InlineData("SECRET1", "~shop.test")]
+    [InlineData(null, "~shop.test")]
+    public async Task Post_WithUrlPatterns_KeepsTheNameUnlessItRepeatsASecret(string? app, string expected)
+    {
+        await using var host = await Host.StartAsync(x => x.RedactUrl("/success/{key}"));
+        var request = new HttpRequestMessage(HttpMethod.Post, Path)
+        {
+            Content = JsonContent.Create(new { app, events = new[] { new { type = "log", message = "order SECRET1", url = "/success/SECRET1" } } }),
+        };
+        request.Headers.Add("Origin", "https://shop.test");
+
+        (await host.SendAsync(request)).StatusCode.ShouldBe(HttpStatusCode.NoContent);
+
+        host.Applications.ShouldBe([expected]);
+        host.Messages.ShouldBe(["order {key}"]);
+    }
+
     private static void AddKey(WarpClientObservabilityOptions options)
 #pragma warning disable CS0618 // Keys keep working, and winning, until they are removed.
         => options.AddIngestKey("key-name", "pk_test");
@@ -209,6 +228,8 @@ public sealed class ClientKeylessIngestTests
             _client = app.GetTestClient();
             _recorder = recorder;
         }
+
+        public IReadOnlyList<string?> Messages => [.. _recorder.Records.Select(x => x.Message)];
 
         public IReadOnlyList<string?> Applications => [.. _recorder.Records.Select(x => x.Application)];
 
@@ -239,6 +260,8 @@ public sealed class ClientKeylessIngestTests
 
             return new Host(app, recorder);
         }
+
+        public Task<HttpResponseMessage> SendAsync(HttpRequestMessage request) => _client.SendAsync(request, Ct);
 
         public async Task<HttpResponseMessage> PostAsync(string? origin, string? app = null, string? key = null, string? fetchSite = null)
         {

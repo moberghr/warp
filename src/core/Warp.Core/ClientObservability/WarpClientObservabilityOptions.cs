@@ -44,6 +44,19 @@ public sealed class WarpClientObservabilityOptions
 
     public bool CaptureUserAgent { get; set; } = true;
 
+    /// <summary>
+    /// Record the API requests the page makes. Off: the browser script leaves <c>fetch</c> alone, so there are no
+    /// request events, no fetch breadcrumbs and no trace or session headers on the page's calls; the ingest
+    /// endpoint ignores request events and fetch breadcrumbs from an older script.
+    /// </summary>
+    public bool CaptureRequests { get; set; } = true;
+
+    /// <summary>Record the breadcrumb trail (clicks, navigations, fetches) of an error. Off: the script keeps none and the ingest endpoint stores none.</summary>
+    public bool CaptureBreadcrumbs { get; set; } = true;
+
+    /// <summary>Keep the session id in the browser's <c>sessionStorage</c>, so it survives a page load. Off: the id lives in memory, nothing is stored in the browser, and every page load is a new session.</summary>
+    public bool PersistSessionId { get; set; } = true;
+
     /// <summary>Byte cap for each captured string field (message/stack/properties/breadcrumbs), truncated on ingest.</summary>
     public int MaxCapturedBodySize { get; set; } = 8 * 1024;
 
@@ -82,6 +95,30 @@ public sealed class WarpClientObservabilityOptions
         }
 
         AllowedOrigins.Add(normalized);
+
+        return this;
+    }
+
+    /// <summary>The URL patterns registered by <see cref="RedactUrl"/>.</summary>
+    public ClientUrlRedactor UrlRedactor { get; } = new();
+
+    /// <summary>
+    /// Registers a URL pattern whose matches are stored as the pattern itself, for paths that carry a secret:
+    /// <c>RedactUrl("/success/{key}")</c> stores <c>/success/abc123</c> as <c>/success/{key}</c>. Applied by the
+    /// browser script before an event is sent, and again at ingest to every field that can hold a URL.
+    /// <para>
+    /// Segments are literal text (case ignored), <c>{name}</c> for one whole segment, or a last <c>{**name}</c> for
+    /// all that follows. The pattern matches anywhere in a path and a longer path matches too, its extra segments
+    /// kept. In free text a match runs to the next slash, whitespace or double quote, so it takes a stack frame's line
+    /// and column with it. The query string and fragment of a matched URL are dropped. Constraints, optional parameters, default
+    /// values and a parameter inside a segment are not supported, the first segment must be literal, and a pattern
+    /// has at most 256 characters and a parameter name at most 32.
+    /// </para>
+    /// </summary>
+    /// <exception cref="ArgumentException">The pattern is not valid.</exception>
+    public WarpClientObservabilityOptions RedactUrl(string pattern)
+    {
+        UrlRedactor.Add(pattern);
 
         return this;
     }

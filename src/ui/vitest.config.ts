@@ -8,6 +8,8 @@ export default defineConfig({
   resolve: {
     alias: { '@': path.resolve(__dirname, './src') },
   },
+  // src/clientScript.test.ts reads the browser script and its URL cases from the .NET projects.
+  server: { fs: { allow: [path.resolve(__dirname, '..')] } },
   test: {
     environment: 'happy-dom',
     globals: true,
