@@ -88,6 +88,9 @@ internal sealed class CompletionBatch
     private readonly TimeSpan _flushInterval;
     private DateTimeOffset? _firstEntryTimestamp;
 
+    // Set only on a batch from OpenForLateCompletions: the context it writes through, instead of one per statement.
+    private DbContext? _heldContext;
+
     // Numbers each buffer: a drain ends the current one. A flush timer is started for one buffer and
     // must not flush a later one, which may be only a moment old.
     private long _generation;
@@ -113,6 +116,22 @@ internal sealed class CompletionBatch
         _flushInterval = flushInterval;
         _buffer = new List<PendingCompletion>(_batchSize);
         BackpressureThreshold = backpressureThreshold ?? Math.Max(MaxBuffersPerStatement * _batchSize, MinBackpressureThreshold);
+    }
+
+    /// <summary>
+    /// A second batch that writes through one context opened now, for completions that arrive once the host's
+    /// service provider is disposed and nothing can be resolved any more (#446). One flush at a time: they
+    /// share the context. Disposing <paramref name="scope"/> gives the context back.
+    /// </summary>
+    internal CompletionBatch OpenForLateCompletions(out IDisposable scope)
+    {
+        var held = _scopeFactory.CreateScope();
+        scope = held;
+
+        return new CompletionBatch(_scopeFactory, _timeProvider, _logger, _exceptionClassifier, _batchSize, _flushInterval, _counterBuffer, _completeJobs, BackpressureThreshold)
+        {
+            _heldContext = held.ServiceProvider.GetRequiredService<IWarpServerContext>().Context,
+        };
     }
 
     // A statement writes at most this many buffers' worth of jobs, and past the same number of buffers
@@ -289,8 +308,10 @@ internal sealed class CompletionBatch
         {
             try
             {
-                using var scope = _scopeFactory.CreateScope();
-                var context = scope.ServiceProvider.GetRequiredService<IWarpServerContext>().Context;
+                // A held context still tracks what its last statement saved.
+                _heldContext?.ChangeTracker.Clear();
+                using var scope = _heldContext is null ? _scopeFactory.CreateScope() : null;
+                var context = _heldContext ?? scope!.ServiceProvider.GetRequiredService<IWarpServerContext>().Context;
 
                 // The jobs and their log rows go in one set-based statement (rule 6.13), not through the
                 // change tracker, which writes one UPDATE and one INSERT per row. Only an error-grouping

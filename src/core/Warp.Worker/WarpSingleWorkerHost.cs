@@ -82,6 +82,9 @@ public class WarpSingleWorkerHost<TContext> : IHostedService
         _loggerFactory = loggerFactory;
     }
 
+    // What goes on after StopAsync for the handlers it gave up on (#446); the test fixture waits for it.
+    internal Task LateWork { get; private set; } = Task.CompletedTask;
+
     // Starts the workers once the server is registered: now, or (RequireDatabaseAtStartup off, database
     // unreachable) when the background registration succeeds.
     public Task StartAsync(CancellationToken cancellationToken) =>
@@ -98,6 +101,9 @@ public class WarpSingleWorkerHost<TContext> : IHostedService
 
         // The log rows a monitor took from a job that has finished since are in no completion.
         await Task.WhenAll(_monitors.Select(x => x.StopAsync()));
+
+        // Not awaited: the counters of a handler the stop gave up on are written once its worker ends (#446).
+        LateWork = LateCounterWriter.WriteAsWorkersEndAsync(_workers, _serviceScopeFactory, _counterBuffer, _loggerFactory.CreateLogger<WarpSingleWorkerHost<TContext>>());
     }
 
     private async Task StartWorkersAsync(CancellationToken cancellationToken)
