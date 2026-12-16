@@ -291,9 +291,23 @@ public class FinalizedParentHintsTests
     }
 
     [Fact]
-    public void Merge_AnUnknownPayloadAmongThem_IsOneUnknown()
+    public void Merge_AnUnknownPayloadAmongThem_KeepsOneUnknownAndEveryKnownId()
     {
-        var merged = FinalizedParentsPayload.Merge([FinalizedParentsPayload.Encode(Guid.NewGuid(), Guid.NewGuid()), null]);
+        var parent = Guid.NewGuid();
+        var job = Guid.NewGuid();
+
+        var merged = FinalizedParentsPayload.Merge([FinalizedParentsPayload.Encode(parent, job), null, null]);
+
+        merged.Count(x => x == null).ShouldBe(1);
+        var known = merged.Where(x => x != null).ShouldHaveSingleItem()!;
+        known.ShouldContain(parent.ToString("N"));
+        known.ShouldContain(job.ToString("N"));
+    }
+
+    [Fact]
+    public void Merge_OnlyUnknownPayloads_IsOneUnknown()
+    {
+        var merged = FinalizedParentsPayload.Merge([null, string.Empty]);
 
         merged.ShouldBe([null]);
     }

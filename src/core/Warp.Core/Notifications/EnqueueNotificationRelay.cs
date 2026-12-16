@@ -16,6 +16,10 @@ namespace Warp.Core.Notifications;
 /// <see cref="DrainService{TItem}"/>'s; as a hosted service it needs a running host, like the listener
 /// on the receiving side.
 /// </para>
+/// <para>
+/// <c>JobFinalized</c> has a relay of its own (<see cref="FinalizedNotificationRelay"/>): those are spaced
+/// out, and a worker waiting for an enqueue must never wait with them.
+/// </para>
 /// </summary>
 internal sealed class EnqueueNotificationRelay : DrainService<Notification>
 {
@@ -37,33 +41,17 @@ internal sealed class EnqueueNotificationRelay : DrainService<Notification>
 
     protected override TimeSpan ShutdownDrainBudget => TimeSpan.FromSeconds(5);
 
-    /// <summary>Registers the relay and activates the announcements. Called by <c>UseDatabasePush()</c>.</summary>
+    /// <summary>Registers both relays and activates the announcements. Called by <c>UseDatabasePush()</c>.</summary>
     public static void Register(IServiceCollection services)
     {
         services.TryAddSingleton<EnqueueNotificationRelayMarker>();
         services.AddHostedService<EnqueueNotificationRelay>();
+        services.AddHostedService<FinalizedNotificationRelay>();
     }
 
     protected override void CompleteWriting() => _announcements.Complete();
 
     // FireAsync never throws (transports log and count failures), which DrainService requires of a flush.
-    // A job-finalized notification names its own jobs, so those are merged rather than folded: one per
-    // batch (more only past the payload's id limit) instead of one per finished job.
-    protected override Task FlushAsync(List<Notification> batch, CancellationToken cancellationToken)
-    {
-        var finalized = batch
-            .Where(x => x.Kind == NotificationKind.JobFinalized)
-            .Select(x => x.Queue)
-            .ToList();
-        var notifications = batch
-            .Where(x => x.Kind != NotificationKind.JobFinalized)
-            .Distinct()
-            .ToList();
-        if (finalized.Count > 0)
-        {
-            notifications.AddRange(FinalizedParentsPayload.Merge(finalized).Select(x => new Notification(NotificationKind.JobFinalized, x)));
-        }
-
-        return NotificationDispatch.FireAsync(_transport, notifications, cancellationToken);
-    }
+    protected override Task FlushAsync(List<Notification> batch, CancellationToken cancellationToken) =>
+        NotificationDispatch.FireAsync(_transport, [.. batch.Distinct()], cancellationToken);
 }

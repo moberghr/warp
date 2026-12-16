@@ -8,10 +8,11 @@ namespace Warp.Core.Buffering;
 /// to <see cref="BatchSize"/> at a time and hands them to <see cref="FlushAsync"/>. Holds no thread while
 /// idle. Subclasses supply the reader and the flush; the loop and the shutdown drain are written once here.
 /// <para>
-/// Shutdown: stop accepting new items (<see cref="CompleteWriting"/>), stop the loop, then drain what is
-/// still queued within <see cref="ShutdownDrainBudget"/>. The budget token, never the host's shutdown
-/// token, is passed into the flush, so graceful shutdown cannot discard the queued tail and a hung
-/// database or transport cannot hang shutdown either. What is left when the budget runs out is dropped:
+/// Shutdown: stop accepting new items (<see cref="CompleteWriting"/>), let the flush in flight finish, then
+/// drain what is still queued, all within one <see cref="ShutdownDrainBudget"/>. Every flush gets a token
+/// that only the budget (or Dispose) cancels, never the host's shutdown token, so graceful shutdown can discard neither
+/// the batch being written nor the queued tail, and a hung database or transport cannot hang shutdown
+/// either. What is left when the budget runs out is dropped:
 /// these pipelines carry diagnostics and wake-ups, not an audit trail.
 /// </para>
 /// <para>
@@ -24,6 +25,13 @@ namespace Warp.Core.Buffering;
 /// </summary>
 public abstract class DrainService<TItem> : BackgroundService
 {
+    // Cancels the loop's flush: when the shutdown budget runs out, or on Dispose. Not when the host stops: the
+    // batch has left the queue, so a flush cancelled then was lost. Never disposed: it has no timer, and a loop
+    // the host gave up on may still use its token.
+#pragma warning disable S2930 // see above
+    private readonly CancellationTokenSource _flushCancellation = new();
+#pragma warning restore S2930
+
     /// <summary>The single reader of the pipeline's queue.</summary>
     protected abstract ChannelReader<TItem> Reader { get; }
 
@@ -48,26 +56,48 @@ public abstract class DrainService<TItem> : BackgroundService
     {
         CompleteWriting();
 
-        // base.StopAsync signals stoppingToken and awaits ExecuteAsync, so the loop has stopped reading
-        // before the drain below starts (the queue has a single reader).
-        await base.StopAsync(cancellationToken);
+        using var budget = new CancellationTokenSource(ShutdownDrainBudget);
+        await using var cutOff = budget.Token.Register(_flushCancellation.Cancel);
 
-        await DrainRemainingAsync(Reader, FlushAsync, ShutdownDrainBudget, BatchSize);
+        // Everything below waits on the flush token, not on the budget's own: once the budget has run out, the drain
+        // must already see it cancelled.
+        var flushToken = _flushCancellation.Token;
+
+        // base.StopAsync signals stoppingToken and awaits ExecuteAsync, so the loop has stopped reading
+        // before the drain below starts (the queue has a single reader). The flush token bounds that wait too: a
+        // flush may ignore its cancellation, and the host's token may never fire.
+        using (var giveUp = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, flushToken))
+        {
+            await base.StopAsync(giveUp.Token);
+        }
+
+        // Unless the host gave up first (its token is spent): then wait here, as long as the budget lasts.
+        if (ExecuteTask is { IsCompleted: false } loop)
+        {
+            await loop.WaitAsync(flushToken).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+        }
+
+        await DrainRemainingAsync(Reader, FlushAsync, BatchSize, flushToken);
+    }
+
+    public override void Dispose()
+    {
+        _flushCancellation.Cancel();
+        base.Dispose();
+        GC.SuppressFinalize(this);
     }
 
     /// <summary>
-    /// Drains <paramref name="reader"/> in batches until it is empty or <paramref name="budget"/> runs
-    /// out. Static so tests can prove the budget bounds a hanging flush without a host or a database.
+    /// Drains <paramref name="reader"/> in batches until it is empty or <paramref name="budget"/> is
+    /// cancelled. Static so tests can prove the budget bounds a hanging flush without a host or a database.
     /// </summary>
     internal static async Task DrainRemainingAsync(
         ChannelReader<TItem> reader,
         Func<List<TItem>, CancellationToken, Task> flush,
-        TimeSpan budget,
-        int batchSize)
+        int batchSize,
+        CancellationToken budget)
     {
-        using var cts = new CancellationTokenSource(budget);
-
-        while (!cts.IsCancellationRequested)
+        while (!budget.IsCancellationRequested)
         {
             var batch = TakeBatch(reader, batchSize);
             if (batch.Count == 0)
@@ -77,9 +107,10 @@ public abstract class DrainService<TItem> : BackgroundService
 
             try
             {
-                await flush(batch, cts.Token);
+                // Bounded here too: a flush that ignores its cancellation is left running, as the loop's is.
+                await flush(batch, budget).WaitAsync(budget);
             }
-            catch (OperationCanceledException) when (cts.IsCancellationRequested)
+            catch (OperationCanceledException) when (budget.IsCancellationRequested)
             {
                 // Budget elapsed mid-flush: stop draining, whatever the flush does with the cancellation.
                 return;
@@ -119,7 +150,14 @@ public abstract class DrainService<TItem> : BackgroundService
             var batch = TakeBatch(Reader, BatchSize);
             if (batch.Count > 0)
             {
-                await FlushAsync(batch, stoppingToken);
+                try
+                {
+                    await FlushAsync(batch, _flushCancellation.Token);
+                }
+                catch (OperationCanceledException) when (_flushCancellation.IsCancellationRequested)
+                {
+                    return;
+                }
             }
         }
     }

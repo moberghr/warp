@@ -5,8 +5,8 @@ namespace Warp.Http.ClientObservability;
 
 /// <summary>
 /// The self-contained browser client shipped by Warp (§8.27), served at <c>GET {IngestPath}/client.js</c>.
-/// Include it with a script tag carrying <c>data-key</c> (the DSN) and optional <c>data-endpoint</c> /
-/// <c>data-release</c> / <c>data-sample-rate</c>; it auto-captures unhandled errors + Core Web Vitals, keeps a
+/// A bare script tag is enough; <c>data-app</c> names the application, and <c>data-endpoint</c> /
+/// <c>data-release</c> / <c>data-sample-rate</c> are optional. It auto-captures unhandled errors + Core Web Vitals, keeps a
 /// breadcrumb trail, and exposes <c>window.warp.log(level, message, props)</c> / <c>window.warp.track(name,
 /// props)</c>. Events batch and flush via <c>fetch(keepalive)</c> (or <c>sendBeacon</c>) on an interval and on
 /// page hide. Sampling is per-session and consistent (a sampled-out session sends nothing). The served copy
@@ -24,11 +24,12 @@ public static class WarpClientScript
 (function () {
   var s = document.currentScript;
   if (!s) { return; }
-  var key = s.getAttribute('data-key');
+  var app = s.getAttribute('data-app') || undefined;
+  var key = s.getAttribute('data-key') || undefined; // obsolete
   var endpoint = s.getAttribute('data-endpoint') || (s.src ? s.src.replace(/\/client\.js.*$/, '') : '');
   var release = s.getAttribute('data-release') || undefined;
   var sampleRate = parseFloat(s.getAttribute('data-sample-rate') || '1');
-  if (!key || !endpoint) { return; }
+  if (!endpoint) { return; }
 
   var config = /*warp-config*/{};
   // Each switch is on unless the server's options or this page's script tag turn it off.
@@ -340,11 +341,16 @@ public static class WarpClientScript
     if (!events.length) { return; }
     try {
       // After beforeSend, so a URL the page's own hook puts back is redacted too.
-      var batch = clean({ session: session, release: release, events: events });
+      var batch = clean({ app: app, session: session, release: release, events: events });
+      // A changed name repeats a secret of a URL. Without one the page is shown by its host; the changed one is refused.
+      if (batch.app !== app) { batch.app = undefined; }
       batch.key = key;
       var body = JSON.stringify(batch);
       if (typeof fetch === 'function') {
-        fetch(endpoint, { method: 'POST', headers: { 'content-type': 'application/json', 'x-warp-key': key }, body: body, keepalive: true, mode: 'cors', referrerPolicy: 'origin' });
+        var headers = { 'content-type': 'application/json' };
+        if (key) { headers['x-warp-key'] = key; }
+        // Caught, or a refused post would raise unhandledrejection, which is recorded and posted again.
+        fetch(endpoint, { method: 'POST', headers: headers, body: body, keepalive: true, mode: 'cors', referrerPolicy: 'origin' }).catch(function () { });
       } else if (navigator.sendBeacon && redactUrl(location.href) === location.href) {
         // A beacon sends the page's own URL as the referrer, and has no option to leave it out.
         navigator.sendBeacon(endpoint, new Blob([body], { type: 'application/json' }));
