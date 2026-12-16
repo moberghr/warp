@@ -18,6 +18,12 @@ public enum DropPipeline
 
     /// <summary>Bridge send samples for the Queues page (#441).</summary>
     Bridge = 4,
+
+    /// <summary>
+    /// Counter or rollup values the database refused to fold into their <c>Statistic</c> row even one key at a time
+    /// (<c>CounterAggregator</c>, <c>StatisticRollup</c>). Counted per key, not per record.
+    /// </summary>
+    Statistics = 5,
 }
 
 /// <summary>
@@ -32,7 +38,7 @@ public enum DropPipeline
 public static class DroppedRecordCounters
 {
     // Indexed by (int)DropPipeline - 1.
-    private static readonly long[] Counts = new long[4];
+    private static readonly long[] Counts = new long[5];
 
     /// <summary>Record <paramref name="count"/> drops for <paramref name="pipeline"/>. Non-blocking; safe to call on the drop path.</summary>
     public static void Track(DropPipeline pipeline, long count)

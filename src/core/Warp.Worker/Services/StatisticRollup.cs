@@ -5,6 +5,7 @@ using Microsoft.Extensions.Options;
 using Warp.Core;
 using Warp.Core.Data;
 using Warp.Core.Data.Entities;
+using Warp.Core.Logging;
 using Warp.Core.Services;
 
 namespace Warp.Worker.Services;
@@ -185,6 +186,7 @@ public sealed class StatisticRollup<TContext> : IServerTask
             // values instead of failing this pass, and every later one, again.
             _context.ChangeTracker.Clear();
             var refused = await StatisticFold.RefoldAsync(_context, additions, ct);
+            DroppedRecordCounters.Track(DropPipeline.Statistics, refused);
 
             // Neither the keys nor the database's message: keys can carry values a client sent (§1.2).
             _logger.LogWarning(

@@ -4,6 +4,7 @@ using Microsoft.Extensions.Options;
 using Warp.Core;
 using Warp.Core.Data;
 using Warp.Core.Data.Entities;
+using Warp.Core.Logging;
 
 namespace Warp.Worker.Services;
 
@@ -137,6 +138,7 @@ public sealed class CounterAggregator<TContext> : IServerTask
     private async Task FoldKeyByKeyAsync(List<Counter> batch, Dictionary<string, long> sums, DbUpdateException error, CancellationToken ct)
     {
         var refused = await StatisticFold.RefoldAsync(_context, sums, ct);
+        DroppedRecordCounters.Track(DropPipeline.Statistics, refused);
 
         // The batch's counters go either way: a key that still failed on its own would fail every later tick too.
         _context.Set<Counter>().RemoveRange(batch);

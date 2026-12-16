@@ -25,7 +25,7 @@ internal sealed class DroppedRecordReporter<TContext> : BackgroundService
 {
     private readonly TimeSpan _interval = TimeSpan.FromSeconds(30);
     private readonly TimeSpan _alertCooldown = TimeSpan.FromMinutes(5);
-    private readonly DropPipeline[] _pipelines = [DropPipeline.Adapter, DropPipeline.Endpoint, DropPipeline.Client, DropPipeline.Bridge];
+    private readonly DropPipeline[] _pipelines = [DropPipeline.Adapter, DropPipeline.Endpoint, DropPipeline.Client, DropPipeline.Bridge, DropPipeline.Statistics];
 
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly WarpConfiguration _configuration;
@@ -109,7 +109,11 @@ internal sealed class DroppedRecordReporter<TContext> : BackgroundService
 
             _lastAlert[pipeline] = now;
             var token = DroppedRecordKeys.Token(pipeline);
-            _logger.LogWarning("Recording pipeline '{Pipeline}' dropped {Count} record(s) — the bounded channel is saturated.", token, count);
+
+            // Every other pipeline drops because its bounded channel was full; statistics drop a value the database
+            // refused to fold (CounterAggregator, StatisticRollup), which a full channel does not explain.
+            var cause = pipeline == DropPipeline.Statistics ? "the database refused to fold them" : "channel saturated";
+            _logger.LogWarning("Recording pipeline '{Pipeline}' dropped {Count} record(s): {Cause}.", token, count, cause);
             await _notifier.DispatchAsync(
                 new RecordsDroppedEvent
                 {
@@ -118,7 +122,7 @@ internal sealed class DroppedRecordReporter<TContext> : BackgroundService
                     TimestampUtc = now,
                     MachineName = Environment.MachineName,
                     Application = _configuration.ApplicationName,
-                    Message = $"Recording pipeline '{token}' dropped {count} record(s) on {Environment.MachineName} — channel saturated.",
+                    Message = $"Recording pipeline '{token}' dropped {count} record(s) on {Environment.MachineName} — {cause}.",
                     Pipeline = token,
                     Count = count,
                 },
