@@ -225,10 +225,13 @@ internal sealed class ExecuteWebhookDeliveryHandler<TContext> : IJobHandler<Exec
 
             // Stamps the last-attempt fields (#357) and, through the Pending guard, locks the row against a
             // concurrent Cancel: a delivery cancelled while this attempt was in flight stays Cancelled — no retry
-            // is scheduled and no outcome is written over it.
+            // is scheduled and no outcome is written over it. The attempt guard keeps the outcome to the attempt it
+            // belongs to: an attempt that outlived its host (#446) may answer after the stuck-delivery sweep has
+            // started a later one, or after a Redeliver reset the count, and must not settle that one.
             var stillPending = await _context.Set<WebhookDelivery>()
                 .Where(x => x.Id == delivery.Id)
                 .Where(x => x.Status == WebhookDeliveryStatus.Pending)
+                .Where(x => x.AttemptCount == attemptNumber)
                 .ExecuteUpdateAsync(
                     s => s
                         .SetProperty(x => x.LastAttemptAt, attemptedAt)
@@ -239,7 +242,7 @@ internal sealed class ExecuteWebhookDeliveryHandler<TContext> : IJobHandler<Exec
             if (stillPending == 0)
             {
                 await transaction.RollbackAsync(cancellationToken);
-                _logger.LogInformation("Webhook delivery {DeliveryId} was cancelled during attempt {Attempt}; its outcome is not recorded.", delivery.Id, attemptNumber);
+                _logger.LogInformation("Webhook delivery {DeliveryId} was cancelled or moved on to a later attempt during attempt {Attempt}; its outcome is not recorded.", delivery.Id, attemptNumber);
 
                 return;
             }

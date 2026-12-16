@@ -86,12 +86,39 @@ public abstract class WebhookLateAttemptTestsBase : IntegrationTestBase
         delivery.NextAttemptAt.ShouldBeNull();
     }
 
+    // While the attempt outlives its host, the stuck-delivery sweep has started a later attempt (it claimed attempt 2).
+    // The first attempt's late failure must not settle the delivery: the later attempt owns the outcome now.
+    [TimedTheory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task LateAttempt_ALaterAttemptWasClaimedMeanwhile_DoesNotSettleTheDelivery(bool useDispatcher)
+    {
+        var (delivery, _) = await RunLateAttemptAsync(
+            useDispatcher,
+            HttpStatusCode.InternalServerError,
+            [],
+            trackEndpointHealth: false,
+            endpointRowExists: false,
+            whilePinnedAfterTheStop: async deliveryId =>
+            {
+                await using var context = Fixture.CreateContext();
+                await context.Set<WebhookDelivery>()
+                    .Where(x => x.Id == deliveryId)
+                    .ExecuteUpdateAsync(x => x.SetProperty(p => p.AttemptCount, 2), Ct);
+            });
+
+        delivery.Status.ShouldBe(WebhookDeliveryStatus.Pending);
+        delivery.AttemptCount.ShouldBe(2);
+        delivery.LastStatusCode.ShouldBeNull();
+    }
+
     private async Task<(WebhookDelivery Delivery, string Warnings)> RunLateAttemptAsync(
         bool useDispatcher,
         HttpStatusCode status,
         IReadOnlyList<TimeSpan> retrySchedule,
         bool trackEndpointHealth,
-        bool endpointRowExists)
+        bool endpointRowExists,
+        Func<Guid, Task>? whilePinnedAfterTheStop = null)
     {
         if (endpointRowExists)
         {
@@ -145,6 +172,11 @@ public abstract class WebhookLateAttemptTestsBase : IntegrationTestBase
         }
 
         await server.DisposeAsync();
+
+        if (whilePinnedAfterTheStop is not null)
+        {
+            await whilePinnedAfterTheStop(deliveryId);
+        }
 
         // Act
         var loggedBefore = logs.Logs.Count;
