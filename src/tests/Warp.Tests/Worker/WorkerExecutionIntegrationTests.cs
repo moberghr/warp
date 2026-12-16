@@ -153,6 +153,42 @@ public abstract class WorkerExecutionIntegrationTestsBase : IntegrationTestBase
         async Task StopServerAsync() => await server.DisposeAsync();
     }
 
+    // How long a finished job can be without its "Processing" row when nothing fails: until the monitor's save in
+    // flight ends. That very save writes it, not a later tick or the host's stop.
+    [TimedTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task GivenTheMonitorIsWritingAFinishedJobsProcessingLog_WhenThatSaveEnds_ThenTheRowIsThere(bool useDispatcher)
+    {
+        var ct = Xunit.TestContext.Current.CancellationToken;
+        var barrier = new BarrierSignal();
+        var hold = new HoldMonitorLogSaveInterceptor();
+        await using var server = await StartAsync(useDispatcher, barrier, services => services.AddServerContextInterceptor(hold));
+        try
+        {
+            var publisher = server.CreatePublisher();
+            var jobId = await publisher.Enqueue(new BarrierRequest());
+            await publisher.SaveChangesAsync(ct);
+            await hold.Held.WaitAsync(TimeSpan.FromSeconds(5), ct);
+            barrier.CanFinish.Release();
+            await server.WaitForJobState(jobId, State.Completed, TimeSpan.FromSeconds(3));
+            (await server.GetJobLogs(jobId)).ShouldNotContain(x => string.Equals(x.EventType, "Processing", StringComparison.Ordinal));
+
+            // Act
+            hold.Release();
+            await hold.Saved.WaitAsync(TimeSpan.FromSeconds(5), ct);
+
+            // Assert
+            (await server.GetJobLogs(jobId)).Count(x => string.Equals(x.EventType, "Processing", StringComparison.Ordinal)).ShouldBe(1);
+            hold.Saves.ShouldBe(1, "the save in flight writes the row; nothing tries it again");
+        }
+        finally
+        {
+            barrier.CanFinish.Release();
+            hold.Release();
+        }
+    }
+
     // The monitor's save commits and still throws, as when the connection drops before the acknowledgement
     // arrives. The rows are in the database, so a finalizing write that carried them again failed on their key:
     // the job was left Processing, to be recovered and run a second time.
@@ -271,6 +307,10 @@ public abstract class WorkerExecutionIntegrationTestsBase : IntegrationTestBase
         }
 
         await server.WaitForJobState(jobId, State.Completed, TimeSpan.FromSeconds(5));
+
+        // The handler can outlive a monitor tick, and then the monitor's own save writes the row, possibly just
+        // after the completion (rule 6.14).
+        await server.WaitForJobLog(jobId, "Processing");
 
         var logs = await server.GetJobLogs(jobId);
         var processing = logs.Single(x => string.Equals(x.EventType, "Processing", StringComparison.Ordinal));
@@ -665,8 +705,14 @@ public abstract class WorkerExecutionIntegrationTestsBase : IntegrationTestBase
     {
         private readonly TaskCompletionSource _held = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private readonly TaskCompletionSource _release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource _saved = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private int _saves;
 
         public Task Held => _held.Task;
+
+        public Task Saved => _saved.Task;
+
+        public int Saves => Volatile.Read(ref _saves);
 
         public void Release() => _release.TrySetResult();
 
@@ -675,17 +721,37 @@ public abstract class WorkerExecutionIntegrationTestsBase : IntegrationTestBase
             InterceptionResult<int> result,
             CancellationToken cancellationToken = default)
         {
-            var tracker = eventData.Context!.ChangeTracker;
-            var writesProcessing = tracker
-                .Entries<JobLog>()
-                .Any(x => string.Equals(x.Entity.EventType, "Processing", StringComparison.Ordinal));
-            if (writesProcessing && !tracker.Entries<Job>().Any())
+            if (WritesProcessingLogAlone(eventData))
             {
+                Interlocked.Increment(ref _saves);
                 _held.TrySetResult();
                 await _release.Task;
             }
 
             return result;
+        }
+
+        public override ValueTask<int> SavedChangesAsync(
+            SaveChangesCompletedEventData eventData,
+            int result,
+            CancellationToken cancellationToken = default)
+        {
+            if (WritesProcessingLogAlone(eventData))
+            {
+                _saved.TrySetResult();
+            }
+
+            return ValueTask.FromResult(result);
+        }
+
+        private static bool WritesProcessingLogAlone(DbContextEventData eventData)
+        {
+            var tracker = eventData.Context!.ChangeTracker;
+            var writesProcessing = tracker
+                .Entries<JobLog>()
+                .Any(x => string.Equals(x.Entity.EventType, "Processing", StringComparison.Ordinal));
+
+            return writesProcessing && !tracker.Entries<Job>().Any();
         }
     }
 

@@ -132,7 +132,8 @@ public abstract class PauseIntegrationTestsBase : IntegrationTestBase
         job.CurrentState.ShouldBe(State.Completed);
 
         // It was claimed AFTER the resume. Without this the test passes just the same when the
-        // pause never held and the job ran straight away.
+        // pause never held and the job ran straight away. The row can land just after the completion (rule 6.14).
+        await server.WaitForJobLog(jobId, "Processing");
         var logs = await server.GetJobLogs(jobId);
         var processing = logs.Single(x => string.Equals(x.EventType, "Processing", StringComparison.Ordinal));
         processing.Timestamp.ShouldBeGreaterThanOrEqualTo(resumedAt);

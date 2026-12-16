@@ -65,9 +65,9 @@ public sealed class SqliteApplicationTransactionTests : IntegrationTestBase, ICl
 
         // Assert
         await server.WaitForJobState(jobId, State.Completed);
+        await server.WaitForJobLogCount(jobId, "Processing", 1);
         var logs = await server.GetJobLogs(jobId);
         logs.ShouldNotContain(x => string.Equals(x.EventType, "Requeued", StringComparison.Ordinal));
-        logs.Count(x => string.Equals(x.EventType, "Processing", StringComparison.Ordinal)).ShouldBe(1);
     }
 
     [TimedFact]
