@@ -71,4 +71,16 @@ describe('job list actions', () => {
     expect(buttons('Requeue')).toHaveLength(rows + 1);
     expect(buttons('Delete')).toHaveLength(rows + 1);
   });
+
+  // The confirmation used to promise a permanent removal, which a delete is not.
+  it('says a deleted job moves to Deleted and can be requeued until it expires', async () => {
+    renderList('failed');
+    expect(await screen.findByText(/^\d+ total$/)).toBeTruthy();
+
+    fireEvent.click(buttons('Delete')[0]);
+
+    const dialog = await screen.findByRole('alertdialog');
+    expect(dialog.textContent).toContain('The job will move to Deleted. It can be requeued from there until it expires.');
+    expect(dialog.textContent).not.toMatch(/permanently|cannot be undone/);
+  });
 });

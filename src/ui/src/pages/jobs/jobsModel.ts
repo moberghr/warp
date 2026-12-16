@@ -75,7 +75,10 @@ export interface JobStateCounts {
  * list's type filter, else the state's count from the dashboard statistics. Undefined when neither is loaded or the
  * list has no count (Retrying is a filter with a count of its own, which this page does not ask for).
  *
- * An estimate, used only to size the skeleton rows of a list that is loading; the list's own total replaces it.
+ * An estimate, used only to size the skeleton rows of a list that is loading; the list's own total replaces it. The
+ * state counts are the job rows in that state now (`DashboardStatistics.Completed`, `.Deleted`, ...: the same rows the
+ * list pages through, expired ones gone from both), not the all-time outcome totals (`TotalSucceeded`, `TotalDeleted`),
+ * so they differ from the list's total only by how old the statistics are.
  */
 export function expectedJobListTotal(
   state: string,
@@ -110,3 +113,9 @@ export function expectedJobListTotal(
       return undefined;
   }
 }
+
+// Deleting a job moves it to Deleted (a running one is cancelled first); it stays there, and can be requeued, until it
+// expires. The confirmations say so instead of promising a permanent removal.
+export const DELETED_CAN_BE_REQUEUED_ONE = 'It can be requeued from there until it expires.';
+export const DELETED_CAN_BE_REQUEUED_MANY = 'They can be requeued from there until they expire.';
+export const DELETE_ONE_DESCRIPTION = `The job will move to Deleted. ${DELETED_CAN_BE_REQUEUED_ONE}`;

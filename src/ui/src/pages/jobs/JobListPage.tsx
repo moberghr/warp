@@ -12,7 +12,12 @@ import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { usePersistedPageSize } from '@/hooks/usePersistedPageSize';
 import { useListParams } from '@/hooks/useListParams';
 import { useDashboardStore } from '@/stores/dashboard';
-import { expectedJobListTotal } from './jobsModel';
+import {
+  DELETE_ONE_DESCRIPTION,
+  DELETED_CAN_BE_REQUEUED_MANY,
+  DELETED_CAN_BE_REQUEUED_ONE,
+  expectedJobListTotal,
+} from './jobsModel';
 import {
   useJobList,
   useFailedJobTypes,
@@ -430,15 +435,17 @@ function pendingDescription(p: PendingAction): string {
     case 'requeue-one':
       return 'The job will be re-enqueued and picked up by a worker on the next poll.';
     case 'delete-one':
-      return 'The job will be removed permanently. This cannot be undone.';
+      return DELETE_ONE_DESCRIPTION;
     case 'requeue-bulk':
       return `All ${p.ids.length} selected job${p.ids.length === 1 ? '' : 's'} will be re-enqueued.`;
     case 'delete-bulk':
-      return `${p.ids.length} selected job${p.ids.length === 1 ? '' : 's'} will be removed permanently. This cannot be undone.`;
+      return p.ids.length === 1
+        ? `The selected job will move to Deleted. ${DELETED_CAN_BE_REQUEUED_ONE}`
+        : `${p.ids.length} selected jobs will move to Deleted. ${DELETED_CAN_BE_REQUEUED_MANY}`;
     case 'requeue-by-type':
       return 'All failed jobs of this type will be re-enqueued. Depending on the type, this may be a large number of jobs.';
     case 'delete-by-type':
-      return 'All failed jobs of this type will be removed permanently. This cannot be undone.';
+      return `All failed jobs of this type will move to Deleted. ${DELETED_CAN_BE_REQUEUED_MANY}`;
   }
 }
 
