@@ -154,6 +154,29 @@ public abstract class TopologyLanesTestsBase : IAsyncLifetime
         badges.Slo.ShouldBe(matches ? "Breaching" : null);
     }
 
+    // A type-scoped objective names the job type and, optionally, the application that runs it.
+    [TimedTheory]
+    [InlineData("shop-worker", true)]
+    [InlineData("SHOP-WORKER", false)]
+    public async Task GetTopology_ObjectiveSpelledInAnotherCase_BadgesTheNodeWhereTheDatabaseSaysSo(string application, bool otherType)
+    {
+        var ctx = _fixture.CreateContext();
+        ctx.Set<Job>().Add(NewJob(Invoice, Now.AddMinutes(-5)));
+        ctx.Set<Statistic>().Add(Executions("shop-worker", Invoice, 3));
+        var type = JobStatsKeys.Sanitize(otherType ? Invoice.ToUpperInvariant() : Invoice);
+        var objective = new SloDefinition { Name = "invoices", Kind = SloKind.SuccessRate, Dimension = type, Application = application, TargetValue = 0.99, WindowSeconds = 3600 };
+        ctx.Set<SloDefinition>().Add(objective);
+        await ctx.SaveChangesAsync(Ct);
+        ctx.Set<SloEvaluation>().Add(Evaluation(objective.Id, SloState.Breaching));
+        await ctx.SaveChangesAsync(Ct);
+
+        var result = await Service().GetTopology(LastHour, Ct);
+
+        var node = result.Nodes.Single(x => string.Equals(x.Id, $"job:{Invoice}", StringComparison.Ordinal));
+        node.Application.ShouldBe("shop-worker");
+        node.Badges.ShouldNotBeNull().Slo.ShouldBe(_fixture.CreateContext().Database.IsSqlServer() ? "Breaching" : null);
+    }
+
     [TimedFact]
     public async Task GetTopology_ExecutorSpelledInTwoCases_IsOneLaneWhereTheDatabaseSaysSo()
     {

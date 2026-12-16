@@ -100,7 +100,7 @@ public class EndpointQueryService<TContext> : IEndpointQueryService
         var sanitized = EndpointCounterKeys.SanitizeApplication(application);
 
         var spellings = StoreKeySpellings.For(_context);
-        sanitized = spellings.Of(sanitized);
+        sanitized = spellings.Of(StoreKeyDimension.Application, sanitized);
         var stats = await LoadAppStatsAsync(spellings, sanitized, ct);
 
         return
@@ -168,7 +168,7 @@ public class EndpointQueryService<TContext> : IEndpointQueryService
                 continue;
             }
 
-            Bucket(map, new AppRouteKey(spellings.Of(app), spellings.Of(route))).Add(outcome, row.Value);
+            Bucket(map, new AppRouteKey(spellings.Of(StoreKeyDimension.Application, app), spellings.Of(StoreKeyDimension.Route, route))).Add(outcome, row.Value);
         }
 
         return map;
@@ -184,7 +184,7 @@ public class EndpointQueryService<TContext> : IEndpointQueryService
 
         // The requested route is mapped first, so every key's spelling of it maps to this one.
         var spellings = StoreKeySpellings.For(_context);
-        spellings.Of(route);
+        spellings.Of(StoreKeyDimension.Route, route);
         var stats = await LoadStatsAsync(spellings, ct, route);
 
         var totals = stats.Totals.GetValueOrDefault(route);
@@ -214,7 +214,7 @@ public class EndpointQueryService<TContext> : IEndpointQueryService
             .ToListAsync(ct);
 
         var groupFailureByKey = groupFailures
-            .GroupBy(x => spellings.Of(x.Group), StringComparer.Ordinal)
+            .GroupBy(x => spellings.Of(StoreKeyDimension.Group, x.Group), StringComparer.Ordinal)
             .ToDictionary(x => x.Key, x => x.Max(y => y.LastFailureAt), StringComparer.Ordinal);
 
         var recentCalls = await _context.Set<EndpointCallLog>()
@@ -525,7 +525,7 @@ public class EndpointQueryService<TContext> : IEndpointQueryService
             // accumulate them into the per-route bucket map for the percentile walk, never the StatSet.
             if (EndpointCounterKeys.TryParsePct(row.Key, out var pctRoute, out var upperMs))
             {
-                pctRoute = spellings.Of(pctRoute);
+                pctRoute = spellings.Of(StoreKeyDimension.Route, pctRoute);
                 if (!set.DurationBuckets.TryGetValue(pctRoute, out var buckets))
                 {
                     buckets = [];
@@ -542,11 +542,11 @@ public class EndpointQueryService<TContext> : IEndpointQueryService
                 continue;
             }
 
-            var keyRoute = spellings.Of(parsed.Route);
+            var keyRoute = spellings.Of(StoreKeyDimension.Route, parsed.Route);
             var bucket = parsed.Dimension switch
             {
                 EndpointStatDimension.Total => Bucket(set.Totals, keyRoute),
-                EndpointStatDimension.Group => Bucket(set.Groups, new GroupKey(keyRoute, spellings.Of(parsed.Group))),
+                EndpointStatDimension.Group => Bucket(set.Groups, new GroupKey(keyRoute, spellings.Of(StoreKeyDimension.Group, parsed.Group))),
                 _ => null,
             };
 

@@ -820,8 +820,9 @@ public class JobQueryService<TContext> : IJobQueryService
 
         ExecutionAccumulator Bucket(string dimension, string id)
         {
-            var map = string.Equals(dimension, JobStatsKeys.HandlerMarker, StringComparison.Ordinal) ? byHandler : byType;
-            id = spellings.Of(id);
+            var isHandler = string.Equals(dimension, JobStatsKeys.HandlerMarker, StringComparison.Ordinal);
+            var map = isHandler ? byHandler : byType;
+            id = spellings.Of(isHandler ? StoreKeyDimension.Handler : StoreKeyDimension.JobType, id);
             if (!map.TryGetValue(id, out var acc))
             {
                 acc = new ExecutionAccumulator();
@@ -884,7 +885,7 @@ public class JobQueryService<TContext> : IJobQueryService
 
         ExecutionAccumulator WaitFor(string queue)
         {
-            queue = spellings.Of(queue);
+            queue = spellings.Of(StoreKeyDimension.Queue, queue);
             if (!wait.TryGetValue(queue, out var acc))
             {
                 acc = new ExecutionAccumulator();
@@ -928,7 +929,7 @@ public class JobQueryService<TContext> : IJobQueryService
         {
             if (QueueBacklogKeys.TryParseTotal(row.Key, out var queue, out var token))
             {
-                AddBacklog(depth, oldest, spellings.Of(queue), token, row.Value);
+                AddBacklog(depth, oldest, spellings.Of(StoreKeyDimension.Queue, queue), token, row.Value);
             }
         }
 

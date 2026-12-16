@@ -10,24 +10,32 @@ namespace Warp.Core.Data;
 /// lets the ordinary ordinal dictionaries, tuples and groupings downstream treat them as the database does. On
 /// PostgreSQL and SQLite keys compare exactly and <see cref="Of"/> returns its argument. Read <c>Statistic</c> rows
 /// before <c>Counter</c> rows so the stored spelling is the one shown. One instance per query: it is not thread-safe.
+/// A name keeps its own spelling per <see cref="StoreKeyDimension"/>: names of different kinds are never matched.
 /// </summary>
 internal sealed class StoreKeySpellings
 {
-    private readonly Dictionary<string, string> _first;
+    private readonly IEqualityComparer<string> _comparer;
+    private readonly Dictionary<StoreKeyDimension, Dictionary<string, string>> _first = [];
 
     private StoreKeySpellings(IEqualityComparer<string> comparer)
-        => _first = new Dictionary<string, string>(comparer);
+        => _comparer = comparer;
 
     public static StoreKeySpellings For(DbContext context) => new(StoreKeyComparer.For(context));
 
-    public string Of(string name)
+    public string Of(StoreKeyDimension dimension, string name)
     {
-        if (_first.TryGetValue(name, out var spelling))
+        if (!_first.TryGetValue(dimension, out var first))
+        {
+            first = new Dictionary<string, string>(_comparer);
+            _first[dimension] = first;
+        }
+
+        if (first.TryGetValue(name, out var spelling))
         {
             return spelling;
         }
 
-        _first[name] = name;
+        first[name] = name;
 
         return name;
     }

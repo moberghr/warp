@@ -58,7 +58,7 @@ public class AdapterQueryService<TContext> : IAdapterQueryService
         var spellings = StoreKeySpellings.For(_context);
         foreach (var definition in definitions)
         {
-            spellings.Of(definition.Name);
+            spellings.Of(StoreKeyDimension.Adapter, definition.Name);
         }
 
         var stats = await LoadStatsAsync(spellings, ct);
@@ -109,7 +109,7 @@ public class AdapterQueryService<TContext> : IAdapterQueryService
         }
 
         var spellings = StoreKeySpellings.For(_context);
-        var adapter = spellings.Of(definition.Name);
+        var adapter = spellings.Of(StoreKeyDimension.Adapter, definition.Name);
         var stats = await LoadStatsAsync(spellings, ct, definition.Name);
 
         var totals = stats.Totals.GetValueOrDefault(adapter);
@@ -134,7 +134,7 @@ public class AdapterQueryService<TContext> : IAdapterQueryService
             .ToListAsync(ct);
 
         var groupFailureByKey = groupFailures
-            .GroupBy(x => spellings.Of(x.Group), StringComparer.Ordinal)
+            .GroupBy(x => spellings.Of(StoreKeyDimension.Group, x.Group), StringComparer.Ordinal)
             .ToDictionary(x => x.Key, x => x.Max(y => y.LastFailureAt), StringComparer.Ordinal);
 
         var recentCalls = await _context.Set<AdapterCallLog>()
@@ -271,7 +271,7 @@ public class AdapterQueryService<TContext> : IAdapterQueryService
         var sanitized = AdapterCounterKeys.SanitizeApplication(application);
 
         var spellings = StoreKeySpellings.For(_context);
-        sanitized = spellings.Of(sanitized);
+        sanitized = spellings.Of(StoreKeyDimension.Application, sanitized);
         var stats = await LoadAppStatsAsync(spellings, sanitized, ct);
 
         return
@@ -336,7 +336,7 @@ public class AdapterQueryService<TContext> : IAdapterQueryService
                 continue;
             }
 
-            Bucket(map, new AppAdapterKey(spellings.Of(app), spellings.Of(adapter))).Add(outcome, row.Value);
+            Bucket(map, new AppAdapterKey(spellings.Of(StoreKeyDimension.Application, app), spellings.Of(StoreKeyDimension.Adapter, adapter))).Add(outcome, row.Value);
         }
 
         return map;
@@ -485,7 +485,7 @@ public class AdapterQueryService<TContext> : IAdapterQueryService
             // accumulate them into the per-adapter bucket map for the percentile walk, never the StatSet.
             if (AdapterCounterKeys.TryParsePct(row.Key, out var pctAdapter, out var upperMs))
             {
-                pctAdapter = spellings.Of(pctAdapter);
+                pctAdapter = spellings.Of(StoreKeyDimension.Adapter, pctAdapter);
                 if (!set.DurationBuckets.TryGetValue(pctAdapter, out var buckets))
                 {
                     buckets = [];
@@ -502,12 +502,12 @@ public class AdapterQueryService<TContext> : IAdapterQueryService
                 continue;
             }
 
-            var adapter = spellings.Of(parsed.Adapter);
+            var adapter = spellings.Of(StoreKeyDimension.Adapter, parsed.Adapter);
             var bucket = parsed.Dimension switch
             {
                 AdapterStatDimension.Total => Bucket(set.Totals, adapter),
-                AdapterStatDimension.Operation => Bucket(set.Operations, new DimensionKey(adapter, spellings.Of(parsed.Value))),
-                AdapterStatDimension.Group => Bucket(set.Groups, new DimensionKey(adapter, spellings.Of(parsed.Value))),
+                AdapterStatDimension.Operation => Bucket(set.Operations, new DimensionKey(adapter, spellings.Of(StoreKeyDimension.Operation, parsed.Value))),
+                AdapterStatDimension.Group => Bucket(set.Groups, new DimensionKey(adapter, spellings.Of(StoreKeyDimension.Group, parsed.Value))),
                 _ => null,
             };
 

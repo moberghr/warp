@@ -55,8 +55,8 @@ public sealed partial class TopologyQueryService<TContext>
             }
 
             // The jobstat id is the stored type name with its assembly version; nodes are keyed without it.
-            var type = spellings.Of(TopologyGraphBuilder.NormalizeTypeName(id));
-            application = spellings.Of(application);
+            var type = spellings.Of(TopologyPostProcess.ExecutorDimension(dimension), TopologyGraphBuilder.NormalizeTypeName(id));
+            application = spellings.Of(StoreKeyDimension.Application, application);
             if (!executors.TryGetValue((dimension, type), out var applications))
             {
                 applications = new Dictionary<string, long>(StringComparer.Ordinal);

@@ -367,8 +367,7 @@ internal sealed class BridgeQueueQueryService : IBridgeQueueQueryService
             .Select(x => new { x.Key, x.Value })
             .ToListAsync(ct);
 
-        // Listener names are matched as the database compares keys: a row keeps the spelling it was first written with.
-        // Addresses stay exact, because a queue's id is a hash of its address.
+        // Gauge keys are matched as the database compares them: a row keeps the spelling it was first written with.
         var keyComparer = StoreKeyComparer.For(_context);
         var gauges = new Dictionary<string, long>(keyComparer);
         foreach (var row in identities)
@@ -376,18 +375,28 @@ internal sealed class BridgeQueueQueryService : IBridgeQueueQueryService
             gauges.TryAdd(row.Key, row.Value);
         }
 
-        var listeners = new Dictionary<string, (BridgeListenerRegistration Listener, DateTime? SeenAt)>(keyComparer);
+        // For the same reason two spellings of a name are one listener, but only on one queue: broker names can be case
+        // sensitive, and "sqs:Orders" and "sqs:orders" on two addresses are two listeners to show.
+        var listeners = new Dictionary<string, (BridgeListenerRegistration Listener, DateTime? SeenAt)>(StringComparer.Ordinal);
+        string KeyOf(BridgeListenerRegistration listener) => listeners
+            .Where(x => keyComparer.Equals(x.Key, listener.Name))
+            .Where(x => string.Equals(x.Value.Listener.Kind, listener.Kind, StringComparison.Ordinal))
+            .Where(x => string.Equals(x.Value.Listener.Address, listener.Address, StringComparison.Ordinal))
+            .Select(x => x.Key)
+            .FirstOrDefault() ?? listener.Name;
+
         foreach (var row in identities.Where(x => x.Value >= since))
         {
             if (BridgeListenerStats.ParseIdentity(row.Key) is { } listener)
             {
-                listeners[listener.Name] = (listener, BridgeListenerStats.ToTime(row.Value));
+                listeners[KeyOf(listener)] = (listener, BridgeListenerStats.ToTime(row.Value));
             }
         }
 
         foreach (var listener in _listeners)
         {
-            listeners[listener.Name] = (listener, listeners.TryGetValue(listener.Name, out var known) ? known.SeenAt : null);
+            var key = KeyOf(listener);
+            listeners[key] = (listener, listeners.TryGetValue(key, out var known) ? known.SeenAt : null);
         }
 
         var sentTo = _sends

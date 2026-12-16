@@ -136,7 +136,7 @@ public sealed partial class TopologyQueryService<TContext> : ITopologyQueryServi
         var endpointStats = await LoadEndpointStats(coveredFrom, window.To, spanStart, spanEnd, spellings, ct);
         endpoints = endpoints.ToDictionary(
             x => x.Key,
-            x => (IReadOnlyList<TopologyEndpointCall>)[.. x.Value.Select(y => y with { RouteTemplate = spellings.Of(TopologyGraphBuilder.EndpointName(y.Method, y.RouteTemplate)).Split(' ', 2)[^1] })]);
+            x => (IReadOnlyList<TopologyEndpointCall>)[.. x.Value.Select(y => y with { RouteTemplate = spellings.Of(StoreKeyDimension.Route, TopologyGraphBuilder.EndpointName(y.Method, y.RouteTemplate)).Split(' ', 2)[^1] })]);
         var adapterSampling = await LoadAdapterSampling(spanStart, spanEnd, adapterCalls.Select(x => x.AdapterName).Distinct(StringComparer.Ordinal), spellings, ct);
 
         var (nodes, edges) = TopologyGraphBuilder.Build(new TopologyGraphInput

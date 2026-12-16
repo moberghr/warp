@@ -2,10 +2,12 @@ using Microsoft.EntityFrameworkCore;
 using Shouldly;
 using Warp.Core;
 using Warp.Core.Adapters;
+using Warp.Core.BackgroundServices;
 using Warp.Core.Bridging;
 using Warp.Core.ClientObservability;
 using Warp.Core.Data.Entities;
 using Warp.Core.Endpoints;
+using Warp.Core.Enums;
 using Warp.Core.Services;
 using Warp.Tests.Fixtures;
 
@@ -131,7 +133,7 @@ public abstract class StatisticReaderCollationTestsBase : IAsyncLifetime
     [TimedFact]
     public async Task GetClientSummary_PendingNameSpelledDifferently_AddsToTheStoredNameWhereTheDatabaseSaysSo()
     {
-        var error = ClientEventKeys.TypeToken(Warp.Core.Enums.ClientEventType.Error);
+        var error = ClientEventKeys.TypeToken(ClientEventType.Error);
         await SeedAsync([(ClientEventKeys.NameTotal(error, "TypeError"), 2)], [(ClientEventKeys.NameTotal(error, "typeerror"), 3)]);
 
         var summary = await new ClientEventQueryService<TestContext>(_fixture.CreateContext()).GetSummary(application: null, Ct);
@@ -166,6 +168,116 @@ public abstract class StatisticReaderCollationTestsBase : IAsyncLifetime
         points.Sum(x => x.Value).ShouldBe(5);
         points.Count.ShouldBe(IsSqlServer() ? 1 : 2);
     }
+
+    [TimedFact]
+    public async Task GetAdapterDetail_OperationNamedLikeTheAdapter_KeepsItsOwnSpelling()
+    {
+        var context = _fixture.CreateContext();
+        context.Set<AdapterDefinition>().Add(new AdapterDefinition { Name = "github", FirstSeenAt = DateTime.UtcNow, LastSeenAt = DateTime.UtcNow });
+        await context.SaveChangesAsync(Ct);
+        await SeedAsync(
+            [(AdapterCounterKeys.Total("github", "success"), 2), (AdapterCounterKeys.Operation("github", "GitHub", "success"), 2), (AdapterCounterKeys.Group("github", "GITHUB", "success"), 2)],
+            []);
+
+        var detail = await new AdapterQueryService<TestContext>(_fixture.CreateContext()).GetAdapterDetail("github", Ct);
+
+        detail.ShouldNotBeNull();
+        detail.Operations.ShouldHaveSingleItem().Operation.ShouldBe("GitHub");
+        detail.Groups.ShouldHaveSingleItem().Group.ShouldBe("GITHUB");
+    }
+
+    [TimedFact]
+    public async Task GetAdapterStatsByApplication_NamesSpelledDifferently_AreOneRowWhereTheDatabaseSaysSo()
+    {
+        await SeedAsync([(AdapterCounterKeys.AppTotal("Shop", "Payments", "success"), 2)], [(AdapterCounterKeys.AppTotal("shop", "payments", "failed"), 1)]);
+
+        var rows = await new AdapterQueryService<TestContext>(_fixture.CreateContext()).GetAdapterStatsByApplication("shop", Ct);
+
+        rows.ShouldHaveSingleItem().Calls.ShouldBe(IsSqlServer() ? 3 : 1);
+        rows[0].Errors.ShouldBe(1);
+    }
+
+    [TimedFact]
+    public async Task GetAdapterApplications_NameSpelledDifferently_IsListedOnceWhereTheDatabaseSaysSo()
+    {
+        await SeedAsync([(AdapterCounterKeys.AppTotal("Shop", "payments", "success"), 2)], [(AdapterCounterKeys.AppTotal("shop", "payments", "failed"), 1)]);
+
+        var applications = await new AdapterQueryService<TestContext>(_fixture.CreateContext()).GetApplications(Ct);
+
+        applications.ShouldBe(IsSqlServer() ? ["Shop"] : ["Shop", "shop"]);
+    }
+
+    [TimedFact]
+    public async Task GetEndpointStatsByApplication_NamesSpelledDifferently_AreOneRowWhereTheDatabaseSaysSo()
+    {
+        await SeedAsync([(EndpointCounterKeys.AppTotal("Shop", "GET /Orders", "success"), 2)], [(EndpointCounterKeys.AppTotal("shop", "GET /orders", "failed"), 1)]);
+
+        var rows = await Endpoints().GetEndpointStatsByApplication("shop", Ct);
+
+        rows.ShouldHaveSingleItem().Calls.ShouldBe(IsSqlServer() ? 3 : 1);
+        rows[0].Errors.ShouldBe(1);
+    }
+
+    [TimedFact]
+    public async Task GetEndpointApplications_NameSpelledDifferently_IsListedOnceWhereTheDatabaseSaysSo()
+    {
+        await SeedAsync([(EndpointCounterKeys.AppTotal("Shop", "GET /orders", "success"), 2)], [(EndpointCounterKeys.AppTotal("shop", "GET /orders", "failed"), 1)]);
+
+        var applications = await Endpoints().GetApplications(Ct);
+
+        applications.ShouldBe(IsSqlServer() ? ["Shop"] : ["Shop", "shop"]);
+    }
+
+    [TimedFact]
+    public async Task GetClientApplications_NameSpelledDifferently_IsListedOnceWhereTheDatabaseSaysSo()
+    {
+        await SeedAsync(
+            [(ClientEventKeys.AppTypeTotal("Shop", ClientEventKeys.TypeToken(ClientEventType.Error)), 2)],
+            [(ClientEventKeys.AppTypeTotal("shop", ClientEventKeys.TypeToken(ClientEventType.Log)), 1)]);
+
+        var applications = await new ClientEventQueryService<TestContext>(_fixture.CreateContext()).GetApplications(Ct);
+
+        applications.ShouldBe(IsSqlServer() ? ["Shop"] : ["Shop", "shop"]);
+    }
+
+    // The listener's identity, gauge and service instance were written under another spelling of its name.
+    [TimedFact]
+    public async Task ListBridgeQueues_ListenerStateSpelledDifferently_IsTheListenersWhereTheDatabaseSaysSo()
+    {
+        var now = DateTime.UtcNow;
+        var serverId = Guid.NewGuid();
+        var written = new BridgeListenerRegistration("SQS:Orders", "sqs", "queue-address", null, []);
+        var context = _fixture.CreateContext();
+        context.Set<Server>().Add(new Server { Id = serverId, ServerName = "srv", StartedTime = now, LastHeartbeatTime = now });
+        context.Set<BackgroundServiceDefinition>().Add(new BackgroundServiceDefinition { Name = written.Name, DeclaredScope = ServiceScope.PerServer, FirstSeenAt = now, LastSeenAt = now });
+        context.Set<BackgroundServiceInstance>().Add(new BackgroundServiceInstance { ServerId = serverId, ServiceName = written.Name, DeclaredScope = ServiceScope.PerServer, Status = BackgroundServiceStatus.Running, StartedAt = now, LastHeartbeatAt = now });
+        await context.SaveChangesAsync(Ct);
+        var lastReceive = new DateTimeOffset(now).ToUnixTimeMilliseconds();
+        await SeedAsync([(BridgeListenerStats.Identity(written), lastReceive), (BridgeListenerStats.LastReceive(written.Name), lastReceive)], []);
+
+        var queue = (await Bridges(written with { Name = "sqs:orders" }).ListAsync(1, Ct)).ShouldHaveSingleItem();
+
+        queue.Listeners.Count.ShouldBe(IsSqlServer() ? 1 : 2);
+        var listener = queue.Listeners.Single(x => string.Equals(x.Name, "sqs:orders", StringComparison.Ordinal));
+        listener.Instances.ShouldBe(IsSqlServer() ? 1 : 0);
+        listener.LastReceiveAt.HasValue.ShouldBe(IsSqlServer());
+    }
+
+    // Broker names can be case sensitive: two addresses are two queues whatever the database makes of the names.
+    [TimedFact]
+    public async Task ListBridgeQueues_TwoQueuesWhoseListenersDifferOnlyInCase_AreBothListed()
+    {
+        var upper = new BridgeListenerRegistration("sqs:Orders", "sqs", "https://queue.example/Orders", null, []);
+        var lower = new BridgeListenerRegistration("sqs:orders", "sqs", "https://queue.example/orders", null, []);
+
+        var queues = await Bridges(upper, lower).ListAsync(1, Ct);
+
+        queues.Select(x => x.Address).ShouldBe([upper.Address, lower.Address], ignoreOrder: true);
+        queues.ShouldAllBe(x => x.Listeners.Count == 1);
+    }
+
+    private BridgeQueueQueryService Bridges(params BridgeListenerRegistration[] listeners)
+        => new(_fixture.CreateContext(), listeners, [], TimeProvider.System, new WarpConfiguration());
 
     private EndpointQueryService<TestContext> Endpoints() => new(_fixture.CreateContext());
 

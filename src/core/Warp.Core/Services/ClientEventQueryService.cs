@@ -51,13 +51,14 @@ public sealed class ClientEventQueryService<TContext> : IClientEventQueryService
             }
             else if (ClientEventKeys.TryParseNameTotal(key, out var nameType, out var name))
             {
-                name = spellings.Of(name);
                 if (string.Equals(nameType, ClientEventKeys.TypeToken(ClientEventType.Error), StringComparison.Ordinal))
                 {
+                    name = spellings.Of(StoreKeyDimension.ErrorName, name);
                     topErrors[name] = topErrors.GetValueOrDefault(name) + value;
                 }
                 else if (string.Equals(nameType, ClientEventKeys.TypeToken(ClientEventType.Event), StringComparison.Ordinal))
                 {
+                    name = spellings.Of(StoreKeyDimension.EventName, name);
                     topEvents[name] = topEvents.GetValueOrDefault(name) + value;
                 }
             }
@@ -212,7 +213,7 @@ public sealed class ClientEventQueryService<TContext> : IClientEventQueryService
         {
             if (ClientEventKeys.TryParseAppTypeTotal(key, out var app, out _))
             {
-                apps.Add(spellings.Of(app));
+                apps.Add(spellings.Of(StoreKeyDimension.Application, app));
             }
         }
 

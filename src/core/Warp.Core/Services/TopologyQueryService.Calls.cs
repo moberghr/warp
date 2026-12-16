@@ -156,7 +156,7 @@ public sealed partial class TopologyQueryService<TContext>
     // window ending mid-hour is not read as sampled). One grouped row count for every adapter, not one per adapter.
     private async Task<Dictionary<string, TopologySampling>> LoadAdapterSampling(DateTime spanStart, DateTime spanEnd, IEnumerable<string> adapters, StoreKeySpellings spellings, CancellationToken ct)
     {
-        var wanted = adapters.Select(spellings.Of).ToList();
+        var wanted = adapters.Select(x => spellings.Of(StoreKeyDimension.Adapter, x)).ToList();
         if (wanted.Count == 0)
         {
             return new Dictionary<string, TopologySampling>(StringComparer.Ordinal);
@@ -171,7 +171,7 @@ public sealed partial class TopologyQueryService<TContext>
             .Where(x => x.Hour >= spanStart)
             .Where(x => x.Hour < spanEnd)
             .Where(x => !string.Equals(x.Outcome, AdapterCounterKeys.DurationToken, StringComparison.Ordinal))
-            .GroupBy(x => spellings.Of(x.Adapter), StringComparer.Ordinal)
+            .GroupBy(x => spellings.Of(StoreKeyDimension.Adapter, x.Adapter), StringComparer.Ordinal)
             .ToDictionary(
                 x => x.Key,
                 x => (Successes: x.Where(y => string.Equals(y.Outcome, successToken, StringComparison.Ordinal)).Sum(y => y.Value), Failures: x.Where(y => !string.Equals(y.Outcome, successToken, StringComparison.Ordinal)).Sum(y => y.Value)),
@@ -192,7 +192,7 @@ public sealed partial class TopologyQueryService<TContext>
             x =>
             {
                 var counted = counters.GetValueOrDefault(x);
-                var kept = rows.Where(y => string.Equals(spellings.Of(y.AdapterName), x, StringComparison.Ordinal)).ToList();
+                var kept = rows.Where(y => string.Equals(spellings.Of(StoreKeyDimension.Adapter, y.AdapterName), x, StringComparison.Ordinal)).ToList();
 
                 return Sampling(counted.Successes, counted.Failures, kept.Where(y => y.Success).Sum(y => y.Count), kept.Where(y => !y.Success).Sum(y => y.Count));
             },
@@ -215,7 +215,7 @@ public sealed partial class TopologyQueryService<TContext>
             .Where(x => x.Hour >= spanStart)
             .Where(x => x.Hour < spanEnd)
             .Where(x => !string.Equals(x.Outcome, EndpointCounterKeys.DurationToken, StringComparison.Ordinal))
-            .GroupBy(x => spellings.Of(x.Route), StringComparer.Ordinal)
+            .GroupBy(x => spellings.Of(StoreKeyDimension.Route, x.Route), StringComparer.Ordinal)
             .ToDictionary(
                 x => x.Key,
                 x => (Successes: x.Where(y => string.Equals(y.Outcome, successToken, StringComparison.Ordinal)).Sum(y => y.Value), Failures: x.Where(y => !string.Equals(y.Outcome, successToken, StringComparison.Ordinal)).Sum(y => y.Value)),
@@ -239,7 +239,7 @@ public sealed partial class TopologyQueryService<TContext>
             .ToListAsync(ct);
 
         return rows
-            .GroupBy(x => spellings.Of(TopologyGraphBuilder.EndpointName(x.Method, x.RouteTemplate)), StringComparer.Ordinal)
+            .GroupBy(x => spellings.Of(StoreKeyDimension.Route, TopologyGraphBuilder.EndpointName(x.Method, x.RouteTemplate)), StringComparer.Ordinal)
             .Where(x => x.Any(y => y.InWindow))
             .ToDictionary(
                 x => x.Key,

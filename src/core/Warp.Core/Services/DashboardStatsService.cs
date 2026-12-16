@@ -545,7 +545,7 @@ public class DashboardStatsService<TContext> : IDashboardStatsService
             }
 
             // Two buckets of one counter can be stored under different spellings of its name.
-            baseKey = spellings.Of(baseKey);
+            baseKey = spellings.Of(StoreKeyDimension.Counter, baseKey);
 
             // Fine (5-min) buckets in the same hour collapse to one hourly chart point per base-key (§8.30).
             buckets[(baseKey, hour)] = buckets.GetValueOrDefault((baseKey, hour)) + row.Value;

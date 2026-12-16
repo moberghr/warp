@@ -43,7 +43,7 @@ internal static class TopologyPostProcess
     {
         var nodes = graph.Nodes
             .Select(x => WithExecutor(x, executors, spellings))
-            .Select(x => x.Application is null ? x : x with { Application = spellings.Of(x.Application) })
+            .Select(x => x.Application is null ? x : x with { Application = spellings.Of(StoreKeyDimension.Application, x.Application) })
             .ToList();
         var byId = nodes.ToDictionary(x => x.Id, StringComparer.Ordinal);
 
@@ -92,6 +92,9 @@ internal static class TopologyPostProcess
             Compare = compare,
         };
     }
+
+    public static StoreKeyDimension ExecutorDimension(string marker)
+        => string.Equals(marker, JobStatsKeys.HandlerMarker, StringComparison.Ordinal) ? StoreKeyDimension.Handler : StoreKeyDimension.JobType;
 
     public static string EdgeKey(TopologyEdgeModel edge) => $"{edge.Source}->{edge.Target}:{edge.Kind}";
 
@@ -275,7 +278,7 @@ internal static class TopologyPostProcess
         }
 
         var dimension = string.Equals(node.IdentifiedBy, "handler", StringComparison.Ordinal) ? JobStatsKeys.HandlerMarker : JobStatsKeys.TypeMarker;
-        if (!executors.TryGetValue((dimension, spellings.Of(JobStatsKeys.Sanitize(node.FullName))), out var applications) || applications.Count == 0)
+        if (!executors.TryGetValue((dimension, spellings.Of(ExecutorDimension(dimension), JobStatsKeys.Sanitize(node.FullName))), out var applications) || applications.Count == 0)
         {
             return node;
         }
