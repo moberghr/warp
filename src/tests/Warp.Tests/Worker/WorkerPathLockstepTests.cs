@@ -97,13 +97,15 @@ public abstract partial class WorkerPathLockstepTestsBase : IntegrationTestBase
     [InlineData(Scenario.CancelledThenDeletedBeforeTheWrite)]
     public async Task FinalizedRow_IsTheSameInSingleWorkerAndDispatcherMode(Scenario scenario)
     {
-        if (scenario is Scenario.CancelReadThenDeletedThenFailed or Scenario.CancelReadThenDeletedThenRequeued)
-        {
-            SqliteSkip.When(Fixture, "The single worker reads the mode inside its finalizing transaction, which holds SQLite's one write lock, so no delete can commit before its write.");
-        }
+        // On SQLite the single worker reads the mode inside its finalizing transaction, which holds the one write
+        // lock, so no delete can commit between that read and its write: that interleaving does not exist there.
+        // The dispatcher reads outside any transaction, so its half still runs and is checked against the
+        // expectations below on its own.
+        var singleWorkerInterleaves = Fixture is not SqliteClassFixture
+            || scenario is not (Scenario.CancelReadThenDeletedThenFailed or Scenario.CancelReadThenDeletedThenRequeued);
 
-        var single = await RunToRestAsync(scenario, useDispatcher: false);
         var dispatcher = await RunToRestAsync(scenario, useDispatcher: true);
+        var single = singleWorkerInterleaves ? await RunToRestAsync(scenario, useDispatcher: false) : dispatcher;
 
         var differences = single.Keys
             .Union(dispatcher.Keys, StringComparer.Ordinal)

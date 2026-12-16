@@ -195,6 +195,30 @@ public abstract class CancellationModeTestsBase : IAsyncLifetime
         job.CancellationMode.ShouldBe(CancellationMode.Graceful);
     }
 
+    // An id passed twice counts twice, each time as that id's outcome: a skipped one (a running parent, a missing
+    // job) as skipped, one deleted now or before as succeeded. The totals still add up to what was passed.
+    [TimedFact]
+    public async Task BulkDeleteJobs_WithDuplicateIds_CountsEachAsItsIdsOutcome()
+    {
+        // Arrange
+        var parentId = await InsertJobAsync(State.Processing, kind: JobKind.Message);
+        var missingId = Guid.NewGuid();
+        var deletableId = await InsertJobAsync(State.Failed);
+        var deletedId = await InsertJobAsync(State.Deleted);
+
+        // Act
+        var svc = Warp.Tests.Helpers.TestTasks.CreateJobCommandService(_fixture.CreateContext());
+        var result = await svc.BulkDeleteJobs([parentId, parentId, missingId, missingId, deletableId, deletableId, deletedId, deletedId]);
+
+        // Assert
+        result.Skipped.ShouldBe(4);
+        result.Succeeded.ShouldBe(4);
+        var readCtx = _fixture.CreateContext();
+        var parent = await readCtx.Set<Job>().FirstAsync(x => x.Id == parentId, Xunit.TestContext.Current.CancellationToken);
+        parent.CancellationMode.ShouldBe(CancellationMode.None);
+        (await readCtx.Set<Job>().FirstAsync(x => x.Id == deletableId, Xunit.TestContext.Current.CancellationToken)).CurrentState.ShouldBe(State.Deleted);
+    }
+
     // Delete after Cancel, while the job is still running: the delete wins, so the job ends Deleted.
     [TimedFact]
     public async Task DeleteJob_WhenACancelIsPending_BecomesADelete()

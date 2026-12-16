@@ -277,11 +277,11 @@ public class JobCommandService<TContext> : IJobCommandService
             return result;
         }
 
-        // Dedupe — matches 1-by-1 where repeating an ID after the first delete is a no-op
-        // success (state is already Deleted). Credit each duplicate to Succeeded so totals
-        // stay at jobIds.Length.
-        var uniqueIds = jobIds.Distinct().ToArray();
-        result.Succeeded += jobIds.Length - uniqueIds.Length;
+        // Dedupe, and count each id as often as it was passed, each time as its own outcome: matches
+        // 1-by-1, where repeating a deleted id is a no-op success and repeating a skipped one (missing, a
+        // running parent) is skipped again. The totals stay at jobIds.Length.
+        var passed = jobIds.CountBy(x => x).ToDictionary(x => x.Key, x => x.Value);
+        var uniqueIds = passed.Keys.ToArray();
 
         var now = _timeProvider.GetUtcNow().UtcDateTime;
         var expireAt = now.Add(_configuration.JobExpirationTimeout);
@@ -303,10 +303,11 @@ public class JobCommandService<TContext> : IJobCommandService
                 .ToListAsync();
 
             // IDs missing from the DB count as Skipped (matches per-row ArgumentException behavior).
-            result.Skipped += chunk.Length - snapshot.Count;
+            var found = snapshot.Select(x => x.Id).ToHashSet();
+            result.Skipped += TimesPassed(passed, chunk.Where(x => !found.Contains(x)));
 
             // Already-Deleted matches the single-job no-op success path.
-            result.Succeeded += snapshot.Count(x => x.CurrentState == State.Deleted);
+            result.Succeeded += TimesPassed(passed, snapshot.Where(x => x.CurrentState == State.Deleted).Select(x => x.Id));
 
             var groups = snapshot
                 .Where(x => x.CurrentState != State.Deleted)
@@ -358,7 +359,7 @@ public class JobCommandService<TContext> : IJobCommandService
 
                 if (affected == 0)
                 {
-                    result.Skipped += ids.Length;
+                    result.Skipped += TimesPassed(passed, ids);
                     continue;
                 }
 
@@ -422,8 +423,9 @@ public class JobCommandService<TContext> : IJobCommandService
                     AddStatCounters(StatsDeleted, affected);
                 }
 
-                result.Succeeded += affected;
-                result.Skipped += ids.Length - affected;
+                var succeeded = TimesPassed(passed, changedIds);
+                result.Succeeded += succeeded;
+                result.Skipped += TimesPassed(passed, ids) - succeeded;
             }
 
             await _context.SaveChangesAsync();
@@ -886,4 +888,7 @@ public class JobCommandService<TContext> : IJobCommandService
 
         return result;
     }
+
+    // How many of the ids a bulk call was given these are, duplicates included.
+    private static int TimesPassed(Dictionary<Guid, int> passed, IEnumerable<Guid> ids) => ids.Sum(x => passed[x]);
 }
