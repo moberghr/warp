@@ -6,6 +6,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { LoadingState, ErrorState } from '@/components/PageState';
 import * as api from '@/api';
 import { Spread, InstancesTable } from './shared';
+import { FrontendSetupSection } from './FrontendSetupSection';
 import { fromInstanceView } from './instanceModel';
 import { withPreviousVersion, type DeployRow } from './deployModel';
 import {
@@ -25,6 +26,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { RelativeTime } from '@/components/RelativeTime';
 import { DASHBOARD_LOCALE } from '@/utils/format';
 import { INSTANCE_ROSTER_POLL_MS } from '@/lib/queryClient';
+import { decodeAppId } from '@/types/applications';
 import { useLiveInstanceCount } from '@/hooks/useTicking';
 
 export default function ApplicationDetailPage() {
@@ -91,16 +93,25 @@ export default function ApplicationDetailPage() {
     detailQuery.error.response?.status === 404;
 
   if (notFound) {
+    const name = decodeAppId(id);
+
     return (
       <div>
         <div className="mb-4">
           <Link to="/applications" className="text-sm text-muted-foreground hover:underline">← Applications</Link>
+          {name && <h1 className="text-2xl font-bold mt-1">{name}</h1>}
         </div>
-        <Card>
-          <CardContent className="py-8 text-center text-muted-foreground">
-            No application <code className="font-mono text-xs">{id}</code> has any registered instances.
-          </CardContent>
-        </Card>
+        {/* A frontend app created here has no instance and, at first, no event: its page is the setup. */}
+        <FrontendSetupSection
+          name={name}
+          fallback={(
+            <Card>
+              <CardContent className="py-8 text-center text-muted-foreground">
+                No application <code className="font-mono text-xs">{id}</code> has any registered instances.
+              </CardContent>
+            </Card>
+          )}
+        />
       </div>
     );
   }
@@ -156,6 +167,8 @@ export default function ApplicationDetailPage() {
           )}
         </CardContent>
       </Card>
+
+      <FrontendSetupSection name={detail.name} />
     </div>
   );
 }

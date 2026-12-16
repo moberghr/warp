@@ -7,6 +7,7 @@ import * as api from '@/api';
 import { encodeAppId } from '@/types/applications';
 import type { ApplicationSummaryModel } from '@/types/applications';
 import { InstancesTable, Spread } from './shared';
+import { ManagedFrontends } from './ManagedFrontends';
 import { formatCpu, formatMem, fromInstanceView, fromServer } from './instanceModel';
 import { PageHeading } from '@/components/PageHeading';
 import { INSTANCE_ROSTER_POLL_MS } from '@/lib/queryClient';
@@ -35,6 +36,8 @@ export default function ApplicationsPage() {
       <p className="text-sm text-muted-foreground mb-4">
         Every running Warp process — servers and non-server processes (publishers, APIs, dashboards) — grouped by application.
       </p>
+
+      <ManagedFrontends rosterNames={apps.map((x) => x.name)} />
 
       <div className="space-y-4">
         {apps.map((app) => (
@@ -106,6 +109,8 @@ function FlatServerList() {
     <div>
       <PageHeading className="mb-1">Applications</PageHeading>
       <p className="text-sm text-muted-foreground mb-4">Connected Warp servers.</p>
+
+      <ManagedFrontends rosterNames={[]} />
 
       {instances.length === 0 ? (
         <Card>

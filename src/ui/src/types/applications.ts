@@ -2,7 +2,7 @@
 // in Warp.Core/Models/ApplicationSummaryModel.cs, ApplicationDetailModel.cs, InstanceView.cs and
 // JobExecutionMetricsModel.cs, serialized camelCase.
 
-import { encodeUrlSafeId } from '@/lib/urlSafeId';
+import { decodeUrlSafeId, encodeUrlSafeId } from '@/lib/urlSafeId';
 
 // ApplicationInstanceEventType — numeric on the wire (§8.11, starts at 1), matching
 // Warp.Core.Enums.ApplicationInstanceEventType.
@@ -170,3 +170,11 @@ export function encodeAppId(name: string): string {
   return encodeUrlSafeId(name);
 }
 
+/** The application name behind a detail route segment; '' for a segment that is not one. */
+export function decodeAppId(id: string): string {
+  try {
+    return decodeUrlSafeId(id);
+  } catch {
+    return '';
+  }
+}
