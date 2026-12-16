@@ -32,7 +32,7 @@ public abstract class HeartbeatSqlQueryTestsBase : IAsyncLifetime
         var now = DateTime.UtcNow;
 
         await using var ctx = _fixture.CreateContext();
-        var result = await queries.HeartbeatAsync(ctx, serverId, now, memoryBytes: 1234L, cpuPercent: 42.0, writeLocalTime: false, default);
+        var result = await queries.HeartbeatAsync(ctx, serverId, now, memoryBytes: 1234L, cpuPercent: 42.0, default);
 
         result.ShouldNotBeNull();
         result.ServerPausedAt.ShouldBeNull();
@@ -54,7 +54,7 @@ public abstract class HeartbeatSqlQueryTestsBase : IAsyncLifetime
         var queries = TestTasks.QueriesFor(_fixture.CreateContext());
 
         await using var ctx = _fixture.CreateContext();
-        var result = await queries.HeartbeatAsync(ctx, serverId, DateTime.UtcNow, memoryBytes: null, cpuPercent: null, writeLocalTime: false, default);
+        var result = await queries.HeartbeatAsync(ctx, serverId, DateTime.UtcNow, memoryBytes: null, cpuPercent: null, default);
 
         result.ShouldNotBeNull();
         result.ServerPausedAt.ShouldNotBeNull();
@@ -67,7 +67,7 @@ public abstract class HeartbeatSqlQueryTestsBase : IAsyncLifetime
         var queries = TestTasks.QueriesFor(_fixture.CreateContext());
 
         await using var ctx = _fixture.CreateContext();
-        var result = await queries.HeartbeatAsync(ctx, Guid.NewGuid(), DateTime.UtcNow, memoryBytes: null, cpuPercent: null, writeLocalTime: false, default);
+        var result = await queries.HeartbeatAsync(ctx, Guid.NewGuid(), DateTime.UtcNow, memoryBytes: null, cpuPercent: null, default);
 
         result.ShouldBeNull();
     }
@@ -79,7 +79,7 @@ public abstract class HeartbeatSqlQueryTestsBase : IAsyncLifetime
         var queries = TestTasks.QueriesFor(_fixture.CreateContext());
 
         await using var ctx = _fixture.CreateContext();
-        await queries.HeartbeatAsync(ctx, serverId, DateTime.UtcNow, memoryBytes: null, cpuPercent: null, writeLocalTime: false, default);
+        await queries.HeartbeatAsync(ctx, serverId, DateTime.UtcNow, memoryBytes: null, cpuPercent: null, default);
 
         await using var readCtx = _fixture.CreateContext();
         var persisted = await readCtx.Set<Server>().AsNoTracking().FirstAsync(s => s.Id == serverId);
@@ -96,7 +96,7 @@ public abstract class HeartbeatSqlQueryTestsBase : IAsyncLifetime
 
         var queries = TestTasks.QueriesFor(_fixture.CreateContext());
         await using var ctx = _fixture.CreateContext();
-        var result = await queries.HeartbeatAsync(ctx, serverId, DateTime.UtcNow, null, null, writeLocalTime: false, default);
+        var result = await queries.HeartbeatAsync(ctx, serverId, DateTime.UtcNow, null, null, default);
 
         result.ShouldNotBeNull();
         result.GroupPaused.Count.ShouldBe(2);
@@ -113,7 +113,7 @@ public abstract class HeartbeatSqlQueryTestsBase : IAsyncLifetime
 
         var queries = TestTasks.QueriesFor(_fixture.CreateContext());
         await using var ctx = _fixture.CreateContext();
-        var result = await queries.HeartbeatAsync(ctx, myServer, DateTime.UtcNow, null, null, writeLocalTime: false, default);
+        var result = await queries.HeartbeatAsync(ctx, myServer, DateTime.UtcNow, null, null, default);
 
         result.ShouldNotBeNull();
         result.GroupPaused.ShouldBeEmpty();
@@ -130,7 +130,7 @@ public abstract class HeartbeatSqlQueryTestsBase : IAsyncLifetime
 
         // Act
         await using var ctx = _fixture.CreateContext();
-        var result = await queries.HeartbeatAsync(ctx, serverId, local, null, null, writeLocalTime: false, default);
+        var result = await queries.HeartbeatAsync(ctx, serverId, local, null, null, default);
 
         // Assert — every time written is the database's; the offset is stored either way.
         result.ShouldNotBeNull();
@@ -140,31 +140,6 @@ public abstract class HeartbeatSqlQueryTestsBase : IAsyncLifetime
         server.ClockOffsetMs!.Value.ShouldBe(-Skew.TotalMilliseconds, Tolerance.TotalMilliseconds);
         instance.ShouldBe(DateTime.UtcNow, Tolerance);
         lease.ShouldBe(DateTime.UtcNow.AddSeconds(30), Tolerance);
-    }
-
-    [TimedFact]
-    public async Task HeartbeatAsync_LocalTimeWhileAServerFromBefore80IsAlive_WritesTheClockItIsPassedAs77Did()
-    {
-        // Arrange — rule 2.20: a 7.7 server compares its own clock, so the heartbeat writes this process's, three
-        // hours ahead, for the server, its instances and its leases (a lease due on that clock in 10 s).
-        var serverId = await SeedServerAsync(pausedAt: null);
-        var local = DateTime.UtcNow.Add(Skew);
-        await SeedServiceAsync(serverId, "ClockSvc", leaseExpiresAt: local.AddSeconds(10));
-        var queries = TestTasks.QueriesFor(_fixture.CreateContext());
-
-        // Act
-        await using var ctx = _fixture.CreateContext();
-        var result = await queries.HeartbeatAsync(ctx, serverId, local, null, null, writeLocalTime: true, default);
-
-        // Assert — the local time is written, while the offset and the database's clock are still measured.
-        result.ShouldNotBeNull();
-        result.RenewedBackgroundServiceLeases.ShouldContain("ClockSvc");
-        result.DatabaseUtcNow!.Value.ShouldBe(DateTime.UtcNow, Tolerance);
-        var (server, instance, lease) = await ReadWrittenTimesAsync(serverId, "ClockSvc");
-        server.LastHeartbeatTime.ShouldBe(local, TimeSpan.FromSeconds(1));
-        server.ClockOffsetMs!.Value.ShouldBe(-Skew.TotalMilliseconds, Tolerance.TotalMilliseconds);
-        instance.ShouldBe(local, TimeSpan.FromSeconds(1));
-        lease.ShouldBe(local.AddSeconds(30), TimeSpan.FromSeconds(1));
     }
 
     private async Task SeedServiceAsync(Guid serverId, string name, DateTime leaseExpiresAt)

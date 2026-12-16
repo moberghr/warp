@@ -351,13 +351,12 @@ public class SqlServerNotificationTransportTests : IAsyncLifetime, IClassFixture
         }
     }
 
-    // Rule 2.9 bridge (REMOVE in the release after 8.x): during a rolling deploy from 7.7, which sends to and listens
-    // on ONE shared service and queue that a 7.7 process creates when it starts, the two releases still wake each other.
     [TimedFact]
-    public async Task Publish_SharedQueueCreatedBy77_AlsoSendsThereSo77ListenersWake()
+    public async Task Publish_SharedQueueLeftBehindBy77_SendsNothingThere()
     {
-        // Arrange
-        const string channel = "warp_notify_bridge_publish";
+        // Arrange — 7.7 used one shared queue and service per channel, and no upgrade drops them. Nothing reads that
+        // queue any more, so a message sent there would stay and the queue would grow for good.
+        const string channel = "warp_notify_shared_leftover";
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
         var publisher = CreateTransport(channel);
         await CreateSharedQueueAs77DidAsync(publisher, channel, cts.Token);
@@ -367,7 +366,7 @@ public class SqlServerNotificationTransportTests : IAsyncLifetime, IClassFixture
             await publisher.PublishAsync(NotificationKind.JobEnqueued, "default", cts.Token);
 
             // Assert
-            (await CountMessagesAsync($"{channel}/queue", $"{channel}/msg")).ShouldBe(1);
+            (await CountMessagesAsync($"{channel}/queue", $"{channel}/msg")).ShouldBe(0);
         }
         finally
         {
@@ -376,115 +375,10 @@ public class SqlServerNotificationTransportTests : IAsyncLifetime, IClassFixture
     }
 
     [TimedFact]
-    public async Task Listen_77PublisherSendsToTheSharedQueue_TheListenerReceivesIt()
+    public async Task PublishListen_NoSharedQueue_DeliversAndNeverCreatesIt()
     {
         // Arrange
-        const string channel = "warp_notify_bridge_receive";
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
-        var listener = CreateTransport(channel);
-        await CreateSharedQueueAs77DidAsync(listener, channel, cts.Token);
-        var enumerator = listener.ListenAsync(cts.Token).GetAsyncEnumerator(cts.Token);
-        var next = enumerator.MoveNextAsync().AsTask();
-        try
-        {
-            await listener.ListenerReady.WaitAsync(cts.Token);
-
-            // Act
-            await PublishAs77DidAsync(channel, "J:legacy");
-
-            // Assert
-            (await next).ShouldBeTrue();
-            enumerator.Current.Kind.ShouldBe(NotificationKind.JobEnqueued);
-            enumerator.Current.Queue.ShouldBe("legacy");
-        }
-        finally
-        {
-            await cts.CancelAsync();
-            await next.ContinueWith(_ => { }, TaskScheduler.Default);
-            await DisposeQuietlyAsync(enumerator);
-            await DropSharedQueueAsync(channel);
-        }
-    }
-
-    [TimedFact]
-    public async Task Listen_TwoListenersAndOne77Message_BothReceiveIt()
-    {
-        // Arrange — the shared queue hands the message to ONE of the two relays; it re-sends it to both listeners.
-        const string channel = "warp_notify_bridge_fanout";
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
-        var first = CreateTransport(channel);
-        var second = CreateTransport(channel);
-        await CreateSharedQueueAs77DidAsync(first, channel, cts.Token);
-        var firstEnumerator = first.ListenAsync(cts.Token).GetAsyncEnumerator(cts.Token);
-        var secondEnumerator = second.ListenAsync(cts.Token).GetAsyncEnumerator(cts.Token);
-        var firstMove = firstEnumerator.MoveNextAsync().AsTask();
-        var secondMove = secondEnumerator.MoveNextAsync().AsTask();
-        try
-        {
-            await first.ListenerReady.WaitAsync(cts.Token);
-            await second.ListenerReady.WaitAsync(cts.Token);
-
-            // Act
-            await PublishAs77DidAsync(channel, "J:legacy");
-
-            // Assert
-            (await firstMove).ShouldBeTrue("the first listener did not receive the 7.7 notification");
-            (await secondMove).ShouldBeTrue("the second listener did not receive the 7.7 notification");
-            firstEnumerator.Current.Queue.ShouldBe("legacy");
-            secondEnumerator.Current.Queue.ShouldBe("legacy");
-        }
-        finally
-        {
-            await cts.CancelAsync();
-            await firstMove.ContinueWith(_ => { }, TaskScheduler.Default);
-            await secondMove.ContinueWith(_ => { }, TaskScheduler.Default);
-            await DisposeQuietlyAsync(firstEnumerator);
-            await DisposeQuietlyAsync(secondEnumerator);
-            await DropSharedQueueAsync(channel);
-        }
-    }
-
-    [TimedFact]
-    public async Task Listen_80PublishWhileTheSharedQueueExists_IsDeliveredOnce()
-    {
-        // Arrange — the publish reaches the listener directly AND lands in the shared queue for 7.7. The relay must
-        // drop that copy: a 7.7 message sent after it is then the very next notification, not a duplicate.
-        const string channel = "warp_notify_bridge_once";
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
-        var listener = CreateTransport(channel);
-        await CreateSharedQueueAs77DidAsync(listener, channel, cts.Token);
-        var enumerator = listener.ListenAsync(cts.Token).GetAsyncEnumerator(cts.Token);
-        Task<bool> Next() => enumerator.MoveNextAsync().AsTask();
-        var next = Next();
-        try
-        {
-            await listener.ListenerReady.WaitAsync(cts.Token);
-
-            // Act
-            await listener.PublishAsync(NotificationKind.JobEnqueued, "first", cts.Token);
-            await PublishAs77DidAsync(channel, "J:second");
-
-            // Assert
-            (await next).ShouldBeTrue();
-            enumerator.Current.Queue.ShouldBe("first");
-            next = Next();
-            (await next).ShouldBeTrue();
-            enumerator.Current.Queue.ShouldBe("second");
-        }
-        finally
-        {
-            await cts.CancelAsync();
-            await next.ContinueWith(_ => { }, TaskScheduler.Default);
-            await DisposeQuietlyAsync(enumerator);
-            await DropSharedQueueAsync(channel);
-        }
-    }
-
-    [TimedFact]
-    public async Task PublishListen_No77SharedQueue_CreatesNothingAndStillDelivers()
-    {
-        // Arrange — a deployment that never ran 7.7 has no shared queue, and this release never creates it.
-        const string channel = "warp_notify_bridge_none";
+        const string channel = "warp_notify_shared_none";
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
         var transport = CreateTransport(channel);
         var enumerator = transport.ListenAsync(cts.Token).GetAsyncEnumerator(cts.Token);
@@ -498,9 +392,8 @@ public class SqlServerNotificationTransportTests : IAsyncLifetime, IClassFixture
 
             // Assert
             (await next).ShouldBeTrue();
-            enumerator.Current.Queue.ShouldBe("default");
-            (await ServiceExistsAsync($"{channel}/service")).ShouldBeFalse("the 7.7 shared service was created");
-            (await QueueExistsAsync($"{channel}/queue")).ShouldBeFalse("the 7.7 shared queue was created");
+            (await ServiceExistsAsync($"{channel}/service")).ShouldBeFalse("7.7's shared service was created");
+            (await QueueExistsAsync($"{channel}/queue")).ShouldBeFalse("7.7's shared queue was created");
         }
         finally
         {
@@ -582,49 +475,31 @@ public class SqlServerNotificationTransportTests : IAsyncLifetime, IClassFixture
     }
 
     [TimedFact]
-    public async Task Wake_SentToTheListenerAndToThe77SharedQueue_IsNeitherDeliveredNorRelayed()
+    public async Task Wake_SentToTheListener_IsNotDelivered()
     {
-        // Arrange — a stop wakes the listener's own queue and, while its relay waits there, 7.7's shared queue,
-        // where another process's relay or a 7.7 listener may receive it.
+        // Arrange — a stop wakes the listener's own queue with a message that carries no body.
         const string channel = "warp_notify_wake";
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
         var listener = CreateTransport(channel);
-        await CreateSharedQueueAs77DidAsync(listener, channel, cts.Token);
         var enumerator = listener.ListenAsync(cts.Token).GetAsyncEnumerator(cts.Token);
-        Task<bool> Next() => enumerator.MoveNextAsync().AsTask();
-        var next = Next();
+        var next = enumerator.MoveNextAsync().AsTask();
         try
         {
             await listener.ListenerReady.WaitAsync(cts.Token);
 
             // Act
             await listener.SendWakeAsync(listener.ListenerServiceName);
-            await listener.SendWakeAsync($"{channel}/service");
-            await PublishAs77DidAsync(channel, "J:relayed");
             await listener.PublishAsync(NotificationKind.JobEnqueued, "direct", cts.Token);
 
-            // Assert — exactly the two real notifications, in the order the relay and the direct send deliver them.
-            var received = new List<string?>();
-            for (var i = 0; i < 2; i++)
-            {
-                (await next).ShouldBeTrue();
-                received.Add(enumerator.Current.Queue);
-                next = Next();
-            }
-
-            received.ShouldBe(["relayed", "direct"], ignoreOrder: true);
-
-            // Nothing else was delivered in between: the next notification is the next one published.
-            await listener.PublishAsync(NotificationKind.JobEnqueued, "last", cts.Token);
+            // Assert — the next notification is the one published after the wake.
             (await next).ShouldBeTrue();
-            enumerator.Current.Queue.ShouldBe("last");
+            enumerator.Current.Queue.ShouldBe("direct");
         }
         finally
         {
             await cts.CancelAsync();
             await next.ContinueWith(_ => { }, TaskScheduler.Default);
             await DisposeQuietlyAsync(enumerator);
-            await DropSharedQueueAsync(channel);
         }
     }
 
@@ -671,27 +546,6 @@ public class SqlServerNotificationTransportTests : IAsyncLifetime, IClassFixture
             CREATE SERVICE [{channel}/service] ON QUEUE [{channel}/queue] ([{channel}/contract]);");
     }
 
-    // 7.7's PublishAsync: a dialog from the shared service to itself.
-    private async Task PublishAs77DidAsync(string channel, string payload)
-    {
-        await using var conn = new SqlConnection(_fixture.ConnectionString);
-        await conn.OpenAsync(Xunit.TestContext.Current.CancellationToken);
-        await using var cmd = new SqlCommand(
-            $@"
-            DECLARE @conv UNIQUEIDENTIFIER;
-            BEGIN DIALOG @conv
-                FROM SERVICE [{channel}/service]
-                TO SERVICE '{channel}/service'
-                ON CONTRACT [{channel}/contract]
-                WITH ENCRYPTION = OFF;
-            SEND ON CONVERSATION @conv
-                MESSAGE TYPE [{channel}/msg] (@payload);
-            END CONVERSATION @conv;",
-            conn);
-        cmd.Parameters.Add("@payload", System.Data.SqlDbType.VarBinary, -1).Value = System.Text.Encoding.UTF8.GetBytes(payload);
-        await cmd.ExecuteNonQueryAsync(Xunit.TestContext.Current.CancellationToken);
-    }
-
     private Task DropSharedQueueAsync(string channel) => ExecuteSqlAsync($@"
         IF EXISTS (SELECT 1 FROM sys.services WHERE name = N'{channel}/service') DROP SERVICE [{channel}/service];
         IF EXISTS (SELECT 1 FROM sys.service_queues WHERE name = N'{channel}/queue') DROP QUEUE [{channel}/queue];");
@@ -704,16 +558,6 @@ public class SqlServerNotificationTransportTests : IAsyncLifetime, IClassFixture
         cmd.Parameters.AddWithValue("@type", messageType);
 
         return (int)(await cmd.ExecuteScalarAsync(Xunit.TestContext.Current.CancellationToken))!;
-    }
-
-    private async Task<bool> QueueExistsAsync(string name)
-    {
-        await using var conn = new SqlConnection(_fixture.ConnectionString);
-        await conn.OpenAsync(Xunit.TestContext.Current.CancellationToken);
-        await using var cmd = new SqlCommand("SELECT COUNT(*) FROM sys.service_queues WHERE name = @name", conn);
-        cmd.Parameters.AddWithValue("@name", name);
-
-        return (int)(await cmd.ExecuteScalarAsync(Xunit.TestContext.Current.CancellationToken))! > 0;
     }
 
     private static async Task DisposeQuietlyAsync(IAsyncEnumerator<Notification> enumerator)
@@ -733,6 +577,16 @@ public class SqlServerNotificationTransportTests : IAsyncLifetime, IClassFixture
         await conn.OpenAsync(Xunit.TestContext.Current.CancellationToken);
         await using var cmd = new SqlCommand(sql, conn);
         await cmd.ExecuteNonQueryAsync(Xunit.TestContext.Current.CancellationToken);
+    }
+
+    private async Task<bool> QueueExistsAsync(string name)
+    {
+        await using var conn = new SqlConnection(_fixture.ConnectionString);
+        await conn.OpenAsync(Xunit.TestContext.Current.CancellationToken);
+        await using var cmd = new SqlCommand("SELECT COUNT(*) FROM sys.service_queues WHERE name = @name", conn);
+        cmd.Parameters.AddWithValue("@name", name);
+
+        return (int)(await cmd.ExecuteScalarAsync(Xunit.TestContext.Current.CancellationToken))! > 0;
     }
 
     private async Task<bool> ServiceExistsAsync(string name)

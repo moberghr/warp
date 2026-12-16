@@ -1,7 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Warp.Core;
-using Warp.Core.Data.Queries;
 using Warp.Core.Events;
 
 namespace Warp.Worker.Services;
@@ -48,22 +47,15 @@ internal sealed class ServerTaskRunner<TContext>
     where TContext : DbContext
 {
     private readonly IServiceScopeFactory _scopes;
-    private readonly LegacyTaskLock<TContext> _legacyLock;
 
-    public ServerTaskRunner(IServiceScopeFactory scopes, IWarpLockProvider lockProvider)
-    {
-        _scopes = scopes;
-        _legacyLock = new LegacyTaskLock<TContext>(lockProvider);
-    }
+    public ServerTaskRunner(IServiceScopeFactory scopes) => _scopes = scopes;
 
     /// <summary>
-    /// Runs the task once. <paramref name="underLegacyLock"/> also takes the lock servers from before the
-    /// lease take (see <see cref="LegacyTaskLock{TContext}"/>); <c>Ran</c> is false only when that lock
-    /// was held elsewhere. <paramref name="scheduledRun"/> tells a task that cares (<see cref="IScheduledRunAware"/>)
-    /// that its schedule, not a signal, started the run. Exceptions from the task propagate, and the hook
-    /// is then not called.
+    /// Runs the task once and returns its message. <paramref name="scheduledRun"/> tells a task that cares
+    /// (<see cref="IScheduledRunAware"/>) that its schedule, not a signal, started the run. Exceptions from the
+    /// task propagate, and the hook is then not called.
     /// </summary>
-    public async Task<(bool Ran, string? Message)> RunAsync(ServerTaskInfo info, bool underLegacyLock, CancellationToken ct, bool scheduledRun = false)
+    public async Task<string?> RunAsync(ServerTaskInfo info, CancellationToken ct, bool scheduledRun = false)
     {
         await using var scope = _scopes.CreateAsyncScope();
         var task = scope.ServiceProvider
@@ -74,20 +66,15 @@ internal sealed class ServerTaskRunner<TContext>
             aware.BeginRun(scheduledRun);
         }
 
-        if (underLegacyLock && info.LockKey != null)
-        {
-            return await _legacyLock.RunAsync(scope.ServiceProvider, task, info, ct);
-        }
-
         if (info.IsLocal || !info.LocksWithTransaction)
         {
             var message = await task.ExecuteAsync(ct);
             await task.OnCommittedAsync(ct);
 
-            return (true, message);
+            return message;
         }
 
-        // One transaction, as the task had under its lock: every statement of a pass commits together.
+        // One transaction: every statement of a pass commits together.
         var context = scope.ServiceProvider.GetRequiredService<IWarpServerContext>().Context;
         string? result;
         await using (var transaction = await context.Database.BeginTransactionAsync(ct))
@@ -98,70 +85,6 @@ internal sealed class ServerTaskRunner<TContext>
 
         await task.OnCommittedAsync(ct);
 
-        return (true, result);
-    }
-}
-
-/// <summary>
-/// The lock a cluster-wide task took on every server before leases (rule 6.23), kept for rolling deploys
-/// only. While a server from before the lease is alive it still takes this lock every interval, so a new
-/// server takes it too around the same run and the two never run a task at once.
-/// <para>
-/// REMOVE in the release after 8.x, together with <c>Server.CoordinationVersion</c>'s use in the claim
-/// statement and the <c>underLegacyLock</c> argument: once no pre-lease server can be alive in a cluster,
-/// nothing takes this lock any more.
-/// </para>
-/// </summary>
-internal sealed class LegacyTaskLock<TContext>
-    where TContext : DbContext
-{
-    private readonly IWarpLockProvider _lockProvider;
-
-    public LegacyTaskLock(IWarpLockProvider lockProvider) => _lockProvider = lockProvider;
-
-    public async Task<(bool Ran, string? Message)> RunAsync(
-        IServiceProvider services,
-        IServerTask task,
-        ServerTaskInfo info,
-        CancellationToken ct)
-    {
-        if (info.LocksWithTransaction)
-        {
-            // Transaction-scoped: the lock, the task's writes and the commit are one transaction.
-            var context = services.GetRequiredService<IWarpServerContext>().Context;
-            var queries = services.GetRequiredService<IWarpSqlQueries<TContext>>();
-            var outcome = await queries.RunUnderTransactionLockAsync<string?>(
-                context,
-                info.LockKey!,
-                async (_, innerCt) => await task.ExecuteAsync(innerCt),
-                ct);
-            if (!outcome.LockHeld)
-            {
-                return (false, null);
-            }
-
-            await task.OnCommittedAsync(ct);
-
-            return (true, outcome.Result);
-        }
-
-        // Session-scoped, for a task whose work spans several transactions.
-        var handle = await _lockProvider.TryAcquireAsync(info.LockKey!, TimeSpan.Zero, ct);
-        if (handle == null)
-        {
-            return (false, null);
-        }
-
-        try
-        {
-            var message = await task.ExecuteAsync(ct);
-            await task.OnCommittedAsync(ct);
-
-            return (true, message);
-        }
-        finally
-        {
-            await handle.DisposeAsync();
-        }
+        return result;
     }
 }

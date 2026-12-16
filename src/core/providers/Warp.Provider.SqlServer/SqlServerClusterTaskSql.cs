@@ -54,7 +54,6 @@ internal sealed class SqlServerClusterTaskSql
         var lastStatus = Column(task, nameof(ClusterTask.LastStatus));
         var lastMessage = Column(task, nameof(ClusterTask.LastMessage));
         var lastDuration = Column(task, nameof(ClusterTask.LastDurationMs));
-        var coordination = Column(server, nameof(Server.CoordinationVersion));
         var heartbeat = Column(server, nameof(Server.LastHeartbeatTime));
         var serverId = Column(server, nameof(Server.Id));
 
@@ -81,9 +80,6 @@ internal sealed class SqlServerClusterTaskSql
         var renewMs = $"CAST(ROUND((CASE WHEN t.{interval} IS NULL OR t.{interval} < 1 THEN 1 ELSE t.{interval} END) * 1000, 0) AS bigint)";
         var renewedUntil = $"DATEADD(MILLISECOND, CAST({renewMs} % 86400000 AS int), DATEADD(DAY, CAST({renewMs} / 86400000 AS int), @now))";
 
-        // No heartbeat comparison: a server from before 8.0 writes its heartbeat on its own clock, so its row
-        // existing is what counts (see the PostgreSQL statement).
-        var legacy = $"CASE WHEN EXISTS (SELECT 1 FROM {serverTable} s WHERE s.{coordination} IS NULL) THEN CAST(1 AS bit) ELSE CAST(0 AS bit) END";
         var others = $"CASE WHEN EXISTS (SELECT 1 FROM {serverTable} s WHERE s.{serverId} <> @server AND s.{heartbeat} >= DATEADD(MILLISECOND, -@liveWindowMs, @now)) THEN CAST(1 AS bit) ELSE CAST(0 AS bit) END";
         const string Names = "SELECT value FROM STRING_SPLIT(@names, NCHAR(31))";
 
@@ -112,7 +108,6 @@ internal sealed class SqlServerClusterTaskSql
                        CASE WHEN c.task IS NOT NULL THEN c.due
                             WHEN t.{lease} IS NOT NULL AND t.{lease} > t.{next} THEN t.{lease}
                             ELSE t.{next} END) AS float) / 1000.0,
-                   {legacy},
                    {others},
                    CAST(COALESCE(c.scheduled, 0) AS bit)
             FROM {table} t

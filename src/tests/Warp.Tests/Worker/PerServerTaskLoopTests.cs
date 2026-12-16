@@ -142,7 +142,7 @@ public abstract class PerServerTaskLoopTestsBase : IAsyncLifetime
 
         return new PerServerTaskLoop<TestContext>(
             ServerTaskInfo.From(task),
-            new ServerTaskRunner<TestContext>(scopes, new NoopLockProvider()),
+            new ServerTaskRunner<TestContext>(scopes),
             scopes,
             TimeProvider.System,
             serverId ?? Guid.NewGuid(),
@@ -169,17 +169,6 @@ public abstract class PerServerTaskLoopTestsBase : IAsyncLifetime
             Interlocked.Increment(ref _runs);
 
             return body(ct);
-        }
-    }
-
-    private sealed class NoopLockProvider : IWarpLockProvider
-    {
-        public Task<IAsyncDisposable?> TryAcquireAsync(string name, TimeSpan timeout, CancellationToken ct) =>
-            Task.FromResult<IAsyncDisposable?>(new NoopHandle());
-
-        private sealed class NoopHandle : IAsyncDisposable
-        {
-            public ValueTask DisposeAsync() => ValueTask.CompletedTask;
         }
     }
 }

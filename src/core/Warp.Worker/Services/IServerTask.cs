@@ -4,10 +4,10 @@ namespace Warp.Worker.Services;
 
 /// <summary>
 /// Contract for a background server task. A task is a plain DI-registered unit of work;
-/// <see cref="ServerTaskHost{TContext}"/> drives it: takes the distributed lock (when
+/// <see cref="ServerTaskHost{TContext}"/> drives it: claims the task's lease (when
 /// <see cref="LockKey"/> is set), opens a fresh scope per iteration, calls
-/// <see cref="ExecuteAsync"/>, and writes the resulting <c>ServerTask</c> / <c>ServerLog</c>
-/// rows.
+/// <see cref="ExecuteAsync"/>, and records the run on the task's <c>ClusterTask</c> row and in
+/// <c>ServerLog</c>.
 /// </summary>
 /// <remarks>
 /// Implementers MUST call <c>SaveChangesAsync</c> before returning from
@@ -24,8 +24,8 @@ public interface IServerTask
     string Name { get; }
 
     /// <summary>
-    /// Distributed-lock key, or <c>null</c> if this task may run on every server
-    /// independently (e.g. heartbeat).
+    /// Non-null for a cluster-wide task, which one server at a time runs under a lease;
+    /// <c>null</c> if this task runs on every server independently (e.g. heartbeat).
     /// </summary>
     string? LockKey { get; }
 
@@ -65,10 +65,8 @@ public interface IServerTask
 
     /// <summary>
     /// When <c>true</c> (default), the host runs this task's iteration inside a transaction
-    /// that holds a transaction-scoped advisory lock (PG: <c>pg_try_advisory_xact_lock</c>;
-    /// MSSQL: <c>sp_getapplock</c> with <c>@LockOwner='Transaction'</c>). The lock is released
-    /// automatically when the transaction commits or rolls back — saving two DB round-trips
-    /// per iteration vs. the Medallion session-scoped <c>IWarpLockProvider</c> path.
+    /// of its own, so everything a pass writes commits together. No lock is taken: the task's lease
+    /// decides which server runs it.
     /// <para>
     /// Override to <c>false</c> only when <see cref="ExecuteAsync"/> needs to commit and
     /// release its work in multiple distinct transactions per iteration (so each commit's
@@ -78,20 +76,19 @@ public interface IServerTask
     /// </para>
     /// <para>
     /// <see cref="LockKey"/> must be non-null for this flag to take effect; tasks without a
-    /// lock key bypass the lock primitive entirely.
+    /// lock key run without a transaction of the host's.
     /// </para>
     /// </summary>
     bool LocksWithTransaction => true;
 
     /// <summary>
     /// Post-commit hook invoked by the host <b>after</b> the iteration's work has committed — after the
-    /// lock transaction commits on the <see cref="LocksWithTransaction"/> path, or after
-    /// <see cref="ExecuteAsync"/> returns on the session-lock path. Not called when the lock was not
-    /// acquired, nor when <see cref="ExecuteAsync"/> throws (the transaction rolled back).
+    /// host's transaction commits on the <see cref="LocksWithTransaction"/> path, or after
+    /// <see cref="ExecuteAsync"/> returns otherwise. Not called when <see cref="ExecuteAsync"/> throws (the transaction rolled back).
     /// <para>
     /// The default is a no-op. Override it for work that must observe committed state — e.g. dispatching an
     /// operational notification for a change the iteration just made durable. <see cref="ExecuteAsync"/>
-    /// runs inside the lock transaction, so it must <b>not</b> fire such side effects itself (they would be
+    /// runs inside that transaction, so it must <b>not</b> fire such side effects itself (they would be
     /// pre-commit and a rollback could undo the underlying change); buffer them in the task and act here.
     /// </para>
     /// </summary>
