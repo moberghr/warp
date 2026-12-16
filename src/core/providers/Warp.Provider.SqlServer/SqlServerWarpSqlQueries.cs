@@ -145,8 +145,9 @@ public sealed class SqlServerWarpSqlQueries<TContext> : IWarpSqlQueries<TContext
         // batch of two set-based statements, fed by two JSON documents (SQL Server has no array
         // parameters). The log rows are inserted only for jobs the update found, so a job whose row was
         // deleted while it ran takes its log rows with it and cannot fail the insert on the foreign key.
-        // A job deleted while it ran is written only as Completed or Deleted (#490): any other completion is
-        // refused, and the caller sends it again as a deletion.
+        // A job deleted while it ran is written only as Completed or Deleted (#490), one cancelled while it ran
+        // also as Failed (rule 8.5): any other completion is refused, and the caller sends it again as the
+        // request asks.
         // OPENJSON needs compatibility level 130, which SQL Server 2016 and Azure SQL have by default.
         //
         // LOOP JOIN with the JSON rows on the outer side, and ROWLOCK, are load-bearing: they make the
@@ -187,7 +188,8 @@ public sealed class SqlServerWarpSqlQueries<TContext> : IWarpSqlQueries<TContext
               AND (t.[{_n.CurrentWorkerId}] = c.o
                    OR (t.[{_n.CurrentWorkerId}] = c.b AND t.[{_n.LastKeepAlive}] = c.a))
               AND (t.[{_n.CancellationMode}] = {(int)CancellationMode.None}
-                   OR c.s IN ({(int)State.Completed}, {(int)State.Deleted}));
+                   OR c.s IN ({(int)State.Completed}, {(int)State.Deleted})
+                   OR (t.[{_n.CancellationMode}] = {(int)CancellationMode.GracefulFail} AND c.s = {(int)State.Failed}));
 
             INSERT INTO {logTable} (
                 [{log.Id}], [{log.JobId}], [{log.EventType}], [{log.Timestamp}], [{log.Level}], [{log.Message}],
@@ -643,10 +645,21 @@ public sealed class SqlServerWarpSqlQueries<TContext> : IWarpSqlQueries<TContext
         }
     }
 
+    public async Task<IReadOnlyCollection<Guid>> RenewRunningJobsAsync(
+        DbContext context,
+        IReadOnlyList<JobRunOwner> runs,
+        DateTime now,
+        CancellationToken ct)
+    {
+        var cancelled = await RenewRunningJobsWithModeAsync(context, runs, now, ct);
+
+        return [.. cancelled.Select(x => x.JobId)];
+    }
+
     // Through EF's raw-SQL query, not a bare command: it runs on the context's connection and in its
     // transaction like any other statement, and EF's command interceptors see it, which is how a test
     // makes one renewal fail.
-    public async Task<IReadOnlyCollection<Guid>> RenewRunningJobsAsync(
+    public async Task<IReadOnlyCollection<RunningJobCancellation>> RenewRunningJobsWithModeAsync(
         DbContext context,
         IReadOnlyList<JobRunOwner> runs,
         DateTime now,
@@ -673,7 +686,12 @@ public sealed class SqlServerWarpSqlQueries<TContext> : IWarpSqlQueries<TContext
                 new SqlParameter("@now", SqlDbType.DateTime2) { Value = now })
             .ToListAsync(ct);
 
-        return [.. renewed.Where(x => x.Mode != (int)CancellationMode.None).Select(x => x.Id)];
+        return
+        [
+            .. renewed
+                .Where(x => x.Mode != (int)CancellationMode.None)
+                .Select(x => new RunningJobCancellation(x.Id, (CancellationMode)x.Mode)),
+        ];
     }
 
     // One row of the keep-alive statement's result.

@@ -79,6 +79,8 @@ Circuit Breaker short-circuits before Retry. If the circuit is open when a job w
 
 **The half-open probe is the exception.** It is asked one question, whether the downstream is back, so its exception reopens the circuit even when Retry still has budget and reschedules the job.
 
+**A cancelled attempt is not a breaker failure.** When a running job is [cancelled or deleted](/docs/features/cancellation), whatever its handler throws on the way out is not recorded against the circuit: an operator stopping a job says nothing about the downstream.
+
 ## Interaction with concurrency control
 
 Circuit Breaker runs inside the handler pipeline after the concurrency behavior (Mutex / Semaphore). A full slot short-circuits the job to `Deleted` (Skip mode) or `Enqueued` (Wait mode) before the circuit is consulted — concurrency-rejected jobs don't count toward the failure threshold.

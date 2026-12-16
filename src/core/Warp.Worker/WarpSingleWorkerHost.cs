@@ -118,7 +118,7 @@ public class WarpSingleWorkerHost<TContext> : IHostedService
                 _serviceScopeFactory,
                 _timeProvider,
                 _configuration,
-                _sqlQueries.RenewRunningJobsAsync,
+                _sqlQueries.RenewRunningJobsWithModeAsync,
                 _loggerFactory.CreateLogger<RunningJobMonitor>());
             _monitors.Add(monitor);
 

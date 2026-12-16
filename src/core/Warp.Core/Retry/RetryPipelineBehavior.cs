@@ -44,9 +44,14 @@ public class RetryPipelineBehavior<TRequest, TResponse> : IPipelineBehavior<TReq
         {
             return await next(request, cancellationToken);
         }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        catch (Exception) when (cancellationToken.IsCancellationRequested)
         {
-            // A cancelled attempt is not a spent retry.
+            // A cancelled attempt is not a spent retry. Decided by the token, not by the exception's type
+            // (#477): once the job was cancelled, whatever the handler throws is part of the cancellation,
+            // and handlers and the libraries under them wrap the OperationCanceledException or report the
+            // cancel as an error of their own. This is the job's token, cancelled only for a user's cancel or
+            // delete; a timeout cancels a token of its own inside this behaviour (§2.12), so its
+            // TimeoutException still arrives below and is retried.
             throw;
         }
         catch (Exception exception)

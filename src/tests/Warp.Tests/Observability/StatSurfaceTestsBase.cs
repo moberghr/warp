@@ -91,11 +91,12 @@ public abstract class StatSurfaceTestsBase : IAsyncLifetime
     [TimedFact]
     public async Task MixedWorkload_WritesTheExactExpectedStatSurface()
     {
-        // ── Act: nine outcome classes, two jobs each, each on its own queue so a requeued job can only be
+        // ── Act: ten outcome classes, two jobs each, each on its own queue so a requeued job can only be
         // re-picked by the calls its own case budgeted for.
         await DriveSuccesses();
         await DriveUnattributedFailures();
         await DriveCancellations();
+        await DriveCancelsAsFailed();
         await DriveRetryThenSucceed();
         await DriveRetryThenExhaust();
         await DriveConcurrencySkip();
@@ -111,9 +112,10 @@ public abstract class StatSurfaceTestsBase : IAsyncLifetime
         var expected = new SortedDictionary<string, int>(StringComparer.Ordinal)
         {
             ["stats:succeeded"] = 4,             // 2 plain + 2 recovered by retry
-            ["stats:failed"] = 4,                // 2 with no retry policy + 2 exhausted
+            ["stats:failed"] = 6,                // 2 with no retry policy + 2 exhausted + 2 cancelled
+            ["stats:failed-cancelled"] = 2,
             ["stats:failed-retry-exhausted"] = 2,
-            ["stats:deleted"] = 6,               // 2 cancelled + 2 concurrency-skipped + 2 timed out
+            ["stats:deleted"] = 6,               // 2 deleted while running + 2 concurrency-skipped + 2 timed out
             ["stats:deleted-concurrency"] = 2,
             ["stats:deleted-timeout"] = 2,
             ["stats:requeued"] = 10,             // 2 + 4 retry, 2 concurrency Wait, 2 manual
@@ -134,22 +136,22 @@ public abstract class StatSurfaceTestsBase : IAsyncLifetime
         // ── Invariants
 
         // The "not Completed" umbrella is derived, never stored (RSC6). Its value is the number of terminal
-        // non-Completed outcomes this workload actually drove: 2 plain failures + 2 exhaustions + 2
-        // cancellations + 2 concurrency skips + 2 timeouts.
+        // non-Completed outcomes this workload actually drove: 2 plain failures + 2 exhaustions + 2 cancels +
+        // 2 deletes of a running job + 2 concurrency skips + 2 timeouts.
         counters.ShouldNotContain(
             x => x.Key.StartsWith("stats:unsuccessful", StringComparison.Ordinal),
             "stats:unsuccessful is derived on read as failed + deleted, never written.");
-        (lifetime["stats:failed"] + lifetime["stats:deleted"]).ShouldBe(10);
+        (lifetime["stats:failed"] + lifetime["stats:deleted"]).ShouldBe(12);
 
         // Each state total is the sum of its reason keys PLUS an unattributed remainder — the reasons are
         // written independently of the total, so a reader never has to sum them and an outcome no addon
         // claimed still lands in the total. Both directions matter: a missing reason key and a reason key
         // exceeding its parent are equally wrong.
-        AttributedSum(lifetime, "stats:failed").ShouldBe(2);
+        AttributedSum(lifetime, "stats:failed").ShouldBe(4);
         Remainder(lifetime, "stats:failed").ShouldBe(2, "the two failures with no retry policy carry no reason");
 
         AttributedSum(lifetime, "stats:deleted").ShouldBe(4);
-        Remainder(lifetime, "stats:deleted").ShouldBe(2, "the two graceful cancellations carry no reason");
+        Remainder(lifetime, "stats:deleted").ShouldBe(2, "the two deletes of a running job carry no reason");
 
         AttributedSum(lifetime, "stats:requeued").ShouldBe(10);
         Remainder(lifetime, "stats:requeued").ShouldBe(0, "every requeue in this workload is attributable");
@@ -208,6 +210,31 @@ public abstract class StatSurfaceTestsBase : IAsyncLifetime
 
             (await processing).ShouldBeTrue();
             (await ReadState(jobId)).ShouldBe(State.Deleted);
+        }
+    }
+
+    private async Task DriveCancelsAsFailed()
+    {
+        // Rule 8.5: a cancel (not a delete) of a running job ends it Failed with the cancelled reason. The
+        // worker has a retry budget, which a cancelled attempt must not spend: stats:requeued-retry and
+        // stats:retried-jobs stay where the retry cases put them.
+        var queue = Queue("cancel-failed");
+        var jobIds = await SeedJobs(queue, typeof(CancellableRequest), 2);
+        var worker = CreateWorker(queue, maxRetries: 2);
+
+        foreach (var jobId in jobIds)
+        {
+            var processing = worker.GetAndProcessJob(CancellationToken.None);
+
+            await WarpTestServer.WaitUntil(
+                async () => await ReadState(jobId) == State.Processing,
+                TimeSpan.FromSeconds(3),
+                Xunit.TestContext.Current.CancellationToken);
+
+            await TestTasks.CreateJobCommandService(_fixture.CreateContext()).CancelJob(jobId);
+
+            (await processing).ShouldBeTrue();
+            (await ReadState(jobId)).ShouldBe(State.Failed);
         }
     }
 

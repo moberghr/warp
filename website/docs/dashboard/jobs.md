@@ -12,7 +12,7 @@ Under a separator below them sits [Retrying](/docs/dashboard/retrying) — jobs 
 attempt. It is a filtered view over Scheduled and Enqueued rather than a state of its own, so those
 rows are counted in both places.
 
-Processing jobs that are being gracefully cancelled display a **"Cancelling..."** badge instead of the normal Processing badge. This indicates the worker has received the cancellation signal (`CancellationMode = Graceful`) and the handler's `CancellationToken` has been triggered, but the handler has not yet completed.
+Processing jobs with a cancel or a delete pending display a **"Cancelling..."** badge instead of the normal Processing badge: the request is on the job (`CancellationMode` is `GracefulFail` for a cancel, `Graceful` for a delete) and the handler has not stopped yet. A running job's detail page offers both actions: **Cancel** stops the handler and leaves the job Failed (not retried), **Delete** stops it and leaves the job Deleted. See [Job Cancellation](/docs/features/cancellation).
 
 ### Failed Jobs Type Filter
 

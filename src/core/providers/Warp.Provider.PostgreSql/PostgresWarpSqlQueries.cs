@@ -171,7 +171,8 @@ public sealed class PostgresWarpSqlQueries<TContext> : IWarpSqlQueries<TContext>
         // worker or as its claim left it. The run id is cleared on the way out of Processing.
         // A run whose job StaleJobRecovery took back and another claim took is skipped the same way,
         // instead of finishing the new run's row. A job deleted while it ran is written only as Completed or
-        // Deleted (#490): any other completion is refused, and the caller sends it again as a deletion.
+        // Deleted (#490), one cancelled while it ran also as Failed (rule 8.5): any other completion is refused,
+        // and the caller sends it again as the request asks.
         var log = _n.JobLog ?? throw new InvalidOperationException("The JobLog table names were not resolved from the model.");
         var logTable = string.IsNullOrEmpty(log.Schema) ? $"\"{log.Table}\"" : $"\"{log.Schema}\".\"{log.Table}\"";
         _completeJobsSql = $@"
@@ -196,7 +197,8 @@ public sealed class PostgresWarpSqlQueries<TContext> : IWarpSqlQueries<TContext>
                   AND (t.""{_n.CurrentWorkerId}"" = c.owner
                        OR (t.""{_n.CurrentWorkerId}"" = c.claimer AND t.""{_n.LastKeepAlive}"" = c.claimed_keepalive))
                   AND (t.""{_n.CancellationMode}"" = {(int)CancellationMode.None}
-                       OR c.state IN ({(int)State.Completed}, {(int)State.Deleted}))
+                       OR c.state IN ({(int)State.Completed}, {(int)State.Deleted})
+                       OR (t.""{_n.CancellationMode}"" = {(int)CancellationMode.GracefulFail} AND c.state = {(int)State.Failed}))
                 RETURNING t.""{_n.Id}"" AS id
             ),
             logged AS (
@@ -650,10 +652,21 @@ public sealed class PostgresWarpSqlQueries<TContext> : IWarpSqlQueries<TContext>
         }
     }
 
+    public async Task<IReadOnlyCollection<Guid>> RenewRunningJobsAsync(
+        DbContext context,
+        IReadOnlyList<JobRunOwner> runs,
+        DateTime now,
+        CancellationToken ct)
+    {
+        var cancelled = await RenewRunningJobsWithModeAsync(context, runs, now, ct);
+
+        return [.. cancelled.Select(x => x.JobId)];
+    }
+
     // Through EF's raw-SQL query, not a bare command: it runs on the context's connection and in its
     // transaction like any other statement, and EF's command interceptors see it, which is how a test
     // makes one renewal fail.
-    public async Task<IReadOnlyCollection<Guid>> RenewRunningJobsAsync(
+    public async Task<IReadOnlyCollection<RunningJobCancellation>> RenewRunningJobsWithModeAsync(
         DbContext context,
         IReadOnlyList<JobRunOwner> runs,
         DateTime now,
@@ -675,7 +688,12 @@ public sealed class PostgresWarpSqlQueries<TContext> : IWarpSqlQueries<TContext>
                 new NpgsqlParameter<DateTime>("now", DateTime.SpecifyKind(now, DateTimeKind.Utc)))
             .ToListAsync(ct);
 
-        return [.. renewed.Where(x => x.Mode != (int)CancellationMode.None).Select(x => x.Id)];
+        return
+        [
+            .. renewed
+                .Where(x => x.Mode != (int)CancellationMode.None)
+                .Select(x => new RunningJobCancellation(x.Id, (CancellationMode)x.Mode)),
+        ];
     }
 
     public async Task<ClusterTaskClaims> ClaimClusterTasksAsync(
