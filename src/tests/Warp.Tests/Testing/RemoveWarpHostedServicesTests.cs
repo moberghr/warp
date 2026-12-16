@@ -180,7 +180,7 @@ public sealed class RemoveWarpHostedServicesTests
             opt.AddClientObservability(x =>
             {
                 x.Sink = RecordingSink.Database;
-                x.AddIngestKey("app", "pk");
+                x.AllowOrigin("https://shop.test");
             });
             opt.AddMetrics(x => x.CollectMeter("remove-hosted"));
             opt.AddMetricBoard(x => x.Value("Volume", "c", check: MetricTileCheck.AtMost(10)));

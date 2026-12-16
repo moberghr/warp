@@ -1594,19 +1594,24 @@ When several applications share one Warp schema, set `opt.ApplicationName` (and 
 
 ## Client (Browser) Observability
 
-Opt-in. Collects errors, Core Web Vitals, logs and custom events from your frontend.
+Opt-in. Collects errors, Core Web Vitals, logs and custom events from your frontend. Needs only `app.MapWarpClientObservability()` and the script tag: no key, no registration. A page on another origin than the endpoint must be allowed with `o.AllowOrigin(...)`. `data-app` names the application; without it the dashboard shows the host, marked Unnamed.
 
 ```csharp
 opt.AddClientObservability(o =>
 {
-    o.AddIngestKey("shop-web", "pk_live_abc123");   // public write-only key -> trusted app name
-    o.AllowedOrigins.Add("https://shop.example.com");
+    o.AllowOrigin("https://shop.example.com");       // only for pages on another origin
     o.CaptureRemoteIp = false;                       // IP is personal data; opt in explicitly
     o.RedactUrl("/success/{key}");                   // a secret in a path: stored as the pattern, in every field
 });
 
 app.MapWarpClientObservability();   // POST /warp/ingest + GET /warp/ingest/client.js
 ```
+
+```html
+<script src="/warp/ingest/client.js" data-app="shop-web"></script>
+```
+
+`AddIngestKey` and `data-key` are obsolete (compiler warning CS0618); configured keys keep working until a later major version.
 
 `RedactUrl` takes literal segments, `{name}` for one whole segment and a last `{**rest}`; no constraints, optional parameters or partial segments, and the first segment must be literal. Applied in the browser and again at ingest. `CaptureRequests`, `CaptureBreadcrumbs` and `PersistSessionId` (all on by default) switch parts off. `window.warp.beforeSend = event => event` changes an event; returning nothing drops it.
 

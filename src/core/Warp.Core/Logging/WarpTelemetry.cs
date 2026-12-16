@@ -154,6 +154,11 @@ public static class WarpTelemetry
         unit: "{event}",
         description: "Total client (browser) events dropped because the recording channel was full. Recording is lossy by design; the browser is never blocked or failed.");
 
+    public static readonly Counter<long> ClientRequestsRejected = Meter.CreateCounter<long>(
+        "warp.client.requests.rejected",
+        unit: "{request}",
+        description: "Total client (browser) ingest requests refused. A browser on an origin that is not allowed is counted at its preflight. Tags: reason.");
+
     public static readonly Counter<long> ClientEvents = Meter.CreateCounter<long>(
         "warp.client.events",
         unit: "{event}",
@@ -520,6 +525,10 @@ public static class WarpTelemetry
         EndpointCalls.Add(1, tags);
         EndpointDuration.Record(durationMs, tags);
     }
+
+    /// <summary>Records one refused ingest request (§8.27). The origin stays off the tags: the request claims it.</summary>
+    internal static void RecordClientRequestRejected(string reason)
+        => ClientRequestsRejected.Add(1, new KeyValuePair<string, object?>("reason", reason));
 
     /// <summary>
     /// Records the always-on <c>warp.client.events</c> meter for one ingested browser event (§8.27), emitted by

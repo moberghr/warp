@@ -18,7 +18,7 @@ interface SentEvent {
   breadcrumbs?: { type: string; data?: string }[];
   props?: Record<string, unknown>;
 }
-interface SentBatch { key: string; session: string; release?: string; events: SentEvent[] }
+interface SentBatch { key?: string; app?: string; session: string; release?: string; events: SentEvent[] }
 interface Warp {
   log(level: string, message: string, props?: object): void;
   track(name: string, props?: object): void;
@@ -26,24 +26,31 @@ interface Warp {
 }
 type Handler = (event: unknown) => void;
 
-function openPage({ config = {}, attributes = {}, pathname = SECRET_PAGE, warp, baseURI, hasFetch = true }: {
-  config?: object; attributes?: Record<string, string>; pathname?: string; warp?: object; baseURI?: string; hasFetch?: boolean;
+function openPage({ config = {}, attributes = {}, pathname = SECRET_PAGE, warp, baseURI, hasFetch = true, refused = false }: {
+  config?: object; attributes?: Record<string, string>; pathname?: string; warp?: object; baseURI?: string; hasFetch?: boolean; refused?: boolean;
 } = {}) {
-  const posts: { body: string; batch: SentBatch }[] = [];
+  const posts: { body: string; batch: SentBatch; headers: Headers }[] = [];
   const pageCalls: { url: string; headers: Headers }[] = [];
   const beacons: string[] = [];
+  let caught = 0;
   const storage = new Map<string, string>();
   const handlers: Record<string, Handler> = {};
   const timers: (() => void)[] = [];
   const origin = 'https://shop.example';
   const location = { href: origin + pathname, origin, pathname };
   const endpoint = `${origin}/warp/ingest`;
-  const attrs: Record<string, string> = { 'data-key': 'pk', 'data-endpoint': endpoint, ...attributes };
+  const attrs: Record<string, string> = { 'data-endpoint': endpoint, ...attributes };
   const on = (type: string, handler: Handler) => { handlers[type] = handler; };
 
   const nativeFetch = (url: string, init: RequestInit) => {
     if (url === endpoint) {
-      posts.push({ body: init.body as string, batch: JSON.parse(init.body as string) });
+      posts.push({ body: init.body as string, batch: JSON.parse(init.body as string), headers: new Headers(init.headers) });
+      // What fetch does when a preflight is refused. The page hears of it only if nobody catches it.
+      if (refused) {
+        const failed = new Promise<{ status: number }>(() => undefined);
+        failed.catch = () => { caught++; return failed as Promise<never>; };
+        return failed;
+      }
     } else {
       pageCalls.push({ url, headers: new Headers(init?.headers) });
     }
@@ -76,6 +83,7 @@ function openPage({ config = {}, attributes = {}, pathname = SECRET_PAGE, warp, 
 
   return {
     warp: window.warp as Warp,
+    caught: () => caught,
     posts, pageCalls, beacons, storage, location, handlers, history,
     fetch: (url: string) => window.fetch(url, {}),
     fail: (message: string, stack?: string) => handlers.error({ message, error: { name: 'TypeError', message, stack } }),
@@ -127,7 +135,7 @@ describe('URL patterns', () => {
     expect(JSON.stringify([...page.storage])).not.toContain('SECRET');
     expect(page.posts).toHaveLength(1);
     expect(page.posts[0].body).not.toContain('SECRET');
-    expect(Object.keys(page.posts[0].batch).filter(name => name !== 'release').sort()).toEqual(['events', 'key', 'session']);
+    expect(Object.keys(page.posts[0].batch).filter(name => name !== 'release').sort()).toEqual(['events', 'session']);
     // The other places a browser offers.
     expect(script).not.toMatch(/localStorage|indexedDB|document\.cookie|caches\b|window\.name/);
   });
@@ -292,6 +300,40 @@ describe('URL patterns', () => {
       'GET /api/orders/public/{key}/{**rest} -> 200', '/success/{key}', '/success/{key}',
     ]);
   });
+});
+
+describe('the name of the frontend', () => {
+  it.each([{}, patterns])('is data-app, with no key, with options %j', (config) => {
+    const page = openPage({ config, attributes: { 'data-app': 'shop-web' } });
+    page.warp.track('x');
+    page.send();
+    expect(page.posts[0].batch.app).toBe('shop-web');
+    expect(page.posts[0].batch).not.toHaveProperty('key');
+    expect(page.posts[0].headers.has('x-warp-key')).toBe(false);
+  });
+
+  it('is left out when it repeats a secret of the URL, so the events are not refused', () => {
+    const page = openPage({ config: patterns, attributes: { 'data-app': 'SECRET1' }, pathname: '/success/SECRET1' });
+    page.warp.track('x');
+    expect(page.send()).toHaveLength(1);
+    expect(page.posts[0].batch).not.toHaveProperty('app');
+    expect(page.posts[0].body).not.toContain('SECRET1');
+  });
+
+  it('can still come from an obsolete key', () => {
+    const page = openPage({ attributes: { 'data-key': 'pk' } });
+    page.warp.track('x');
+    page.send();
+    expect(page.posts[0].batch.key).toBe('pk');
+    expect(page.posts[0].headers.get('x-warp-key')).toBe('pk');
+  });
+});
+
+it('a refused post is caught, so it is not reported as an error of the page', () => {
+  const page = openPage({ refused: true });
+  page.warp.track('x');
+  page.send();
+  expect(page.caught()).toBe(1);
 });
 
 describe('breadcrumb URLs with patterns set', () => {

@@ -1,5 +1,6 @@
 import type { InternalAxiosRequestConfig, AxiosResponse } from 'axios';
 import * as data from './data';
+import { demoClientSetup } from './data/clientFrontends';
 import { decodeUrlSafeId } from '@/lib/urlSafeId';
 import { matchesJobType } from '@/pages/jobs/jobTypeMatch';
 import { demoAdapters, demoAdapterDetails, demoAdapterCalls } from './data/adapters';
@@ -108,6 +109,11 @@ export function createDemoAdapter(isLoginMode: boolean) {
     const applicationResult = routeApplications(method, url, config);
     if (applicationResult !== undefined) {
       return applicationResult;
+    }
+
+    // Setup of browser frontends (§8.27).
+    if (url === '/client/setup') {
+      return resolve(demoClientSetup, config);
     }
 
     // Issues: error grouping (§8.29) — always-on Core feature. The detail route (and its status

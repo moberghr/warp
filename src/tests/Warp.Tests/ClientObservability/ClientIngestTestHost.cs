@@ -26,12 +26,16 @@ internal sealed class ClientIngestTestHost : IClientEventRecorder, IAsyncDisposa
         builder.Services.AddSingleton(TimeProvider.System);
         builder.Services.Configure<WarpClientObservabilityOptions>(x =>
         {
+#pragma warning disable CS0618 // A key gives these tests any application name they ask for.
             x.AddIngestKey(application, "pk_test");
+#pragma warning restore CS0618
             configure?.Invoke(x);
         });
         builder.Services.AddSingleton(x => new ClientIngestRateLimiter(
             x.GetRequiredService<IOptions<WarpClientObservabilityOptions>>().Value.RateLimitPerMinute,
             x.GetRequiredService<TimeProvider>()));
+        builder.Services.AddSingleton<ClientFrontends>();
+        builder.Services.AddSingleton<ClientIngestRejections>();
         builder.Services.AddSingleton<IClientEventRecorder>(this);
 
         _app = builder.Build();
