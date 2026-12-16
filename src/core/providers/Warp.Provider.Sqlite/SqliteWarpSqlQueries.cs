@@ -34,7 +34,7 @@ namespace Warp.Provider.Sqlite;
 /// replace that one, and the database's clock on the other providers stays real).
 /// </para>
 /// </summary>
-public sealed class SqliteWarpSqlQueries<TContext> : IWarpSqlQueries<TContext>
+internal sealed class SqliteWarpSqlQueries<TContext> : IWarpSqlQueries<TContext>
     where TContext : DbContext
 {
     // A version-4 UUID per row, in the upper-case text EF stores a Guid as. randomblob() and random() are evaluated

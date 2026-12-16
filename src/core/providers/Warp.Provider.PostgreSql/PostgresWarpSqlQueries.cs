@@ -13,7 +13,7 @@ namespace Warp.Provider.PostgreSql;
 /// statement (not via a regex-rewriting interceptor). SQL templates are built once from the
 /// EF model and cached on this singleton — per-call cost is just parameter binding.
 /// </summary>
-public sealed class PostgresWarpSqlQueries<TContext> : IWarpSqlQueries<TContext>
+internal sealed class PostgresWarpSqlQueries<TContext> : IWarpSqlQueries<TContext>
     where TContext : DbContext
 {
     // Prepended to the job claims (rule 6.21): within the claim's command, a plan that sorts is priced out.
