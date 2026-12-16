@@ -273,6 +273,7 @@ public abstract class ClientApplicationQueryTestsBase : IAsyncLifetime
         var now = Now();
         var first = Error("TypeError", "/cart", now.AddHours(-2), "a", "1.0");
         var second = Error("TypeError", "/cart", now.AddHours(-1), "b", "1.0");
+        second.TraceId = Guid.NewGuid();
         await InsertAsync(
             first,
             second,
@@ -281,7 +282,7 @@ public abstract class ClientApplicationQueryTestsBase : IAsyncLifetime
 
         var events = await CreateService().GetIssueEvents(App, ErrorFingerprint.Compute(ErrorSource.Client, "TypeError", "/cart"), Ct);
 
-        events.Select(x => x.Id).ShouldBe([second.Id, first.Id]);
+        events.Select(x => (x.Id, x.RelatedTraceId)).ShouldBe([(second.Id, second.TraceId), (first.Id, null)]);
     }
 
     // Whole seconds: SQL Server and PostgreSQL round finer ones differently, and these tests compare a first occurrence.

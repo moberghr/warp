@@ -209,4 +209,7 @@ public sealed class ClientIssueEventModel
     public string? Release { get; init; }
 
     public string? SessionId { get; init; }
+
+    /// <summary>The trace of the last API request that failed shortly before the error: possibly related, by time only.</summary>
+    public Guid? RelatedTraceId { get; init; }
 }

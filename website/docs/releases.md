@@ -44,6 +44,8 @@ Clicking a frontend opens its own page: errors and error-free sessions against t
 
 **A browser issue shows the frontend's release.** Its first and last seen version were those of the server that received the error; they are now the release the page sent (`data-release`), or nothing when it sent none. An issue first seen before this release keeps the server's version as its first one. For every source, an issue whose first errors came from two versions now names the earlier one, and an error that arrives late no longer takes the last seen version back.
 
+**A browser error links to the request that failed just before it.** `client.js` puts the trace id of the last failed API request (no response or a 5xx, at most 30 seconds earlier) on an error, and the issue, the event and the session timeline link to that trace as **possibly related** ([Session correlation](./features/client-observability.md#session-correlation-client--server)). The trace itself does not list the error.
+
 - **API, additive:** `ApplicationSummaryModel.Client` and `ApplicationDetailModel.Client` (`client` in the JSON). `GET {prefix}/api/applications` now also returns frontends without a process, with `instanceCount: 0`: a script that alerts on `liveInstanceCount == 0` should also check `instanceCount > 0`.
 - **API, additive:** `IClientApplicationQueryService`, `GET {prefix}/api/client/overview` and `GET {prefix}/api/client/issues/{fingerprint}/events`. `ErrorFingerprint.ComputeForOccurrence` gives the issue an occurrence belongs to.
 

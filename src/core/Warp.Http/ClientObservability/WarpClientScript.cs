@@ -64,12 +64,16 @@ public static class WarpClientScript
   };
   window.warp = warp;
 
+  // The last API call that failed, for an error that follows it. A guess by time, so the server only calls it related.
+  var failedCall = null;
+  function relatedTrace() { return failedCall && Date.now() - failedCall.at < 30000 ? failedCall.traceId : undefined; }
+
   window.addEventListener('error', function (e) {
-    enqueue({ type: 'error', name: (e.error && e.error.name) || 'Error', message: (e.message || (e.error && e.error.message)), stack: e.error && e.error.stack, breadcrumbs: crumbs.slice() });
+    enqueue({ type: 'error', name: (e.error && e.error.name) || 'Error', message: (e.message || (e.error && e.error.message)), stack: e.error && e.error.stack, traceId: relatedTrace(), breadcrumbs: crumbs.slice() });
   });
   window.addEventListener('unhandledrejection', function (e) {
     var r = e.reason || {};
-    enqueue({ type: 'error', name: r.name || 'UnhandledRejection', message: String(r.message || r), stack: r.stack, breadcrumbs: crumbs.slice() });
+    enqueue({ type: 'error', name: r.name || 'UnhandledRejection', message: String(r.message || r), stack: r.stack, traceId: relatedTrace(), breadcrumbs: crumbs.slice() });
   });
 
   document.addEventListener('click', function (e) { var t = e.target; crumb('click', t && t.tagName ? (t.tagName + (t.id ? '#' + t.id : '')) : 'node'); }, true);
@@ -100,16 +104,17 @@ public static class WarpClientScript
         } catch (e) { traceId = null; }
       }
       var start = (window.performance && performance.now) ? performance.now() : Date.now();
-      function done(status) {
+      function done(status, aborted) {
         var dur = ((window.performance && performance.now) ? performance.now() : Date.now()) - start;
         crumb('fetch', method + ' ' + reqUrl + ' -> ' + status);
         // Never record posts to the ingest endpoint itself (feedback loop).
         if (reqUrl.indexOf(endpoint) === -1) {
+          if (traceId && !aborted && (status === 0 || status >= 500)) { failedCall = { traceId: traceId, at: Date.now() }; }
           var pathOnly = reqUrl; try { pathOnly = new URL(reqUrl, location.href).pathname; } catch (e) { }
           enqueue({ type: 'request', name: method, value: Math.round(dur), url: pathOnly, traceId: traceId || undefined, props: { status: status } });
         }
       }
-      return nativeFetch.call(this, input, init).then(function (resp) { done(resp.status); return resp; }, function (err) { done(0); throw err; });
+      return nativeFetch.call(this, input, init).then(function (resp) { done(resp.status); return resp; }, function (err) { done(0, err && err.name === 'AbortError'); throw err; });
     };
   }
 

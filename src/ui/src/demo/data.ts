@@ -2068,8 +2068,8 @@ export function getClientIssueEventsDemo(): ClientIssueEvent[] {
   const message = "Cannot read properties of undefined (reading 'total')";
 
   return [
-    { id: 'ce-1', timestamp: ago(120), message, url: '/checkout', release: '1.4.2', sessionId: 'sess-8f3a2b1c' },
-    { id: 'ce-7', timestamp: ago(60 * 9), message, url: '/checkout', release: '1.4.2', sessionId: 'sess-77d0e2aa' },
+    { id: 'ce-1', timestamp: ago(120), message, url: '/checkout', release: '1.4.2', sessionId: 'sess-8f3a2b1c', relatedTraceId: '4bf92f3577b34da6a3ce929d0e0e4736' },
+    { id: 'ce-7', timestamp: ago(60 * 9), message, url: '/checkout', release: '1.4.2', sessionId: 'sess-77d0e2aa', relatedTraceId: null },
   ];
 }
 

@@ -96,7 +96,7 @@ export default function IssueDetailPage() {
             to={`/trace/${data.sampleTraceId}`}
             className="inline-flex items-center rounded-md border px-3 py-1.5 text-sm font-medium text-primary hover:bg-accent ml-auto"
           >
-            Jump to trace →
+            {data.source === ErrorSource.Client ? 'Possibly related trace →' : 'Jump to trace →'}
           </Link>
         )}
       </div>
@@ -149,7 +149,7 @@ export default function IssueDetailPage() {
           <Card>
             <CardContent className="p-0 divide-y">
               {data.recentSamples.map((sample, i) => (
-                <SampleRow key={`${sample.timestamp}-${i}`} sample={sample} />
+                <SampleRow key={`${sample.timestamp}-${i}`} sample={sample} traceLabel={data.source === ErrorSource.Client ? 'possibly related trace →' : 'trace →'} />
               ))}
             </CardContent>
           </Card>
@@ -174,7 +174,7 @@ export default function IssueDetailPage() {
 
 // One concrete occurrence in the recent-occurrences timeline: when it fired, the raw message, the
 // build it hit, and (when the row carries one) a jump to the full cross-source trace.
-function SampleRow({ sample }: { sample: ErrorSample }) {
+function SampleRow({ sample, traceLabel }: { sample: ErrorSample; traceLabel: string }) {
   return (
     <div className="flex items-start gap-3 p-3 text-sm">
       <span className="text-xs text-muted-foreground shrink-0 w-28">
@@ -188,7 +188,7 @@ function SampleRow({ sample }: { sample: ErrorSample }) {
       )}
       {sample.traceId && (
         <Link to={`/trace/${sample.traceId}`} className="text-xs text-primary hover:underline shrink-0">
-          trace →
+          {traceLabel}
         </Link>
       )}
     </div>
@@ -237,6 +237,9 @@ function ClientIssueEvents({ application, fingerprint }: { application: string; 
                 </Link>
                 {x.url && <span className="text-xs text-muted-foreground break-all">{x.url}</span>}
                 {x.release && <span className="rounded bg-muted px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground">{x.release}</span>}
+                {x.relatedTraceId && (
+                  <Link to={`/trace/${x.relatedTraceId}`} className="text-xs text-primary hover:underline shrink-0">possibly related trace →</Link>
+                )}
                 {x.sessionId && (
                   <Link to={`/client/sessions/${encodeURIComponent(x.sessionId)}`} className="text-xs text-primary hover:underline shrink-0">session →</Link>
                 )}

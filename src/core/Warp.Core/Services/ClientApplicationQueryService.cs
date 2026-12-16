@@ -158,6 +158,7 @@ internal sealed class ClientApplicationQueryService : IClientApplicationQuerySer
                         Url = x.Url,
                         Release = x.Release,
                         SessionId = x.SessionId,
+                        RelatedTraceId = x.TraceId,
                     }),
         ];
     }
@@ -410,6 +411,7 @@ internal sealed class ClientApplicationQueryService : IClientApplicationQuerySer
                     x.Timestamp,
                     x.SessionId,
                     x.Release,
+                    x.TraceId,
                 })
             .ToListAsync(ct);
 
@@ -434,7 +436,8 @@ internal sealed class ClientApplicationQueryService : IClientApplicationQuerySer
                 x.Url,
                 x.Timestamp,
                 x.SessionId,
-                string.IsNullOrEmpty(x.Release) ? null : x.Release);
+                string.IsNullOrEmpty(x.Release) ? null : x.Release,
+                x.TraceId);
         });
     }
 
@@ -629,5 +632,5 @@ internal sealed class ClientApplicationQueryService : IClientApplicationQuerySer
 
     private sealed record StoredRequest(string Method, string Path, double DurationMs, bool HasFailed, Guid? TraceId, string? SessionId);
 
-    private sealed record StoredError(Guid Id, string Fingerprint, string ExceptionType, string? Message, string? Url, DateTime Timestamp, string? SessionId, string? Release);
+    private sealed record StoredError(Guid Id, string Fingerprint, string ExceptionType, string? Message, string? Url, DateTime Timestamp, string? SessionId, string? Release, Guid? TraceId);
 }

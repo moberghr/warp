@@ -38,6 +38,9 @@ public abstract class TraceQueryTestsBase : IAsyncLifetime
         // 1) browser request (client)
         ctx.Set<ClientEventLog>().Add(new ClientEventLog { Application = "shop", Type = ClientEventType.Request, Name = "POST", Url = "/api/checkout", Value = 30, TraceId = trace, Timestamp = basis, ReceivedAt = basis });
 
+        // An error that names this trace as possibly related is not a part of it.
+        ctx.Set<ClientEventLog>().Add(new ClientEventLog { Application = "shop", Type = ClientEventType.Error, Name = "TypeError", TraceId = trace, Timestamp = basis, ReceivedAt = basis });
+
         // 2) server endpoint call
         ctx.Set<EndpointCallLog>().Add(new EndpointCallLog { Method = "POST", RouteTemplate = "/api/checkout", Operation = "Checkout", Outcome = AdapterCallOutcome.Success, StatusCode = 200, MachineName = "srv", DurationMs = 28, TraceId = trace, Timestamp = basis.AddMilliseconds(5) });
 

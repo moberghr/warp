@@ -99,6 +99,8 @@ The shipped script propagates two W3C headers on same-origin API calls, so a fro
 
 The **Client → session timeline** page uses this: it merges the session's client events (errors, logs, vitals, custom events, and the API **requests** it made) with the **server endpoint calls** stamped with that session id, in one chronological view — then each request/server row links into the [unified trace view](./tracing.md). One session, client and server, on one page. A long session (a tab left open all day) shows its most recent 500 client events and 500 server calls, and says so.
 
+An error event carries the trace id of the last same-origin request that failed (no response or a 5xx) in the 30 seconds before it. The dashboard links it as **possibly related**: the two are close in time, which does not prove that one caused the other, so the error is not drawn as a part of that trace.
+
 A trace id identifies *one action* end-to-end; a session id groups *all the actions* in a visit — they're complementary, and Warp propagates both.
 
 ## API

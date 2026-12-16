@@ -142,6 +142,7 @@ describe('a browser issue', () => {
     expect(await screen.findByText('Browser events in admin-web')).toBeTruthy();
     await waitFor(() => expect(hrefs()).toContain('/client/events/ce-7'));
     expect(requests.find((x) => x.url?.startsWith('/client/issues/'))?.params.application).toBe('admin-web');
+    expect(screen.getAllByRole('link', { name: 'possibly related trace →' })[0].getAttribute('href')).toBe('/trace/4bf92f3577b34da6a3ce929d0e0e4736');
   });
 
   it('is not asked for on an issue from another source', async () => {

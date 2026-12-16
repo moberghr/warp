@@ -201,4 +201,6 @@ export interface ClientIssueEvent {
   url: string | null;
   release: string | null;
   sessionId: string | null;
+  /** The trace of a request that failed shortly before: possibly related, by time only. */
+  relatedTraceId: string | null;
 }
