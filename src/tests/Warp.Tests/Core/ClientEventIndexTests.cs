@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using Shouldly;
+using Warp.Tests.Helpers;
 
 namespace Warp.Tests.Core;
 
@@ -16,7 +17,7 @@ public class ClientEventIndexTests
         var options = new DbContextOptionsBuilder<TestContext>()
             .UseNpgsql("Host=dummy")
             .UseSnakeCaseNamingConvention()
-            .EnableServiceProviderCaching(false)
+            .Uncached()
             .Options;
 
         Index(options, "ix_client_event_log_application_timestamp_type").ShouldEndWith("(application, timestamp, type) INCLUDE (session_id, release, fingerprint);");
@@ -27,7 +28,7 @@ public class ClientEventIndexTests
     {
         var options = new DbContextOptionsBuilder<TestContext>()
             .UseSqlServer("Server=dummy")
-            .EnableServiceProviderCaching(false)
+            .Uncached()
             .Options;
 
         Index(options, "IX_ClientEventLog_Application_Timestamp_Type").ShouldEndWith("([Application], [Timestamp], [Type]) INCLUDE ([SessionId], [Release], [Fingerprint]);");
@@ -38,7 +39,7 @@ public class ClientEventIndexTests
     {
         var options = new DbContextOptionsBuilder<TestContext>()
             .UseSqlite("Data Source=dummy")
-            .EnableServiceProviderCaching(false)
+            .Uncached()
             .Options;
 
         Index(options, "IX_ClientEventLog_Application_Timestamp_Type").ShouldEndWith("(\"Application\", \"Timestamp\", \"Type\");");

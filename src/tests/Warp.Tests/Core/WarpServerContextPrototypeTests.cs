@@ -7,6 +7,7 @@ using Shouldly;
 using Warp.Core;
 using Warp.Core.Data.Entities;
 using Warp.Core.Entities;
+using Warp.Tests.Helpers;
 
 namespace Warp.Tests.Core;
 
@@ -133,12 +134,16 @@ public sealed class WarpServerContextPrototypeTests
     private static ServiceProvider BuildProvider()
     {
         var services = new ServiceCollection();
+
+        // Not cached: Warp's mirror built by hand is a shape no host has (EfServiceProviderCaching).
         services.AddDbContext<SnakeContext>(x => x
             .UseNpgsql(DummyConnection)
-            .UseSnakeCaseNamingConvention());
+            .UseSnakeCaseNamingConvention()
+            .Uncached());
         services.AddDbContext<WarpContext<SnakeContext>>((sp, x) => x
             .UseNpgsql(DummyConnection)
-            .UseWarpServerModel(new WarpConfiguration(), sp.GetRequiredService<IWarpServerModelNames>()));
+            .UseWarpServerModel(new WarpConfiguration(), sp.GetRequiredService<IWarpServerModelNames>())
+            .Uncached());
         services.AddSingleton<IWarpServerModelNames>(sp =>
             new WarpServerModelNames<SnakeContext>(sp.GetRequiredService<IServiceScopeFactory>()));
 
