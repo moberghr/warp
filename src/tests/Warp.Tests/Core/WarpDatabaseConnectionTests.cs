@@ -5,6 +5,7 @@ using Npgsql;
 using Shouldly;
 using Warp.Core;
 using Warp.Core.Notifications;
+using Warp.Tests.Helpers;
 
 namespace Warp.Tests.Core;
 
@@ -70,7 +71,7 @@ public class WarpDatabaseConnectionTests
         await using var dataSource = NpgsqlDataSource.Create("Host=warp-datasource-test;Database=warp;Username=u");
         var services = new ServiceCollection();
         services.AddLogging();
-        services.AddDbContext<TestContext>(x => x.UseNpgsql(dataSource).UseSnakeCaseNamingConvention());
+        services.AddDbContext<TestContext>(x => x.UseNpgsql(dataSource).UseSnakeCaseNamingConvention().Uncached());
         services.AddWarp<TestContext>();
         await using var provider = services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true });
         var connection = provider.GetRequiredService<WarpDatabaseConnection<TestContext>>();
@@ -86,11 +87,13 @@ public class WarpDatabaseConnectionTests
     private static List<Microsoft.EntityFrameworkCore.Diagnostics.IInterceptor> Interceptors(DbContextOptions options) =>
         options.FindExtension<CoreOptionsExtension>()?.Interceptors?.ToList() ?? [];
 
+    // Not cached: the application's own options, read back without Warp's additions, are a shape only this class
+    // builds in the NoDb process (EfServiceProviderCaching).
     private static ServiceProvider BuildProvider(Action<IServiceCollection> addWarp)
     {
         var services = new ServiceCollection();
         services.AddLogging();
-        services.AddDbContext<TestContext>(x => x.UseNpgsql(ConnectionString).UseSnakeCaseNamingConvention());
+        services.AddDbContext<TestContext>(x => x.UseNpgsql(ConnectionString).UseSnakeCaseNamingConvention().Uncached());
         addWarp(services);
 
         return services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true });
