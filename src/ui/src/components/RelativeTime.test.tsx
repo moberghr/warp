@@ -48,4 +48,21 @@ describe('RelativeTime', () => {
 
     expect(screen.getByText('(due now)')).toBeTruthy();
   });
+
+  // The column must not move when the label changes length, so in a table cell its slot has a minimum width
+  // (lib/relativeTimeSlot). No layout in happy-dom: the class is the contract.
+  it.each([
+    ['past', 'absolute', '[td_&]:min-w-[13ch]'],
+    ['past', 'relative', '[td_&]:min-w-[13ch]'],
+    ['countdown', 'absolute', '[td_&]:min-w-[18ch]'],
+    ['countdown', 'relative', '[td_&]:min-w-[18ch]'],
+  ] as const)('keeps room for the longest %s label in a table cell (%s)', (tense, display, minWidth) => {
+    render(<RelativeTime date="2026-05-25T11:10:00Z" tense={tense} display={display} />);
+
+    const slot = screen.getByText(/in 10 minutes/);
+
+    expect(slot.classList.contains(minWidth)).toBe(true);
+    expect(slot.classList.contains('[td_&]:inline-block')).toBe(true);
+    expect(slot.classList.contains('tabular-nums')).toBe(true);
+  });
 });
