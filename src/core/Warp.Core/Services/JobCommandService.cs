@@ -18,7 +18,8 @@ public interface IJobCommandService
     /// Cancels a running job: its handler's <c>CancellationToken</c> is cancelled and, once the handler has
     /// stopped, the job ends <c>Failed</c> with <see cref="OutcomeReason.Cancelled"/>. It is not retried,
     /// whatever its retry budget, and it stays until it is requeued or deleted. A job that is not
-    /// <c>Processing</c> is left as it is, as is one whose deletion is already pending; a handler that ignores
+    /// <c>Processing</c> is left as it is, as is one whose deletion is already pending and a running message or
+    /// batch, which ends when its children do (see <see cref="CancelBatch"/>); a handler that ignores
     /// its token and finishes ends <c>Completed</c>. Throws <see cref="ArgumentException"/> when the job does
     /// not exist. Use <see cref="DeleteJob"/> to stop a running job and delete it.
     /// </summary>
@@ -86,8 +87,10 @@ public class JobCommandService<TContext> : IJobCommandService
 
         // Only a running job can be cancelled: one that is not running has no handler to stop, and failing a
         // job that never ran would count a failure that did not happen. A pending delete is the stronger
-        // request and stays; a pending cancel needs no second log row.
-        if (job.CurrentState != State.Processing || job.CancellationMode != CancellationMode.None)
+        // request and stays; a pending cancel needs no second log row. A running message or batch has no
+        // handler either: no worker watches it, so the mark would never be read, and the Orchestrator ends it
+        // from its children (rule 2.1).
+        if (job.CurrentState != State.Processing || job.CancellationMode != CancellationMode.None || job.Kind != JobKind.Job)
         {
             await transaction.RollbackAsync();
             return;
@@ -121,7 +124,10 @@ public class JobCommandService<TContext> : IJobCommandService
             throw new ArgumentException("Job not found.", nameof(jobId));
         }
 
-        if (job.CurrentState == State.Deleted)
+        // A running message or batch is the Orchestrator's to end, from its children, as RequeueJob leaves it too:
+        // no worker would read a mark on it, so it would only show "Cancelling..." until its children settled and
+        // then end as they did. A batch is stopped with CancelBatch.
+        if (job.CurrentState == State.Deleted || (job.CurrentState == State.Processing && job.Kind != JobKind.Job))
         {
             await transaction.RollbackAsync();
             return;
@@ -334,11 +340,13 @@ public class JobCommandService<TContext> : IJobCommandService
                 // job, with no half-updates and no log/counter rows for the loser.
                 //
                 // Processing jobs don't flip state here: we signal graceful cancellation and
-                // let RunningJobMonitor pick it up — same contract as the single-job path.
+                // let RunningJobMonitor pick it up — same contract as the single-job path, which leaves a
+                // running message or batch to the Orchestrator (skipped here).
                 var affected = sourceState == State.Processing
                     ? await _context.Set<Job>()
                         .Where(x => ids.Contains(x.Id))
                         .Where(x => x.CurrentState == State.Processing)
+                        .Where(x => x.Kind == JobKind.Job)
                         .ExecuteUpdateAsync(s => s
                             .SetProperty(j => j.CancellationMode, CancellationMode.Graceful))
                     : await _context.Set<Job>()
@@ -361,6 +369,7 @@ public class JobCommandService<TContext> : IJobCommandService
                         .AsNoTracking()
                         .Where(x => ids.Contains(x.Id))
                         .Where(x => x.CurrentState == State.Processing)
+                        .Where(x => x.Kind == JobKind.Job)
                         .Where(x => x.CancellationMode == CancellationMode.Graceful)
                         .Select(x => x.Id)
                         .ToListAsync()

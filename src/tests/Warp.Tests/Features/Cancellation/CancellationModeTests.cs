@@ -136,6 +136,65 @@ public abstract class CancellationModeTestsBase : IAsyncLifetime
         exception.ParamName.ShouldBe("jobId");
     }
 
+    // A running message or batch has no handler of its own: no worker watches it, so a mark on it was never read,
+    // and the Orchestrator ends it from its children. Cancel leaves it as it is, as it does any job it cannot stop.
+    [TimedTheory]
+    [InlineData(JobKind.Message)]
+    [InlineData(JobKind.Batch)]
+    public async Task CancelJob_WhenARunningMessageOrBatch_LeavesItAsItIs(JobKind kind)
+    {
+        // Arrange
+        var jobId = await InsertJobAsync(State.Processing, kind: kind);
+
+        // Act
+        var svc = Warp.Tests.Helpers.TestTasks.CreateJobCommandService(_fixture.CreateContext());
+        await svc.CancelJob(jobId);
+
+        // Assert
+        await AssertUntouchedAsync(jobId);
+    }
+
+    // Like Cancel, and like Requeue on a running job: a running parent is the Orchestrator's to end. A batch is
+    // stopped through CancelBatch, which deletes its unfinished descendants.
+    [TimedTheory]
+    [InlineData(JobKind.Message)]
+    [InlineData(JobKind.Batch)]
+    public async Task DeleteJob_WhenARunningMessageOrBatch_LeavesItAsItIs(JobKind kind)
+    {
+        // Arrange
+        var jobId = await InsertJobAsync(State.Processing, kind: kind);
+
+        // Act
+        var svc = Warp.Tests.Helpers.TestTasks.CreateJobCommandService(_fixture.CreateContext());
+        await svc.DeleteJob(jobId);
+
+        // Assert
+        await AssertUntouchedAsync(jobId);
+    }
+
+    // The bulk delete agrees with the single one: the running job beside it is marked, the running parent skipped.
+    [TimedTheory]
+    [InlineData(JobKind.Message)]
+    [InlineData(JobKind.Batch)]
+    public async Task BulkDeleteJobs_WhenARunningMessageOrBatch_SkipsIt(JobKind kind)
+    {
+        // Arrange
+        var parentId = await InsertJobAsync(State.Processing, kind: kind);
+        var jobId = await InsertJobAsync(State.Processing);
+
+        // Act
+        var svc = Warp.Tests.Helpers.TestTasks.CreateJobCommandService(_fixture.CreateContext());
+        var result = await svc.BulkDeleteJobs([parentId, jobId]);
+
+        // Assert
+        result.Succeeded.ShouldBe(1);
+        result.Skipped.ShouldBe(1);
+        await AssertUntouchedAsync(parentId);
+        var readCtx = _fixture.CreateContext();
+        var job = await readCtx.Set<Job>().FirstAsync(x => x.Id == jobId, Xunit.TestContext.Current.CancellationToken);
+        job.CancellationMode.ShouldBe(CancellationMode.Graceful);
+    }
+
     // Delete after Cancel, while the job is still running: the delete wins, so the job ends Deleted.
     [TimedFact]
     public async Task DeleteJob_WhenACancelIsPending_BecomesADelete()
@@ -214,14 +273,25 @@ public abstract class CancellationModeTestsBase : IAsyncLifetime
         job.ExpireAt.ShouldNotBeNull();
     }
 
-    private async Task<Guid> InsertJobAsync(State state, CancellationMode mode = CancellationMode.None)
+    private async Task AssertUntouchedAsync(Guid jobId)
+    {
+        var readCtx = _fixture.CreateContext();
+        var job = await readCtx.Set<Job>().FirstAsync(x => x.Id == jobId, Xunit.TestContext.Current.CancellationToken);
+        job.CurrentState.ShouldBe(State.Processing);
+        job.CancellationMode.ShouldBe(CancellationMode.None);
+        job.ExpireAt.ShouldBeNull();
+        (await readCtx.Set<JobLog>().CountAsync(x => x.JobId == jobId, Xunit.TestContext.Current.CancellationToken)).ShouldBe(0);
+        (await readCtx.Set<Counter>().CountAsync(Xunit.TestContext.Current.CancellationToken)).ShouldBe(0);
+    }
+
+    private async Task<Guid> InsertJobAsync(State state, CancellationMode mode = CancellationMode.None, JobKind kind = JobKind.Job)
     {
         var ctx = _fixture.CreateContext();
         var jobId = Guid.NewGuid();
         ctx.Set<Job>().Add(new Job
         {
             Id = jobId,
-            Kind = JobKind.Job,
+            Kind = kind,
             CurrentState = state,
             CancellationMode = mode,
             CreateTime = DateTime.UtcNow,
