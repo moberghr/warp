@@ -61,7 +61,8 @@ public interface IJobQueryService
     /// <summary>
     /// Jobs of one type in every state, or in <paramref name="state"/>. <paramref name="type"/> is the stored
     /// assembly-qualified name, matched exactly, or the type's full name without its assembly
-    /// (<c>Shop.Jobs.SendEmail</c>, as an issue's culprit has it), which matches that type in any assembly version.
+    /// (<c>Shop.Jobs.SendEmail</c>, as an issue's culprit has it), which matches every stored name that continues
+    /// with a comma right after it (see <see cref="JobListFilter.Type"/>).
     /// </summary>
     Task<PagedList<JobModel>> GetJobsByType(BaseListRequest request, string type, State? state, string? application = null);
 

@@ -46,10 +46,26 @@ describe('jobs-by-type header metrics', () => {
     expect(jobTypeStat([v1, other], 'Shop.Send')).toEqual({ stat: v1, rows: 1 });
   });
 
-  it('adds up the assembly versions of a type given without its assembly', () => {
+  it('adds up the matching rows of a type given without its assembly', () => {
     expect(jobTypeStat([v1, v2, other], 'Shop.Send')).toEqual({
       stat: { identifier: 'Shop.Send', executedCount: 400, errorCount: 10, errorRate: 0.025, avgDurationMs: 125, p95DurationMs: 1000, p99DurationMs: 2500 },
       rows: 2,
+    });
+  });
+
+  // A row whose executions all failed before the handler ran has a count but no histogram (percentiles 0): it bounds
+  // nothing, so the percentiles are the largest over the timed rows, and stay 0 (shown as "—") when none was timed.
+  it('bounds the percentiles over the timed rows only', () => {
+    const untimed = row('Shop.Send, Shop, Version=3.0.0.0, Culture=neutral, PublicKeyToken=null', 100, 100, 0, 0, 0);
+
+    expect(jobTypeStat([v1, untimed], 'Shop.Send')).toEqual({
+      stat: { identifier: 'Shop.Send', executedCount: 400, errorCount: 103, errorRate: 103 / 400, avgDurationMs: 75, p95DurationMs: 250, p99DurationMs: 500 },
+      rows: 2,
+    });
+    expect(jobTypeStat([untimed, { ...untimed, identifier: 'Shop.Send, Shop, Version=4.0.0.0' }], 'Shop.Send')?.stat).toMatchObject({
+      executedCount: 200,
+      p95DurationMs: 0,
+      p99DurationMs: 0,
     });
   });
 

@@ -13,7 +13,8 @@ public sealed record JobListFilter
     /// <summary>
     /// The stored assembly-qualified type name, matched exactly (see <see cref="AnyVersion"/>), or the type's full
     /// name without any assembly part (<c>Shop.Jobs.SendEmail</c>, as an issue's culprit has it), which matches
-    /// that type in any assembly and version.
+    /// every stored name that continues with a comma right after it: that type in any assembly and version, and,
+    /// for a generic type, whose culprit ends inside its first type argument, every type sharing that prefix.
     /// </summary>
     public string Type { get; init; } = string.Empty;
 

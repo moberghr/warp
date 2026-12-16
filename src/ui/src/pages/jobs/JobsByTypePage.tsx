@@ -56,7 +56,7 @@ export default function JobsByTypePage() {
   });
 
   // Look this identifier up in the chosen dimension, as the list matches it (a type given without its assembly
-  // covers every assembly version of it, #478). Self-handling jobs match in both; a routed
+  // covers every stored name that continues with a comma right after it, #478). Self-handling jobs match in both; a routed
   // message matches its type in byType and its handler in byHandler (identifiers differ), so the toggle
   // gracefully shows "no metrics" when the current type isn't present in the selected view.
   const stat = useMemo(
@@ -160,7 +160,7 @@ function MetricsHeader({
   onDimensionChange: (dimension: 'type' | 'handler') => void;
 }) {
   const stat = found?.stat ?? null;
-  // Several assembly versions added up: the percentile of them all is not known, only that none exceeds the largest.
+  // Several matching rows added up: the percentile of them all is not known, only that none exceeds the largest.
   const bound = found && found.rows > 1 ? '≤ ' : '';
 
   return (
@@ -175,7 +175,7 @@ function MetricsHeader({
 
       {found && found.rows > 1 && (
         <p className="mb-2 text-xs text-muted-foreground">
-          Added up over {found.rows} assembly versions of this {dimension === 'type' ? 'type' : 'handler'}; the percentiles are upper bounds.
+          Added up over {found.rows} matching {dimension === 'type' ? 'types' : 'handlers'}; the percentiles are upper bounds.
         </p>
       )}
 

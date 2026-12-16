@@ -14,17 +14,23 @@ export function matchesJobType(stored: string, type: string): boolean {
   return type !== '' && !type.includes(',') && stored.startsWith(`${type},`);
 }
 
-/** The execution metrics of one type, and how many metric rows (assembly versions of the type) they add up. */
+/** The execution metrics of one type, and how many matching metric rows they add up. */
 export interface JobTypeStat {
   stat: JobExecutionStatModel;
-  /** More than one: the percentiles are upper bounds, the largest of the rows'. */
+  /**
+   * More than one: the percentiles are upper bounds, the largest of the rows'. A row with executions but no timing
+   * (every one failed before the handler ran, so no histogram: percentile 0) bounds nothing, so the bound is over
+   * the timed executions only.
+   */
   rows: number;
 }
 
 /**
  * The jobs-by-type header's metrics for `type`. The metric rows are keyed by the stored assembly-qualified name, so
- * a type given without its assembly can match one row per deployed assembly version: their counts add up, the
- * average is weighted by executions, and the percentile of the union is at most the largest of the rows'.
+ * a type given without its assembly can match several rows: one per deployed assembly version, the same full name in
+ * another assembly, and, for a generic type whose name ends inside its first type argument, other types sharing that
+ * prefix. Their counts add up, the average is weighted by executions, and the percentile of the union is at most the
+ * largest of the rows'.
  */
 export function jobTypeStat(rows: JobExecutionStatModel[] | undefined, type: string): JobTypeStat | null {
   const matched = (rows ?? []).filter((x) => matchesJobType(x.identifier, type));
