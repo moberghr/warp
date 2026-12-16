@@ -15,12 +15,31 @@ internal readonly record struct TypeMatch(string? Pattern)
             return new TypeMatch(null);
         }
 
-        var escaped = value
+        return new TypeMatch(EscapeLiteral(value).Replace("]", "%]", StringComparison.Ordinal) + "%");
+    }
+
+    // A job TYPE given without any assembly part (no comma at all: `Shop.Send`) is the short name an issue's culprit
+    // and the telemetry carry (WarpTelemetry.GetShortTypeName: the stored name up to its first comma), while the job
+    // row stores the assembly-qualified name (#478). Such a name also matches every stored type that continues with
+    // a comma right after it, `Shop.Send,%`: the exact inverse of that cut, so `Shop.SendLater, …`, a nested
+    // `Shop.Send+Step, …` and a generic `Shop.Send`1[[…` are other types and do not match. The caller keeps the
+    // exact comparison beside it (a type stored without an assembly). Null for a name that has a comma: it carries
+    // its assembly and is matched as before.
+    public static string? ShortNamePattern(string value)
+    {
+        if (value.Length == 0 || value.Contains(',', StringComparison.Ordinal))
+        {
+            return null;
+        }
+
+        return EscapeLiteral(value) + ",%";
+    }
+
+    // `[` opens a character class on SQL Server; the other two providers read the escaped bracket as itself.
+    private static string EscapeLiteral(string value) =>
+        value
             .Replace("\\", "\\\\", StringComparison.Ordinal)
             .Replace("%", "\\%", StringComparison.Ordinal)
             .Replace("_", "\\_", StringComparison.Ordinal)
             .Replace("[", "\\[", StringComparison.Ordinal);
-
-        return new TypeMatch(escaped.Replace("]", "%]", StringComparison.Ordinal) + "%");
-    }
 }

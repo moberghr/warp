@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { ErrorGroupStatus, ErrorSource } from '@/types/issues';
-import { DEFAULT_ISSUES_FILTERS, TREND_MAX_HOURS, TREND_MIN_HOURS, parseIssuesParams, trendSlots, writeIssuesParams, type IssuesFilters } from './issuesModel';
+import { DEFAULT_ISSUES_FILTERS, TREND_MAX_HOURS, TREND_MIN_HOURS, affectedJobsLink, parseIssuesParams, trendSlots, writeIssuesParams, type IssuesFilters } from './issuesModel';
 
 const write = (filters: IssuesFilters) => writeIssuesParams(new URLSearchParams(), filters);
 
@@ -76,5 +76,37 @@ describe('issue trend slots', () => {
     const slots = trendSlots([{ hour: '2026-12-03T12:00:00Z', count: 2 }, { hour: '2026-12-03T12:30:00Z', count: 3 }], now);
 
     expect(slots.at(-1)?.count).toBe(5);
+  });
+});
+
+describe('"View affected jobs" link', () => {
+  it('opens the jobs-by-type list of a job-source issue with its culprit, the type without its assembly', () => {
+    expect(affectedJobsLink({ source: ErrorSource.Job, culprit: 'Reports.Jobs.NightlySummaryJob' })).toBe('/jobs/by-type/Reports.Jobs.NightlySummaryJob');
+  });
+
+  // Only a job's culprit is a job type: a route, an operation, a script location or a queue would open an empty list.
+  it.each([
+    [ErrorSource.Endpoint, 'POST /orders'],
+    [ErrorSource.Adapter, 'payments.Charge'],
+    [ErrorSource.Client, 'Checkout.tsx:42'],
+    [ErrorSource.Bridge, 'orders-queue'],
+  ])('is not offered for source %s (%s)', (source, culprit) => {
+    expect(affectedJobsLink({ source, culprit })).toBeNull();
+  });
+
+  // The overflow bucket and a job stored without a type carry a placeholder, not a type.
+  it.each(['{other}', 'job', '', '  ', null, undefined])('is not offered for the job culprit %j', (culprit) => {
+    expect(affectedJobsLink({ source: ErrorSource.Job, culprit })).toBeNull();
+  });
+
+  // A nested type has a `+`, a generic one a backtick and brackets (its culprit is cut inside the first argument).
+  it.each([
+    ['Acme.Orders+Ship', '/jobs/by-type/Acme.Orders%2BShip'],
+    ['Acme.Wrap`1[[Acme.Order', '/jobs/by-type/Acme.Wrap%601%5B%5BAcme.Order'],
+    ['Acme.Jobs.Send Mail', '/jobs/by-type/Acme.Jobs.Send%20Mail'],
+    ['Acme.Odd%2FName?x=1#y', '/jobs/by-type/Acme.Odd%252FName%3Fx%3D1%23y'],
+  ])('encodes %s as one path segment', (culprit, link) => {
+    expect(affectedJobsLink({ source: ErrorSource.Job, culprit })).toBe(link);
+    expect(decodeURIComponent(link.slice('/jobs/by-type/'.length))).toBe(culprit);
   });
 });
