@@ -1,4 +1,8 @@
+using System.Data.Common;
+using System.Text.RegularExpressions;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
+using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.Extensions.Options;
 using Shouldly;
 using Warp.Core;
@@ -219,6 +223,85 @@ public abstract class CancellationModeTestsBase : IAsyncLifetime
         (await readCtx.Set<Job>().FirstAsync(x => x.Id == deletableId, Xunit.TestContext.Current.CancellationToken)).CurrentState.ShouldBe(State.Deleted);
     }
 
+    // CancelBatch goes through the bulk delete, so a running nested batch is skipped like any running parent; its
+    // own unfinished descendants are still reached and cancelled, and it ends when they do.
+    [TimedFact]
+    public async Task CancelBatch_WithARunningNestedBatch_SkipsItAndCancelsItsDescendants()
+    {
+        // Arrange
+        var batchId = await InsertJobAsync(State.Processing, kind: JobKind.Batch);
+        var childId = await InsertJobAsync(State.Enqueued, parent: batchId);
+        var nestedId = await InsertJobAsync(State.Processing, kind: JobKind.Batch, parent: batchId);
+        var nestedRunningId = await InsertJobAsync(State.Processing, parent: nestedId);
+        var nestedWaitingId = await InsertJobAsync(State.Enqueued, parent: nestedId);
+
+        // Act
+        var svc = Warp.Tests.Helpers.TestTasks.CreateJobCommandService(_fixture.CreateContext());
+        var result = await svc.CancelBatch(batchId);
+
+        // Assert
+        result.Succeeded.ShouldBe(3);
+        result.Skipped.ShouldBe(1);
+        var readCtx = _fixture.CreateContext();
+        var jobs = await readCtx.Set<Job>()
+            .AsNoTracking()
+            .ToDictionaryAsync(x => x.Id, Xunit.TestContext.Current.CancellationToken);
+        jobs[nestedId].CurrentState.ShouldBe(State.Processing);
+        jobs[nestedId].CancellationMode.ShouldBe(CancellationMode.None);
+        jobs[nestedRunningId].CurrentState.ShouldBe(State.Processing);
+        jobs[nestedRunningId].CancellationMode.ShouldBe(CancellationMode.Graceful);
+        jobs[nestedWaitingId].CurrentState.ShouldBe(State.Deleted);
+        jobs[childId].CurrentState.ShouldBe(State.Deleted);
+        jobs[batchId].CancellationMode.ShouldBe(CancellationMode.None);
+    }
+
+    // Another caller deletes one of the jobs while this bulk delete runs, just before its update. The bulk delete
+    // locks its rows before it reads them, so the other caller cannot get in between: the rows it read are the rows
+    // it deletes, each counted, logged and announced once. Read without a lock, the job the other caller deleted was
+    // counted, logged and announced as this call's too.
+    [TimedFact]
+    public async Task BulkDeleteJobs_AnotherCallerDeletesAJobBeforeTheUpdate_CountsAndLogsOnlyWhatThisCallDeleted()
+    {
+        SqliteSkip.When(_fixture, "The bulk delete holds SQLite's one write lock for its whole transaction, so no other delete can run inside it.");
+
+        // Arrange
+        var raceId = await InsertJobAsync(State.Failed);
+        var otherId = await InsertJobAsync(State.Failed);
+        var competitor = new DeleteBeforeTheFirstUpdate(_fixture, raceId);
+        await using var baseCtx = _fixture.CreateContext();
+        var options = new DbContextOptionsBuilder<TestContext>((DbContextOptions<TestContext>)baseCtx.GetService<IDbContextOptions>())
+            .AddInterceptors(competitor)
+            .Options;
+
+        // Act
+        var svc = Warp.Tests.Helpers.TestTasks.CreateJobCommandService(new TestContext(options));
+        var result = await svc.BulkDeleteJobs([raceId, otherId]);
+
+        // Assert
+        competitor.Tried.ShouldBeTrue("the other caller never ran");
+        var readCtx = _fixture.CreateContext();
+        var deletedLogs = await readCtx.Set<JobLog>()
+            .AsNoTracking()
+            .Where(x => x.EventType == "Deleted")
+            .GroupBy(x => x.JobId)
+            .Select(x => new { JobId = x.Key, Count = x.Count() })
+            .ToDictionaryAsync(x => x.JobId, x => x.Count, Xunit.TestContext.Current.CancellationToken);
+        deletedLogs[raceId].ShouldBe(1);
+        deletedLogs[otherId].ShouldBe(1);
+        var deletedCounted = await readCtx.Set<Counter>()
+            .AsNoTracking()
+            .Where(x => x.Key == "stats:deleted")
+            .SumAsync(x => (long)x.Value, Xunit.TestContext.Current.CancellationToken);
+
+        // What this call counted as deleted is what it deleted: both jobs when it held them, one when the other
+        // caller got there first.
+        var ours = competitor.Deleted ? 1 : 2;
+        result.Succeeded.ShouldBe(ours);
+        result.Skipped.ShouldBe(2 - ours);
+        deletedCounted.ShouldBe(ours);
+        competitor.Deleted.ShouldBeFalse("the rows are locked before they are read");
+    }
+
     // Delete after Cancel, while the job is still running: the delete wins, so the job ends Deleted.
     [TimedFact]
     public async Task DeleteJob_WhenACancelIsPending_BecomesADelete()
@@ -308,13 +391,14 @@ public abstract class CancellationModeTestsBase : IAsyncLifetime
         (await readCtx.Set<Counter>().CountAsync(Xunit.TestContext.Current.CancellationToken)).ShouldBe(0);
     }
 
-    private async Task<Guid> InsertJobAsync(State state, CancellationMode mode = CancellationMode.None, JobKind kind = JobKind.Job)
+    private async Task<Guid> InsertJobAsync(State state, CancellationMode mode = CancellationMode.None, JobKind kind = JobKind.Job, Guid? parent = null)
     {
         var ctx = _fixture.CreateContext();
         var jobId = Guid.NewGuid();
         ctx.Set<Job>().Add(new Job
         {
             Id = jobId,
+            ParentJobId = parent,
             Kind = kind,
             CurrentState = state,
             CancellationMode = mode,
@@ -325,5 +409,76 @@ public abstract class CancellationModeTestsBase : IAsyncLifetime
         await ctx.SaveChangesAsync(Xunit.TestContext.Current.CancellationToken);
 
         return jobId;
+    }
+
+    // Before the first UPDATE the bulk delete sends, another caller tries to delete one job on a connection of its
+    // own, with a lock it does not wait for: it deletes the job (and logs it, as DeleteJob does) only if the row is
+    // free. No sleep: the attempt ends at once either way.
+    private sealed class DeleteBeforeTheFirstUpdate : DbCommandInterceptor
+    {
+        // SQL Server's update starts with SET NOCOUNT OFF.
+        private static readonly Regex UpdateStatement = new(@"^\s*(SET NOCOUNT OFF;\s*)?UPDATE\b", RegexOptions.IgnoreCase | RegexOptions.ExplicitCapture, TimeSpan.FromSeconds(1));
+        private readonly IDatabaseFixture _fixture;
+        private readonly Guid _jobId;
+        private int _tried;
+
+        public DeleteBeforeTheFirstUpdate(IDatabaseFixture fixture, Guid jobId)
+        {
+            _fixture = fixture;
+            _jobId = jobId;
+        }
+
+        public bool Tried => Volatile.Read(ref _tried) == 1;
+
+        public bool Deleted { get; private set; }
+
+        public override async ValueTask<InterceptionResult<int>> NonQueryExecutingAsync(DbCommand command, CommandEventData eventData, InterceptionResult<int> result, CancellationToken cancellationToken = default)
+        {
+            if (UpdateStatement.IsMatch(command.CommandText) && Interlocked.Exchange(ref _tried, 1) == 0)
+            {
+                Deleted = await TryDeleteAsync(cancellationToken);
+            }
+
+            return result;
+        }
+
+        private async Task<bool> TryDeleteAsync(CancellationToken cancellationToken)
+        {
+            await using var ctx = _fixture.CreateContext();
+            var job = ctx.Model.FindEntityType(typeof(Job))!;
+            var schema = job.GetSchema();
+            var table = job.GetTableName()!;
+            var id = job.FindProperty(nameof(Job.Id))!.GetColumnName();
+            var noWaitLock = ctx.Database.IsNpgsql()
+                ? $"SELECT \"{id}\" FROM \"{schema}\".\"{table}\" WHERE \"{id}\" = {{0}} FOR UPDATE NOWAIT"
+                : $"SELECT [{id}] FROM [{schema}].[{table}] WITH (UPDLOCK, ROWLOCK, NOWAIT) WHERE [{id}] = {{0}}";
+
+            await using var transaction = await ctx.Database.BeginTransactionAsync(cancellationToken);
+            try
+            {
+                await ctx.Database.ExecuteSqlRawAsync(noWaitLock, [_jobId], cancellationToken);
+            }
+            catch (DbException)
+            {
+                // The row is locked: the bulk delete holds it.
+                return false;
+            }
+
+            await ctx.Set<Job>()
+                .Where(x => x.Id == _jobId)
+                .ExecuteUpdateAsync(x => x.SetProperty(p => p.CurrentState, State.Deleted), cancellationToken);
+            ctx.Set<JobLog>().Add(new JobLog
+            {
+                JobId = _jobId,
+                EventType = "Deleted",
+                Timestamp = DateTime.UtcNow,
+                Level = "Information",
+                Message = $"Job {_jobId} was deleted",
+            });
+            await ctx.SaveChangesAsync(cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
+
+            return true;
+        }
     }
 }

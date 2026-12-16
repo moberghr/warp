@@ -291,6 +291,13 @@ public class JobCommandService<TContext> : IJobCommandService
 
         foreach (var chunk in uniqueIds.Chunk(chunkSize))
         {
+            // Lock the chunk's rows first, in id order (as BulkRequeueJobs does), and read their states under the
+            // lock: what is read is then exactly what the updates below change, so the counts, the log rows and the
+            // wake name only jobs this call changed. Read without a lock, a job another caller deleted in between
+            // was taken for one this call deleted. One global order, so concurrent bulk calls cannot deadlock.
+            await using var transaction = await _context.Database.BeginTransactionAsync();
+            await _sqlQueries.LockJobsByIdWaitAsync(_context, [.. chunk.Order()], default);
+
             var snapshot = await _context.Set<Job>()
                 .AsNoTracking()
                 .Where(x => chunk.Contains(x.Id))
@@ -299,6 +306,8 @@ public class JobCommandService<TContext> : IJobCommandService
                     {
                         x.Id,
                         x.CurrentState,
+                        x.Kind,
+                        x.ParentJobId,
                     })
                 .ToListAsync();
 
@@ -316,10 +325,10 @@ public class JobCommandService<TContext> : IJobCommandService
 
             if (groups.Count == 0)
             {
+                await transaction.RollbackAsync();
                 continue;
             }
 
-            await using var transaction = await _context.Database.BeginTransactionAsync();
             var parentsOfDeleted = new HashSet<Guid>();
             var deletedIds = new List<Guid>();
 
@@ -327,63 +336,31 @@ public class JobCommandService<TContext> : IJobCommandService
             {
                 var sourceState = group.Key;
 
-                // Sort ids — gives concurrent bulk callers identical UPDATE statements, so
-                // the engine plans an identical scan/lock order and no cycle can form across
-                // the row-lock acquisition phase.
-                var ids = group.Select(x => x.Id).Order().ToArray();
-
-                // Conditional UPDATE: only mutates rows still in sourceState. A concurrent
-                // RequeueJob holds the row lock from LockJobByIdWaitAsync; our UPDATE blocks
-                // behind it and re-evaluates the predicate after Requeue commits. If state
-                // moved off sourceState, the row is excluded. This is a tie-breaker, not a
-                // priority — whichever writer commits first wins, the loser observes the new
-                // state and skips. Either way exactly one of {Delete, Requeue} ever wins per
-                // job, with no half-updates and no log/counter rows for the loser.
-                //
-                // Processing jobs don't flip state here: we signal graceful cancellation and
-                // let RunningJobMonitor pick it up — same contract as the single-job path, which leaves a
-                // running message or batch to the Orchestrator (skipped here).
-                var affected = sourceState == State.Processing
-                    ? await _context.Set<Job>()
-                        .Where(x => ids.Contains(x.Id))
-                        .Where(x => x.CurrentState == State.Processing)
-                        .Where(x => x.Kind == JobKind.Job)
-                        .ExecuteUpdateAsync(s => s
-                            .SetProperty(j => j.CancellationMode, CancellationMode.Graceful))
-                    : await _context.Set<Job>()
-                        .Where(x => ids.Contains(x.Id))
-                        .Where(x => x.CurrentState == sourceState)
-                        .ExecuteUpdateAsync(s => s
-                            .SetProperty(j => j.CurrentState, State.Deleted)
-                            .SetProperty(j => j.ExpireAt, expireAt));
-
-                if (affected == 0)
+                // Processing jobs don't flip state here: we signal graceful cancellation and let RunningJobMonitor
+                // pick it up — same contract as the single-job path, which leaves a running message or batch to the
+                // Orchestrator (skipped here).
+                var changed = group
+                    .Where(x => sourceState != State.Processing || x.Kind == JobKind.Job)
+                    .OrderBy(x => x.Id)
+                    .ToList();
+                result.Skipped += TimesPassed(passed, group.Select(x => x.Id)) - TimesPassed(passed, changed.Select(x => x.Id));
+                if (changed.Count == 0)
                 {
-                    result.Skipped += TimesPassed(passed, ids);
                     continue;
                 }
 
-                // Re-query inside the same transaction to identify the exact IDs that flipped.
-                // Our UPDATE's row locks block any other writer from interleaving here.
-                var changedIds = sourceState == State.Processing
-                    ? await _context.Set<Job>()
-                        .AsNoTracking()
-                        .Where(x => ids.Contains(x.Id))
-                        .Where(x => x.CurrentState == State.Processing)
-                        .Where(x => x.Kind == JobKind.Job)
-                        .Where(x => x.CancellationMode == CancellationMode.Graceful)
-                        .Select(x => x.Id)
-                        .ToListAsync()
-                    : await _context.Set<Job>()
-                        .AsNoTracking()
-                        .Where(x => ids.Contains(x.Id))
-                        .Where(x => x.CurrentState == State.Deleted)
-                        .Select(x => x.Id)
-                        .ToListAsync();
-
+                // The rows are locked, so the state predicate holds for every one of them; it stays as the
+                // statement's own guard.
+                var ids = changed.ConvertAll(x => x.Id);
                 if (sourceState == State.Processing)
                 {
-                    foreach (var id in changedIds)
+                    await _context.Set<Job>()
+                        .Where(x => ids.Contains(x.Id))
+                        .Where(x => x.CurrentState == State.Processing)
+                        .ExecuteUpdateAsync(s => s
+                            .SetProperty(j => j.CancellationMode, CancellationMode.Graceful));
+
+                    foreach (var id in ids)
                     {
                         _context.Set<JobLog>().Add(new JobLog
                         {
@@ -397,7 +374,14 @@ public class JobCommandService<TContext> : IJobCommandService
                 }
                 else
                 {
-                    foreach (var id in changedIds)
+                    await _context.Set<Job>()
+                        .Where(x => ids.Contains(x.Id))
+                        .Where(x => x.CurrentState == sourceState)
+                        .ExecuteUpdateAsync(s => s
+                            .SetProperty(j => j.CurrentState, State.Deleted)
+                            .SetProperty(j => j.ExpireAt, expireAt));
+
+                    foreach (var id in ids)
                     {
                         _context.Set<JobLog>().Add(new JobLog
                         {
@@ -409,23 +393,17 @@ public class JobCommandService<TContext> : IJobCommandService
                         });
                     }
 
-                    deletedIds.AddRange(changedIds);
-                    parentsOfDeleted.UnionWith(await _context.Set<Job>()
-                        .AsNoTracking()
-                        .Where(x => changedIds.Contains(x.Id))
+                    deletedIds.AddRange(ids);
+                    parentsOfDeleted.UnionWith(changed
                         .Where(x => x.ParentJobId != null)
-                        .Select(x => x.ParentJobId!.Value)
-                        .Distinct()
-                        .ToListAsync());
+                        .Select(x => x.ParentJobId!.Value));
 
-                    // Only the delete is counted. The source state's counter is NOT rewritten — those jobs
-                    // really did succeed / fail, and deleting them afterwards does not un-happen it.
-                    AddStatCounters(StatsDeleted, affected);
+                    // Only the delete is counted, once per job deleted. The source state's counter is NOT rewritten —
+                    // those jobs really did succeed / fail, and deleting them afterwards does not un-happen it.
+                    AddStatCounters(StatsDeleted, ids.Count);
                 }
 
-                var succeeded = TimesPassed(passed, changedIds);
-                result.Succeeded += succeeded;
-                result.Skipped += TimesPassed(passed, ids) - succeeded;
+                result.Succeeded += TimesPassed(passed, ids);
             }
 
             await _context.SaveChangesAsync();
