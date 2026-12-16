@@ -90,7 +90,7 @@ public sealed class ClientIngestKeyTable
 
     private sealed class Snapshot
     {
-        public static readonly Snapshot Empty = new(FrozenDictionary<string, ClientIngestKey>.Empty);
+        public static readonly Snapshot Empty = new(new Dictionary<string, ClientIngestKey>(StringComparer.Ordinal).ToFrozenDictionary(StringComparer.Ordinal));
 
         public Snapshot(FrozenDictionary<string, ClientIngestKey> keys)
         {

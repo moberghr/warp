@@ -94,27 +94,31 @@ public abstract class ClientAppTestsBase : IAsyncLifetime
     }
 
     [TimedFact]
-    public async Task EveryWrite_AuditsTheUserAndTheApplication_NeverAWholeKey()
+    public async Task ApplicationWrites_AuditTheUserAndTheApplication_NeverAWholeKey()
     {
         await using var host = Build();
         var app = await CommandAsync(host, x => x.Create("shop", null, null, "alice", Ct));
-        var key = await CommandAsync(host, x => x.CreateKey(app.Id, "second", "alice", Ct));
-        var values = await _fixture.CreateContext().Set<ClientAppKey>().Select(x => x.Key).ToListAsync(Ct);
+        var key = await _fixture.CreateContext().Set<ClientAppKey>().Select(x => x.Key).SingleAsync(Ct);
 
         await CommandAsync(host, x => x.UpdateSettings(app.Id, ["https://shop.test"], null, "alice", Ct));
-        await CommandAsync(host, x => x.SetKeyEnabled(key.Id, isEnabled: false, "alice", Ct));
-        await CommandAsync(host, x => x.SetKeyEnabled(key.Id, isEnabled: true, "alice", Ct));
-        await CommandAsync(host, x => x.DeleteKey(key.Id, "alice", Ct));
         await CommandAsync(host, x => x.Delete(app.Id, "alice", Ct));
 
-        var audit = _logs.Logs
-            .Where(x => x.Category.Contains("ClientAppCommandService", StringComparison.Ordinal))
-            .ToList();
-        audit.Count.ShouldBe(7);
-        audit.ShouldAllBe(x => x.Level == LogLevel.Information);
-        audit.ShouldAllBe(x => x.Message.Contains("alice") && x.Message.Contains("'shop'"));
-        values.Count.ShouldBe(2);
-        audit.ShouldAllBe(x => !values.Any(y => x.Message.Contains(y)));
+        AssertAudit(expected: 3, key);
+    }
+
+    [TimedFact]
+    public async Task KeyWrites_AuditTheUserAndTheApplication_NeverAWholeKey()
+    {
+        await using var host = Build();
+        var (appId, _) = await SeedAsync("shop");
+        var added = await CommandAsync(host, x => x.CreateKey(appId, "second", "alice", Ct));
+        var key = await _fixture.CreateContext().Set<ClientAppKey>().Where(x => x.Id == added.Id).Select(x => x.Key).SingleAsync(Ct);
+
+        await CommandAsync(host, x => x.SetKeyEnabled(added.Id, isEnabled: false, "alice", Ct));
+        await CommandAsync(host, x => x.SetKeyEnabled(added.Id, isEnabled: true, "alice", Ct));
+        await CommandAsync(host, x => x.DeleteKey(added.Id, "alice", Ct));
+
+        AssertAudit(expected: 4, key);
     }
 
     [TimedFact]
@@ -301,7 +305,7 @@ public abstract class ClientAppTestsBase : IAsyncLifetime
     }
 
     [TimedFact]
-    public async Task Routes_CreateDisableDelete_AuthorIsTheSignedInUser()
+    public async Task ApplicationRoutes_AuthorIsTheSignedInUser_AndRefusalsMapToTheirStatus()
     {
         await using var host = Build();
         await using var dashboard = await StartDashboardAsync(host, "alice");
@@ -310,25 +314,35 @@ public abstract class ClientAppTestsBase : IAsyncLifetime
         (await client.PostAsJsonAsync("/warp/api/client/apps", new { name = "shop", createdBy = "mallory" }, Ct)).StatusCode.ShouldBe(HttpStatusCode.OK);
         (await client.PostAsJsonAsync("/warp/api/client/apps", new { name = "Shop" }, Ct)).StatusCode.ShouldBe(HttpStatusCode.Conflict);
         (await client.PostAsJsonAsync("/warp/api/client/apps", new { name = string.Empty }, Ct)).StatusCode.ShouldBe(HttpStatusCode.BadRequest);
+        var created = (await client.GetFromJsonAsync<ClientAppsModel>("/warp/api/client/apps?name=shop", Ct))!.Apps.ShouldHaveSingleItem();
+        (await client.PutAsJsonAsync($"/warp/api/client/apps/{created.Id}", new { allowedOrigins = new[] { "https://shop.test" } }, Ct)).StatusCode.ShouldBe(HttpStatusCode.OK);
+        var updated = (await client.GetFromJsonAsync<ClientAppsModel>("/warp/api/client/apps", Ct))!.Apps.ShouldHaveSingleItem();
+        (await client.DeleteAsync($"/warp/api/client/apps/{created.Id}", Ct)).StatusCode.ShouldBe(HttpStatusCode.OK);
+        (await client.DeleteAsync($"/warp/api/client/apps/{created.Id}", Ct)).StatusCode.ShouldBe(HttpStatusCode.NotFound);
 
-        var app = (await client.GetFromJsonAsync<ClientAppsModel>("/warp/api/client/apps?name=shop", Ct))!.Apps.ShouldHaveSingleItem();
-        app.CreatedBy.ShouldBe("alice");
-        var key = app.Keys.ShouldHaveSingleItem();
+        created.CreatedBy.ShouldBe("alice");
+        updated.AllowedOrigins.ShouldBe(["https://shop.test"]);
+    }
 
-        (await client.PutAsJsonAsync($"/warp/api/client/apps/{app.Id}", new { allowedOrigins = new[] { "https://shop.test" } }, Ct)).StatusCode.ShouldBe(HttpStatusCode.OK);
-        (await client.PostAsJsonAsync($"/warp/api/client/apps/{app.Id}/keys", new { label = "next" }, Ct)).StatusCode.ShouldBe(HttpStatusCode.OK);
-        (await client.PostAsync($"/warp/api/client/keys/{key.Id}/disable", null, Ct)).StatusCode.ShouldBe(HttpStatusCode.OK);
+    [TimedFact]
+    public async Task KeyRoutes_CreateDisableEnableDelete_ReachTheKey()
+    {
+        var (appId, keyId) = await SeedAsync("shop");
+        await using var host = Build();
+        await using var dashboard = await StartDashboardAsync(host, "alice");
+        using var client = dashboard.GetDashboardTestClient();
 
-        app = (await client.GetFromJsonAsync<ClientAppsModel>("/warp/api/client/apps", Ct))!.Apps.ShouldHaveSingleItem();
-        app.AllowedOrigins.ShouldBe(["https://shop.test"]);
-        app.Keys.Count.ShouldBe(2);
-        app.Keys.Single(x => x.Id == key.Id).DisabledBy.ShouldBe("alice");
+        (await client.PostAsJsonAsync($"/warp/api/client/apps/{appId}/keys", new { label = "next" }, Ct)).StatusCode.ShouldBe(HttpStatusCode.OK);
+        (await client.PostAsync($"/warp/api/client/keys/{keyId}/disable", null, Ct)).StatusCode.ShouldBe(HttpStatusCode.OK);
+        var disabled = await _fixture.CreateContext().Set<ClientAppKey>().SingleAsync(x => x.Id == keyId, Ct);
+        (await client.PostAsync($"/warp/api/client/keys/{keyId}/enable", null, Ct)).StatusCode.ShouldBe(HttpStatusCode.OK);
+        var enabled = await _fixture.CreateContext().Set<ClientAppKey>().SingleAsync(x => x.Id == keyId, Ct);
+        (await client.DeleteAsync($"/warp/api/client/keys/{keyId}", Ct)).StatusCode.ShouldBe(HttpStatusCode.OK);
+        (await client.DeleteAsync($"/warp/api/client/keys/{keyId}", Ct)).StatusCode.ShouldBe(HttpStatusCode.NotFound);
 
-        (await client.PostAsync($"/warp/api/client/keys/{key.Id}/enable", null, Ct)).StatusCode.ShouldBe(HttpStatusCode.OK);
-        (await client.DeleteAsync($"/warp/api/client/keys/{key.Id}", Ct)).StatusCode.ShouldBe(HttpStatusCode.OK);
-        (await client.DeleteAsync($"/warp/api/client/keys/{key.Id}", Ct)).StatusCode.ShouldBe(HttpStatusCode.NotFound);
-        (await client.DeleteAsync($"/warp/api/client/apps/{app.Id}", Ct)).StatusCode.ShouldBe(HttpStatusCode.OK);
-        (await _fixture.CreateContext().Set<ClientAppKey>().AnyAsync(Ct)).ShouldBeFalse();
+        disabled.DisabledBy.ShouldBe("alice");
+        enabled.DisabledAt.ShouldBeNull();
+        (await _fixture.CreateContext().Set<ClientAppKey>().SingleAsync(Ct)).Label.ShouldBe("next");
     }
 
     private static ClientIngestKeyRefresher<TestContext> Refresher(AddWarpOnlyTestHost host)
@@ -377,6 +391,17 @@ public abstract class ClientAppTestsBase : IAsyncLifetime
                 x.AddSingleton<TimeProvider>(_time);
                 x.AddLogging(y => y.AddProvider(_logs).AddFilter("Warp", LogLevel.Information));
             });
+
+    private void AssertAudit(int expected, string key)
+    {
+        var audit = _logs.Logs
+            .Where(x => x.Category.Contains("ClientAppCommandService", StringComparison.Ordinal))
+            .ToList();
+        audit.Count.ShouldBe(expected);
+        audit.ShouldAllBe(x => x.Level == LogLevel.Information);
+        audit.ShouldAllBe(x => x.Message.Contains("alice") && x.Message.Contains("'shop'"));
+        audit.ShouldAllBe(x => !x.Message.Contains(key));
+    }
 
     private async Task<(int AppId, int KeyId)> SeedAsync(string name, int keys = 1, string? origins = null, bool isDisabled = false)
     {
