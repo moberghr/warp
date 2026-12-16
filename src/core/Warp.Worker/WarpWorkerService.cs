@@ -583,11 +583,9 @@ public class WarpWorkerService<TContext> : IWarpWorkerService
         var mode = CancellationModeOf(workerContext, job);
         if (ifCancelled != null && PendingCancellation.Overrides(job.CurrentState, mode.OriginalValue))
         {
-            FinalizeAsCancelled(workerContext, job, ifCancelled, mode.OriginalValue);
-
-            // Applied once: should the request change again before the save, the job ends as this one said,
-            // as when the worker has already stopped the handler for it.
-            ifCancelled = null;
+            // Should the request change again before the save (a delete over the cancel just applied), the next
+            // try ends the job as that one asks and replaces this final row, as the dispatcher's resend does.
+            ifCancelled = FinalizeAsCancelled(workerContext, job, ifCancelled, mode.OriginalValue);
         }
 
         try
@@ -640,7 +638,7 @@ public class WarpWorkerService<TContext> : IWarpWorkerService
 
     // The single-worker half of what CompletionBatch does with a refused completion: the two move together.
     // The failure's own log row and its error occurrence stay, since the handler did throw.
-    private void FinalizeAsCancelled(DbContext context, Job job, PendingCancellation ifCancelled, CancellationMode mode)
+    private PendingCancellation FinalizeAsCancelled(DbContext context, Job job, PendingCancellation ifCancelled, CancellationMode mode)
     {
         var now = _timeProvider.GetUtcNow().UtcDateTime;
         foreach (var log in _finalizationLogs.Where(ifCancelled.IsReplaced))
@@ -659,6 +657,8 @@ public class WarpWorkerService<TContext> : IWarpWorkerService
         {
             EmitCounter(key, 1);
         }
+
+        return ifCancelled.After(cancelled);
     }
 
     private static async Task ExecuteJob(Job job, IServiceProvider provider, CancellationToken cancellationToken)

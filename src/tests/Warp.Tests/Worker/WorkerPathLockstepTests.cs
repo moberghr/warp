@@ -1,6 +1,8 @@
+using System.Data.Common;
 using System.Globalization;
 using System.Text.RegularExpressions;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using Shouldly;
 using Warp.Core.Data.Entities;
@@ -12,6 +14,7 @@ using Warp.Core.Observability;
 using Warp.Core.Retry;
 using Warp.Core.Timeout;
 using Warp.Tests.Fixtures;
+using Warp.Tests.Helpers;
 using Warp.Tests.TestData.Handlers;
 
 namespace Warp.Tests.Worker;
@@ -51,7 +54,23 @@ public abstract partial class WorkerPathLockstepTestsBase : IntegrationTestBase
         CancelPendingThenFailed = 14,
         CancelPendingThenRequeued = 15,
         CancelIgnoredThenFailedAfterReturning = 16,
+        CancelReadThenDeletedThenFailed = 17,
+        CancelReadThenDeletedThenRequeued = 18,
+        CancelPendingThenDeletedThenFailed = 19,
+        DeletePendingThenCancelledThenFailed = 20,
+        CancelledThenDeletedBeforeTheWrite = 21,
     }
+
+    // The request changing a SECOND time before the completion is saved (rule 8.5: a delete over a cancel makes
+    // it a delete). Each ends Deleted in both modes.
+    private static readonly Scenario[] SecondChange =
+    [
+        Scenario.CancelReadThenDeletedThenFailed,
+        Scenario.CancelReadThenDeletedThenRequeued,
+        Scenario.CancelPendingThenDeletedThenFailed,
+        Scenario.DeletePendingThenCancelledThenFailed,
+        Scenario.CancelledThenDeletedBeforeTheWrite,
+    ];
 
     // Two full hosts run one after the other, and the failing case waits out a retry delay in each.
     [TimedTheory(30_000)]
@@ -71,8 +90,18 @@ public abstract partial class WorkerPathLockstepTestsBase : IntegrationTestBase
     [InlineData(Scenario.CancelPendingThenFailed)]
     [InlineData(Scenario.CancelPendingThenRequeued)]
     [InlineData(Scenario.CancelIgnoredThenFailedAfterReturning)]
+    [InlineData(Scenario.CancelReadThenDeletedThenFailed)]
+    [InlineData(Scenario.CancelReadThenDeletedThenRequeued)]
+    [InlineData(Scenario.CancelPendingThenDeletedThenFailed)]
+    [InlineData(Scenario.DeletePendingThenCancelledThenFailed)]
+    [InlineData(Scenario.CancelledThenDeletedBeforeTheWrite)]
     public async Task FinalizedRow_IsTheSameInSingleWorkerAndDispatcherMode(Scenario scenario)
     {
+        if (scenario is Scenario.CancelReadThenDeletedThenFailed or Scenario.CancelReadThenDeletedThenRequeued)
+        {
+            SqliteSkip.When(Fixture, "The single worker reads the mode inside its finalizing transaction, which holds SQLite's one write lock, so no delete can commit before its write.");
+        }
+
         var single = await RunToRestAsync(scenario, useDispatcher: false);
         var dispatcher = await RunToRestAsync(scenario, useDispatcher: true);
 
@@ -155,6 +184,21 @@ public abstract partial class WorkerPathLockstepTestsBase : IntegrationTestBase
                 counted.ShouldNotContain(x => x.StartsWith("counter stats:deleted", StringComparison.Ordinal));
                 break;
 
+            case Scenario.CancelReadThenDeletedThenFailed:
+            case Scenario.CancelReadThenDeletedThenRequeued:
+            case Scenario.CancelPendingThenDeletedThenFailed:
+            case Scenario.DeletePendingThenCancelledThenFailed:
+            case Scenario.CancelledThenDeletedBeforeTheWrite:
+                // The delete is the last request, so it is what counts: not the cancel it replaced, nor the
+                // retry or requeue the attempt asked for.
+                single[nameof(Job.CurrentState)].ShouldBe(nameof(State.Deleted));
+                single[nameof(Job.CancellationMode)].ShouldBe(nameof(CancellationMode.None));
+                single["counter stats:deleted"].ShouldBe("1");
+                counted.ShouldNotContain(x => x.StartsWith("counter stats:failed", StringComparison.Ordinal));
+                counted.ShouldNotContain(x => x.StartsWith("counter stats:requeued", StringComparison.Ordinal));
+                counted.ShouldNotContain(x => x.StartsWith("counter stats:retried-jobs", StringComparison.Ordinal));
+                break;
+
             case Scenario.CancelIgnoredThenFailedAfterReturning:
                 // The handler returned: the error after it is the worker's, not part of the cancellation.
                 single[nameof(Job.CurrentState)].ShouldBe(nameof(State.Failed));
@@ -174,6 +218,7 @@ public abstract partial class WorkerPathLockstepTestsBase : IntegrationTestBase
         await Fixture.ResetAsync();
         Guid jobId;
         var barrier = new BarrierSignal();
+        var deleteAfterRead = new DeleteAfterTheModeRead(Fixture);
 
         // The host is stopped before anything is read: a graceful stop flushes the in-memory counter
         // buffer, so the counters below are complete rather than whatever a timer had written so far. It also
@@ -189,7 +234,8 @@ public abstract partial class WorkerPathLockstepTestsBase : IntegrationTestBase
                 cfg.CompletionFlushInterval = TimeSpan.FromMilliseconds(50);
                 cfg.AddTimeout();
                 cfg.Services.AddSingleton(barrier);
-                if (scenario is Scenario.CancelledThenFailed or Scenario.CancelledThenRequeued or Scenario.CancelPendingThenFailed or Scenario.CancelPendingThenRequeued)
+                if (scenario is Scenario.CancelledThenFailed or Scenario.CancelledThenRequeued or Scenario.CancelPendingThenFailed or Scenario.CancelPendingThenRequeued
+                    || (SecondChange.Contains(scenario) && scenario != Scenario.CancelledThenDeletedBeforeTheWrite))
                 {
                     // Far beyond the test: the monitor must not be what cancels the handler.
                     cfg.CancellationCheckInterval = TimeSpan.FromMinutes(10);
@@ -205,9 +251,15 @@ public abstract partial class WorkerPathLockstepTestsBase : IntegrationTestBase
             {
                 services.AddSingleton(barrier);
                 services.AddScoped<ThrowsOnDispose>();
+                services.AddServerContextInterceptor(deleteAfterRead);
             }))
         {
-            jobId = await RunScenarioAsync(server, scenario, barrier, ct);
+            jobId = await RunScenarioAsync(server, scenario, barrier, deleteAfterRead, ct);
+        }
+
+        if (scenario is Scenario.CancelReadThenDeletedThenFailed or Scenario.CancelReadThenDeletedThenRequeued)
+        {
+            deleteAfterRead.Fired.ShouldBeTrue("the delete did not land between the worker's read of the cancel and its write");
         }
 
         await using var ctx = Fixture.CreateContext();
@@ -251,7 +303,7 @@ public abstract partial class WorkerPathLockstepTestsBase : IntegrationTestBase
         return row;
     }
 
-    private static async Task<Guid> RunScenarioAsync(WarpTestServer server, Scenario scenario, BarrierSignal barrier, CancellationToken ct)
+    private static async Task<Guid> RunScenarioAsync(WarpTestServer server, Scenario scenario, BarrierSignal barrier, DeleteAfterTheModeRead deleteAfterRead, CancellationToken ct)
     {
         var publisher = server.CreatePublisher();
         Guid jobId;
@@ -366,6 +418,55 @@ public abstract partial class WorkerPathLockstepTestsBase : IntegrationTestBase
                 await server.WaitForJobState(jobId, State.Failed);
                 break;
 
+            case Scenario.CancelReadThenDeletedThenFailed:
+            case Scenario.CancelReadThenDeletedThenRequeued:
+                // The cancel is on the row when the attempt writes, so the write is refused and the worker reads
+                // the cancel; the delete lands after that read and before the worker writes the job again.
+                var readEnding = scenario == Scenario.CancelReadThenDeletedThenFailed ? PinnedEnding.Throw : PinnedEnding.RequeueNow;
+                jobId = await publisher.Enqueue(new PinnedEndingRequest { Ending = readEnding }, new JobParameters().WithRetry(3, [3600]));
+                await publisher.SaveChangesAsync(ct);
+                (await barrier.Running.WaitAsync(TimeSpan.FromSeconds(5), ct)).ShouldBeTrue();
+                await server.CreateCommandService().CancelJob(jobId);
+                deleteAfterRead.Arm(jobId);
+                barrier.CanFinish.Release();
+                await server.WaitForJobState(jobId, State.Deleted);
+                break;
+
+            case Scenario.CancelPendingThenDeletedThenFailed:
+            case Scenario.DeletePendingThenCancelledThenFailed:
+                // Both requests are on the row before the attempt ends by itself.
+                jobId = await publisher.Enqueue(new PinnedEndingRequest { Ending = PinnedEnding.Throw }, new JobParameters().WithRetry(3, [3600]));
+                await publisher.SaveChangesAsync(ct);
+                (await barrier.Running.WaitAsync(TimeSpan.FromSeconds(5), ct)).ShouldBeTrue();
+                var commands = server.CreateCommandService();
+                if (scenario == Scenario.CancelPendingThenDeletedThenFailed)
+                {
+                    await commands.CancelJob(jobId);
+                    await commands.DeleteJob(jobId);
+                }
+                else
+                {
+                    await commands.DeleteJob(jobId);
+                    await commands.CancelJob(jobId);
+                }
+
+                barrier.CanFinish.Release();
+                await server.WaitForJobState(jobId, State.Deleted);
+                break;
+
+            case Scenario.CancelledThenDeletedBeforeTheWrite:
+                // The monitor has read the cancel and cancelled the handler's token; the delete comes before the
+                // handler lets the cancellation out.
+                jobId = await publisher.Enqueue(new CancelledThenPinnedRequest());
+                await publisher.SaveChangesAsync(ct);
+                (await barrier.Running.WaitAsync(TimeSpan.FromSeconds(5), ct)).ShouldBeTrue("the handler never started");
+                await server.CreateCommandService().CancelJob(jobId);
+                (await barrier.Running.WaitAsync(TimeSpan.FromSeconds(5), ct)).ShouldBeTrue("the handler's token was never cancelled");
+                await server.CreateCommandService().DeleteJob(jobId);
+                barrier.CanFinish.Release();
+                await server.WaitForJobState(jobId, State.Deleted);
+                break;
+
             default:
                 throw new ArgumentOutOfRangeException(nameof(scenario), scenario, "Unknown scenario");
         }
@@ -420,5 +521,77 @@ public abstract partial class WorkerPathLockstepTestsBase : IntegrationTestBase
         return DateTime.TryParse(text, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out _) && text.Length >= 10
             ? "(an instant)"
             : text;
+    }
+
+    // Deletes the armed job from another connection right after the worker has read its row's cancellation mode
+    // (the read that follows a refused finalizing write, in either mode), as that read's reader closes: after the
+    // worker has the cancel and before it writes the job again. Recognised by shape: a SELECT of the mode and the
+    // run id that is not a whole-row load. Both modes' reads after a refusal, and nothing else the host sends while
+    // the monitor is held off, fit it.
+    private sealed class DeleteAfterTheModeRead(IDatabaseFixture fixture) : DbCommandInterceptor
+    {
+        private Guid _jobId;
+        private int _state;
+        private DbCommand? _read;
+
+        public bool Fired => Volatile.Read(ref _state) == 3;
+
+        public void Arm(Guid jobId)
+        {
+            _jobId = jobId;
+            Volatile.Write(ref _state, 1);
+        }
+
+        public override InterceptionResult<DbDataReader> ReaderExecuting(DbCommand command, CommandEventData eventData, InterceptionResult<DbDataReader> result)
+        {
+            Note(command, eventData.Context);
+
+            return result;
+        }
+
+        public override ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(DbCommand command, CommandEventData eventData, InterceptionResult<DbDataReader> result, CancellationToken cancellationToken = default)
+        {
+            Note(command, eventData.Context);
+
+            return ValueTask.FromResult(result);
+        }
+
+        public override async ValueTask<InterceptionResult> DataReaderClosingAsync(DbCommand command, DataReaderClosingEventData eventData, InterceptionResult result)
+        {
+            if (ReferenceEquals(command, Volatile.Read(ref _read)) && Interlocked.CompareExchange(ref _state, 3, 2) == 2)
+            {
+                await using var deleting = fixture.CreateContext();
+                await TestTasks.CreateJobCommandService(deleting).DeleteJob(_jobId);
+            }
+
+            return result;
+        }
+
+        private void Note(DbCommand command, DbContext? context)
+        {
+            if (context == null || Volatile.Read(ref _state) != 1)
+            {
+                return;
+            }
+
+            var job = context.Model.FindEntityType(typeof(Job))!;
+            var text = command.CommandText;
+            if (text.TrimStart().StartsWith("SELECT", StringComparison.OrdinalIgnoreCase)
+                && Names(text, job, nameof(Job.RunId))
+                && Names(text, job, nameof(Job.CancellationMode))
+                && !Names(text, job, nameof(Job.Message))
+                && Interlocked.CompareExchange(ref _read, command, null) == null)
+            {
+                Volatile.Write(ref _state, 2);
+            }
+        }
+
+        // Whether the statement names the column, quoted or not (PostgreSQL leaves a lower-case name bare).
+        private static bool Names(string text, Microsoft.EntityFrameworkCore.Metadata.IEntityType job, string property)
+        {
+            var column = job.FindProperty(property)!.GetColumnName();
+
+            return Regex.IsMatch(text, $@"(?<![\w]){Regex.Escape(column)}(?![\w])", RegexOptions.None, TimeSpan.FromSeconds(1));
+        }
     }
 }

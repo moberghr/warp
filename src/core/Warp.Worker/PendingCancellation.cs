@@ -55,6 +55,13 @@ internal sealed record PendingCancellation(
     public bool IsReplaced(JobLog log) => log.EventType is "Scheduled" or "Enqueued" || ReferenceEquals(log, Replaces);
 
     /// <summary>
+    /// What a job already ended as <paramref name="applied"/> asks for if the request changes again before it is
+    /// written (a delete over a cancel, rule 8.5): the same values, with the final row <paramref name="applied"/>
+    /// wrote replaced.
+    /// </summary>
+    public PendingCancellation After(CancelledFinalization applied) => this with { Replaces = applied.Log };
+
+    /// <summary>
     /// Turns the finalized <paramref name="job"/> into one that ends as <paramref name="mode"/> asks, and returns
     /// what that writes besides the job: its counters and its final log row.
     /// </summary>
