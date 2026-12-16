@@ -3,6 +3,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Warp.Core.Enums;
 using Warp.Core.Handlers;
+using Warp.Core.Logging;
 using Warp.Core.Policies;
 
 namespace Warp.Core.CircuitBreaker;
@@ -102,6 +103,19 @@ public class CircuitBreakerPipelineBehavior<TRequest, TResponse> : IPipelineBeha
         }
         catch
         {
+            // The pipeline stopped short of the handler (an inner behaviour threw before calling it, such as a policy
+            // store read once the host's services are disposed, #446): nothing was asked of the dependency, so nothing
+            // counts, and a probe held for this attempt is given back.
+            if (JobExecutionContext.Current is { HandlerMayHaveRun: false })
+            {
+                if (probeUntil is { } unansweredProbe)
+                {
+                    await ReleaseProbeAsync(groupKey, unansweredProbe);
+                }
+
+                throw;
+            }
+
             if (probeUntil is { } failedProbe)
             {
                 if (IsProbeFailure(cancellationToken))
