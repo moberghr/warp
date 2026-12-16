@@ -405,6 +405,55 @@ public abstract class CancellationModeTestsBase : IAsyncLifetime
         (await readCtx.Set<Counter>().AsNoTracking().Where(x => x.Key == statKey).SumAsync(x => (long)x.Value, ct)).ShouldBe(2);
     }
 
+    // As above, and the caller that wins the deadlock changes the child: it requeues the job the bulk delete saw
+    // failed, or deletes the one the bulk requeue saw failed. The bulk call still skips it on its second attempt,
+    // which works from the states it first read, and changes the parent.
+    [TimedTheory(30_000)] // genuinely slow: the database detects the deadlock (SQL Server's lock monitor runs every 5 s)
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task BulkCall_RetriedAfterADeadlock_SkipsTheJobTheOtherCallerChanged(bool requeue)
+    {
+        SqliteSkip.When(_fixture, "SQLite has one writer at a time: two transactions never each hold a row the other waits for.");
+
+        // Arrange: ids that sort the parent first in .NET, PostgreSQL and SQL Server alike.
+        var parentId = await InsertJobAsync(State.Awaiting, kind: JobKind.Batch, id: Guid.Parse("11111111-1111-1111-1111-111111111111"));
+        var childId = await InsertJobAsync(State.Failed, parent: parentId, id: Guid.Parse("22222222-2222-2222-2222-222222222222"));
+        var ct = Xunit.TestContext.Current.CancellationToken;
+        await using var other = _fixture.CreateContext();
+        var queries = Warp.Tests.Helpers.TestTasks.QueriesFor(other);
+        await using var transaction = await other.Database.BeginTransactionAsync(ct);
+
+        // Make the bulk call the one the database rolls back.
+        await other.Database.ExecuteSqlRawAsync(
+            other.Database.IsNpgsql() ? "SET LOCAL deadlock_timeout = '20s'" : "SET DEADLOCK_PRIORITY HIGH",
+            ct);
+        var child = await queries.LockJobByIdWaitAsync(other, childId, ct);
+        child.ShouldNotBeNull();
+
+        // Act
+        var afterRollback = new HoldReadsAfterTheFirstTransaction();
+        await using var context = CreateContextWith(afterRollback);
+        var svc = Warp.Tests.Helpers.TestTasks.CreateJobCommandService(context);
+        var bulk = requeue ? svc.BulkRequeueJobs([parentId, childId]) : svc.BulkDeleteJobs([parentId, childId]);
+        await WarpTestServer.WaitUntil("the bulk call to wait for the child's lock", async () => bulk.IsCompleted || await IsWaitingOnALockAsync(), ct: ct);
+        child.CurrentState = requeue ? State.Deleted : State.Enqueued;
+        await other.SaveChangesAsync(ct);
+        (await queries.LockJobByIdWaitAsync(other, parentId, ct)).ShouldNotBeNull();
+        await transaction.CommitAsync(ct);
+        afterRollback.Release();
+        var result = await bulk;
+
+        // Assert
+        afterRollback.Transactions.ShouldBe(2);
+        result.Succeeded.ShouldBe(1);
+        result.Skipped.ShouldBe(1);
+        var readCtx = _fixture.CreateContext();
+        var states = await readCtx.Set<Job>().AsNoTracking().ToDictionaryAsync(x => x.Id, x => x.CurrentState, ct);
+        states[childId].ShouldBe(requeue ? State.Deleted : State.Enqueued);
+        states[parentId].ShouldBe(requeue ? State.Enqueued : State.Deleted);
+        (await readCtx.Set<JobLog>().AsNoTracking().CountAsync(x => x.JobId == childId, ct)).ShouldBe(0);
+    }
+
     // The context can be the application's, with entities of its own tracked. A chunk rolled back at its commit, after
     // everything was saved, gives them back as they were: the unsaved one still Added, the tracked parent not yet
     // counted. The attempt that commits then saves the caller's entity with its own, once.
@@ -780,6 +829,34 @@ public abstract class CancellationModeTestsBase : IAsyncLifetime
                 Requeued = await ctx.Set<Job>()
                     .Where(x => x.Id == _jobId)
                     .ExecuteUpdateAsync(x => x.SetProperty(p => p.CurrentState, State.Enqueued)) == 1;
+            }
+
+            return result;
+        }
+    }
+
+    // Holds every read sent outside a transaction once the first transaction began, until the other caller committed:
+    // a retry that repeated the call's first read would then see the other caller's change for certain.
+    private sealed class HoldReadsAfterTheFirstTransaction : DbCommandInterceptor, IDbTransactionInterceptor
+    {
+        private readonly TaskCompletionSource _released = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public int Transactions { get; private set; }
+
+        public void Release() => _released.TrySetResult();
+
+        public ValueTask<InterceptionResult<DbTransaction>> TransactionStartingAsync(DbConnection connection, TransactionStartingEventData eventData, InterceptionResult<DbTransaction> result, CancellationToken cancellationToken = default)
+        {
+            Transactions++;
+
+            return ValueTask.FromResult(result);
+        }
+
+        public override async ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(DbCommand command, CommandEventData eventData, InterceptionResult<DbDataReader> result, CancellationToken cancellationToken = default)
+        {
+            if (Transactions > 0 && command.Transaction is null)
+            {
+                await _released.Task.WaitAsync(cancellationToken);
             }
 
             return result;
