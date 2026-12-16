@@ -244,6 +244,29 @@ public abstract class WebhookEndpointHealthTestsBase : IntegrationTestBase
         rows.ShouldAllBe(x => x.Status == WebhookDeliveryStatus.Pending && x.AttemptCount == 0);
     }
 
+    // Through the real scheduler, which reads RerunImmediately once, at startup: a value the task sets while it runs is
+    // never seen. With an hour between runs, the delivery past the first batch is only released by the immediate rerun.
+    [TimedFact]
+    public async Task Monitor_MoreParkedThanABatch_ReleasesThemAllWithoutWaitingForTheNextInterval()
+    {
+        await SeedEndpointAsync(WebhookEndpointState.Healthy, failingSince: null, nextProbeAt: null);
+        var ctx = Fixture.CreateContext();
+        ctx.Set<WebhookDelivery>().AddRange(Enumerable.Range(0, 201).Select(x => NewDelivery(WebhookDeliveryStatus.Parked, DateTime.UtcNow.AddMinutes(-x), attemptCount: 3, queue: "undrained")));
+        await ctx.SaveChangesAsync(Ct);
+
+        await using var server = await WarpTestServer.StartAsync(
+            Fixture,
+            configure: cfg =>
+            {
+                cfg.Queues = ["default"];
+                cfg.WebhookEndpointMonitorInterval = TimeSpan.FromHours(1);
+            });
+
+        Task<int> ParkedAsync() => Fixture.CreateContext().Set<WebhookDelivery>().CountAsync(x => x.Status == WebhookDeliveryStatus.Parked, Ct);
+        await WarpTestServer.WaitUntil("the first batch is released", async () => await ParkedAsync() <= 1, TimeSpan.FromSeconds(5), Ct);
+        await WarpTestServer.WaitUntil("the rest is released by the rerun", async () => await ParkedAsync() == 0, TimeSpan.FromSeconds(3), Ct);
+    }
+
     [TimedFact]
     public async Task Monitor_ReleaseAndProbe_StageEachJobOnItsDeliveryQueue()
     {
@@ -391,7 +414,17 @@ public abstract class WebhookEndpointHealthTestsBase : IntegrationTestBase
 
     private async Task<Guid> SeedDeliveryAsync(WebhookDeliveryStatus status, DateTime createdAt, int attemptCount, string? queue = null, string group = Group)
     {
-        var delivery = new WebhookDelivery
+        var delivery = NewDelivery(status, createdAt, attemptCount, queue, group);
+
+        var ctx = Fixture.CreateContext();
+        ctx.Set<WebhookDelivery>().Add(delivery);
+        await ctx.SaveChangesAsync(Ct);
+
+        return delivery.Id;
+    }
+
+    private static WebhookDelivery NewDelivery(WebhookDeliveryStatus status, DateTime createdAt, int attemptCount, string? queue = null, string group = Group) =>
+        new()
         {
             Id = Guid.NewGuid(),
             Queue = queue,
@@ -407,13 +440,6 @@ public abstract class WebhookEndpointHealthTestsBase : IntegrationTestBase
             TrackEndpointHealth = true,
             CreatedAt = createdAt,
         };
-
-        var ctx = Fixture.CreateContext();
-        ctx.Set<WebhookDelivery>().Add(delivery);
-        await ctx.SaveChangesAsync(Ct);
-
-        return delivery.Id;
-    }
 
     private async Task<WebhookDelivery> GetDeliveryAsync(Guid id)
         => await Fixture.CreateContext().Set<WebhookDelivery>()

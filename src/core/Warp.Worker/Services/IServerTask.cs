@@ -45,7 +45,8 @@ public interface IServerTask
     /// <summary>
     /// When <c>true</c> (default), the host re-runs the task immediately if the last call
     /// returned non-null. Override to <c>false</c> for tasks that should always wait for
-    /// their configured interval.
+    /// their configured interval. Read once, when the server starts: return a constant, and end a
+    /// drain by returning <c>null</c> from <see cref="ExecuteAsync"/>.
     /// </summary>
     bool RerunImmediately => true;
 
