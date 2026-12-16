@@ -64,9 +64,9 @@ export function InstancesTable({ instances }: { instances: NormalizedInstance[] 
             <TableCell>
               <Link to={x.href} className="flex flex-wrap items-center gap-x-2 gap-y-1 text-primary hover:underline font-medium">
                 {/* The badges wrap below before the name gives up any room. */}
-                <span className="flex max-w-full items-center gap-2">
+                <span className="flex min-w-0 max-w-full items-center gap-2">
                   <StatusDot isLive={x.isLive} pausedAt={x.pausedAt} lastHeartbeatAt={x.lastHeartbeatAt} />
-                  <span className="truncate" title={x.machineName}>{x.machineName}</span>
+                  <span className="min-w-0 truncate" title={x.machineName}>{x.machineName}</span>
                 </span>
                 {x.pausedAt && <Badge variant="outline" className="text-amber-600 border-amber-300 text-xs">Paused</Badge>}
                 {clockSkewLabel(x.clockOffsetMs) && (
