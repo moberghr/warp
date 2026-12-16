@@ -53,6 +53,9 @@ public sealed class SqlServerNotificationTransport : IWarpNotificationTransport
     /// </summary>
     internal TimeSpan SweepInterval { get; init; } = TimeSpan.FromMinutes(1);
 
+    // Where a listener stops draining its queue and hands over what it has (end-of-dialog messages count too).
+    private const int MaxMessagesPerRoundTrip = 100;
+
     /// <summary>This process's listener service, for tests.</summary>
     internal string ListenerServiceName => _ownServiceValue;
 
@@ -187,8 +190,19 @@ public sealed class SqlServerNotificationTransport : IWarpNotificationTransport
             // does. Every conversation received is ended in the same batch: the sender ends its side
             // right after sending, and a receiver that never ended its own left an endpoint behind in
             // sys.conversation_endpoints for every notification.
+            //
+            // A RECEIVE returns the messages of ONE conversation whatever its TOP says, and every notification is a
+            // conversation of its own, so once the WAITFOR has something the batch keeps receiving until the queue is
+            // empty. At one notification per round trip a listener fell behind two single-worker servers announcing
+            // finished jobs, and the next enqueue wake waited behind that backlog (#369). Bounded, so notifications
+            // that keep arriving cannot hold back the ones already taken.
+            // Every notification pays for this batch, also in a dispatcher cluster that never has a backlog, so it
+            // holds no statement it can do without: rows are counted with @@ROWCOUNT (0 when the WAITFOR timed out),
+            // and the conversations are walked without a cursor (one statement more per batch). The last RECEIVE, which
+            // finds the queue empty, has to stay: nothing tells an empty queue from a backlog without a statement.
             var sql = $@"
                 DECLARE @received TABLE (handle UNIQUEIDENTIFIER, type_name NVARCHAR(256), body VARBINARY(MAX));
+                DECLARE @taken INT, @total INT;
                 WAITFOR (
                     RECEIVE TOP(10)
                         conversation_handle,
@@ -197,18 +211,27 @@ public sealed class SqlServerNotificationTransport : IWarpNotificationTransport
                     FROM [{_ownQueueValue}]
                     INTO @received
                 ), TIMEOUT 30000;
+                SET @taken = @@ROWCOUNT;
+                SET @total = @taken;
+                WHILE @taken > 0 AND @total < {MaxMessagesPerRoundTrip}
+                BEGIN
+                    RECEIVE TOP(10)
+                        conversation_handle,
+                        message_type_name,
+                        message_body
+                    FROM [{_ownQueueValue}]
+                    INTO @received;
+                    SET @taken = @@ROWCOUNT;
+                    SET @total += @taken;
+                END
 
                 DECLARE @handle UNIQUEIDENTIFIER;
-                DECLARE ended CURSOR LOCAL FAST_FORWARD FOR SELECT DISTINCT handle FROM @received;
-                OPEN ended;
-                FETCH NEXT FROM ended INTO @handle;
-                WHILE @@FETCH_STATUS = 0
+                SELECT @handle = MIN(handle) FROM @received;
+                WHILE @handle IS NOT NULL
                 BEGIN
                     END CONVERSATION @handle;
-                    FETCH NEXT FROM ended INTO @handle;
+                    SELECT @handle = MIN(handle) FROM @received WHERE handle > @handle;
                 END
-                CLOSE ended;
-                DEALLOCATE ended;
 
                 SELECT type_name, body FROM @received;";
 

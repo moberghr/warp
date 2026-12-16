@@ -1,4 +1,5 @@
 import { Button } from '@/components/ui/button';
+import { Skeleton } from '@/components/ui/skeleton';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 
 interface PaginationProps {
@@ -9,11 +10,13 @@ interface PaginationProps {
   onPageChange: (page: number) => void;
   pageSize?: number;
   onPageSizeChange?: (size: number) => void;
+  /** The list is loading and its page count is not known yet: the controls keep their place, with a bar for the label. */
+  isLoading?: boolean;
 }
 
-export function Pagination({ page, pageCount, hasNext, onPageChange, pageSize, onPageSizeChange }: PaginationProps) {
+export function Pagination({ page, pageCount, hasNext, onPageChange, pageSize, onPageSizeChange, isLoading = false }: PaginationProps) {
   const counted = hasNext === undefined;
-  if (counted && pageCount <= 0 && !onPageSizeChange) return null;
+  if (counted && pageCount <= 0 && !onPageSizeChange && !isLoading) return null;
 
   return (
     <div className="flex items-center gap-2 justify-center mt-4">
@@ -26,11 +29,13 @@ export function Pagination({ page, pageCount, hasNext, onPageChange, pageSize, o
       >
         <ChevronLeft className="h-4 w-4" />
       </Button>
-      {counted ? pageCount > 0 && (
+      {counted ? (pageCount > 0 ? (
         <span className="text-sm text-muted-foreground">
           Page {page + 1} of {pageCount}
         </span>
-      ) : (
+      ) : isLoading && (
+        <Skeleton aria-hidden="true" className="h-4 w-20" />
+      )) : (
         <span className="text-sm text-muted-foreground">Page {page + 1}</span>
       )}
       <Button

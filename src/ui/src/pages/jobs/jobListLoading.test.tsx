@@ -1,0 +1,306 @@
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { Link, MemoryRouter, Routes, Route } from 'react-router-dom';
+import type { AxiosResponse, InternalAxiosRequestConfig } from 'axios';
+import api from '@/api/client';
+import { createDemoAdapter } from '@/demo/adapter';
+import * as data from '@/demo/data';
+import { queryScopes } from '@/lib/queryClient';
+import { useDashboardStore } from '@/stores/dashboard';
+import type { DashboardStatistics } from '@/types';
+import JobListPage from './JobListPage';
+
+// #475: the Jobs lists used to replace the whole page with a "Loading..." line on every page change, page-size
+// change and state switch. The page shell now stays; the table body shows skeleton rows while a list has no rows
+// yet, and keeps the previous page (dimmed, inert) while another page of the same list loads.
+//
+// The demo adapter answers at once, so these tests hold the list responses back and release them by hand.
+const PAGE_SIZE = 10;
+
+let held: (() => void)[] = [];
+let holding = false;
+
+function isJobList(config: InternalAxiosRequestConfig) {
+  return /\/jobs\/(enqueued|completed|failed|failed\/by-type)$/.test(config.url ?? '');
+}
+
+function hold() {
+  holding = true;
+}
+
+async function release() {
+  holding = false;
+  const pending = held;
+  held = [];
+  await act(async () => {
+    pending.forEach((x) => x());
+    await Promise.resolve();
+  });
+}
+
+beforeEach(() => {
+  const demo = createDemoAdapter(false);
+  held = [];
+  holding = false;
+  localStorage.setItem('warp:pageSize', String(PAGE_SIZE));
+  api.defaults.adapter = (config) =>
+    holding && isJobList(config)
+      ? new Promise<AxiosResponse>((resolve, reject) => held.push(() => demo(config).then(resolve, reject)))
+      : demo(config);
+});
+
+afterEach(() => {
+  localStorage.removeItem('warp:pageSize');
+  useDashboardStore.setState({ stats: null });
+});
+
+function renderAt(path: string) {
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const view = render(
+    <QueryClientProvider client={qc}>
+      <MemoryRouter initialEntries={[path]}>
+        <Link to="/jobs/failed">to failed</Link>
+        <Link to="/jobs/enqueued">to enqueued</Link>
+        <Routes>
+          <Route path="/jobs/:state" element={<JobListPage />} />
+        </Routes>
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+
+  return { ...view, qc };
+}
+
+const tbody = () => document.querySelector('tbody') as HTMLElement;
+const skeletonRows = () => document.querySelectorAll('[data-slot="table-skeleton-row"]');
+const rowIds = () =>
+  [...tbody().querySelectorAll('a[href^="/detail/"]')].map((x) => x.getAttribute('href')!.slice('/detail/'.length));
+const idsOfPage = (jobs: { id: string }[], page: number) =>
+  jobs.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE).map((x) => x.id);
+const selectAll = () => screen.getByRole('checkbox', { name: 'Select all jobs on this page' }) as HTMLInputElement;
+
+async function loaded(jobs: { id: string }[], page: number) {
+  await waitFor(() => expect(rowIds()).toEqual(idsOfPage(jobs, page)));
+}
+
+describe('jobs list: first load', () => {
+  it('renders the page shell and a page of skeleton rows instead of a loading line', async () => {
+    hold();
+    renderAt('/jobs/enqueued');
+
+    expect(screen.getByRole('heading', { name: 'Enqueued Jobs' })).toBeTruthy();
+    expect(screen.getAllByRole('columnheader').map((x) => x.textContent)).toContain('Type');
+    expect(skeletonRows()).toHaveLength(PAGE_SIZE);
+    expect(screen.getByRole('table').getAttribute('aria-busy')).toBe('true');
+    expect(screen.queryByText('Loading...')).toBeNull();
+    expect(screen.queryByText(/ total$/)).toBeNull();
+    expect(selectAll().disabled).toBe(true);
+    // The page-size choice is part of the shell.
+    expect(screen.getByRole('combobox')).toBeTruthy();
+
+    await release();
+    await loaded(data.enqueuedJobs, 0);
+
+    expect(skeletonRows()).toHaveLength(0);
+    expect(screen.getByText(`${data.enqueuedJobs.length} total`)).toBeTruthy();
+    expect(screen.getByRole('table').hasAttribute('aria-busy')).toBe(false);
+    expect(selectAll().disabled).toBe(false);
+  });
+
+  it('sizes the skeleton from the dashboard count of the state when it has one', () => {
+    useDashboardStore.setState({ stats: { created: 3 } as DashboardStatistics });
+    hold();
+    renderAt('/jobs/enqueued');
+
+    expect(skeletonRows()).toHaveLength(3);
+  });
+
+  it('shows an empty table, not a skeleton, for a state it has no list for', () => {
+    renderAt('/jobs/bogus');
+
+    expect(screen.getByRole('heading', { name: 'Bogus Jobs' })).toBeTruthy();
+    expect(skeletonRows()).toHaveLength(0);
+    expect(screen.getByText('No jobs found')).toBeTruthy();
+    expect(screen.getByRole('table').hasAttribute('aria-busy')).toBe(false);
+  });
+
+  it('sizes the skeleton of a later page from what is left of that count', () => {
+    useDashboardStore.setState({ stats: { created: 23 } as DashboardStatistics });
+    hold();
+    renderAt('/jobs/enqueued?page=2');
+
+    expect(skeletonRows()).toHaveLength(3);
+  });
+});
+
+describe('jobs list: page changes', () => {
+  it('keeps the previous page, dimmed and inert, until the next one arrives', async () => {
+    renderAt('/jobs/enqueued');
+    await loaded(data.enqueuedJobs, 0);
+
+    hold();
+    fireEvent.click(screen.getByRole('button', { name: 'Next page' }));
+
+    await waitFor(() => expect(tbody().hasAttribute('inert')).toBe(true));
+    expect(rowIds()).toEqual(idsOfPage(data.enqueuedJobs, 0));
+    expect(skeletonRows()).toHaveLength(0);
+    expect(tbody().className).toContain('opacity-50');
+    expect(screen.getByRole('table').getAttribute('aria-busy')).toBe('true');
+    expect(screen.getByRole('heading', { name: 'Enqueued Jobs' })).toBeTruthy();
+    expect(screen.getByText('Page 2 of 3')).toBeTruthy();
+    // Selecting "all" would pick the rows of the page that is leaving.
+    expect(selectAll().disabled).toBe(true);
+
+    await release();
+    await loaded(data.enqueuedJobs, 1);
+
+    expect(tbody().hasAttribute('inert')).toBe(false);
+    expect(screen.getByRole('table').hasAttribute('aria-busy')).toBe(false);
+    expect(selectAll().disabled).toBe(false);
+  });
+
+  it('keeps a selection across the page change, as before', async () => {
+    renderAt('/jobs/enqueued');
+    await loaded(data.enqueuedJobs, 0);
+
+    fireEvent.click(tbody().querySelectorAll('input[type="checkbox"]')[0]);
+    expect(screen.getByText('1 selected')).toBeTruthy();
+
+    hold();
+    fireEvent.click(screen.getByRole('button', { name: 'Next page' }));
+    await waitFor(() => expect(tbody().hasAttribute('inert')).toBe(true));
+    expect(screen.getByText('1 selected')).toBeTruthy();
+
+    await release();
+    await loaded(data.enqueuedJobs, 1);
+
+    expect(screen.getByText('1 selected')).toBeTruthy();
+    // None of this page's rows is the selected one.
+    expect(tbody().querySelectorAll('input[type="checkbox"]:checked')).toHaveLength(0);
+  });
+
+  it('keeps the previous rows through a page-size change and clears the selection, as before', async () => {
+    renderAt('/jobs/enqueued');
+    await loaded(data.enqueuedJobs, 0);
+
+    fireEvent.click(tbody().querySelectorAll('input[type="checkbox"]')[0]);
+    expect(screen.getByText('1 selected')).toBeTruthy();
+
+    hold();
+    fireEvent.change(screen.getByRole('combobox'), { target: { value: '20' } });
+
+    await waitFor(() => expect(tbody().hasAttribute('inert')).toBe(true));
+    expect(rowIds()).toEqual(idsOfPage(data.enqueuedJobs, 0));
+    expect(skeletonRows()).toHaveLength(0);
+    expect(screen.queryByText('1 selected')).toBeNull();
+
+    await release();
+    await waitFor(() => expect(rowIds()).toEqual(data.enqueuedJobs.slice(0, 20).map((x) => x.id)));
+    expect(tbody().hasAttribute('inert')).toBe(false);
+  });
+
+  it('does not show skeletons or dim the rows for a background refresh of the page on screen', async () => {
+    const { qc } = renderAt('/jobs/enqueued');
+    await loaded(data.enqueuedJobs, 0);
+
+    hold();
+    // What a realtime event, a mutation or the countdown poll does.
+    act(() => {
+      void qc.invalidateQueries({ queryKey: queryScopes.jobs });
+    });
+    await waitFor(() => expect(held.length).toBe(1));
+
+    expect(skeletonRows()).toHaveLength(0);
+    expect(rowIds()).toEqual(idsOfPage(data.enqueuedJobs, 0));
+    expect(tbody().hasAttribute('inert')).toBe(false);
+    expect(screen.getByRole('table').hasAttribute('aria-busy')).toBe(false);
+    expect(selectAll().disabled).toBe(false);
+
+    await release();
+  });
+});
+
+describe('jobs list: another list', () => {
+  it('shows skeleton rows, never the other state\'s rows, on a state switch', async () => {
+    renderAt('/jobs/enqueued');
+    await loaded(data.enqueuedJobs, 0);
+
+    hold();
+    fireEvent.click(screen.getByRole('link', { name: 'to failed' }));
+
+    expect(await screen.findByRole('heading', { name: 'Failed Jobs' })).toBeTruthy();
+    expect(rowIds()).toEqual([]);
+    expect(skeletonRows()).toHaveLength(PAGE_SIZE);
+    expect(tbody().hasAttribute('inert')).toBe(false);
+    expect(screen.queryByText(/ total$/)).toBeNull();
+
+    await release();
+    await loaded(data.failedJobs, 0);
+    expect(skeletonRows()).toHaveLength(0);
+  });
+
+  it('drops the selection on a state switch, as before', async () => {
+    renderAt('/jobs/enqueued');
+    await loaded(data.enqueuedJobs, 0);
+
+    fireEvent.click(tbody().querySelectorAll('input[type="checkbox"]')[0]);
+    expect(screen.getByText('1 selected')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('link', { name: 'to failed' }));
+    await loaded(data.failedJobs, 0);
+
+    expect(screen.queryByText('1 selected')).toBeNull();
+  });
+
+  it('shows the rows at once when the state was loaded a moment ago', async () => {
+    renderAt('/jobs/enqueued');
+    await loaded(data.enqueuedJobs, 0);
+    fireEvent.click(screen.getByRole('link', { name: 'to failed' }));
+    await loaded(data.failedJobs, 0);
+
+    hold();
+    fireEvent.click(screen.getByRole('link', { name: 'to enqueued' }));
+
+    await screen.findByRole('heading', { name: 'Enqueued Jobs' });
+    expect(rowIds()).toEqual(idsOfPage(data.enqueuedJobs, 0));
+    expect(skeletonRows()).toHaveLength(0);
+    expect(tbody().hasAttribute('inert')).toBe(false);
+  });
+
+  it('shows skeleton rows on the failed list\'s type filter, as many as the type has jobs', async () => {
+    const small = data.failedJobTypes.find((x) => x.count < PAGE_SIZE)!;
+    renderAt('/jobs/failed');
+    await loaded(data.failedJobs, 0);
+
+    hold();
+    fireEvent.click(await screen.findByRole('button', { name: new RegExp(`\\(${small.count}\\)$`) }));
+
+    await waitFor(() => expect(skeletonRows()).toHaveLength(small.count));
+    expect(rowIds()).toEqual([]);
+
+    await release();
+    await waitFor(() => expect(skeletonRows()).toHaveLength(0));
+    expect(rowIds()).toEqual(data.failedJobs.filter((x) => x.type === small.type).slice(0, PAGE_SIZE).map((x) => x.id));
+  });
+
+  it('shows skeleton rows, not a page it held before, when the type filter is cleared', async () => {
+    const { qc } = renderAt('/jobs/failed');
+    await loaded(data.failedJobs, 0);
+
+    fireEvent.click(await screen.findByRole('button', { name: /\(27\)$/ }));
+    await waitFor(() => expect(screen.getByText(/^Filtered: /)).toBeTruthy());
+    await waitFor(() => expect(screen.getByRole('table').hasAttribute('aria-busy')).toBe(false));
+
+    // The unfiltered list is no longer cached, as after a requeue or a delete under the filter.
+    qc.removeQueries({ queryKey: ['jobs', 'failed', 0, PAGE_SIZE], exact: true });
+    hold();
+    fireEvent.click(screen.getByRole('button', { name: 'All' }));
+
+    await waitFor(() => expect(skeletonRows().length).toBeGreaterThan(0));
+    expect(rowIds()).toEqual([]);
+
+    await release();
+    await loaded(data.failedJobs, 0);
+  });
+});

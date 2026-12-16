@@ -5,14 +5,21 @@ import { Button } from '@/components/ui/button';
 import { StateBadge } from '@/components/StateBadge';
 import { shortType, shortId } from '@/utils/format';
 import { RelativeTime } from '@/components/RelativeTime';
-import { LoadingState, ErrorState } from '@/components/PageState';
+import { ErrorState } from '@/components/PageState';
 import { DataTable } from '@/components/DataTable';
+import { Skeleton } from '@/components/ui/skeleton';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { usePersistedPageSize } from '@/hooks/usePersistedPageSize';
 import { useListParams } from '@/hooks/useListParams';
+import { useDashboardStore } from '@/stores/dashboard';
 import {
-  useJobsList,
-  useFailedJobsByType,
+  DELETE_ONE_DESCRIPTION,
+  DELETED_CAN_BE_REQUEUED_MANY,
+  DELETED_CAN_BE_REQUEUED_ONE,
+  expectedJobListTotal,
+} from './jobsModel';
+import {
+  useJobList,
   useFailedJobTypes,
   useRequeueJob,
   useDeleteJob,
@@ -49,8 +56,7 @@ export default function JobListPage() {
     setSelectedIds(new Set());
   }, [state]);
 
-  const listQuery = useJobsList(activeState, page, pageSize);
-  const typedQuery = useFailedJobsByType(selectedType ?? '', page, pageSize, isFailed && !!selectedType);
+  const active = useJobList(activeState, selectedType, page, pageSize);
   const typeCounts = useFailedJobTypes(isFailed);
 
   const requeue = useRequeueJob();
@@ -87,8 +93,20 @@ export default function JobListPage() {
     setPending(null);
   };
 
-  const active = isFailed && selectedType ? typedQuery : listQuery;
   const data = active.data;
+  // No rows yet and an answer on its way: the table shows skeleton rows. A state this page has no list for never
+  // asks (the query is off), and shows an empty table, not a skeleton that would pulse for ever.
+  const isLoadingList = !data && active.fetchStatus !== 'idle';
+  // Only sizes the skeleton of a list that has not answered yet, so it is read only then: the statistics change with
+  // every finished job, and a list that is on screen has no use for a re-render each time.
+  const stateCounts = useDashboardStore((x) => (data ? null : x.stats));
+  // While another page of this list loads, `data` is still the previous page (placeholder data): the table shows it
+  // dimmed and inert. Nothing may be selected from it, so "select all" waits for the page it will apply to. A
+  // selection made earlier stays, as it always has across a page change; it is a set of job ids, not of rows.
+  const isReplacingPage = active.isPlaceholderData;
+  // A row is two lines tall once its job has a handler type, which a plain job gets when a run ends. An estimate
+  // for the skeleton: a routed message's job has one from the start, and a job deleted before it ran has none.
+  const showsHandler = ['completed', 'failed', 'deleted'].includes(activeState);
 
   const columns = useMemo<ColumnDef<JobModel>[]>(
     () => [
@@ -101,6 +119,8 @@ export default function JobListPage() {
           return (
             <input
               type="checkbox"
+              aria-label="Select all jobs on this page"
+              disabled={!data || isReplacingPage}
               checked={allSelected}
               onChange={(e) => {
                 if (e.target.checked) {
@@ -130,7 +150,8 @@ export default function JobListPage() {
             onClick={(e) => e.stopPropagation()}
           />
         ),
-        meta: { headerClassName: 'w-[40px]' },
+        // The skeletons below are about as wide as what they stand for, so the columns stay put when the rows arrive.
+        meta: { headerClassName: 'w-[40px]', skeleton: <Skeleton className="inline-block size-4 rounded-sm align-middle" /> },
       },
       {
         accessorKey: 'id',
@@ -140,7 +161,7 @@ export default function JobListPage() {
             {shortId(row.original.id)}
           </Link>
         ),
-        meta: { headerClassName: 'w-[100px]' },
+        meta: { headerClassName: 'w-[100px]', skeleton: <Skeleton className="inline-block h-4 w-14 align-middle" /> },
       },
       {
         accessorKey: 'type',
@@ -153,6 +174,21 @@ export default function JobListPage() {
             )}
           </div>
         ),
+        // Sets the skeleton row's height: at least the action buttons' (h-7), and both text lines where rows have two.
+        meta: {
+          skeleton: (
+            <div className="flex min-h-7 flex-col justify-center">
+              <div className="flex h-5 items-center">
+                <Skeleton className="h-4 w-40" />
+              </div>
+              {showsHandler && (
+                <div className="flex h-4 items-center">
+                  <Skeleton className="h-3 w-28" />
+                </div>
+              )}
+            </div>
+          ),
+        },
       },
       {
         accessorKey: 'currentState',
@@ -169,6 +205,7 @@ export default function JobListPage() {
             <RelativeTime date={row.original.createTime} />
           </span>
         ),
+        meta: { skeleton: <Skeleton className="inline-block h-4 w-64 align-middle" /> },
       },
       // Only the retrying listing computes retryCount — everywhere else it is null, which means
       // "not computed", not "never retried", so the column is not offered there.
@@ -222,24 +259,25 @@ export default function JobListPage() {
             >
               Requeue
             </Button>
-            <Button
-              variant="ghost"
-              size="sm"
-              className="text-destructive"
-              onClick={() => setPending({ kind: 'delete-one', id: row.original.id })}
-            >
-              Delete
-            </Button>
+            {offersDelete(activeState) && (
+              <Button
+                variant="ghost"
+                size="sm"
+                className="text-destructive"
+                onClick={() => setPending({ kind: 'delete-one', id: row.original.id })}
+              >
+                Delete
+              </Button>
+            )}
           </>
         ),
         meta: { headerClassName: 'text-right', cellClassName: 'text-right' },
       },
     ],
-    [data, selectedIds, activeState],
+    [data, selectedIds, activeState, isReplacingPage, showsHandler],
   );
 
   if (active.isError) return <ErrorState message="Unable to load jobs" />;
-  if (active.isLoading || !data) return <LoadingState />;
 
   const title = activeState.charAt(0).toUpperCase() + activeState.slice(1);
   // Completed and Deleted rows expire, so this total runs below the sidebar's all-time badge; the hint says why.
@@ -255,7 +293,8 @@ export default function JobListPage() {
       <div className="flex items-center justify-between mb-4">
         <h1 className="text-2xl font-bold">{title} Jobs</h1>
         <span className="flex items-center gap-1 text-sm text-muted-foreground">
-          {data.totalCount} total
+          {data && <>{data.totalCount} total</>}
+          {isLoadingList && <Skeleton aria-hidden="true" className="h-4 w-16" />}
           {hint && (
             <Hint text={hint}>
               {/* Icon-only trigger: the tooltip sets aria-describedby only, so the button names itself. */}
@@ -328,14 +367,16 @@ export default function JobListPage() {
           >
             Requeue
           </Button>
-          <Button
-            variant="outline"
-            size="sm"
-            className="text-destructive"
-            onClick={() => setPending({ kind: 'delete-bulk', ids: Array.from(selectedIds) })}
-          >
-            Delete
-          </Button>
+          {offersDelete(activeState) && (
+            <Button
+              variant="outline"
+              size="sm"
+              className="text-destructive"
+              onClick={() => setPending({ kind: 'delete-bulk', ids: Array.from(selectedIds) })}
+            >
+              Delete
+            </Button>
+          )}
           <Button variant="ghost" size="sm" onClick={() => setSelectedIds(new Set())}>
             Clear
           </Button>
@@ -344,13 +385,16 @@ export default function JobListPage() {
 
       <DataTable
         columns={columns}
-        data={data.items}
+        data={data?.items}
+        isLoading={isLoadingList}
+        isStale={isReplacingPage}
         emptyMessage="No jobs found"
         getRowId={(row) => row.id}
         pagination={{
           page,
           pageSize,
-          pageCount: data.pageCount,
+          pageCount: data?.pageCount ?? 0,
+          totalCount: data?.totalCount ?? expectedJobListTotal(activeState, selectedType, stateCounts, typeCounts.data),
           onPageChange: setPage,
           onPageSizeChange: handlePageSizeChange,
         }}
@@ -391,18 +435,25 @@ function pendingDescription(p: PendingAction): string {
     case 'requeue-one':
       return 'The job will be re-enqueued and picked up by a worker on the next poll.';
     case 'delete-one':
-      return 'The job will be removed permanently. This cannot be undone.';
+      return DELETE_ONE_DESCRIPTION;
     case 'requeue-bulk':
       return `All ${p.ids.length} selected job${p.ids.length === 1 ? '' : 's'} will be re-enqueued.`;
     case 'delete-bulk':
-      return `${p.ids.length} selected job${p.ids.length === 1 ? '' : 's'} will be removed permanently. This cannot be undone.`;
+      return p.ids.length === 1
+        ? `The selected job will move to Deleted. ${DELETED_CAN_BE_REQUEUED_ONE}`
+        : `${p.ids.length} selected jobs will move to Deleted. ${DELETED_CAN_BE_REQUEUED_MANY}`;
     case 'requeue-by-type':
       return 'All failed jobs of this type will be re-enqueued. Depending on the type, this may be a large number of jobs.';
     case 'delete-by-type':
-      return 'All failed jobs of this type will be removed permanently. This cannot be undone.';
+      return `All failed jobs of this type will move to Deleted. ${DELETED_CAN_BE_REQUEUED_MANY}`;
   }
 }
 
 function pendingConfirmLabel(p: PendingAction): string {
   return p.kind.startsWith('delete') ? 'Delete' : 'Requeue';
+}
+
+// Deleting a job moves it to Deleted, so on the Deleted list it would change nothing (#474).
+function offersDelete(listState: string): boolean {
+  return listState !== 'deleted';
 }

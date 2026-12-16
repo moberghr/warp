@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { render, screen, fireEvent } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter, Routes, Route } from 'react-router-dom';
@@ -6,6 +6,7 @@ import api from '@/api/client';
 import { createDemoAdapter } from '@/demo/adapter';
 import IssuesPage from './IssuesPage';
 import IssueDetailPage from './IssueDetailPage';
+import JobsByTypePage from '@/pages/jobs/JobsByTypePage';
 
 // Navigation coverage for the Issues (error-grouping §8.29) dashboard pages, driven against the demo
 // mock adapter. Proves the list LOADS across all four sources, each row is a CLICKABLE link into the
@@ -23,6 +24,7 @@ function renderAt(path: string) {
         <Routes>
           <Route path="/issues" element={<IssuesPage />} />
           <Route path="/issues/:fingerprint" element={<IssueDetailPage />} />
+          <Route path="/jobs/by-type/:type" element={<JobsByTypePage />} />
           <Route path="/trace/:traceId" element={<div>trace-stub</div>} />
         </Routes>
       </MemoryRouter>
@@ -82,5 +84,62 @@ describe('issues dashboard navigation', () => {
 
     // Job-source issues expose a jump to the affected jobs of that type.
     expect(await screen.findByRole('link', { name: /View affected jobs/ })).toBeTruthy();
+  });
+
+  // #478: the link carried a name the job list could not match, so it always opened an empty list.
+  it('"View affected jobs" opens the list of the culprit type, with its jobs and its metrics', async () => {
+    renderAt('/issues/job-nullref-processorder');
+
+    fireEvent.click(await screen.findByRole('link', { name: /View affected jobs/ }));
+
+    expect(await screen.findByRole('heading', { name: 'Jobs · ProcessOrderRequest' })).toBeTruthy();
+    expect((await screen.findAllByRole('link')).some((a) => a.getAttribute('href')?.startsWith('/detail/'))).toBe(true);
+    expect(screen.queryByText('No jobs found for this type')).toBeNull();
+    expect(screen.queryByText('0 total')).toBeNull();
+    expect(await screen.findByText('Executed')).toBeTruthy();
+  });
+
+  // An endpoint's culprit is a route, an adapter's an operation, a client's a script location: none is a job type.
+  it.each(['client-typeerror-checkout', 'adapter-payments-502', 'endpoint-422-orders'])('issue %s offers no affected-jobs link', async (fingerprint) => {
+    renderAt(`/issues/${fingerprint}`);
+
+    expect(await screen.findByRole('button', { name: 'Resolve' })).toBeTruthy();
+    expect(screen.queryByRole('link', { name: /View affected jobs/ })).toBeNull();
+  });
+});
+
+// The culprit travels as a path segment and comes back as the `type` the list is asked for: a nested type has a
+// `+`, a generic one a backtick and brackets (its culprit is cut inside the first argument).
+describe('issue to affected jobs, the type the list is asked for', () => {
+  const requestedTypes: unknown[] = [];
+  let culprit = '';
+
+  beforeAll(() => {
+    const demo = createDemoAdapter(false);
+    api.defaults.adapter = async (config) => {
+      const url = config.url ?? '';
+      if (url.endsWith('/jobs/by-type')) {
+        requestedTypes.push((config.params as { type?: unknown }).type);
+      }
+
+      const response = await demo(config);
+
+      return /\/issues\/[^/]+$/.test(url) ? { ...response, data: { ...response.data, culprit } } : response;
+    };
+  });
+
+  afterAll(() => {
+    api.defaults.adapter = createDemoAdapter(false);
+  });
+
+  it.each(['Acme.Orders+Ship', 'Acme.Wrap`1[[Acme.Order', 'Acme.Jobs.Send Mail', 'Acme.Tenant_1.Send'])('asks for exactly %s', async (name) => {
+    culprit = name;
+    requestedTypes.length = 0;
+    renderAt('/issues/job-nullref-processorder');
+
+    fireEvent.click(await screen.findByRole('link', { name: /View affected jobs/ }));
+
+    expect(await screen.findByText('No jobs found for this type')).toBeTruthy();
+    expect(requestedTypes).toEqual([name]);
   });
 });

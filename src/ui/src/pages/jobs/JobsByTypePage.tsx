@@ -6,15 +6,16 @@ import { StateBadge } from '@/components/StateBadge';
 import { Card, CardContent } from '@/components/ui/card';
 import { shortType, shortId, DASHBOARD_LOCALE } from '@/utils/format';
 import { RelativeTime } from '@/components/RelativeTime';
-import { LoadingState, ErrorState } from '@/components/PageState';
+import { ErrorState } from '@/components/PageState';
 import { DataTable } from '@/components/DataTable';
+import { Skeleton } from '@/components/ui/skeleton';
 import { usePersistedPageSize } from '@/hooks/usePersistedPageSize';
 import { useListParams } from '@/hooks/useListParams';
 import { useJobsByType } from '@/api/hooks/useJobs';
 import * as api from '@/api';
 import type { JobModel } from '@/types';
-import type { JobExecutionStatModel } from '@/types/applications';
 import { parseJobListParams, parseMetricsDimension, writeJobListParams, writeMetricsDimension, type JobMetricsDimension } from './jobsModel';
+import { jobTypeStat, type JobTypeStat } from './jobTypeMatch';
 import { parseJobEdgeFilter } from '@/lib/topologyModel';
 
 // #1: the destination for a clickable job type — every job of a given type across all states.
@@ -46,7 +47,8 @@ export default function JobsByTypePage() {
     }, { replace: true });
   };
 
-  const { data, isLoading, isError } = useJobsByType(type, page, pageSize, undefined, edge);
+  // Paging keeps the previous rows (dimmed) until the new page arrives; another type or edge starts from skeleton rows.
+  const { data, isError, isPlaceholderData } = useJobsByType(type, page, pageSize, undefined, edge);
 
   // Durable execution metrics (folded Statistic aggregates) for the header — these survive Job-row cleanup,
   // so the numbers stay meaningful even after the live rows below have been expired.
@@ -55,14 +57,14 @@ export default function JobsByTypePage() {
     queryFn: () => api.getJobMetrics(),
   });
 
-  // Look this exact identifier up in the chosen dimension. Self-handling jobs match in both; a routed
+  // Look this identifier up in the chosen dimension, as the list matches it (a type given without its assembly
+  // covers every stored name that continues with a comma right after it, #478). Self-handling jobs match in both; a routed
   // message matches its type in byType and its handler in byHandler (identifiers differ), so the toggle
   // gracefully shows "no metrics" when the current type isn't present in the selected view.
-  const stat = useMemo(() => {
-    const rows = dimension === 'type' ? metricsQuery.data?.byType : metricsQuery.data?.byHandler;
-
-    return (rows ?? []).find((x) => x.identifier === type) ?? null;
-  }, [metricsQuery.data, dimension, type]);
+  const stat = useMemo(
+    () => jobTypeStat(dimension === 'type' ? metricsQuery.data?.byType : metricsQuery.data?.byHandler, type),
+    [metricsQuery.data, dimension, type],
+  );
 
   const columns = useMemo<ColumnDef<JobModel>[]>(
     () => [
@@ -97,7 +99,6 @@ export default function JobsByTypePage() {
   );
 
   if (isError) return <ErrorState message="Unable to load jobs" />;
-  if (isLoading || !data) return <LoadingState />;
 
   return (
     <div>
@@ -105,7 +106,9 @@ export default function JobsByTypePage() {
         <h1 className="text-2xl font-bold">
           Jobs · <span className="font-mono">{shortType(type)}</span>
         </h1>
-        <span className="text-sm text-muted-foreground">{data.totalCount} total</span>
+        <span className="text-sm text-muted-foreground">
+          {data ? <>{data.totalCount} total</> : <Skeleton aria-hidden="true" className="h-4 w-16" />}
+        </span>
       </div>
 
       {edge && Object.keys(edge).some((x) => x !== 'anyVersion') && (
@@ -126,17 +129,26 @@ export default function JobsByTypePage() {
         </div>
       )}
 
-      <MetricsHeader stat={stat} dimension={dimension} onDimensionChange={setDimension} />
+      <MetricsHeader
+        stat={stat}
+        isLoading={metricsQuery.isPending}
+        isError={metricsQuery.isError}
+        dimension={dimension}
+        onDimensionChange={setDimension}
+      />
 
       <DataTable
         columns={columns}
-        data={data.items}
+        data={data?.items}
+        isLoading={!data}
+        isStale={isPlaceholderData}
         emptyMessage="No jobs found for this type"
         getRowId={(row) => row.id}
         pagination={{
           page,
           pageSize,
-          pageCount: data.pageCount,
+          pageCount: data?.pageCount ?? 0,
+          totalCount: data?.totalCount,
           onPageChange: setPage,
           onPageSizeChange: (size) => {
             setPageSize(size);
@@ -150,15 +162,25 @@ export default function JobsByTypePage() {
 
 // Durable execution-metrics header: throughput + latency + error rate for the current type, with a
 // by-TYPE / by-HANDLER view toggle. Sourced from the folded Statistic aggregates (survive Job-row expiry).
+// While the metrics have not answered, the tiles stand with a bar for each value: "no metrics recorded" is not
+// known yet, and the list below no longer waits for the page to load (#475).
 function MetricsHeader({
-  stat,
+  stat: found,
+  isLoading,
+  isError,
   dimension,
   onDimensionChange,
 }: {
-  stat: JobExecutionStatModel | null;
+  stat: JobTypeStat | null;
+  isLoading: boolean;
+  isError: boolean;
   dimension: 'type' | 'handler';
   onDimensionChange: (dimension: 'type' | 'handler') => void;
 }) {
+  const stat = found?.stat ?? null;
+  // Several matching rows added up: the percentile of them all is not known, only that none exceeds the largest.
+  const bound = found && found.rows > 1 ? '≤ ' : '';
+
   return (
     <div className="mb-4">
       <div className="flex items-center justify-between mb-2">
@@ -169,7 +191,26 @@ function MetricsHeader({
         </div>
       </div>
 
-      {stat ? (
+      {!isLoading && !isError && found && found.rows > 1 && (
+        <p className="mb-2 text-xs text-muted-foreground">
+          Added up over {found.rows} matching {dimension === 'type' ? 'types' : 'handlers'}; the percentiles are upper bounds.
+        </p>
+      )}
+
+      {isLoading ? (
+        <div className="grid grid-cols-2 md:grid-cols-5 gap-3" aria-busy="true" data-slot="metrics-skeleton">
+          <span role="status" className="sr-only">Loading execution metrics…</span>
+          {METRIC_LABELS.map((label) => (
+            <MetricTile key={label} label={label} value={<Skeleton aria-hidden="true" className="my-0.5 h-6 w-16" />} />
+          ))}
+        </div>
+      ) : isError ? (
+        <Card>
+          <CardContent className="py-4 text-center text-sm text-muted-foreground">
+            Unable to load execution metrics.
+          </CardContent>
+        </Card>
+      ) : stat ? (
         <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
           <MetricTile label="Executed" value={stat.executedCount.toLocaleString(DASHBOARD_LOCALE)} />
           <MetricTile
@@ -178,8 +219,8 @@ function MetricsHeader({
             emphasis={stat.errorRate > 0 ? 'text-destructive' : undefined}
           />
           <MetricTile label="Avg" value={formatDuration(stat.avgDurationMs)} />
-          <MetricTile label="p95" value={formatDuration(stat.p95DurationMs)} />
-          <MetricTile label="p99" value={formatDuration(stat.p99DurationMs)} />
+          <MetricTile label="p95" value={formatPercentile(stat.p95DurationMs, bound)} />
+          <MetricTile label="p99" value={formatPercentile(stat.p99DurationMs, bound)} />
         </div>
       ) : (
         <Card>
@@ -206,7 +247,9 @@ function ToggleButton({ active, onClick, children }: { active: boolean; onClick:
   );
 }
 
-function MetricTile({ label, value, emphasis }: { label: string; value: string; emphasis?: string }) {
+const METRIC_LABELS = ['Executed', 'Error rate', 'Avg', 'p95', 'p99'] as const;
+
+function MetricTile({ label, value, emphasis }: { label: string; value: React.ReactNode; emphasis?: string }) {
   return (
     <Card>
       <CardContent className="p-3">
@@ -215,6 +258,10 @@ function MetricTile({ label, value, emphasis }: { label: string; value: string; 
       </CardContent>
     </Card>
   );
+}
+
+function formatPercentile(ms: number, bound: string): string {
+  return ms > 0 ? `${bound}${formatDuration(ms)}` : formatDuration(ms);
 }
 
 function formatDuration(ms: number): string {

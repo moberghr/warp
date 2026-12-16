@@ -58,6 +58,12 @@ public interface IJobQueryService
 
     Task<PagedList<JobModel>> GetFailedJobsByType(BaseListRequest request, string type);
 
+    /// <summary>
+    /// Jobs of one type in every state, or in <paramref name="state"/>. <paramref name="type"/> is the stored
+    /// assembly-qualified name, matched exactly, or the type's full name without its assembly
+    /// (<c>Shop.Jobs.SendEmail</c>, as an issue's culprit has it), which matches every stored name that continues
+    /// with a comma right after it (see <see cref="JobListFilter.Type"/>).
+    /// </summary>
     Task<PagedList<JobModel>> GetJobsByType(BaseListRequest request, string type, State? state, string? application = null);
 
     /// <summary>
@@ -553,10 +559,7 @@ public class JobQueryService<TContext> : IJobQueryService
 
     public async Task<PagedList<JobModel>> GetJobsByType(BaseListRequest request, JobListFilter filter)
     {
-        var type = TypeMatch.For(filter.Type, filter.AnyVersion);
-        var jobs = type.Pattern is { } typePattern
-            ? Jobs().Where(x => EF.Functions.Like(x.Type!, typePattern, TypeMatch.Escape))
-            : Jobs().Where(x => x.Type == filter.Type);
+        var jobs = JobsOfType(filter);
 
         if (filter.State is { } s)
         {
@@ -653,6 +656,21 @@ public class JobQueryService<TContext> : IJobQueryService
     private IQueryable<Job> Jobs()
     {
         return _context.Set<Job>().Where(j => j.Kind == JobKind.Job);
+    }
+
+    // The by-type list's type predicate. A name without an assembly part (an issue's culprit, #478) matches the
+    // stored assembly-qualified names of that type, and the exact name beside them; a name that carries its
+    // assembly is matched exactly, or in any version with AnyVersion (TypeMatch).
+    private IQueryable<Job> JobsOfType(JobListFilter filter)
+    {
+        if (TypeMatch.ShortNamePattern(filter.Type) is { } shortNamePattern)
+        {
+            return Jobs().Where(x => x.Type == filter.Type || EF.Functions.Like(x.Type!, shortNamePattern, TypeMatch.Escape));
+        }
+
+        return TypeMatch.For(filter.Type, filter.AnyVersion).Pattern is { } typePattern
+            ? Jobs().Where(x => EF.Functions.Like(x.Type!, typePattern, TypeMatch.Escape))
+            : Jobs().Where(x => x.Type == filter.Type);
     }
 
     // Orders jobs by latest terminal-event timestamp descending. Translates to

@@ -338,6 +338,12 @@ public class WarpDispatcherWorker<TContext> : BackgroundService
             var logs = CollectLogs(finalLogs, logCollector, progressCollector, processingLog).ToArray();
             await AddCompletionAsync(new PendingCompletion(job, owner, counters, logs, Stats: stats, IfCancelled: ifCancelled), cancellationToken);
         }
+        catch (ObjectDisposedException) when (handlerStopwatch is null)
+        {
+            // The host stopped, gave up on the handler before this job and disposed its services, so this one's
+            // handler cannot be built (#446). It never ran: not a failure. The row stays Processing.
+            _logger.LogInformation("Not running job {id}: the host has stopped; stale job recovery requeues it", job.Id);
+        }
         catch (Exception e) when (jobCts.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
         {
             // Decided by the token, not by the exception's type (#477): only the monitor cancels the job's

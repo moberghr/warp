@@ -19,6 +19,7 @@ import type { UnifiedJobDetailModel, JobLogModel, JobProgressModel, PagedSlice }
 import * as api from '@/api';
 import { Hint } from '@/components/ui/tooltip';
 import { Pagination } from '@/components/Pagination';
+import { DELETE_ONE_DESCRIPTION } from '@/pages/jobs/jobsModel';
 
 // cancel and deleteRunning both stop a running job: a cancel leaves it Failed, a delete leaves it Deleted.
 type DetailPendingAction = 'cancel' | 'requeue' | 'delete' | 'deleteRunning' | 'cancelBatch';
@@ -354,7 +355,10 @@ export default function DetailPage() {
         ) : isJob ? (
           <>
             <Button variant="outline" size="sm" onClick={() => setPending('requeue')}>Requeue</Button>
-            <Button variant="destructive" size="sm" onClick={() => setPending('delete')}>Delete</Button>
+            {/* Deleting moves a job to Deleted, so for one already there it would change nothing (#474). */}
+            {job.currentState !== State.Deleted && (
+              <Button variant="destructive" size="sm" onClick={() => setPending('delete')}>Delete</Button>
+            )}
           </>
         ) : job.kind === 3 && (job.currentState === State.Processing || job.currentState === State.Awaiting) ? (
           <Button variant="destructive" size="sm" onClick={() => setPending('cancelBatch')}>Cancel batch</Button>
@@ -554,7 +558,7 @@ export default function DetailPage() {
             : pending === 'requeue'
               ? 'The job will be re-enqueued and picked up by a worker on the next poll.'
               : pending === 'delete'
-                ? 'The job will be removed permanently. This cannot be undone.'
+                ? DELETE_ONE_DESCRIPTION
                 : pending === 'deleteRunning'
                   ? 'The handler is asked to stop and the job is then Deleted. If the handler ignores the cancellation and finishes its work, the job is Completed.'
                   : pending === 'cancelBatch'

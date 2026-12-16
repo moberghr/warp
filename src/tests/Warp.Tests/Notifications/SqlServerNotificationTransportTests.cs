@@ -103,6 +103,55 @@ public class SqlServerNotificationTransportTests : IAsyncLifetime, IClassFixture
     }
 
     [TimedFact]
+    public async Task Listen_NotificationsQueuedWhileItWasBusy_TakesThemAllInOneRoundTrip()
+    {
+        // A RECEIVE returns one conversation's messages, and every notification is a conversation of its own. At
+        // one per round trip a listener fell behind two single-worker servers announcing finished jobs, and the
+        // next enqueue wake waited behind that backlog (#369).
+        const int queued = 5;
+        var transport = CreateTransport("warp_notify_backlog");
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var enumerator = transport.ListenAsync(cts.Token).GetAsyncEnumerator(cts.Token);
+        try
+        {
+            var first = enumerator.MoveNextAsync();
+            await transport.ListenerReady.WaitAsync(cts.Token);
+            await transport.PublishAsync(NotificationKind.JobFinalized, null, cts.Token);
+            (await first).ShouldBeTrue();
+
+            // The listener receives nothing until the next MoveNextAsync: these queue up behind it.
+            for (var i = 0; i < queued - 1; i++)
+            {
+                await transport.PublishAsync(NotificationKind.JobFinalized, null, cts.Token);
+            }
+
+            await transport.PublishAsync(NotificationKind.JobEnqueued, "default", cts.Token);
+            var ownQueue = transport.ListenerServiceName.Replace("/service/", "/queue/", StringComparison.Ordinal);
+            (await CountMessagesAsync(ownQueue, "warp_notify_backlog/msg")).ShouldBe(queued);
+
+            // Act: one round trip
+            (await enumerator.MoveNextAsync()).ShouldBeTrue();
+
+            // Assert
+            (await CountMessagesAsync(ownQueue, "warp_notify_backlog/msg")).ShouldBe(0);
+            var received = new List<Notification> { enumerator.Current };
+            while (received.Count < queued)
+            {
+                (await enumerator.MoveNextAsync()).ShouldBeTrue();
+                received.Add(enumerator.Current);
+            }
+
+            received.Count(x => x.Kind == NotificationKind.JobFinalized).ShouldBe(queued - 1);
+            received.Count(x => x.Kind == NotificationKind.JobEnqueued).ShouldBe(1);
+        }
+        finally
+        {
+            await cts.CancelAsync();
+            await DisposeQuietlyAsync(enumerator);
+        }
+    }
+
+    [TimedFact]
     public async Task Publish_TwoListeningProcesses_BothReceiveIt()
     {
         // A Service Broker queue hands each message to ONE receiver. With one shared queue a notification
