@@ -1695,9 +1695,9 @@ internal static class MetricSeriesRequestParser
         => DateTime.TryParseExact(text, InstantFormats, CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal, out instant);
 }
 
-public sealed record ErrorGroupStatusRequest(ErrorGroupStatus Status);
+internal sealed record ErrorGroupStatusRequest(ErrorGroupStatus Status);
 
-public sealed record SloUpsertRequest(
+internal sealed record SloUpsertRequest(
     int Id,
     string Name,
     SloKind Kind,
@@ -1740,7 +1740,7 @@ public sealed record SloUpsertRequest(
     };
 }
 
-public sealed record MetricBoardTileUpsertRequest(
+internal sealed record MetricBoardTileUpsertRequest(
     int Id,
     string Name,
     string Instrument,
@@ -1788,7 +1788,7 @@ public sealed record MetricBoardTileUpsertRequest(
 }
 
 // No creator: a new board's creator is the authenticated dashboard user, taken from the request by the route.
-public sealed record MetricBoardUpsertRequest(
+internal sealed record MetricBoardUpsertRequest(
     int Id,
     string Name,
     string? Description = null,
@@ -1805,7 +1805,7 @@ public sealed record MetricBoardUpsertRequest(
     };
 }
 
-public sealed record MetricAnnotationUpsertRequest(
+internal sealed record MetricAnnotationUpsertRequest(
     int Id,
     string Note,
     MetricAnnotationTarget Target = MetricAnnotationTarget.Instrument,
@@ -1831,7 +1831,7 @@ public sealed record MetricAnnotationUpsertRequest(
     };
 }
 
-public sealed record SloAckRequest(int Minutes);
+internal sealed record SloAckRequest(int Minutes);
 
 public sealed record UpsertConcurrencyLimitRequest(string Name, int Limit);
 

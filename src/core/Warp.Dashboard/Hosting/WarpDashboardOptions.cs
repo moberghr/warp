@@ -2,7 +2,7 @@ using System.Reflection;
 
 namespace Warp.Dashboard;
 
-public class WarpDashboardOptions
+public sealed class WarpDashboardOptions
 {
     public string RoutePrefix { get; set; } = "/warp";
 

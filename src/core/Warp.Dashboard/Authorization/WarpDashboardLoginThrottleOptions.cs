@@ -14,7 +14,7 @@ namespace Warp.Dashboard;
 /// every caller shares the proxy's IP and therefore one IP budget. For a cluster-wide limit, attach your own
 /// ASP.NET Core rate-limiting policy to the dashboard: <c>app.MapWarpDashboard("/warp").RequireRateLimiting("policy")</c>.
 /// </remarks>
-public class WarpDashboardLoginThrottleOptions
+public sealed class WarpDashboardLoginThrottleOptions
 {
     /// <summary>Whether login attempts are throttled. Default true.</summary>
     public bool Enabled { get; set; } = true;
