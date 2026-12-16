@@ -31,7 +31,7 @@ public sealed class ClaimWatermark
     private readonly Dictionary<string, Position> _queues = new(StringComparer.Ordinal);
     private readonly TimeProvider _time;
 
-    public ClaimWatermark(TimeProvider? time = null)
+    internal ClaimWatermark(TimeProvider? time = null)
     {
         _time = time ?? TimeProvider.System;
     }
