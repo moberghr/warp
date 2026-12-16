@@ -253,25 +253,49 @@ public sealed class ExpirationCleanup<TContext> : IServerTask
         }
     }
 
+    private const int RecurringJobLogRetentionCount = 100;
+
+    // Keeps RecurringJobLogRetentionCount rows per definition, and the newest non-skipped one is always among them: it is
+    // the last run the dashboard reports (RecurringJobService.AttachLastRun), and a disabled definition writes a skipped
+    // row per cron occurrence, which would otherwise push it out (#489). It takes one of the slots rather than an extra
+    // one, so a trimmed definition sits at the limit and is not picked up again until it gets a new row.
+    //
+    // Newest is by Id, as in AttachLastRun, and the delete is bounded by an Id cutoff rather than by a list of rows to
+    // keep: a firing committed after the cutoff was read is above it, so this can never delete a run it has not seen.
     internal async Task CleanupRecurringJobLogsAsync(CancellationToken ct)
     {
         var recurringJobIds = await _context.Set<RecurringJobLog>()
-            .GroupBy(l => l.RecurringJobId)
-            .Where(g => g.Count() > 100)
-            .Select(g => g.Key)
+            .GroupBy(x => x.RecurringJobId)
+            .Where(x => x.Count() > RecurringJobLogRetentionCount)
+            .Select(x => x.Key)
             .ToListAsync(ct);
 
         foreach (var recurringJobId in recurringJobIds)
         {
-            var idsToKeep = await _context.Set<RecurringJobLog>()
-                .Where(l => l.RecurringJobId == recurringJobId)
-                .OrderByDescending(l => l.CreatedAt)
-                .Take(100)
-                .Select(l => l.Id)
-                .ToListAsync(ct);
+            // 0 when every row is a skip; no row has that id.
+            var lastRunId = await _context.Set<RecurringJobLog>()
+                .Where(x => x.RecurringJobId == recurringJobId)
+                .Where(x => !x.Skipped)
+                .OrderByDescending(x => x.Id)
+                .Select(x => x.Id)
+                .FirstOrDefaultAsync(ct);
+
+            var othersToKeep = lastRunId == 0
+                ? RecurringJobLogRetentionCount
+                : RecurringJobLogRetentionCount - 1;
+
+            var cutoffId = await _context.Set<RecurringJobLog>()
+                .Where(x => x.RecurringJobId == recurringJobId)
+                .Where(x => x.Id != lastRunId)
+                .OrderByDescending(x => x.Id)
+                .Skip(othersToKeep)
+                .Select(x => x.Id)
+                .FirstOrDefaultAsync(ct);
 
             await _context.Set<RecurringJobLog>()
-                .Where(l => l.RecurringJobId == recurringJobId && !idsToKeep.Contains(l.Id))
+                .Where(x => x.RecurringJobId == recurringJobId)
+                .Where(x => x.Id != lastRunId)
+                .Where(x => x.Id <= cutoffId)
                 .ExecuteDeleteAsync(ct);
         }
     }

@@ -1,11 +1,13 @@
 import { absoluteLabel, formatDateTimeExact, type TimePrecision } from '@/utils/format';
 import { useCountdownLabel, useRelativeLabel } from '@/hooks/useTicking';
 import { Hint } from '@/components/ui/tooltip';
+import { relativeSlotClass } from '@/lib/relativeTimeSlot';
+import { cn } from '@/lib/utils';
 
 // Precision defaults to `second`: milliseconds are three digits of noise in a list column, and the
 // full instant is always one hover away, so nothing is actually lost. `minute` drops seconds too, for
-// cron-derived instants (recurring jobs) that are only ever minute-aligned. `exact` renders the
-// milliseconds inline, for a surface where sub-second ordering is the thing being read.
+// the recurring-job surfaces, whose instants are cron occurrences or runs started near one. `exact`
+// renders the milliseconds inline, for a surface where sub-second ordering is the thing being read.
 //
 // Two layouts for the same pair of facts:
 //   'absolute' (default) — "2026-05-25 13:10:42 (in 10 minutes)", both visible, exact instant on hover.
@@ -35,7 +37,7 @@ export function RelativeTime({
   if (display === 'relative') {
     return (
       <Hint text={absolute}>
-        <span className="decoration-dotted underline-offset-4 hover:underline">
+        <span className={cn('decoration-dotted underline-offset-4 hover:underline', relativeSlotClass(tense))}>
           <RelativeLabel date={date} tense={tense} />
         </span>
       </Hint>
@@ -46,14 +48,15 @@ export function RelativeTime({
   // page would otherwise mount ~200 Base UI tooltip roots purely to reveal three digits. At `exact`
   // the milliseconds are already on screen and there is nothing left to reveal.
   return (
-    <span title={precision === 'exact' ? undefined : formatDateTimeExact(date)}>
-      {absolute} <span className="text-muted-foreground">(<RelativeLabel date={date} tense={tense} />)</span>
+    <span className="tabular-nums" title={precision === 'exact' ? undefined : formatDateTimeExact(date)}>
+      {absolute} <span className={cn('text-muted-foreground', relativeSlotClass(tense))}>(<RelativeLabel date={date} tense={tense} />)</span>
     </span>
   );
 }
 
 // The ticking label on its own, for call sites that already own the surrounding markup — a cell that
-// wraps the timestamp in its own link and tooltip, where a second <Hint> would nest triggers.
+// wraps the timestamp in its own link and tooltip, where a second <Hint> would nest triggers. Such a
+// call site in a table puts `relativeSlotClass` (lib/relativeTimeSlot) on that markup itself.
 // It is a component rather than a `formatRelativeTime` call because only a component can subscribe
 // to the clock (lib/clockTick); a bare function renders once and then goes stale.
 export function RelativeLabel({ date, tense = 'past' }: { date: string; tense?: 'past' | 'countdown' }) {

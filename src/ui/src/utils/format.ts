@@ -108,9 +108,10 @@ export function formatDateTimeSecond(dateString: string): string {
   return DateTime.fromJSDate(new Date(dateString)).toFormat('yyyy-MM-dd HH:mm:ss');
 }
 
-// Minute precision for cron-derived instants (recurring next/last execution, firing
-// history): a cron occurrence is only ever minute-aligned, so seconds and milliseconds
-// are noise on those surfaces. Job/log timestamps keep the exact formatter.
+// Minute precision for the recurring surfaces (next/last execution, firing history): a cron
+// occurrence is minute-aligned, and a run starts within a scheduler tick of one or at a manual
+// trigger, where the minute is what a reader scans for; seconds and milliseconds are noise
+// there. Job/log timestamps keep the exact formatter.
 export function formatDateTimeMinute(dateString: string): string {
   return DateTime.fromJSDate(new Date(dateString)).toFormat('yyyy-MM-dd HH:mm');
 }

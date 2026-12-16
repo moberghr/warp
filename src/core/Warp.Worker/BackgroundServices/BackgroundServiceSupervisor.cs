@@ -78,18 +78,25 @@ internal sealed class BackgroundServiceSupervisor<TContext>
         }
         finally
         {
-            // The supervisor flushes the collector before its own DeleteAsync call so logs from
-            // normal runtime (non-shutdown) are persisted before the instance row is removed.
+            // The collector is flushed before the instance row is removed, so logs from normal
+            // runtime (non-shutdown) are persisted first.
             // NOTE: during host graceful shutdown, BackgroundServiceHost.StopAsync issues a
             // fire-and-forget DELETE of @me's Instance + Lease rows BEFORE awaiting supervisor
-            // completion (the failover-speed lever). Final log entries enqueued during shutdown
-            // fail the collector's final flush with an FK violation; the collector confirms the
-            // instance row is gone and drops them at Debug (any other flush failure still warns).
+            // completion (the failover-speed lever). It closes the collectors first, so log entries
+            // enqueued during shutdown are dropped unwritten: the delete would cascade to them.
             // This is the accepted trade-off — fast failover beats capturing the last few
             // shutdown lines.
             await _collector.StopAsync(CancellationToken.None);
             await _collector.DisposeAsync();
-            await TryDeleteAsync(serviceName);
+
+            // At host stop the instance row is the host's to delete (by server), and the server's deregistration
+            // deletes by server again after every supervisor has ended. Deleting it here too, by its key, took the
+            // row's primary key and server index in the opposite order and deadlocked with the host's delete or the
+            // heartbeat on SQL Server.
+            if (!hostStoppingToken.IsCancellationRequested)
+            {
+                await TryDeleteAsync(serviceName);
+            }
         }
     }
 

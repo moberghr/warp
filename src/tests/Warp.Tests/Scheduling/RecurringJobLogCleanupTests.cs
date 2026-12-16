@@ -1,6 +1,9 @@
 using Microsoft.EntityFrameworkCore;
 using Shouldly;
 using Warp.Core.Data.Entities;
+using Warp.Core.Enums;
+using Warp.Core.Notifications;
+using Warp.Core.Services;
 using Warp.Tests.Fixtures;
 using Warp.Worker.Services;
 
@@ -144,4 +147,82 @@ public abstract class RecurringJobLogCleanupTestsBase : IAsyncLifetime
         var count = await readCtx.Set<RecurringJobLog>().CountAsync(Xunit.TestContext.Current.CancellationToken);
         count.ShouldBe(0);
     }
+
+    [TimedFact]
+    public async Task CleanupRecurringJobLogs_RealRunBehindMoreThan100Skips_KeepsTheRunWithinTheLimit()
+    {
+        var recurringJobId = await SeedHistoryAsync("disabled-after-run", [false, false, .. Enumerable.Repeat(true, 150)]);
+        var before = await ReadLogsAsync(recurringJobId);
+
+        await Warp.Tests.Helpers.TestTasks.CreateExpirationCleanup(_fixture.CreateContext(), TimeProvider.System)
+            .CleanupRecurringJobLogsAsync(Xunit.TestContext.Current.CancellationToken);
+
+        // The newest real run (not the older one) plus the newest 99 skips.
+        var after = await ReadLogsAsync(recurringJobId);
+        after.Select(x => x.Id).ShouldBe([before[1].Id, .. before.TakeLast(99).Select(x => x.Id)]);
+
+        // What the dashboard reads is that run.
+        var service = new RecurringJobService<TestContext>(_fixture.CreateContext(), TimeProvider.System, new NullNotificationTransport(), Warp.Tests.Helpers.TestTasks.NullSignals);
+        var model = await service.GetRecurringJob("disabled-after-run");
+
+        model.ShouldNotBeNull();
+        model.HasLastRun.ShouldBeTrue();
+        model.LastRunAt.ShouldBe(before[1].CreatedAt);
+        model.LastState.ShouldBe(State.Completed);
+    }
+
+    [TimedFact]
+    public async Task CleanupRecurringJobLogs_RealRunAmongTheNewest100_KeepsExactlyTheNewest100()
+    {
+        var recurringJobId = await SeedHistoryAsync("recent-run", [.. Enumerable.Repeat(true, 120), false, .. Enumerable.Repeat(true, 10)]);
+        var before = await ReadLogsAsync(recurringJobId);
+
+        await Warp.Tests.Helpers.TestTasks.CreateExpirationCleanup(_fixture.CreateContext(), TimeProvider.System)
+            .CleanupRecurringJobLogsAsync(Xunit.TestContext.Current.CancellationToken);
+
+        var after = await ReadLogsAsync(recurringJobId);
+        after.Select(x => x.Id).ShouldBe(before.TakeLast(100).Select(x => x.Id));
+    }
+
+    [TimedFact]
+    public async Task CleanupRecurringJobLogs_OnlySkips_KeepsTheNewest100()
+    {
+        var recurringJobId = await SeedHistoryAsync("never-ran", Enumerable.Repeat(true, 150));
+        var before = await ReadLogsAsync(recurringJobId);
+
+        await Warp.Tests.Helpers.TestTasks.CreateExpirationCleanup(_fixture.CreateContext(), TimeProvider.System)
+            .CleanupRecurringJobLogsAsync(Xunit.TestContext.Current.CancellationToken);
+
+        var after = await ReadLogsAsync(recurringJobId);
+        after.Select(x => x.Id).ShouldBe(before.TakeLast(100).Select(x => x.Id));
+    }
+
+    // One row per entry, oldest first; true = skipped.
+    private async Task<int> SeedHistoryAsync(string name, IEnumerable<bool> skips)
+    {
+        var ctx = _fixture.CreateContext();
+        var start = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        var recurringJob = new RecurringJob { Name = name, Cron = "* * * * *", CreatedAt = start };
+        ctx.Set<RecurringJob>().Add(recurringJob);
+        await ctx.SaveChangesAsync(Xunit.TestContext.Current.CancellationToken);
+
+        ctx.Set<RecurringJobLog>().AddRange(skips.Select((x, i) =>
+            new RecurringJobLog
+            {
+                RecurringJobId = recurringJob.Id,
+                Skipped = x,
+                FinalState = x ? null : State.Completed,
+                CreatedAt = start.AddMinutes(i),
+            }));
+        await ctx.SaveChangesAsync(Xunit.TestContext.Current.CancellationToken);
+
+        return recurringJob.Id;
+    }
+
+    private async Task<List<RecurringJobLog>> ReadLogsAsync(int recurringJobId)
+        => await _fixture.CreateContext().Set<RecurringJobLog>()
+            .AsNoTracking()
+            .Where(x => x.RecurringJobId == recurringJobId)
+            .OrderBy(x => x.Id)
+            .ToListAsync(Xunit.TestContext.Current.CancellationToken);
 }

@@ -61,8 +61,7 @@ internal static class ClusterTaskTimings
 /// than a third of its interval renews its lease; a server that dies mid-run leaves the task to the next
 /// claim once the lease lapses. Signals (a job finalized, a message enqueued) run a task at once, or ask
 /// the server holding it to run it again; a signal-woken task runs at most once per signal interval for
-/// the whole cluster (rule 6.18). While a server from before the lease is alive, each run also
-/// takes the task's old lock, so a task never runs on an old and a new server at once during a deploy.
+/// the whole cluster (rule 6.18).
 /// </summary>
 internal sealed class ClusterTaskScheduler<TContext> : IDisposable
     where TContext : DbContext
@@ -80,18 +79,9 @@ internal sealed class ClusterTaskScheduler<TContext> : IDisposable
     private int _wakes;
     private readonly Lock _gate = new();
 
-    // True until a claim has said otherwise: a signal that arrived during registration is honoured by the
-    // first pass BEFORE its claim, and a run started then must still take the old lock, since a server
-    // from before the lease may be alive (rule 6.23, rolling deploy). Taking it needlessly costs one lock.
-    private volatile bool _legacyServersAlive = true;
-
     // Whether another server is alive, as the last claim said; true until one has. A lone server keeps the
     // lease an idle run of a signal task leaves behind, since no other server could claim it (rule 6.23).
     private volatile bool _otherServersAlive = true;
-
-    // The same answer, shared with the database clock and the heartbeat (rule 2.20): while a server from before
-    // 8.0 is alive they keep to this server's own clock. Null when the host's clock is not a DatabaseClock.
-    private readonly LegacyServerPresence? _legacyServers;
 
     public ClusterTaskScheduler(
         IEnumerable<ServerTaskInfo> tasks,
@@ -102,10 +92,8 @@ internal sealed class ClusterTaskScheduler<TContext> : IDisposable
         ILogger logger,
         TimeSpan signalInterval,
         TimeSpan liveWindow,
-        LegacyServerPresence? legacyServers = null,
         int timerTaskConcurrency = ClusterTaskTimings.TimerTaskConcurrency)
     {
-        _legacyServers = legacyServers;
         _timerSlots = new SemaphoreSlim(Math.Max(1, timerTaskConcurrency));
         _entries = tasks.ToDictionary(x => x.Name, x => new Entry(x), StringComparer.Ordinal);
         _scopes = scopes;
@@ -283,9 +271,7 @@ internal sealed class ClusterTaskScheduler<TContext> : IDisposable
             // server a moment late for the next due time, never a moment early (an early claim finds
             // nothing due and has to be sent again).
             var answered = _time.GetUtcNow().UtcDateTime;
-            _legacyServersAlive = claims.LegacyServersAlive;
             _otherServersAlive = claims.OtherServersAlive;
-            _legacyServers?.Report(claims.LegacyServersAlive);
             foreach (var state in claims.Tasks)
             {
                 var entry = _entries[state.Name];
@@ -403,7 +389,7 @@ internal sealed class ClusterTaskScheduler<TContext> : IDisposable
 
             try
             {
-                (ran, message) = await _runner.RunAsync(entry.Info, _legacyServersAlive, run.Token, scheduledRun);
+                message = await _runner.RunAsync(entry.Info, run.Token, scheduledRun);
             }
             finally
             {
@@ -422,7 +408,7 @@ internal sealed class ClusterTaskScheduler<TContext> : IDisposable
             // task at most once per interval however many signals arrive. Its completion is then always
             // written, so a request from another server is not left behind the lease until the next tick.
             var hold = ClusterTaskTimings.HoldAfterRun(entry.Info, _signalInterval, runTime.Value, signalStarted, message != null);
-            if (ran && hold > TimeSpan.Zero)
+            if (hold > TimeSpan.Zero)
             {
                 held = true;
                 await Task.Delay(hold, _time, run.Token);

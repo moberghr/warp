@@ -39,6 +39,7 @@ public class WarpDispatcherHost<TContext> : IHostedService
     private readonly List<BackgroundService> _workers = [];
     private readonly GatedStart _gatedStart;
     private readonly List<CompletionFlusher<TContext>> _flushers = [];
+    private readonly List<RunningJobMonitor> _monitors = [];
 
     // The 8.0 constructor, kept so code built against it still binds. Without a startup gate the host behaves as
     // if registration had completed in StartAsync (RequireDatabaseAtStartup on).
@@ -90,6 +91,9 @@ public class WarpDispatcherHost<TContext> : IHostedService
         _exceptionClassifier = exceptionClassifier;
     }
 
+    // What goes on after StopAsync for the handlers it gave up on (#446); the test fixture waits for it.
+    internal Task LateWork { get; private set; } = Task.CompletedTask;
+
     // Starts the dispatchers once the server is registered: now, or (RequireDatabaseAtStartup off, database
     // unreachable) when the background registration succeeds.
     public Task StartAsync(CancellationToken cancellationToken) =>
@@ -105,8 +109,20 @@ public class WarpDispatcherHost<TContext> : IHostedService
         await Task.WhenAll(tasks);
 
         // Only once every worker has stopped: nothing is added after this, and the final flush writes
-        // the last completions.
-        await Task.WhenAll(_flushers.Select(x => x.StopAsync(cancellationToken)));
+        // the last completions. The monitors write the log rows they took from jobs that have finished since.
+        await Task.WhenAll([.. _flushers.Select(x => x.StopAsync(cancellationToken)), .. _monitors.Select(x => x.StopAsync())]);
+
+        // Not awaited: a handler the stop gave up on still hands its completion to its flusher (#446).
+        // Its counters are written once its worker ends.
+        LateWork = Task.WhenAll(
+            DisposeFlushersAsync(Task.WhenAll(_workers.Select(x => x.ExecuteTask ?? Task.CompletedTask))),
+            LateCounterWriter.WriteAsWorkersEndAsync(_workers, _serviceScopeFactory, _counterBuffer, _loggerFactory.CreateLogger<WarpDispatcherHost<TContext>>()));
+    }
+
+    private async Task DisposeFlushersAsync(Task workersEnded)
+    {
+        // However they ended: a loop's own failure is its host's to report.
+        await workersEnded.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
         foreach (var flusher in _flushers)
         {
             flusher.Dispose();
@@ -161,6 +177,7 @@ public class WarpDispatcherHost<TContext> : IHostedService
                 _configuration,
                 _sqlQueries.RenewRunningJobsAsync,
                 _loggerFactory.CreateLogger<RunningJobMonitor>());
+            _monitors.Add(monitor);
 
             foreach (var workerId in registration.WorkerIds)
             {

@@ -502,10 +502,12 @@ public abstract class RecurringJobEdgeCaseTestsBase : IAsyncLifetime
         var jobCountAfter = await _fixture.CreateContext().Set<Job>().CountAsync(Xunit.TestContext.Current.CancellationToken);
         jobCountAfter.ShouldBe(jobCountBefore + 1);
 
+        // The scheduler's own row, not the seeded one: picked by its job, so the assertions cannot land
+        // on the wrong row
         var log = await _fixture.CreateContext().Set<RecurringJobLog>()
             .Where(l => l.RecurringJobId == recurringJob.Id)
-            .OrderByDescending(l => l.CreatedAt)
-            .FirstAsync(Xunit.TestContext.Current.CancellationToken);
+            .Where(l => l.JobId != nextJobId)
+            .SingleAsync(Xunit.TestContext.Current.CancellationToken);
         log.Skipped.ShouldBeFalse();
         log.JobId.ShouldNotBeNull();
     }

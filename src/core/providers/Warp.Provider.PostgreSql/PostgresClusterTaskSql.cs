@@ -52,7 +52,6 @@ internal sealed class PostgresClusterTaskSql
         var lastStatus = Column(task, nameof(ClusterTask.LastStatus));
         var lastMessage = Column(task, nameof(ClusterTask.LastMessage));
         var lastDuration = Column(task, nameof(ClusterTask.LastDurationMs));
-        var coordination = Column(server, nameof(Server.CoordinationVersion));
         var heartbeat = Column(server, nameof(Server.LastHeartbeatTime));
         var serverId = Column(server, nameof(Server.Id));
 
@@ -70,12 +69,6 @@ internal sealed class PostgresClusterTaskSql
         var nextRun = $"to_timestamp((floor((EXTRACT(EPOCH FROM now()) + {grid} / 2) / {grid}) + 1) * {grid})";
         var leaseUntil = $"GREATEST({nextRun}, now() + interval '1 second')";
         var leaseFor = $"make_interval(secs => GREATEST(t.{interval}, 1))";
-
-        // A server from before 8.0 counts as alive for as long as its row exists, with NO comparison of its
-        // heartbeat: it writes that on its own clock, and judged against now() a database running ahead of the
-        // hosts by a health-check timeout made every 7.7 server look dead while it ran. ServerCleanup removes the
-        // row of one that really died (on the hosts' clock while this is true, as 7.7 did).
-        var legacy = $"EXISTS (SELECT 1 FROM {serverTable} s WHERE s.{coordination} IS NULL)";
 
         // Whether any other server is alive: only another server can claim a task this one leaves leased, so a
         // lone server keeps the lease an idle run of a signal task would otherwise release (rule 6.23).
@@ -101,10 +94,10 @@ internal sealed class PostgresClusterTaskSql
                 WHERE t.{name} = due.task
                 RETURNING t.{name} AS task, t.{next} AS due_at, due.scheduled
             )
-            SELECT c.task, TRUE, EXTRACT(EPOCH FROM c.due_at - now())::float8, {legacy}, {others}, c.scheduled
+            SELECT c.task, TRUE, EXTRACT(EPOCH FROM c.due_at - now())::float8, {others}, c.scheduled
             FROM claimed c
             UNION ALL
-            SELECT t.{name}, FALSE, EXTRACT(EPOCH FROM GREATEST(t.{next}, COALESCE(t.{lease}, t.{next})) - now())::float8, {legacy}, {others}, FALSE
+            SELECT t.{name}, FALSE, EXTRACT(EPOCH FROM GREATEST(t.{next}, COALESCE(t.{lease}, t.{next})) - now())::float8, {others}, FALSE
             FROM {table} t
             WHERE t.{name} = ANY($1)
               AND t.{interval} IS NOT NULL

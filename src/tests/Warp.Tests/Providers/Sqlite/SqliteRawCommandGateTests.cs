@@ -84,7 +84,7 @@ public sealed class SqliteRawCommandGateTests : IAsyncLifetime
         await using var context = Gated();
         await context.Database.OpenConnectionAsync(Ct);
 
-        var beating = Queries(context).HeartbeatAsync(context, Guid.NewGuid(), DateTime.UtcNow, null, null, writeLocalTime: false, Ct);
+        var beating = Queries(context).HeartbeatAsync(context, Guid.NewGuid(), DateTime.UtcNow, null, null, Ct);
 
         beating.IsCompleted.ShouldBeFalse();
         await transaction.CommitAsync(Ct);
@@ -102,7 +102,7 @@ public sealed class SqliteRawCommandGateTests : IAsyncLifetime
         var placeholder = new object();
         (await Gate.AcquireAsync(placeholder, TimeSpan.Zero, Ct)).ShouldBeTrue();
 
-        var beating = Queries(context).HeartbeatAsync(context, Guid.NewGuid(), DateTime.UtcNow, null, null, writeLocalTime: false, Ct);
+        var beating = Queries(context).HeartbeatAsync(context, Guid.NewGuid(), DateTime.UtcNow, null, null, Ct);
 
         beating.IsCompleted.ShouldBeFalse("the transaction waits for the gate");
         Gate.Release(placeholder);

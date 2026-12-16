@@ -3,11 +3,14 @@ import { Link } from 'react-router-dom';
 import { ArrowLeftRight } from 'lucide-react';
 import type { ColumnDef } from '@tanstack/react-table';
 import { Button } from '@/components/ui/button';
+import { Skeleton } from '@/components/ui/skeleton';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { RelativeLabel, RelativeTime } from '@/components/RelativeTime';
+import { relativeSlotClass } from '@/lib/relativeTimeSlot';
+import { cn } from '@/lib/utils';
 import { StateBadge } from '@/components/StateBadge';
 import { Hint } from '@/components/ui/tooltip';
-import { LoadingState, ErrorState } from '@/components/PageState';
+import { ErrorState } from '@/components/PageState';
 import { DataTable } from '@/components/DataTable';
 import { usePersistedPageSize } from '@/hooks/usePersistedPageSize';
 import { usePersistedCronDisplay } from '@/hooks/usePersistedCronDisplay';
@@ -20,7 +23,7 @@ import {
 } from '@/api/hooks/useRecurring';
 import { absoluteLabel } from '@/utils/format';
 import { encodeUrlSafeId } from '@/lib/urlSafeId';
-import { lastRunHref, isLastRunCleanedUp, isLastRunOutcomeUnknown, describeCron } from './recurringModel';
+import { lastRunHref, lastRunTime, isLastRunCleanedUp, isLastRunOutcomeUnknown, describeCron } from './recurringModel';
 import type { RecurringJobModel } from '@/types';
 import { PageHeading } from '@/components/PageHeading';
 
@@ -35,7 +38,7 @@ export default function RecurringPage() {
   const [pageSize, setPageSize] = usePersistedPageSize();
   const [cronDisplay, setCronDisplay] = usePersistedCronDisplay();
   const showCronExpression = cronDisplay === 'expression';
-  const { data, isLoading, isError } = useRecurringList(page, pageSize);
+  const { data, isError, isPlaceholderData } = useRecurringList(page, pageSize);
 
   const enable = useEnableRecurringJob();
   const disable = useDisableRecurringJob();
@@ -157,34 +160,36 @@ export default function RecurringPage() {
           ),
       },
       {
-        accessorKey: 'lastExecution',
+        id: 'lastExecution',
         header: 'Last Execution',
-        // Shown whether or not the definition is disabled — the run happened, and the scheduler's
-        // skip branch deliberately never advances LastExecution. The timestamp links to that run's
-        // job (the Last Result badge links to the same place) unless the job has been cleaned up.
+        // The time of the SAME run the Last Result column reports — the newest real firing, whether
+        // the schedule or a manual Trigger started it — so the two cells never describe different
+        // runs. Shown whether or not the definition is disabled: the run happened, and a skipped
+        // occurrence is not a run. The timestamp links to that run's job (the Last Result badge links
+        // to the same place) unless the job has been cleaned up.
         cell: ({ row }) => {
-          const { lastExecution } = row.original;
+          const ranAt = lastRunTime(row.original);
 
-          if (!lastExecution) {
+          if (!ranAt) {
             return <span className="text-sm text-muted-foreground">Never</span>;
           }
 
           // One hint per element, never a hint inside a hint: the timestamp and the swept-job note
           // share this cell's single tooltip rather than nesting two triggers.
           const swept = isLastRunCleanedUp(row.original) || isLastRunOutcomeUnknown(row.original);
-          const stamp = absoluteLabel(lastExecution, 'minute');
+          const stamp = absoluteLabel(ranAt, 'minute');
           const hint = swept ? `${stamp} · the job for this run has been cleaned up` : stamp;
           const href = lastRunHref(row.original);
 
           return (
             <Hint text={hint}>
               {href ? (
-                <Link to={href} className="text-sm text-primary hover:underline">
-                  <RelativeLabel date={lastExecution} />
+                <Link to={href} className={cn('text-sm text-primary hover:underline', relativeSlotClass())}>
+                  <RelativeLabel date={ranAt} />
                 </Link>
               ) : (
-                <span className="text-sm text-muted-foreground decoration-dotted underline-offset-4 hover:underline">
-                  <RelativeLabel date={lastExecution} />
+                <span className={cn('text-sm text-muted-foreground decoration-dotted underline-offset-4 hover:underline', relativeSlotClass())}>
+                  <RelativeLabel date={ranAt} />
                 </span>
               )}
             </Hint>
@@ -259,14 +264,18 @@ export default function RecurringPage() {
             </Button>
           </>
         ),
-        meta: { headerClassName: 'text-right', cellClassName: 'text-right' },
+        // As tall as the buttons, so a skeleton row is as tall as a row.
+        meta: {
+          headerClassName: 'text-right',
+          cellClassName: 'text-right',
+          skeleton: <Skeleton className="inline-block h-7 w-24 align-middle" />,
+        },
       },
     ],
     [enable, disable, showCronExpression, setCronDisplay],
   );
 
   if (isError) return <ErrorState message="Unable to load recurring jobs" />;
-  if (isLoading || !data) return <LoadingState />;
 
   return (
     <div>
@@ -274,13 +283,16 @@ export default function RecurringPage() {
 
       <DataTable
         columns={columns}
-        data={data.items}
+        data={data?.items}
+        isLoading={!data}
+        isStale={isPlaceholderData}
         emptyMessage="No recurring jobs found"
         getRowId={(row) => row.name}
         pagination={{
           page,
           pageSize,
-          pageCount: data.pageCount,
+          pageCount: data?.pageCount ?? 0,
+          totalCount: data?.totalCount,
           onPageChange: setPage,
           onPageSizeChange: (size) => {
             setPageSize(size);

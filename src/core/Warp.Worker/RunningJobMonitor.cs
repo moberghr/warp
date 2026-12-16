@@ -22,9 +22,23 @@ namespace Warp.Worker;
 /// The loop runs only while something is registered: it starts with the first job and ends when the
 /// last one leaves, so an idle group costs nothing.
 /// </para>
+/// <para>
+/// A row a tick has taken is the monitor's to write, for good. It never goes back to the job: a save that
+/// threw may still have committed, and a completion that carried such a row again failed on its key, which
+/// left a job whose handler had succeeded to be recovered and run twice. So later ticks try a failed save
+/// again, and the host waits for the tick in flight when it stops (<see cref="StopAsync"/>).
+/// </para>
 /// </summary>
 internal sealed class RunningJobMonitor
 {
+    // How often the rows of jobs that have finished are tried again before they are given up: rows the
+    // database will never take must not keep the loop of an idle group running.
+    private const int MaxRetries = 5;
+
+    // The host's token may already have fired while the workers stopped, so the last write has a budget of
+    // its own, as the completion flusher's final flush does.
+    private const int StopBudgetSeconds = 5;
+
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly TimeProvider _timeProvider;
     private readonly ILogger _logger;
@@ -33,6 +47,10 @@ internal sealed class RunningJobMonitor
     private readonly TimeSpan _renewEvery;
     private readonly Lock _gate = new();
     private readonly Dictionary<Guid, Entry> _entries = [];
+
+    // Rows whose save failed, one element per job. Only the loop touches them.
+    private readonly List<UnwrittenLogs> _unwritten = [];
+    private readonly TaskCompletionSource _stopping = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private Task? _loop;
     private TimeSpan _sinceRenewal;
 
@@ -78,7 +96,7 @@ internal sealed class RunningJobMonitor
         lock (_gate)
         {
             _entries[run.JobId] = entry;
-            if (_loop == null)
+            if (_loop == null && !_stopping.Task.IsCompleted)
             {
                 _sinceRenewal = TimeSpan.Zero;
                 _loop = Task.Run(RunAsync, CancellationToken.None);
@@ -86,6 +104,34 @@ internal sealed class RunningJobMonitor
         }
 
         return entry;
+    }
+
+    /// <summary>
+    /// Ends the loop once the tick in flight, if any, has written what it took, with one last try for rows
+    /// an earlier tick could not write. Called once every worker of the group has stopped.
+    /// </summary>
+    public async Task StopAsync()
+    {
+        Task? loop;
+        lock (_gate)
+        {
+            _stopping.TrySetResult();
+            loop = _loop;
+        }
+
+        if (loop == null)
+        {
+            return;
+        }
+
+        try
+        {
+            await loop.WaitAsync(TimeSpan.FromSeconds(StopBudgetSeconds), CancellationToken.None).ConfigureAwait(false);
+        }
+        catch (TimeoutException)
+        {
+            _logger.LogWarning("The running-job monitor was still writing job logs {seconds}s into shutdown; they may be lost", StopBudgetSeconds);
+        }
     }
 
     private void Remove(Entry entry)
@@ -103,12 +149,18 @@ internal sealed class RunningJobMonitor
     {
         while (true)
         {
-            await Task.Delay(_tick, CancellationToken.None).ConfigureAwait(false);
+            await Task.WhenAny(Task.Delay(_tick, CancellationToken.None), _stopping.Task).ConfigureAwait(false);
+            if (_stopping.Task.IsCompleted)
+            {
+                await RetryUnwrittenAsync(last: true).ConfigureAwait(false);
+
+                return;
+            }
 
             Entry[] running;
             lock (_gate)
             {
-                if (_entries.Count == 0)
+                if (_entries.Count == 0 && _unwritten.Count == 0)
                 {
                     _loop = null;
 
@@ -138,13 +190,15 @@ internal sealed class RunningJobMonitor
                 // keep-alives and long ones would be taken back by StaleJobRecovery while they ran.
                 _logger.LogWarning(e, "Running-job monitor tick failed; the next tick retries");
             }
+
+            // After the tick, so a database that is slow to fail them does not hold up this tick's renewal.
+            await RetryUnwrittenAsync(last: false).ConfigureAwait(false);
         }
     }
 
     private async Task TickAsync(Entry[] running, bool renew)
     {
-        // Taken per entry under its own lock, so a job whose worker has let go (Dispose) gives up nothing,
-        // and a row a failed save took can go back to it.
+        // Taken per entry under its own lock, so a job whose worker has let go (Dispose) gives up nothing.
         var taken = new List<Taken>(running.Length);
         var logs = new List<JobLog>();
         var watched = new List<Entry>(running.Length);
@@ -158,8 +212,8 @@ internal sealed class RunningJobMonitor
             watched.Add(entry);
             if (rows.Count > 0)
             {
-                taken.Add(rows);
-                rows.AddTo(logs);
+                taken.Add(new Taken(entry, rows));
+                logs.AddRange(rows);
             }
         }
 
@@ -168,40 +222,30 @@ internal sealed class RunningJobMonitor
             return;
         }
 
-        using var scope = _scopeFactory.CreateScope();
-        var context = scope.ServiceProvider.GetRequiredService<IWarpServerContext>().Context;
-
         IReadOnlyCollection<Guid> cancelled = [];
-        if (renew)
+        try
         {
-            // In id order, as the completion writes them, so the two never lock rows the opposite way round.
-            var ordered = watched.OrderBy(x => x.JobId).ToArray();
-            var now = _timeProvider.GetUtcNow().UtcDateTime;
-            try
+            using var scope = _scopeFactory.CreateScope();
+            var context = scope.ServiceProvider.GetRequiredService<IWarpServerContext>().Context;
+            if (renew)
             {
-                cancelled = await _renew(context, [.. ordered.Select(x => x.Run)], now, CancellationToken.None).ConfigureAwait(false);
+                cancelled = await RenewAsync(context, watched).ConfigureAwait(false);
             }
-            catch (Exception e)
-            {
-                // The next check renews again; a missed renewal costs nothing until InvisibilityTimeout.
-                _logger.LogWarning(e, "Failed to renew the keep-alive of {count} running jobs", ordered.Length);
-            }
-        }
 
-        if (logs.Count > 0)
-        {
-            try
+            if (logs.Count > 0)
             {
                 context.Set<JobLog>().AddRange(logs);
                 await context.SaveChangesAsync(CancellationToken.None).ConfigureAwait(false);
+
+                // Written: a failure from here on (the scope's disposal) is not a failed save.
+                taken.Clear();
             }
-            catch (Exception e)
-            {
-                // Back to their jobs, for the next tick or the job's own finalizing write. Only a job that
-                // finished meanwhile has nothing to give them back to.
-                var lost = taken.Count(x => !x.PutBack());
-                _logger.LogWarning(e, "Failed to write the logs of {count} running jobs; {lost} had already finished and lose this tick's rows", taken.Count, lost);
-            }
+        }
+        catch (Exception e) when (taken.Count > 0)
+        {
+            // Everything after the rows were taken is inside the try, creating the scope included.
+            taken.ForEach(KeepUnwritten);
+            _logger.LogWarning(e, "Failed to write the logs of {count} running jobs; the monitor tries them again", taken.Count);
         }
 
         // Whether or not the logs were saved. Not awaited: CancelAsync returns only once the job token's
@@ -211,6 +255,92 @@ internal sealed class RunningJobMonitor
             _logger.LogInformation("Job {jobId} cancellation requested, cancelling handler", entry.JobId);
             _ = CancelAsync(entry);
         }
+    }
+
+    private async Task<IReadOnlyCollection<Guid>> RenewAsync(DbContext context, List<Entry> watched)
+    {
+        // In id order, as the completion writes them, so the two never lock rows the opposite way round.
+        var ordered = watched.OrderBy(x => x.JobId).ToArray();
+        var now = _timeProvider.GetUtcNow().UtcDateTime;
+        try
+        {
+            return await _renew(context, [.. ordered.Select(x => x.Run)], now, CancellationToken.None).ConfigureAwait(false);
+        }
+        catch (Exception e)
+        {
+            // The next check renews again; a missed renewal costs nothing until InvisibilityTimeout.
+            _logger.LogWarning(e, "Failed to renew the keep-alive of {count} running jobs", ordered.Length);
+
+            return [];
+        }
+    }
+
+    private void KeepUnwritten(Taken taken)
+    {
+        var logs = _unwritten.Find(x => ReferenceEquals(x.Entry, taken.Entry));
+        if (logs == null)
+        {
+            logs = new UnwrittenLogs(taken.Entry);
+            _unwritten.Add(logs);
+        }
+
+        logs.Rows.AddRange(taken.Rows);
+    }
+
+    // Each job's rows on their own, so ones the database keeps refusing fail alone. Stops at the first
+    // failure: the database is most likely down, and the group's next renewal must not wait for every one of
+    // them to time out. The ones that failed go to the back, so they do not hold up the others' next try.
+    private async Task RetryUnwrittenAsync(bool last)
+    {
+        while (_unwritten.Count > 0)
+        {
+            var logs = _unwritten[0];
+            _unwritten.RemoveAt(0);
+            try
+            {
+                await WriteMissingAsync(logs).ConfigureAwait(false);
+            }
+            catch (Exception e)
+            {
+                if (last)
+                {
+                    _logger.LogWarning(e, "Could not write {count} job log rows before shutdown; they may be lost", logs.Rows.Count + _unwritten.Sum(x => x.Rows.Count));
+
+                    return;
+                }
+
+                // Rows of a job that still runs are kept for as long as it does.
+                if (logs.Entry.IsReleased && ++logs.Retries >= MaxRetries)
+                {
+                    _logger.LogWarning(e, "Could not write {count} log rows of finished job {jobId} after {retries} retries; they may be lost", logs.Rows.Count, logs.Entry.JobId, logs.Retries);
+
+                    return;
+                }
+
+                _unwritten.Add(logs);
+
+                return;
+            }
+        }
+    }
+
+    // The save that failed may have committed all the same (the connection dropped before the acknowledgement
+    // arrived), so only the rows that are not there yet are inserted. One that commits between the read and
+    // the insert fails this try on its key, and the next try finds it.
+    private async Task WriteMissingAsync(UnwrittenLogs logs)
+    {
+        using var scope = _scopeFactory.CreateScope();
+        var context = scope.ServiceProvider.GetRequiredService<IWarpServerContext>().Context;
+        var jobId = logs.Entry.JobId;
+        var ids = logs.Rows.ConvertAll(x => x.Id);
+        var written = await context.Set<JobLog>()
+            .Where(x => x.JobId == jobId)
+            .Where(x => ids.Contains(x.Id))
+            .Select(x => x.Id)
+            .ToHashSetAsync(CancellationToken.None)
+            .ConfigureAwait(false);
+        context.Set<JobLog>().AddRange(logs.Rows.FindAll(x => !written.Contains(x.Id)));
+        await context.SaveChangesAsync(CancellationToken.None).ConfigureAwait(false);
     }
 
     private async Task CancelAsync(Entry entry)
@@ -225,37 +355,19 @@ internal sealed class RunningJobMonitor
         }
     }
 
-    // What one tick took from one running job, so a failed save can return it.
-    private sealed class Taken
+    private sealed class UnwrittenLogs
     {
-        private readonly Entry _entry;
-        private readonly JobLog? _processing;
-        private readonly List<JobLog> _logs;
-        private readonly List<JobLog> _progress;
+        public UnwrittenLogs(Entry entry) => Entry = entry;
 
-        public Taken(Entry entry, JobLog? processing, List<JobLog> logs, List<JobLog> progress)
-        {
-            _entry = entry;
-            _processing = processing;
-            _logs = logs;
-            _progress = progress;
-        }
+        public Entry Entry { get; }
 
-        public int Count => (_processing == null ? 0 : 1) + _logs.Count + _progress.Count;
+        public List<JobLog> Rows { get; } = [];
 
-        public void AddTo(List<JobLog> rows)
-        {
-            if (_processing != null)
-            {
-                rows.Add(_processing);
-            }
-
-            rows.AddRange(_logs);
-            rows.AddRange(_progress);
-        }
-
-        public bool PutBack() => _entry.PutBack(_processing, _logs, _progress);
+        public int Retries { get; set; }
     }
+
+    // What one tick took from one running job.
+    private sealed record Taken(Entry Entry, List<JobLog> Rows);
 
     private sealed class Entry : IDisposable
     {
@@ -298,9 +410,20 @@ internal sealed class RunningJobMonitor
 
         public long StartedAt { get; }
 
+        public bool IsReleased
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    return _released;
+                }
+            }
+        }
+
         // This job's rows for one tick: its "Processing" row once it has run a whole tick (rule 6.12), and
         // its drained logs and progress. Null once its worker has let go.
-        public Taken? TryTake(bool includeProcessing)
+        public List<JobLog>? TryTake(bool includeProcessing)
         {
             lock (_gate)
             {
@@ -309,31 +432,14 @@ internal sealed class RunningJobMonitor
                     return null;
                 }
 
-                var processing = includeProcessing ? ProcessingLog.TakeFor(JobId) : null;
-
-                return new Taken(this, processing, Logs.Drain(), Progress.Drain());
-            }
-        }
-
-        // False when the job has finished since: its own write has gone, and nothing will read these.
-        public bool PutBack(JobLog? processing, List<JobLog> logs, List<JobLog> progress)
-        {
-            lock (_gate)
-            {
-                if (_released)
+                var rows = Logs.Drain();
+                rows.AddRange(Progress.Drain());
+                if (includeProcessing && ProcessingLog.TakeFor(JobId) is { } processing)
                 {
-                    return false;
+                    rows.Add(processing);
                 }
 
-                if (processing != null)
-                {
-                    ProcessingLog.Restore(processing);
-                }
-
-                Logs.Requeue(logs);
-                Progress.Forget(progress);
-
-                return true;
+                return rows;
             }
         }
 

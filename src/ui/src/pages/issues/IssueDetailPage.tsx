@@ -5,10 +5,10 @@ import { Card, CardContent } from '@/components/ui/card';
 import { LoadingState, ErrorState } from '@/components/PageState';
 import { RelativeTime } from '@/components/RelativeTime';
 import * as api from '@/api';
-import { ErrorGroupStatus, ErrorSource } from '@/types/issues';
+import { ErrorGroupStatus } from '@/types/issues';
 import type { ErrorGroupTrendPoint, ErrorSample } from '@/types/issues';
 import { SourceBadge, StatusChip, IssueFlags } from './shared';
-import { trendSlots } from './issuesModel';
+import { affectedJobsLink, trendSlots } from './issuesModel';
 import { HttpStatus } from '@/pages/adapters/shared';
 import { DASHBOARD_LOCALE } from '@/utils/format';
 
@@ -37,6 +37,8 @@ export default function IssueDetailPage() {
 
   if (isError) return <ErrorState message="Issue not found or it has been cleaned up" />;
   if (isLoading || !data) return <LoadingState />;
+
+  const affectedJobs = affectedJobsLink(data);
 
   return (
     <div>
@@ -78,9 +80,9 @@ export default function IssueDetailPage() {
             Reopen
           </button>
         )}
-        {data.source === ErrorSource.Job && (
+        {affectedJobs && (
           <Link
-            to={`/jobs/by-type/${encodeURIComponent(data.culprit)}`}
+            to={affectedJobs}
             className="inline-flex items-center rounded-md border px-3 py-1.5 text-sm font-medium text-primary hover:bg-accent"
           >
             View affected jobs →
