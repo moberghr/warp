@@ -1357,8 +1357,13 @@ public static class ServiceConfiguration
         log.Property(p => p.ExpireAt);
         log.Property(p => p.Fingerprint).HasMaxLength(64);
 
-        // Per-application recent-events listing.
-        log.HasIndex(p => new { p.Application, p.Timestamp });
+        // Per-application recent-events listing. It carries what a frontend's page counts by, so those reads stay off the
+        // wide rows (§8.27). Core references no provider, so the INCLUDE is the providers' own annotation, by name; each
+        // ignores the other's, and SQLite, which has no INCLUDE, keeps the plain index.
+        string[] included = [nameof(ClientEventLog.Type), nameof(ClientEventLog.SessionId), nameof(ClientEventLog.Release)];
+        log.HasIndex(p => new { p.Application, p.Timestamp })
+            .HasAnnotation("Npgsql:IndexInclude", included)
+            .HasAnnotation("SqlServer:Include", included);
 
         // Filter the event stream by kind.
         log.HasIndex(p => new { p.Type, p.Timestamp });

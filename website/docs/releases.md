@@ -48,14 +48,17 @@ Clicking a frontend opens its own page: errors and error-free sessions against t
 
 **A frontend's page finds an issue's browser errors however many came after them.** A stored browser error now keeps the issue it belongs to. Before, the page worked it out for the newest 1,000 errors only, so a rare issue behind a noisy one showed no sessions and no events. It now covers the newest 10,000 errors, and an issue lists its latest events from everything stored. Errors stored before the upgrade have no issue recorded and are still worked out when read, the newest 1,000 of them, until `ClientEventLogRetention` removes them.
 
+- **API, additive:** `ApplicationSummaryModel.Client` and `ApplicationDetailModel.Client` (`client` in the JSON). `GET {prefix}/api/applications` now also returns frontends without a process, with `instanceCount: 0`: a script that alerts on `liveInstanceCount == 0` should also check `instanceCount > 0`.
+- **API, additive:** `IClientApplicationQueryService`, `GET {prefix}/api/client/overview` and `GET {prefix}/api/client/issues/{fingerprint}/events`. `ErrorFingerprint.ComputeForOccurrence` gives the issue an occurrence belongs to.
+
 ### Migration (Unreleased)
 
 **Additive.** Generate it with `dotnet ef migrations add <Name>` and apply it before any process of this release starts: an older process ignores the new column, a new one fails without it.
 
-- A nullable `Fingerprint` column (string, 64) on the client event table (`ClientEventLog`), and an index on `Application`, `Fingerprint`, `Timestamp`. No backfill. The table holds at most `ClientEventLogRetentionCount` events per application, but building the index blocks writes to it meanwhile; events that arrive then wait in memory, and are dropped if the build outlasts the database command timeout or the buffer fills.
+- A nullable `Fingerprint` column (string, 64) on the client event table (`ClientEventLog`), and an index on `Application`, `Fingerprint`, `Timestamp`. No backfill.
+- The index on `Application`, `Timestamp` of the same table is replaced by one that also includes `Type`, `SessionId` and `Release`, so a frontend's page counts sessions (and on SQL Server lists errors) without reading the events themselves. SQLite has no such indexes and keeps the old one.
 
-- **API, additive:** `ApplicationSummaryModel.Client` and `ApplicationDetailModel.Client` (`client` in the JSON). `GET {prefix}/api/applications` now also returns frontends without a process, with `instanceCount: 0`: a script that alerts on `liveInstanceCount == 0` should also check `instanceCount > 0`.
-- **API, additive:** `IClientApplicationQueryService`, `GET {prefix}/api/client/overview` and `GET {prefix}/api/client/issues/{fingerprint}/events`. `ErrorFingerprint.ComputeForOccurrence` gives the issue an occurrence belongs to.
+The table holds at most `ClientEventLogRetentionCount` events per application, but building the indexes blocks writes to it meanwhile; events that arrive then wait in memory, and are dropped if the build outlasts the database command timeout or the buffer fills.
 
 ## 9.1.0
 
