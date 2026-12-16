@@ -6,6 +6,9 @@ public class ServerModel
 
     public string ServerName { get; set; } = string.Empty;
 
+    /// <summary>The server's <c>WarpConfiguration.ApplicationName</c>; null when it names none.</summary>
+    public string? Application { get; set; }
+
     public DateTime StartedTime { get; set; }
 
     public DateTime LastHeartbeatTime { get; set; }

@@ -24,6 +24,7 @@ import { Hint } from '@/components/ui/tooltip';
 import * as api from '@/api';
 import apiClient from '@/api/client';
 import { useRetryingJobsCount } from '@/api/hooks/useJobs';
+import { useOpenIssues } from '@/api/hooks/useOpenIssues';
 import type { DashboardStatistics, WarpAddonsInfo } from '@/types';
 import type { ExtensionManifest } from '@/extensions/types';
 import {
@@ -39,9 +40,11 @@ import {
   itemsOf,
   resolveActiveLocation,
   rollUpBadges,
+  type NavCounts,
   type NavGroup,
   type NavItem,
 } from './navModel';
+import type { LayoutOutletContext } from './layoutContext';
 import { CommandPalette } from '@/components/CommandPalette';
 import { isPaletteShortcut, shortcutHint } from '@/lib/shortcut';
 import { jobsSidebarBadge } from '@/lib/allTimeTotals';
@@ -226,6 +229,16 @@ export default function MainLayout({ extensions = [] }: { extensions?: Extension
     };
   }, []);
 
+  // The Issues badge. Issues is Core, so unlike the Retrying count this waits on no addon flag; the
+  // request is five rows and a count, polled, and the dashboard's Open issues card reads the same cache.
+  // A failed read renders no badge rather than a zero that claims there is nothing wrong.
+  const openIssues = useOpenIssues();
+  const navCounts = useMemo<NavCounts>(
+    () => ({ openIssues: openIssues.data?.total ?? null }),
+    [openIssues.data?.total]
+  );
+  const outletContext = useMemo<LayoutOutletContext>(() => ({ addons }), [addons]);
+
   const isJobsSection = location.pathname.startsWith('/jobs');
   const isBatchesSection = location.pathname.startsWith('/batches');
   const isMessagesSection = location.pathname.startsWith('/messages');
@@ -291,7 +304,7 @@ export default function MainLayout({ extensions = [] }: { extensions?: Extension
         >
           <Icon className="h-4 w-4 shrink-0" />
           <span className={alwaysLabel ? undefined : 'sr-only lg:not-sr-only'}>{item.label}</span>
-          <NavBadges item={item} stats={stats} leading />
+          <NavBadges item={item} stats={stats} counts={navCounts} leading />
         </Link>
       </Hint>
     );
@@ -350,6 +363,7 @@ export default function MainLayout({ extensions = [] }: { extensions?: Extension
                   key={entry.group.label}
                   group={entry.group}
                   stats={stats}
+                  counts={navCounts}
                   isOpen={openGroup === entry.group.label}
                   activeItem={active.group?.label === entry.group.label ? active.item : null}
                   onToggle={toggleGroup}
@@ -366,22 +380,27 @@ export default function MainLayout({ extensions = [] }: { extensions?: Extension
           {/* ml-auto pins this to the right edge below xl, where the spacer above
               is hidden: free space with no auto margin settles AFTER the last
               child, leaving the cluster floating inward. The wrapper is what
-              makes the margin reliable, since every child here is conditional,
-              and min-w-0 lets the squeeze reach the search inside it. */}
-          <div className="flex items-center ml-auto min-w-0">
-              {/* The one element in the row that shrinks: it wants 20rem and gives
-                  width back down to 9rem as the row tightens, so the nav — not the
-                  search — sets the row's minimum. */}
+              makes the margin reliable, since every child here is conditional.
+              At xl the spacer does the pinning and the wrapper dissolves
+              (contents), so the search is a flex item of the row itself and can
+              be squeezed ahead of the nav. */}
+          <div className="flex items-center ml-auto min-w-0 xl:contents">
+              {/* The element in the row that gives way first: it wants 20rem and
+                  hands width back down to 6rem before the nav loses a pixel (the
+                  large shrink factor; with an equal one the two shrank together
+                  and the last trigger slid under the search box well before the
+                  search had run out of slack). Its shortcut chip shows while the
+                  box itself is wide enough for it, hence the container query. */}
             <Hint text={`Search — ${shortcutHint()}`}>
             <button
               type="button"
               onClick={() => setPaletteOpen(true)}
               aria-label="Search pages"
-              className="hidden md:flex shrink-0 xl:shrink xl:min-w-36 items-center justify-center xl:justify-start gap-2 h-9 w-9 xl:w-80 xl:px-3 mr-3 rounded-md border border-border text-[13px] text-muted-foreground hover:bg-accent hover:text-accent-foreground transition-colors"
+              className="@container hidden md:flex shrink-0 xl:shrink-[999] xl:min-w-24 items-center justify-center xl:justify-start gap-2 h-9 w-9 xl:w-80 xl:px-3 mr-3 rounded-md border border-border text-[13px] text-muted-foreground hover:bg-accent hover:text-accent-foreground transition-colors"
             >
               <Search className="h-4 w-4 shrink-0" />
               <span className="hidden xl:block flex-1 min-w-0 truncate text-left">Search pages…</span>
-              <kbd className="hidden xl:block shrink-0 text-[11px] px-1.5 py-0.5 rounded-[5px] bg-muted">{shortcutHint()}</kbd>
+              <kbd className="hidden xl:@min-[11rem]:block shrink-0 text-[11px] px-1.5 py-0.5 rounded-[5px] bg-muted">{shortcutHint()}</kbd>
             </button>
             </Hint>
           {config.portalUrl && (
@@ -435,6 +454,7 @@ export default function MainLayout({ extensions = [] }: { extensions?: Extension
             left={panelLeft}
             activeItem={active.group?.label === openGroup ? active.item : null}
             stats={stats}
+            counts={navCounts}
             onNavigate={handleNavClick}
           />
         )}
@@ -511,7 +531,7 @@ export default function MainLayout({ extensions = [] }: { extensions?: Extension
             {/* Boundary for the code-split route pages (see App.tsx). The shell/nav
                 above stays mounted while the next page's chunk loads. */}
             <Suspense fallback={null}>
-              <Outlet />
+              <Outlet context={outletContext} />
             </Suspense>
           </div>
         </main>
@@ -533,21 +553,26 @@ export default function MainLayout({ extensions = [] }: { extensions?: Extension
 function NavBadges({
   item,
   stats,
+  counts,
   leading,
 }: {
   item: NavItem;
   stats: DashboardStatistics | null;
+  counts: NavCounts;
   /** True on the bar, where the first pill needs a gap from the label. */
   leading: boolean;
 }) {
-  const badges = badgesForItem(item.to, stats);
+  const badges = badgesForItem(item.to, stats, counts);
 
   return (
     <>
       {badges.pending > 0 && (
         <span className={`${leading ? 'ml-1 ' : ''}${BADGE_PENDING}`}>{badges.pending}</span>
       )}
-      {badges.failed > 0 && <span className={BADGE_FAILED}>{badges.failed}</span>}
+      {/* The gap belongs to whichever pill comes first: Issues has a failed count and no pending one. */}
+      {badges.failed > 0 && (
+        <span className={`${leading && badges.pending === 0 ? 'ml-1 ' : ''}${BADGE_FAILED}`}>{badges.failed}</span>
+      )}
       {badges.neutral !== null && (
         <span className={`${leading ? 'ml-1 ' : ''}${BADGE_NEUTRAL}`}>{badges.neutral}</span>
       )}
@@ -558,18 +583,20 @@ function NavBadges({
 function GroupTrigger({
   group,
   stats,
+  counts,
   isOpen,
   activeItem,
   onToggle,
 }: {
   group: NavGroup;
   stats: DashboardStatistics | null;
+  counts: NavCounts;
   isOpen: boolean;
   activeItem: NavItem | null;
   onToggle: (label: string, trigger: HTMLButtonElement | null) => void;
 }) {
   const ref = useRef<HTMLButtonElement>(null);
-  const badges = rollUpBadges(group, stats);
+  const badges = rollUpBadges(group, stats, counts);
   const holdsActivePage = activeItem !== null;
 
   const state = holdsActivePage
@@ -606,6 +633,7 @@ function GroupPanel({
   left,
   activeItem,
   stats,
+  counts,
   onNavigate,
 }: {
   ref: React.Ref<HTMLDivElement>;
@@ -613,6 +641,7 @@ function GroupPanel({
   left: number;
   activeItem: NavItem | null;
   stats: DashboardStatistics | null;
+  counts: NavCounts;
   onNavigate: (item: NavItem, isActive: boolean) => (e: React.MouseEvent) => void;
 }) {
   // React does not forward autoFocus to a plain div, so the panel never took focus and
@@ -696,7 +725,7 @@ function GroupPanel({
                 {item.hint && <span className="text-xs text-muted-foreground">{item.hint}</span>}
               </span>
               <span className="flex-1" />
-              <NavBadges item={item} stats={stats} leading={false} />
+              <NavBadges item={item} stats={stats} counts={counts} leading={false} />
               {isActive && <Check className="h-3.5 w-3.5" />}
             </Link>
           );
