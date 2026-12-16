@@ -436,7 +436,9 @@ internal sealed class CompletionBatch
         }
 
         // Statements of their own, after the batch has committed and counted, so a failure here never repeats
-        // the batch. Sent only when a failed or requeued job was refused; the second time around none is.
+        // the batch. Sent only when a failed or requeued job was refused. A resend is refused again only when the
+        // request changed once more (a delete over a cancel); the modes only ever move towards a delete, and a
+        // deleted job is never refused for its mode, so this ends.
         if (refused != null && await AsCancelledAsync(refused, cancellationToken) is { Length: > 0 } resend)
         {
             await FlushRangeAsync(resend, 0, resend.Length, cancellationToken);
@@ -499,6 +501,8 @@ internal sealed class CompletionBatch
     {
         var cancelled = ifCancelled.Apply(entry.Job, mode, _timeProvider.GetUtcNow().UtcDateTime);
 
+        // Still overridable: should the request change again before this is written (a delete over the cancel just
+        // applied), the resend is refused in its turn and ends as that one asks, replacing this final row (rule 8.5).
         return new PendingCompletion(
             entry.Job,
             entry.Owner,
@@ -510,6 +514,7 @@ internal sealed class CompletionBatch
                         Value = 1,
                     }),
             ],
-            [.. entry.Logs.Where(x => !ifCancelled.IsReplaced(x)), cancelled.Log]);
+            [.. entry.Logs.Where(x => !ifCancelled.IsReplaced(x)), cancelled.Log],
+            IfCancelled: ifCancelled.After(cancelled));
     }
 }

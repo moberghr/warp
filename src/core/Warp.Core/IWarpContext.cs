@@ -8,25 +8,28 @@ namespace Warp.Core;
 internal interface IWarpContext
 {
     DbContext Context { get; }
+
+    // True for a lease of Warp's own context: only Warp's services of the scope track anything in it.
+    bool IsLeased { get; }
 }
 
 internal sealed class WarpContextHandle : IWarpContext, IDisposable, IAsyncDisposable
 {
-    private readonly bool _owned;
-
     // A context someone else owns (the scoped TContext): never disposed here.
     public WarpContextHandle(DbContext context)
     {
         Context = context;
     }
 
-    private WarpContextHandle(DbContext context, bool owned)
+    private WarpContextHandle(DbContext context, bool leased)
     {
         Context = context;
-        _owned = owned;
+        IsLeased = leased;
     }
 
     public DbContext Context { get; }
+
+    public bool IsLeased { get; }
 
     // The dashboard's own lease of Warp's context, separate from the server's lease in the same scope, with the
     // application's command timeout. The pool restores the default when the lease returns, so a server lease of the
@@ -40,16 +43,16 @@ internal sealed class WarpContextHandle : IWarpContext, IDisposable, IAsyncDispo
             context.Database.SetCommandTimeout(timeout);
         }
 
-        return new WarpContextHandle(context, owned: true);
+        return new WarpContextHandle(context, leased: true);
     }
 
     public void Dispose()
     {
-        if (_owned)
+        if (IsLeased)
         {
             Context.Dispose();
         }
     }
 
-    public ValueTask DisposeAsync() => _owned ? Context.DisposeAsync() : ValueTask.CompletedTask;
+    public ValueTask DisposeAsync() => IsLeased ? Context.DisposeAsync() : ValueTask.CompletedTask;
 }

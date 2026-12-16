@@ -104,8 +104,9 @@ public abstract class JobSaveUnderRowLockTestsBase : IAsyncLifetime
         _guard.Violations.ShouldBeEmpty();
     }
 
+    // Set-based too, its parents included.
     [TimedFact]
-    public async Task BulkRequeueJobs_FailedChildrenOfTwoBatches_SavesEachParentUnderItsRowLock()
+    public async Task BulkRequeueJobs_FailedChildrenOfTwoBatches_SavesNoTrackedJob()
     {
         var first = Job(State.Completed, JobKind.Batch);
         var second = Job(State.Completed, JobKind.Batch);
@@ -122,7 +123,7 @@ public abstract class JobSaveUnderRowLockTestsBase : IAsyncLifetime
         result.Succeeded.ShouldBe(2);
         (await ReadAsync(first.Id)).JobCount.ShouldBe(1);
         (await ReadAsync(second.Id)).JobCount.ShouldBe(1);
-        _guard.GuardedSaves.ShouldBe(2);
+        _guard.GuardedSaves.ShouldBe(0);
         _guard.Violations.ShouldBeEmpty();
     }
 
