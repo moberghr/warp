@@ -252,7 +252,32 @@ public sealed class AlertOnDeadLetter(ISubscriptionStore store) : IWebhookDelive
 
 This is the `OnDeliveryExhausted` signal from the boundary table. Warp reports the dead-lettered delivery; **the host decides** whether to disable the endpoint — endpoint lifecycle belongs to your subscription record. If the callback throws, it is logged at Warning and the failure never propagates to the executor job; the delivery stays `Exhausted` and the job still completes.
 
-**Delivery guarantee: at-least-once.** The callback fires once per exhaustion transition on the happy path, and always *after* the `Exhausted` row is durably committed (so a rolled-back transition can never re-fire it). If the process crashes between that commit and the callback, the executor job is retried and re-invokes the callback for the same already-`Exhausted` delivery. The obligation even survives a **Redeliver** racing that recovery window: the pending-callback flag rides through the settled→`Pending` flip, and the redelivered executor run fires the prior exhaustion's callback before attempting. **Implement the handler idempotently** — key any side effect (alert, disable, dead-letter record) on the delivery id.
+**Delivery guarantee: best effort.** The callback runs once the `Exhausted` row is committed, so a rolled-back transition never fires it. A server that is shutting down or crashes at that moment may not run it, and nothing retries it later. The delivery row is the record. An application that must not miss a dead delivery polls for them, and can redeliver what it finds:
+
+```csharp
+// lastCheck: stored by your application between polls.
+var page = 0;
+PagedList<WebhookDeliveryListItem> dead;
+do
+{
+    dead = await queries.GetDeliveries(new WebhookDeliveryFilter
+    {
+        Status = WebhookDeliveryStatus.Exhausted,
+        LastAttemptSince = lastCheck,   // when it gave up, however long ago it was sent
+        Page = page++,
+        PageSize = 100,
+    }, ct);
+
+    foreach (var delivery in dead.Items)
+    {
+        await store.RecordDeadLetter(delivery.Reference, delivery.Id, ct);
+        // or: await commands.Redeliver(delivery.Id, ct);
+    }
+}
+while (dead.Items.Count == 100);
+```
+
+With `LastAttemptSince` or `LastAttemptUntil` set, results come newest attempt first, so paging is stable. The query reads the whole delivery table (no index holds `LastAttemptAt`): poll every few minutes, not every second. **Implement the handler idempotently**, keyed on the delivery id: a redelivered delivery that exhausts again calls it again.
 
 ## Redelivery
 
