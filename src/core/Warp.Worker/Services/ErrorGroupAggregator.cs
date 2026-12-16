@@ -161,7 +161,6 @@ public sealed class ErrorGroupAggregator<TContext> : IServerTask
         foreach (var perFingerprint in resolved.GroupBy(x => x.Fingerprint, StringComparer.Ordinal))
         {
             var items = perFingerprint.ToList();
-            var sample = items.MaxBy(x => x.Occurrence.Timestamp)!;
 
             var effective = ResolveCardinality(items[0], groups, sourceCounts);
             UpsertGroup(effective, items, groups, sourceCounts, now);
@@ -176,20 +175,25 @@ public sealed class ErrorGroupAggregator<TContext> : IServerTask
                     .Select(x => new SeenRelease(groups[effective.Fingerprint].Id, x.Key.Application, x.Key.Version, x.Min(y => y.Timestamp))));
             }
 
-            // Hourly trend Counter (survives raw-row and even ErrorGroup cleanup, §8.22).
-            var hour = items.Max(x => x.Occurrence.Timestamp);
-            _context.Set<Counter>().Add(new Counter { Key = ErrorGroupKeys.HourlyKey(effective.Fingerprint, hour), Value = items.Count });
-
-            if (sample.Occurrence.Application is { } app)
-            {
-                _context.Set<Counter>().Add(new Counter { Key = ErrorGroupKeys.HourlyAppKey(effective.Fingerprint, app, hour), Value = items.Count });
-            }
+            // Hourly trend Counters (survive raw-row and even ErrorGroup cleanup, §8.22), one row per hour and per
+            // (application, hour) the occurrences fall in: counter rows fold, so a batch spanning two hours or two
+            // applications writes each its own count.
+            _context.Set<Counter>().AddRange(items
+                .GroupBy(x => ErrorGroupKeys.HourlyKey(effective.Fingerprint, x.Occurrence.Timestamp), StringComparer.Ordinal)
+                .Select(x =>
+                    new Counter { Key = x.Key, Value = x.Count() }));
+            _context.Set<Counter>().AddRange(items
+                .Where(x => x.Occurrence.Application is not null)
+                .GroupBy(x => ErrorGroupKeys.HourlyAppKey(effective.Fingerprint, x.Occurrence.Application!, x.Occurrence.Timestamp), StringComparer.Ordinal)
+                .Select(x =>
+                    new Counter { Key = x.Key, Value = x.Count() }));
         }
 
         await AddNewReleasesAsync(seen, ct);
     }
 
-    // One read while nothing is new: the rows of these issues and releases.
+    // One read while nothing is new: the rows of these issues and releases, tracked so a late occurrence can move a
+    // release's first sighting earlier (the overview matches it to the group's FirstSeenAt, which moves the same way).
     private async Task AddNewReleasesAsync(List<SeenRelease> seen, CancellationToken ct)
     {
         if (seen.Count == 0)
@@ -205,37 +209,46 @@ public sealed class ErrorGroupAggregator<TContext> : IServerTask
             .Select(x => x.Release)
             .Distinct(StringComparer.Ordinal)
             .ToList();
-        var stored = await _context.Set<ErrorGroupRelease>()
-            .AsNoTracking()
-            .Where(x => EF.Parameter(groupIds).Contains(x.ErrorGroupId))
-            .Where(x => EF.Parameter(names).Contains(x.Release))
-            .Select(x => new { x.ErrorGroupId, x.Application, x.Release })
-            .ToListAsync(ct);
-        var known = stored
-            .Select(x => (x.ErrorGroupId, x.Application, x.Release))
-            .ToHashSet();
-        var added = seen.FindAll(x => !known.Contains((x.GroupId, x.Application, x.Release)));
+        var known = (await _context.Set<ErrorGroupRelease>()
+                .Where(x => EF.Parameter(groupIds).Contains(x.ErrorGroupId))
+                .Where(x => EF.Parameter(names).Contains(x.Release))
+                .ToListAsync(ct))
+            .ToLookup(x => (x.ErrorGroupId, x.Application, x.Release));
+
+        var added = new List<SeenRelease>();
+        foreach (var release in seen)
+        {
+            var rows = known[(release.GroupId, release.Application, release.Release)].ToList();
+            if (rows.Count == 0)
+            {
+                added.Add(release);
+            }
+
+            foreach (var row in rows.Where(x => release.FirstSeenAt < x.FirstSeenAt))
+            {
+                row.FirstSeenAt = release.FirstSeenAt;
+            }
+        }
+
         if (added.Count == 0)
         {
             return;
         }
 
+        // At most MaxReleasesPerIssue rows per issue, so this read is bounded; the same tracked instances as above.
         var addedTo = added
             .Select(x => x.GroupId)
             .Distinct()
             .ToList();
-        var counts = await _context.Set<ErrorGroupRelease>()
-            .Where(x => EF.Parameter(addedTo).Contains(x.ErrorGroupId))
-            .GroupBy(x => x.ErrorGroupId)
-            .Select(x => new { x.Key, Count = x.Count() })
-            .ToDictionaryAsync(x => x.Key, x => x.Count, ct);
+        var stored = (await _context.Set<ErrorGroupRelease>()
+                .Where(x => EF.Parameter(addedTo).Contains(x.ErrorGroupId))
+                .ToListAsync(ct))
+            .ToLookup(x => x.ErrorGroupId);
 
         foreach (var perGroup in added.GroupBy(x => x.GroupId))
         {
-            // The earliest ones are kept: the first release is what the rows are for.
-            _context.Set<ErrorGroupRelease>().AddRange(perGroup
-                .OrderBy(x => x.FirstSeenAt)
-                .Take(MaxReleasesPerIssue - counts.GetValueOrDefault(perGroup.Key))
+            var existing = stored[perGroup.Key].ToList();
+            var fresh = perGroup
                 .Select(x =>
                     new ErrorGroupRelease
                     {
@@ -243,7 +256,18 @@ public sealed class ErrorGroupAggregator<TContext> : IServerTask
                         Application = x.Application,
                         Release = x.Release,
                         FirstSeenAt = x.FirstSeenAt,
-                    }));
+                    })
+                .ToList();
+
+            // The earliest ones are kept: the first release is what the rows are for, so an earlier release arriving
+            // late displaces the latest kept one.
+            var kept = existing
+                .Concat(fresh)
+                .OrderBy(x => x.FirstSeenAt)
+                .Take(MaxReleasesPerIssue)
+                .ToHashSet();
+            _context.Set<ErrorGroupRelease>().AddRange(fresh.Where(kept.Contains));
+            _context.Set<ErrorGroupRelease>().RemoveRange(existing.Where(x => !kept.Contains(x)));
         }
     }
 
@@ -292,8 +316,17 @@ public sealed class ErrorGroupAggregator<TContext> : IServerTask
         {
             group.Count += count;
 
-            // Occurrences can arrive late, so an older one must not take the last version back.
-            if (latest.Version is not null && lastSeen >= group.LastSeenAt)
+            // Occurrences can arrive late: one older than the group's first sighting moves it (and its version) back.
+            var earliestSeen = occurrences.MinBy(x => x.Timestamp)!;
+            if (earliestSeen.Timestamp < group.FirstSeenAt)
+            {
+                group.FirstSeenAt = earliestSeen.Timestamp;
+                group.FirstSeenVersion = earliestSeen.Version;
+            }
+
+            // An older one must not take the last version back. A browser's newest occurrence without a release does clear
+            // it: the page no longer says which release it runs, and a server's version must not stand in for it.
+            if (lastSeen >= group.LastSeenAt && (latest.Version is not null || group.Source == ErrorSource.Client))
             {
                 group.LastSeenVersion = latest.Version;
             }

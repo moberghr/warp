@@ -311,6 +311,99 @@ public abstract class ErrorGroupAggregatorTestsBase : IAsyncLifetime
     }
 
     [TimedFact]
+    public async Task Aggregator_FullReleases_AnEarlierOneDisplacesTheLatest_AndALaterOneIsNotStored()
+    {
+        var basis = new DateTime(2026, 7, 28, 10, 0, 0, DateTimeKind.Utc);
+        var first = _fixture.CreateContext();
+        first.Set<ErrorOccurrence>().AddRange(Enumerable.Range(10, 50).Select(x => JobNre("boom", basis.AddMinutes(x), version: $"v{x}")));
+        await first.SaveChangesAsync(Ct);
+        await Aggregator().ExecuteAsync(Ct);
+
+        var second = _fixture.CreateContext();
+        second.Set<ErrorOccurrence>().AddRange(
+            JobNre("early", basis, version: "v0"),
+            JobNre("late", basis.AddMinutes(99), version: "v99"));
+        await second.SaveChangesAsync(Ct);
+        await Aggregator().ExecuteAsync(Ct);
+
+        var rows = await _fixture.CreateContext().Set<ErrorGroupRelease>().OrderBy(x => x.FirstSeenAt).Select(x => x.Release).ToListAsync(Ct);
+        rows.ShouldBe(Enumerable.Range(9, 50).Select(x => x == 9 ? "v0" : $"v{x}"));
+    }
+
+    [TimedFact]
+    public async Task Aggregator_OlderOccurrenceInALaterFlush_MovesFirstSeenAndTheReleaseRowEarlier()
+    {
+        var basis = new DateTime(2026, 7, 28, 10, 0, 0, DateTimeKind.Utc);
+        var first = _fixture.CreateContext();
+        first.Set<ErrorOccurrence>().Add(JobNre("boom", basis.AddMinutes(10), version: "2.0"));
+        await first.SaveChangesAsync(Ct);
+        await Aggregator().ExecuteAsync(Ct);
+
+        var late = _fixture.CreateContext();
+        late.Set<ErrorOccurrence>().AddRange(
+            JobNre("older", basis.AddMinutes(5), version: "2.0"),
+            JobNre("oldest", basis, version: "1.0"));
+        await late.SaveChangesAsync(Ct);
+        await Aggregator().ExecuteAsync(Ct);
+
+        var read = _fixture.CreateContext();
+        var group = (await read.Set<ErrorGroup>().AsNoTracking().ToListAsync(Ct)).ShouldHaveSingleItem();
+        group.FirstSeenAt.ShouldBe(basis);
+        group.FirstSeenVersion.ShouldBe("1.0");
+        group.LastSeenVersion.ShouldBe("2.0");
+        var rows = await read.Set<ErrorGroupRelease>().OrderBy(x => x.FirstSeenAt).ToListAsync(Ct);
+        rows.Select(x => (x.Release, x.FirstSeenAt)).ShouldBe([("1.0", basis), ("2.0", basis.AddMinutes(5))]);
+    }
+
+    [TimedFact]
+    public async Task Aggregator_NewestClientOccurrenceWithoutARelease_ClearsLastSeenVersion()
+    {
+        var basis = new DateTime(2026, 7, 28, 10, 0, 0, DateTimeKind.Utc);
+        var first = _fixture.CreateContext();
+        var tagged = SourceError(ErrorSource.Client, "app.js", basis);
+        tagged.Version = "srv-1.0";
+        first.Set<ErrorOccurrence>().Add(tagged);
+        await first.SaveChangesAsync(Ct);
+        await Aggregator().ExecuteAsync(Ct);
+
+        var second = _fixture.CreateContext();
+        second.Set<ErrorOccurrence>().Add(SourceError(ErrorSource.Client, "app.js", basis.AddMinutes(1)));
+        await second.SaveChangesAsync(Ct);
+        await Aggregator().ExecuteAsync(Ct);
+
+        var group = (await _fixture.CreateContext().Set<ErrorGroup>().AsNoTracking().ToListAsync(Ct)).ShouldHaveSingleItem();
+        group.LastSeenVersion.ShouldBeNull();
+        group.FirstSeenVersion.ShouldBe("srv-1.0");
+    }
+
+    [TimedFact]
+    public async Task Aggregator_OneFingerprintAcrossTwoApplicationsAndHours_CountsEachBucket()
+    {
+        var basis = new DateTime(2026, 7, 28, 10, 0, 0, DateTimeKind.Utc);
+        var api = JobNre("c", basis.AddMinutes(30));
+        api.Application = "api";
+        var ctx = _fixture.CreateContext();
+        ctx.Set<ErrorOccurrence>().AddRange(
+            JobNre("a", basis),
+            JobNre("b", basis.AddMinutes(10)),
+            api,
+            JobNre("d", basis.AddMinutes(65)));
+        await ctx.SaveChangesAsync(Ct);
+
+        await Aggregator().ExecuteAsync(Ct);
+
+        var counters = (await _fixture.CreateContext().Set<Counter>().AsNoTracking().ToListAsync(Ct))
+            .GroupBy(x => x.Key, StringComparer.Ordinal)
+            .ToDictionary(x => x.Key, x => x.Sum(y => y.Value), StringComparer.Ordinal);
+        var nextHour = basis.AddHours(1);
+        counters.GetValueOrDefault(ErrorGroupKeys.HourlyKey(NreFingerprint, basis)).ShouldBe(3);
+        counters.GetValueOrDefault(ErrorGroupKeys.HourlyKey(NreFingerprint, nextHour)).ShouldBe(1);
+        counters.GetValueOrDefault(ErrorGroupKeys.HourlyAppKey(NreFingerprint, "worker", basis)).ShouldBe(2);
+        counters.GetValueOrDefault(ErrorGroupKeys.HourlyAppKey(NreFingerprint, "api", basis)).ShouldBe(1);
+        counters.GetValueOrDefault(ErrorGroupKeys.HourlyAppKey(NreFingerprint, "worker", nextHour)).ShouldBe(1);
+    }
+
+    [TimedFact]
     public async Task Aggregator_RecentSamples_NewestFirst_CappedAtTen_AcrossFolds()
     {
         var basis = new DateTime(2026, 7, 28, 10, 0, 0, DateTimeKind.Utc);
