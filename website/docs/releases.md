@@ -38,6 +38,8 @@ sidebar_position: 6
 
 **Fix: on SQL Server with database push, a server could start on new jobs seconds late.** With `UseDispatcher = false` and several servers, every finished job is announced to every server, and each server read those announcements one per round trip. Under load they could arrive faster than they were read, so the wake for newly enqueued jobs waited behind them, and a server other than the one that enqueued the jobs stayed idle meanwhile. A server now reads everything waiting for it in one round trip. No job was lost: the other servers ran them ([#369](https://github.com/moberghr/warp/issues/369)).
 
+**Fix: API requests the browser reports were counted as `unknown`.** A request event of [client observability](./features/client-observability.md) had no name of its own in the counters, so `clientevent:total:unknown:count` (with its hourly history and the per-application total) was really the number of requests, and so was the `unknown` value of the `warp.client.events` meter's `type` tag. They are counted under `request` from this release on. Stored counts are not rewritten: requests counted before the upgrade stay under `unknown`, and a chart or alert that reads the `unknown` value should read `request` instead.
+
 ## 9.1.0
 
 *2026-12-14*
