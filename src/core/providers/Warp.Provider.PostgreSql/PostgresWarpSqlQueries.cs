@@ -171,7 +171,8 @@ public sealed class PostgresWarpSqlQueries<TContext> : IWarpSqlQueries<TContext>
         // Processing and still this run's (JobRunOwner): the run's own run id (#347), and renewed by its
         // worker or as its claim left it. The run id is cleared on the way out of Processing.
         // A run whose job StaleJobRecovery took back and another claim took is skipped the same way,
-        // instead of finishing the new run's row.
+        // instead of finishing the new run's row. A job deleted while it ran is written only as Completed or
+        // Deleted (#490): any other completion is refused, and the caller sends it again as a deletion.
         var log = _n.JobLog ?? throw new InvalidOperationException("The JobLog table names were not resolved from the model.");
         var logTable = string.IsNullOrEmpty(log.Schema) ? $"\"{log.Table}\"" : $"\"{log.Schema}\".\"{log.Table}\"";
         _completeJobsSql = $@"
@@ -195,6 +196,8 @@ public sealed class PostgresWarpSqlQueries<TContext> : IWarpSqlQueries<TContext>
                   AND t.""{_n.RunId}"" IS NOT DISTINCT FROM c.run
                   AND (t.""{_n.CurrentWorkerId}"" = c.owner
                        OR (t.""{_n.CurrentWorkerId}"" = c.claimer AND t.""{_n.LastKeepAlive}"" = c.claimed_keepalive))
+                  AND (t.""{_n.CancellationMode}"" = {(int)CancellationMode.None}
+                       OR c.state IN ({(int)State.Completed}, {(int)State.Deleted}))
                 RETURNING t.""{_n.Id}"" AS id
             ),
             logged AS (

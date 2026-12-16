@@ -147,6 +147,31 @@ public class WarpTestServer : IAsyncDisposable
     }
 
     /// <summary>
+    /// Runs a server task once in the transaction the production runner gives it, post-commit hook included,
+    /// while its loop is off (a null interval, which <see cref="RunServerTaskThroughLoopAsync{TTask}"/> refuses),
+    /// so no pass of the host's own can run beside it.
+    /// </summary>
+    public async Task<string?> RunServerTaskInItsTransactionAsync<TTask>(CancellationToken ct = default)
+        where TTask : Warp.Worker.Services.IServerTask
+    {
+        Warp.Worker.Services.ServerTaskInfo info;
+        await using (var scope = _host.Services.CreateAsyncScope())
+        {
+            info = Warp.Worker.Services.ServerTaskInfo.From(scope.ServiceProvider
+                .GetServices<Warp.Worker.Services.IServerTask>()
+                .OfType<TTask>()
+                .Single());
+        }
+
+        var runner = new Warp.Worker.Services.ServerTaskRunner<TestContext>(
+            _host.Services.GetRequiredService<IServiceScopeFactory>(),
+            _host.Services.GetRequiredService<IWarpLockProvider>());
+        var (_, message) = await runner.RunAsync(info, underLegacyLock: false, ct);
+
+        return message;
+    }
+
+    /// <summary>
     /// Runs the Heartbeat task once — refreshing <see cref="PauseStateHolder"/> from the DB. Use
     /// after a Pause/Resume DB write when the test config has disabled the auto Heartbeat
     /// (HealthCheckInterval = null), so pause propagation is deterministic. Heartbeat takes no

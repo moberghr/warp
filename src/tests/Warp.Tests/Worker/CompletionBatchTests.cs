@@ -193,6 +193,77 @@ public abstract class CompletionBatchTestsBase : IAsyncLifetime
         return new PendingCompletion(job, owner, counters, logs);
     }
 
+    // As WarpDispatcherWorker hands over an attempt that failed with a retry to come.
+    private static PendingCompletion MakeRetriedEntry(Job job)
+    {
+        var owner = OwnerOf(job);
+        var ifCancelled = new PendingCancellation(job.ScheduleTime, job.HandlerType, RetriedTimes: 0, DurationMs: 1, owner.WorkerId, TimeSpan.FromHours(1));
+        job.CurrentState = State.Scheduled;
+        job.ScheduleTime = job.ScheduleTime.AddHours(1);
+        job.CurrentWorkerId = null;
+        job.LastKeepAlive = null;
+
+        return new PendingCompletion(
+            job,
+            owner,
+            [new Counter { Key = "stats:requeued", Value = 1 }],
+            [
+                new JobLog { JobId = job.Id, EventType = "Failed", Timestamp = DateTime.UtcNow, Level = "Error", Message = "Boom" },
+                new JobLog { JobId = job.Id, EventType = "Scheduled", Timestamp = DateTime.UtcNow, Level = "Information", Message = "Retry scheduled" },
+            ],
+            IfCancelled: ifCancelled);
+    }
+
+    // #490, and its cost: a job deleted while it ran takes a second statement of its own, and the other jobs of
+    // its batch are written and counted once.
+    [TimedTheory]
+    [InlineData(true, 2)]
+    [InlineData(false, 1)]
+    public async Task FlushAsync_RetriedJobBesideACompletedOne_IsWrittenAsDeletedOnlyWhenItWasCancelled(bool cancelled, int statements)
+    {
+        // Arrange
+        var ct = Xunit.TestContext.Current.CancellationToken;
+        var completed = await InsertProcessingJob();
+        var retried = await InsertProcessingJob();
+        if (cancelled)
+        {
+            await _fixture.CreateContext().Set<Job>()
+                .Where(x => x.Id == retried.Id)
+                .ExecuteUpdateAsync(x => x.SetProperty(p => p.CancellationMode, CancellationMode.Graceful), ct);
+        }
+
+        var recorder = new PhaseRecorder("flush");
+        var batch = new CompletionBatch(CreateScopeFactory(), _time, NullLogger.Instance, NoDeadlocks, batchSize: 50, flushInterval: TimeSpan.FromMinutes(5), _counterBuffer, recorder.Wrap(CompleteJobs));
+        batch.Add(MakeEntry(completed));
+        batch.Add(MakeRetriedEntry(retried));
+
+        // Act
+        var flushed = await batch.FlushAsync();
+
+        // Assert
+        recorder.Phases.Count.ShouldBe(statements);
+        flushed.Settled.Contains(retried.Id).ShouldBe(cancelled);
+
+        await using var context = _fixture.CreateContext();
+        var states = await context.Set<Job>()
+            .AsNoTracking()
+            .ToDictionaryAsync(x => x.Id, x => x.CurrentState, ct);
+        states[completed.Id].ShouldBe(State.Completed);
+        states[retried.Id].ShouldBe(cancelled ? State.Deleted : State.Scheduled);
+
+        var events = await context.Set<JobLog>()
+            .AsNoTracking()
+            .Where(x => x.JobId == retried.Id)
+            .Select(x => x.EventType)
+            .ToListAsync(ct);
+        events.ShouldBe(["Failed", cancelled ? "Cancelled" : "Scheduled"], ignoreOrder: true);
+
+        var counted = _counterBuffer.Drain().ToDictionary(x => x.Key, x => x.Value, StringComparer.Ordinal);
+        counted["stats:succeeded"].ShouldBe(1);
+        counted.ContainsKey("stats:deleted").ShouldBe(cancelled);
+        counted.ContainsKey("stats:requeued").ShouldBe(!cancelled);
+    }
+
     [TimedFact]
     public async Task SlotReleased_GroupIdleButTheNextJobClaimedBeforeTheWorkerSaysSo_WritesTheCompletion()
     {

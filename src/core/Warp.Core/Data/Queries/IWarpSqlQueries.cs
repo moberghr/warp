@@ -214,6 +214,11 @@ public interface IWarpSqlQueries<TContext>
     /// cannot finish the new run's row.
     /// </para>
     /// <para>
+    /// A job whose row asks for cancellation is written only as <c>Completed</c> or <c>Deleted</c>: a failed or
+    /// requeued completion of a job deleted while it ran is skipped too, and the caller sends it again as
+    /// <c>Deleted</c>.
+    /// </para>
+    /// <para>
     /// Through the change tracker the same flush is one UPDATE and one INSERT per row. Runs on the
     /// context's connection and joins its current transaction when there is one. Without one it is still
     /// atomic: the jobs and their log rows commit together or not at all (one statement on PostgreSQL; on
