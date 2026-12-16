@@ -57,6 +57,17 @@ public sealed class WebhookDeliveryFilter
     /// <summary>Inclusive upper bound on <c>CreatedAt</c>.</summary>
     public DateTime? Until { get; set; }
 
+    /// <summary>
+    /// Inclusive lower bound on <c>LastAttemptAt</c>, when the last attempt finished; on an <c>Exhausted</c> delivery,
+    /// when it gave up. With this or <see cref="LastAttemptUntil"/> set, <see cref="IWebhookQueryService.GetDeliveries"/>
+    /// orders by <c>LastAttemptAt</c>, newest first, instead of by <c>CreatedAt</c>, so paging through the deliveries that
+    /// settled in a window is stable however long ago they were created. Deliveries never attempted are left out.
+    /// </summary>
+    public DateTime? LastAttemptSince { get; set; }
+
+    /// <summary>Inclusive upper bound on <c>LastAttemptAt</c>; see <see cref="LastAttemptSince"/>.</summary>
+    public DateTime? LastAttemptUntil { get; set; }
+
     /// <summary>Zero-based page index.</summary>
     public int Page { get; set; }
 

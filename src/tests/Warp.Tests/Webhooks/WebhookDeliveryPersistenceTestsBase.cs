@@ -192,6 +192,61 @@ public abstract class WebhookDeliveryPersistenceTestsBase : IAsyncLifetime
         results.Items.ShouldHaveSingleItem().Reference.ShouldBe("inside");
     }
 
+    // "Exhausted since my last check": a delivery created long before the window that gave up inside it is found, one that
+    // gave up before the window is not, and the newest to give up comes first whatever its creation time.
+    [TimedFact]
+    public async Task GetDeliveries_FilterByLastAttemptSince_FindsDeliveriesThatGaveUpInTheWindowNewestFirst()
+    {
+        var since = new DateTime(2026, 7, 10, 12, 0, 0, DateTimeKind.Utc);
+        var createdLongBefore = await InsertAttemptedAsync(createdAt: since.AddDays(-5), lastAttemptAt: since.AddHours(1));
+        var createdInWindow = await InsertAttemptedAsync(createdAt: since.AddMinutes(10), lastAttemptAt: since.AddMinutes(30));
+        var gaveUpLatest = await InsertAttemptedAsync(createdAt: since.AddDays(-2), lastAttemptAt: since.AddHours(2));
+        await InsertAttemptedAsync(createdAt: since.AddDays(-3), lastAttemptAt: since.AddMinutes(-1));
+        await InsertAttemptedAsync(createdAt: since.AddMinutes(5), lastAttemptAt: since.AddHours(3), status: WebhookDeliveryStatus.Delivered);
+        await InsertFilterRowAsync(createdAt: since.AddMinutes(1));
+
+        var results = await new WebhookQueryService<TestContext>(_fixture.CreateContext())
+            .GetDeliveries(new WebhookDeliveryFilter { Status = WebhookDeliveryStatus.Exhausted, LastAttemptSince = since }, Xunit.TestContext.Current.CancellationToken);
+
+        results.Items.Select(x => x.Id).ShouldBe([gaveUpLatest, createdLongBefore, createdInWindow]);
+    }
+
+    [TimedFact]
+    public async Task GetDeliveries_FilterByLastAttemptUntil_LeavesOutLaterAttempts()
+    {
+        var until = new DateTime(2026, 7, 10, 12, 0, 0, DateTimeKind.Utc);
+        var before = await InsertAttemptedAsync(createdAt: until.AddDays(-1), lastAttemptAt: until.AddMinutes(-1));
+        await InsertAttemptedAsync(createdAt: until.AddDays(-1), lastAttemptAt: until.AddMinutes(1));
+
+        var results = await new WebhookQueryService<TestContext>(_fixture.CreateContext())
+            .GetDeliveries(new WebhookDeliveryFilter { LastAttemptUntil = until }, Xunit.TestContext.Current.CancellationToken);
+
+        results.Items.ShouldHaveSingleItem().Id.ShouldBe(before);
+    }
+
+    private async Task<Guid> InsertAttemptedAsync(DateTime createdAt, DateTime lastAttemptAt, WebhookDeliveryStatus status = WebhookDeliveryStatus.Exhausted)
+    {
+        var id = Guid.NewGuid();
+        var ctx = _fixture.CreateContext();
+        ctx.Set<WebhookDelivery>().Add(new WebhookDelivery
+        {
+            Id = id,
+            EventType = "order.created",
+            EventId = Guid.NewGuid().ToString(),
+            Url = "https://example.test/hook",
+            PayloadJson = "{}",
+            SigningMode = WebhookSigning.None,
+            RetrySchedule = [],
+            Status = status,
+            AttemptCount = 1,
+            CreatedAt = createdAt,
+            LastAttemptAt = lastAttemptAt,
+        });
+        await ctx.SaveChangesAsync(Xunit.TestContext.Current.CancellationToken);
+
+        return id;
+    }
+
     private async Task InsertFilterRowAsync(
         string eventType = "order.created",
         string? reference = null,
