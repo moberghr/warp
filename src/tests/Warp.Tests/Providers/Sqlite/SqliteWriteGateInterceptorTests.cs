@@ -246,7 +246,7 @@ public sealed class SqliteWriteGateInterceptorTests : IAsyncLifetime
     [TimedFact]
     public async Task RunUnderTransactionLockAsync_ADifferentWriterHoldsTheGate_WaitsForItAndRuns()
     {
-        // The lost wake: a server task run through the rolling-deploy lock while a claim or a flush was writing used to
+        // The lost wake: a server task run through this lock while a claim or a flush was writing used to
         // be told "held" and skipped. Unrelated write traffic is waited for, never reported as the lock.
         await using var writer = Gated();
         await using var transaction = await writer.Database.BeginTransactionAsync(Ct);

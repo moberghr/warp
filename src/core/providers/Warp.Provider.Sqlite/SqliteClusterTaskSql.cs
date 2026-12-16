@@ -36,7 +36,7 @@ internal sealed class SqliteClusterTaskSql
     /// <summary>Leases the tasks <see cref="Due"/> found (<c>@due</c>, a JSON array of names).</summary>
     public string Claim { get; }
 
-    /// <summary>Every named task's next run and lease, with whether a pre-lease server and another live server exist.</summary>
+    /// <summary>Every named task's next run and lease, with whether another live server exists.</summary>
     public string Report { get; }
 
     public string Request { get; }
@@ -71,7 +71,6 @@ internal sealed class SqliteClusterTaskSql
         var lastStatus = SqliteNames.Column(task, nameof(ClusterTask.LastStatus));
         var lastMessage = SqliteNames.Column(task, nameof(ClusterTask.LastMessage));
         var lastDuration = SqliteNames.Column(task, nameof(ClusterTask.LastDurationMs));
-        var coordination = SqliteNames.Column(server, nameof(Server.CoordinationVersion));
         var heartbeat = SqliteNames.Column(server, nameof(Server.LastHeartbeatTime));
         var serverId = SqliteNames.Column(server, nameof(Server.Id));
 
@@ -91,10 +90,8 @@ internal sealed class SqliteClusterTaskSql
         var renewMs = $"(@nowMs + CAST(round((CASE WHEN {interval} IS NULL OR {interval} < 1 THEN 1 ELSE {interval} END) * 1000) AS INTEGER))";
         var renewedUntil = Instant(renewMs);
 
-        // No heartbeat comparison: a server from before 8.0 counts for as long as its row exists (see the PostgreSQL
-        // statement). Another live server: only it can claim a task this one leaves leased. @liveSince is now minus
-        // the live window, from the provider.
-        var legacy = $"EXISTS (SELECT 1 FROM {serverTable} s WHERE s.{coordination} IS NULL)";
+        // Whether another server is alive: only it can claim a task this one leaves leased. @liveSince is now minus the
+        // live window, from the provider.
         var others = $"EXISTS (SELECT 1 FROM {serverTable} s WHERE s.{serverId} <> @server AND s.{heartbeat} >= @liveSince)";
         const string Names = "SELECT value FROM json_each(@names)";
 
@@ -118,7 +115,7 @@ internal sealed class SqliteClusterTaskSql
             WHERE {name} IN (SELECT value FROM json_each(@due))";
 
         var report = $@"
-            SELECT {name}, {next}, {lease}, {legacy}, {others}
+            SELECT {name}, {next}, {lease}, {others}
             FROM {table}
             WHERE {name} IN ({Names})
               AND {interval} IS NOT NULL";

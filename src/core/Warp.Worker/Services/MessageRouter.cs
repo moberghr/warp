@@ -50,25 +50,18 @@ public sealed class MessageRouter<TContext> : IServerTask
 
     public string Name => "MessageRouting";
 
-    // Distributed advisory lock serializes routing across servers. With the new atomic
-    // batch-claim (<see cref="IWarpSqlQueries{TContext}.ClaimEnqueuedMessagesAsync"/>)
-    // the lock is no longer strictly required for correctness — SKIP LOCKED guarantees
-    // distinct rows across concurrent callers — but the lock is kept because:
-    //   1. Handler discovery + child-job creation happens in-memory between claim and
-    //      commit, so two servers concurrently routing N messages still buy N×handler
-    //      lookups of identical work and 2× the SaveChanges traffic for the same outcome.
-    //   2. Existing tests assert "exactly one server routes at a time" semantics; relaxing
-    //      that is a separate decision.
+    // Cluster-wide: the task's lease (rule 6.23) lets one server route at a time. The batch claim
+    // (<see cref="IWarpSqlQueries{TContext}.ClaimEnqueuedMessagesAsync"/>) would hand two routers distinct rows
+    // anyway, but routing on one server saves the second router's handler lookups and SaveChanges traffic.
     public string? LockKey => "warp:message-routing";
 
     public TimeSpan? DefaultInterval => _configuration.MessageRoutingInterval;
 
     public IEnumerable<ServerTaskSignal> Signals => [ServerTaskSignal.MessageEnqueued];
 
-    // The whole iteration runs inside an explicit transaction we open in ExecuteAsync, so
-    // we cannot use the xact-lock model (which would wrap ExecuteAsync in its own outer
-    // transaction). The Medallion session-scoped lock fits: it holds a connection from the
-    // pool while we open / commit our own transaction on a separate connection inside.
+    // The whole iteration runs inside an explicit transaction we open in ExecuteAsync, so the
+    // host must not wrap it in one of its own. The task's lease (rule 6.23) is what keeps it on
+    // one server; it takes no lock.
     public bool LocksWithTransaction => false;
 
     public async Task<string?> ExecuteAsync(CancellationToken ct)
