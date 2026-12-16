@@ -106,7 +106,7 @@ export interface ClientSession {
 
 export interface ClientPeriod {
   errorCount: number;
-  /** Errors, logs, vitals and custom events; API requests are not counted. */
+  /** Events of every type. */
   eventCount: number;
   errorRate: number;
   sessionCount: number;
@@ -130,17 +130,17 @@ export interface ClientIssue {
   sessionsAffected: number;
   /** Null when the first occurrence is no longer stored or carried no release. */
   firstRelease: string | null;
-  isNewInLatestRelease: boolean;
+  isNewInCurrentRelease: boolean;
   lastEventId: string | null;
   lastSessionId: string | null;
 }
 
 export interface ClientRelease {
   release: string;
-  firstSeenAt: string;
+  /** The release most of the latest events carry. */
+  isCurrent: boolean;
   lastSeenAt: string;
   errorCount: number;
-  sessionCount: number;
   sessionsWithErrors: number;
   newIssueCount: number;
 }
@@ -188,7 +188,10 @@ export interface ClientApplicationOverview {
   serverFailures: ClientServerFailure[];
   errorSessions: ClientErrorSession[];
   errorsAreCapped: boolean;
-  requestsAreCapped: boolean;
+  /** The error counts are lower bounds. */
+  errorCountsAreCapped: boolean;
+  /** Vitals and requests cover the newest events of the day only. */
+  latestEventsAreCapped: boolean;
 }
 
 export interface ClientIssueEvent {

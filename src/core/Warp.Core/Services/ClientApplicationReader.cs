@@ -72,18 +72,21 @@ internal static class ClientApplicationReader
         }
 
         var countFrom = now - CountWindow;
-        var counts = await context.Set<ClientEventLog>()
+        var recent = context.Set<ClientEventLog>()
             .AsNoTracking()
             .Where(x => x.Application == application)
-            .Where(x => x.Timestamp >= countFrom)
-            .OrderByDescending(x => x.Timestamp)
-            .Select(x => new { x.Type })
-            .Take(maxCountedEvents + 1)
-            .GroupBy(x => x.Type)
-            .Select(x => new { Type = x.Key, Count = x.Count() })
-            .ToListAsync(ct);
+            .Where(x => x.Timestamp >= countFrom);
 
-        var eventCount = counts.Sum(x => x.Count);
+        // Two counts and not one grouped by type: the index alone answers the first, and the second looks up only errors.
+        var eventCount = await recent
+            .Select(x => x.Timestamp)
+            .Take(maxCountedEvents + 1)
+            .CountAsync(ct);
+        var errorCount = await recent
+            .Where(x => x.Type == ClientEventType.Error)
+            .Select(x => x.Timestamp)
+            .Take(maxCountedEvents + 1)
+            .CountAsync(ct);
         var lastEventAt = latest[0].LastReceivedAt;
 
         return new ClientApplicationModel
@@ -93,7 +96,7 @@ internal static class ClientApplicationReader
             LiveWindowSeconds = (int)LiveWindow.TotalSeconds,
             CountWindowSeconds = (int)CountWindow.TotalSeconds,
             EventCount = Math.Min(eventCount, maxCountedEvents),
-            ErrorCount = Math.Min(counts.Where(x => x.Type == ClientEventType.Error).Sum(x => x.Count), maxCountedEvents),
+            ErrorCount = Math.Min(errorCount, maxCountedEvents),
             CountsAreCapped = eventCount > maxCountedEvents,
             Releases =
             [

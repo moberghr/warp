@@ -11,35 +11,37 @@ using Warp.Core.Models;
 namespace Warp.Core.Services;
 
 /// <summary>
-/// <see cref="IClientApplicationQueryService"/> over the stored client events and error groups. Counts are grouped in the
-/// database over one application's range of the <c>(Application, Timestamp)</c> index, whose size
-/// <c>ClientEventLogRetentionCount</c> bounds; reads that need single rows take the newest few thousand and say so. A
+/// <see cref="IClientApplicationQueryService"/> over the stored client events and error groups. An application may hold
+/// 100,000 wide rows, so each statement is either answered by an index alone or takes a bounded number of rows, and the
+/// result says when a bound was reached: never group all of an application's rows by a column no index has (§8.27). A
 /// browser error carries no stored fingerprint, so its issue is recomputed with the aggregator's own function.
 /// </summary>
 internal sealed class ClientApplicationQueryService : IClientApplicationQueryService
 {
     private const int PeriodHours = 24;
     private const int MaxErrors = 1_000;
-    private const int MaxVitals = 5_000;
-    private const int MaxRequests = 5_000;
+    private const int MaxCountedErrors = 10_000;
+    private const int MaxLatestEvents = 3_000;
+    private const int ReleaseSample = 1_000;
     private const int MaxLookups = 200;
     private const int MaxIssues = 50;
     private const int MaxIssueEvents = 20;
     private const int MaxRows = 10;
-
-    // Statistic keys per statement, well under SQL Server's parameter limit.
-    private const int KeyChunk = 500;
 
     private static readonly TimeSpan Period = TimeSpan.FromHours(PeriodHours);
 
     private readonly DbContext _context;
     private readonly TimeProvider _timeProvider;
     private readonly List<string> _inAppDenylist;
+    private readonly int _maxCountedErrors;
+    private readonly int _maxLatestEvents;
 
-    public ClientApplicationQueryService(DbContext context, TimeProvider timeProvider, IOptions<WarpConfiguration> configuration)
+    public ClientApplicationQueryService(DbContext context, TimeProvider timeProvider, IOptions<WarpConfiguration> configuration, int maxCountedErrors = MaxCountedErrors, int maxLatestEvents = MaxLatestEvents)
     {
         _context = context;
         _timeProvider = timeProvider;
+        _maxCountedErrors = maxCountedErrors;
+        _maxLatestEvents = maxLatestEvents;
         _inAppDenylist = [.. configuration.Value.InAppNamespaceDenylist];
     }
 
@@ -58,32 +60,53 @@ internal sealed class ClientApplicationQueryService : IClientApplicationQuerySer
 
         var currentFrom = now - Period;
         var previousFrom = currentFrom - Period;
-        var counts = await LoadCountsAsync(application, previousFrom, currentFrom, ct);
-        var sessions = await LoadSessionsAsync(application, previousFrom, currentFrom, ct);
+        var hourly = await LoadHourlyCountsAsync(application, currentFrom, ct);
+        var recent = await LoadErrorRowsAsync(application, _maxCountedErrors + 1, ct);
+        var errorCountsAreCapped = recent.Count > _maxCountedErrors && recent[^1].Timestamp > previousFrom;
+
+        // A capped read knows the errors only from its oldest one on.
+        var errorsFrom = errorCountsAreCapped ? recent[^1].Timestamp : previousFrom;
+        var compared = recent.FindAll(x => x.Timestamp >= previousFrom);
 
         var currentHour = new DateTime(now.Year, now.Month, now.Day, now.Hour, 0, 0, DateTimeKind.Utc);
         var hours = Enumerable.Range(0, PeriodHours)
             .Select(x => currentHour.AddHours(x - PeriodHours + 1))
             .ToList();
 
-        var errors = await LoadErrorsAsync(application, ct);
-        var releases = await LoadReleasesAsync(application, ct);
+        // By id: the rows are known by now, and asking for them by type and application again reads far more.
+        var errorIds = recent
+            .Take(MaxErrors)
+            .Select(x => x.Id)
+            .ToList();
+        var errors = await LoadErrorsAsync(
+            application,
+            _context.Set<ClientEventLog>()
+                .AsNoTracking()
+                .Where(x => EF.Parameter(errorIds).Contains(x.Id))
+                .OrderByDescending(x => x.Timestamp),
+            ct);
+        var latest = await LoadLatestEventsAsync(application, ct);
+        var releases = BuildReleases(latest, compared);
         var (issues, issueCount) = await LoadIssuesAsync(application, errors, releases, hours, now, ct);
-        var requests = await LoadRequestsAsync(application, currentFrom, ct);
+        var lastDay = latest.FindAll(x => x.Timestamp >= currentFrom);
+        var latestAreCapped = latest.Count == _maxLatestEvents && lastDay.Count == latest.Count;
+        var requests = BuildStoredRequests(lastDay);
 
         return new ClientApplicationOverviewModel
         {
             Application = application,
-            Current = BuildPeriod(counts, sessions, isCurrent: true),
-            Previous = oldest <= previousFrom ? BuildPeriod(counts, sessions, isCurrent: false) : null,
+            Current = await LoadPeriodAsync(application, currentFrom, now.AddDays(1), hourly.Sum(x => x.Count), compared, ct),
+            Previous = oldest <= previousFrom && errorsFrom <= previousFrom
+                ? await LoadPeriodAsync(application, previousFrom, currentFrom, eventCount: null, compared, ct)
+                : null,
             Hours =
             [
                 .. hours.Select(x =>
                     new ClientHourModel
                     {
                         Hour = x,
-                        Errors = counts.Where(y => y.Hour == x && y.Type == ClientEventType.Error).Sum(y => y.Count),
-                        Events = counts.Where(y => y.Hour == x && y.Type != ClientEventType.Request).Sum(y => y.Count),
+                        Errors = compared.Count(y => y.Timestamp >= currentFrom && y.Timestamp >= x && y.Timestamp < x.AddHours(1)),
+                        Events = hourly.Where(y => y.Day == x.Day && y.Hour == x.Hour).Sum(y => y.Count),
                     }),
             ],
             Issues = issues,
@@ -94,26 +117,32 @@ internal sealed class ClientApplicationQueryService : IClientApplicationQuerySer
                     new ClientReleaseModel
                     {
                         Release = x.Release,
-                        FirstSeenAt = x.FirstSeenAt,
+                        IsCurrent = x.IsCurrent,
                         LastSeenAt = x.LastSeenAt,
                         ErrorCount = x.ErrorCount,
-                        SessionCount = x.SessionCount,
                         SessionsWithErrors = x.SessionsWithErrors,
                         NewIssueCount = issues.Count(y => string.Equals(y.FirstRelease, x.Release, StringComparison.Ordinal)),
                     }),
             ],
-            Vitals = await LoadVitalsAsync(application, currentFrom, ct),
+            Vitals = BuildVitals(lastDay),
             Requests = BuildRequests(requests),
             ServerFailures = await LoadServerFailuresAsync(requests, ct),
             ErrorSessions = BuildErrorSessions(errors),
             ErrorsAreCapped = errors.Count == MaxErrors,
-            RequestsAreCapped = requests.Count == MaxRequests,
+            ErrorCountsAreCapped = errorCountsAreCapped,
+            LatestEventsAreCapped = latestAreCapped,
         };
     }
 
     public async Task<IReadOnlyList<ClientIssueEventModel>> GetIssueEvents(string application, string fingerprint, CancellationToken ct = default)
     {
-        var errors = await LoadErrorsAsync(application, ct);
+        var errors = await LoadErrorsAsync(
+            application,
+            Events(application)
+                .Where(x => x.Type == ClientEventType.Error)
+                .OrderByDescending(x => x.Timestamp)
+                .Take(MaxErrors),
+            ct);
 
         return
         [
@@ -131,26 +160,6 @@ internal sealed class ClientApplicationQueryService : IClientApplicationQuerySer
                         SessionId = x.SessionId,
                     }),
         ];
-    }
-
-    private static ClientPeriodModel BuildPeriod(List<HourCount> counts, List<SessionCount> sessions, bool isCurrent)
-    {
-        var period = counts
-            .Where(x => x.IsCurrent == isCurrent)
-            .Where(x => x.Type != ClientEventType.Request)
-            .ToList();
-        var events = period.Sum(x => x.Count);
-        var errors = period.Where(x => x.Type == ClientEventType.Error).Sum(x => x.Count);
-        var session = sessions.Find(x => x.IsCurrent == isCurrent);
-
-        return new ClientPeriodModel
-        {
-            ErrorCount = errors,
-            EventCount = events,
-            ErrorRate = events > 0 ? (double)errors / events : 0,
-            SessionCount = session?.Sessions ?? 0,
-            SessionsWithErrors = session?.WithErrors ?? 0,
-        };
     }
 
     private static List<ClientRequestStatModel> BuildRequests(List<StoredRequest> requests)
@@ -198,6 +207,82 @@ internal sealed class ClientApplicationQueryService : IClientApplicationQuerySer
         ];
     }
 
+    // From the latest events and the errors already read. The first event of a release would take reading every row.
+    private static List<ReleaseRow> BuildReleases(List<LatestEvent> latest, List<RecentError> recent)
+    {
+        var events = latest
+            .Take(ReleaseSample)
+            .ToLookup(x => x.Release ?? string.Empty, x => x.Timestamp, StringComparer.Ordinal);
+        var errors = recent.ToLookup(x => x.Release ?? string.Empty, StringComparer.Ordinal);
+        var current = events
+            .Where(x => x.Key.Length > 0)
+            .OrderByDescending(x => x.Count())
+            .ThenByDescending(x => x.Max())
+            .Select(x => x.Key)
+            .FirstOrDefault();
+
+        return
+        [
+            .. events
+                .Select(x => x.Key)
+                .Union(errors.Select(x => x.Key), StringComparer.Ordinal)
+                .Where(x => x.Length > 0)
+                .Select(x => new ReleaseRow(
+                    x,
+                    string.Equals(x, current, StringComparison.Ordinal),
+                    events[x].Concat(errors[x].Select(y => y.Timestamp)).Max(),
+                    errors[x].Count(),
+                    CountSessions(errors[x])))
+                .OrderByDescending(x => x.IsCurrent)
+                .ThenByDescending(x => x.LastSeenAt)
+                .Take(MaxRows),
+        ];
+    }
+
+    private static List<ClientVitalStatModel> BuildVitals(List<LatestEvent> events)
+    {
+        return
+        [
+            .. events
+                .Where(x => x.Type == ClientEventType.Vital)
+                .Where(x => x.Name is not null && ClientEventCardinality.KnownVitals.Contains(x.Name))
+                .Where(x => x.Value is not null)
+                .GroupBy(x => x.Name!, StringComparer.OrdinalIgnoreCase)
+                .OrderBy(x => x.Key, StringComparer.OrdinalIgnoreCase)
+                .Select(x =>
+                    new ClientVitalStatModel
+                    {
+                        Name = x.Key.ToUpperInvariant(),
+                        SampleCount = x.Count(),
+                        AvgValue = x.Average(y => y.Value!.Value),
+                        P75Value = P75(x.Select(y => y.Value!.Value)),
+                    }),
+        ];
+    }
+
+    private static List<StoredRequest> BuildStoredRequests(List<LatestEvent> events)
+    {
+        return
+        [
+            .. events
+                .Where(x => x.Type == ClientEventType.Request)
+                .Select(x => new StoredRequest(
+                    x.Name ?? "GET",
+                    ErrorFingerprint.NormalizeMessage(x.Url),
+                    x.Value ?? 0,
+                    IsFailed(x.Properties),
+                    x.TraceId,
+                    x.SessionId)),
+        ];
+    }
+
+    private static int CountSessions(IEnumerable<RecentError> errors)
+        => errors
+            .Where(x => x.SessionId is not null)
+            .Select(x => x.SessionId)
+            .Distinct(StringComparer.Ordinal)
+            .Count();
+
     // The nearest-rank 75th percentile, the one the Core Web Vitals thresholds are defined on.
     private static double P75(IEnumerable<double> values)
     {
@@ -238,41 +323,82 @@ internal sealed class ClientApplicationQueryService : IClientApplicationQuerySer
             .Where(x => x.Application == application);
     }
 
-    private async Task<List<HourCount>> LoadCountsAsync(string application, DateTime previousFrom, DateTime currentFrom, CancellationToken ct)
+    // Day and hour alone name an hour within these 24, and each date part costs the database a conversion per row.
+    private async Task<List<HourCount>> LoadHourlyCountsAsync(string application, DateTime from, CancellationToken ct)
     {
         var rows = await Events(application)
-            .Where(x => x.Timestamp >= previousFrom)
-            .GroupBy(x => new { x.Timestamp.Year, x.Timestamp.Month, x.Timestamp.Day, x.Timestamp.Hour, x.Type, IsCurrent = x.Timestamp >= currentFrom })
-            .Select(x => new { x.Key, Count = x.Count() })
+            .Where(x => x.Timestamp >= from)
+            .GroupBy(x => new { x.Timestamp.Day, x.Timestamp.Hour })
+            .Select(x => new { x.Key.Day, x.Key.Hour, Count = x.Count() })
             .ToListAsync(ct);
 
-        return rows.ConvertAll(x => new HourCount(
-            new DateTime(x.Key.Year, x.Key.Month, x.Key.Day, x.Key.Hour, 0, 0, DateTimeKind.Utc),
-            x.Key.Type,
-            x.Key.IsCurrent,
-            x.Count));
+        return rows.ConvertAll(x => new HourCount(x.Day, x.Hour, x.Count));
     }
 
-    private async Task<List<SessionCount>> LoadSessionsAsync(string application, DateTime previousFrom, DateTime currentFrom, CancellationToken ct)
-    {
-        var rows = await Events(application)
-            .Where(x => x.Timestamp >= previousFrom)
-            .Where(x => x.SessionId != null)
-            .GroupBy(x => new { x.SessionId, IsCurrent = x.Timestamp >= currentFrom })
-            .Select(x => new { x.Key.IsCurrent, Errors = x.Count(y => y.Type == ClientEventType.Error) })
-            .GroupBy(x => x.IsCurrent)
-            .Select(x => new { IsCurrent = x.Key, Sessions = x.Count(), WithErrors = x.Count(y => y.Errors > 0) })
-            .ToListAsync(ct);
-
-        return rows.ConvertAll(x => new SessionCount(x.IsCurrent, x.Sessions, x.WithErrors));
-    }
-
-    private async Task<List<StoredError>> LoadErrorsAsync(string application, CancellationToken ct)
+    // The newest errors without their wide columns, and without a time bound: the caller says what it covers.
+    private async Task<List<RecentError>> LoadErrorRowsAsync(string application, int take, CancellationToken ct)
     {
         var rows = await Events(application)
             .Where(x => x.Type == ClientEventType.Error)
             .OrderByDescending(x => x.Timestamp)
-            .Take(MaxErrors)
+            .Take(take)
+            .Select(x => new { x.Id, x.Timestamp, x.SessionId, x.Release })
+            .ToListAsync(ct);
+
+        return rows.ConvertAll(x => new RecentError(x.Id, x.Timestamp, x.SessionId, x.Release));
+    }
+
+    // One read for the vitals, the requests and the releases. Filtering it by type makes SQL Server walk the type index
+    // and look up every other application's rows.
+    private async Task<List<LatestEvent>> LoadLatestEventsAsync(string application, CancellationToken ct)
+    {
+        var rows = await Events(application)
+            .OrderByDescending(x => x.Timestamp)
+            .Take(_maxLatestEvents)
+            .Select(x =>
+                new
+                {
+                    x.Type,
+                    x.Timestamp,
+                    x.Name,
+                    x.Url,
+                    x.Value,
+                    Properties = x.Type == ClientEventType.Request ? x.Properties : null,
+                    x.TraceId,
+                    x.SessionId,
+                    x.Release,
+                })
+            .ToListAsync(ct);
+
+        return rows.ConvertAll(x => new LatestEvent(x.Type, x.Timestamp, x.Name, x.Url, x.Value, x.Properties, x.TraceId, x.SessionId, x.Release));
+    }
+
+    private async Task<ClientPeriodModel> LoadPeriodAsync(string application, DateTime from, DateTime to, int? eventCount, List<RecentError> recent, CancellationToken ct)
+    {
+        var period = Events(application)
+            .Where(x => x.Timestamp >= from)
+            .Where(x => x.Timestamp < to);
+        var events = eventCount ?? await period.CountAsync(ct);
+        var sessions = await period
+            .Where(x => x.SessionId != null)
+            .Select(x => x.SessionId)
+            .Distinct()
+            .CountAsync(ct);
+        var errors = recent.FindAll(x => x.Timestamp >= from && x.Timestamp < to);
+
+        return new ClientPeriodModel
+        {
+            ErrorCount = Math.Min(errors.Count, _maxCountedErrors),
+            EventCount = events,
+            ErrorRate = events > 0 ? (double)errors.Count / events : 0,
+            SessionCount = sessions,
+            SessionsWithErrors = CountSessions(errors),
+        };
+    }
+
+    private async Task<List<StoredError>> LoadErrorsAsync(string application, IQueryable<ClientEventLog> errors, CancellationToken ct)
+    {
+        var rows = await errors
             .Select(x =>
                 new
                 {
@@ -310,29 +436,6 @@ internal sealed class ClientApplicationQueryService : IClientApplicationQuerySer
                 x.SessionId,
                 string.IsNullOrEmpty(x.Release) ? null : x.Release);
         });
-    }
-
-    private async Task<List<ReleaseRow>> LoadReleasesAsync(string application, CancellationToken ct)
-    {
-        var rows = await Events(application)
-            .Where(x => x.Release != null)
-            .Where(x => x.Release != string.Empty)
-            .GroupBy(x => x.Release!)
-            .Select(x =>
-                new
-                {
-                    Release = x.Key,
-                    FirstSeenAt = x.Min(y => y.Timestamp),
-                    LastSeenAt = x.Max(y => y.Timestamp),
-                    ErrorCount = x.Count(y => y.Type == ClientEventType.Error),
-                    SessionCount = x.Select(y => y.SessionId).Distinct().Count(),
-                    SessionsWithErrors = x.Where(y => y.Type == ClientEventType.Error).Select(y => y.SessionId).Distinct().Count(),
-                })
-            .OrderByDescending(x => x.FirstSeenAt)
-            .Take(MaxRows)
-            .ToListAsync(ct);
-
-        return rows.ConvertAll(x => new ReleaseRow(x.Release, x.FirstSeenAt, x.LastSeenAt, x.ErrorCount, x.SessionCount, x.SessionsWithErrors));
     }
 
     private async Task<(List<ClientIssueModel> Issues, int Total)> LoadIssuesAsync(
@@ -377,7 +480,7 @@ internal sealed class ClientApplicationQueryService : IClientApplicationQuerySer
             .ToListAsync(ct);
 
         var trends = await LoadTrendsAsync(application, groups.ConvertAll(x => x.Fingerprint), hours, ct);
-        var latestRelease = releases.Count > 1 ? releases[0].Release : null;
+        var currentRelease = releases.Count > 1 ? releases.Find(x => x.IsCurrent)?.Release : null;
 
         var issues = groups.ConvertAll(x =>
         {
@@ -407,7 +510,7 @@ internal sealed class ClientApplicationQueryService : IClientApplicationQuerySer
                     .Distinct(StringComparer.Ordinal)
                     .Count(),
                 FirstRelease = firstRelease,
-                IsNewInLatestRelease = firstRelease is not null && string.Equals(firstRelease, latestRelease, StringComparison.Ordinal),
+                IsNewInCurrentRelease = firstRelease is not null && string.Equals(firstRelease, currentRelease, StringComparison.Ordinal),
                 LastEventId = own.Count > 0 ? own[0].Id : null,
                 LastSessionId = own.Count > 0 ? own[0].SessionId : null,
             };
@@ -418,72 +521,16 @@ internal sealed class ClientApplicationQueryService : IClientApplicationQuerySer
 
     private async Task<Dictionary<string, long>> LoadTrendsAsync(string application, List<string> fingerprints, List<DateTime> hours, CancellationToken ct)
     {
-        var result = new Dictionary<string, long>(StringComparer.Ordinal);
-        var keys = fingerprints.SelectMany(x => hours.Select(y => ErrorGroupKeys.HourlyAppKey(x, application, y)));
+        var keys = fingerprints
+            .SelectMany(x => hours.Select(y => ErrorGroupKeys.HourlyAppKey(x, application, y)))
+            .ToList();
 
-        foreach (var chunk in keys.Chunk(KeyChunk))
-        {
-            var rows = await _context.Set<Statistic>()
-                .AsNoTracking()
-                .Where(x => chunk.Contains(x.Key))
-                .Select(x => new { x.Key, x.Value })
-                .ToListAsync(ct);
-
-            foreach (var row in rows)
-            {
-                result[row.Key] = result.GetValueOrDefault(row.Key) + row.Value;
-            }
-        }
-
-        return result;
-    }
-
-    private async Task<IReadOnlyList<ClientVitalStatModel>> LoadVitalsAsync(string application, DateTime from, CancellationToken ct)
-    {
-        var rows = await Events(application)
-            .Where(x => x.Type == ClientEventType.Vital)
-            .Where(x => x.Timestamp >= from)
-            .Where(x => x.Name != null)
-            .Where(x => x.Value != null)
-            .OrderByDescending(x => x.Timestamp)
-            .Take(MaxVitals)
-            .Select(x => new { Name = x.Name!, Value = x.Value!.Value })
-            .ToListAsync(ct);
-
-        return
-        [
-            .. rows
-                .Where(x => ClientEventCardinality.KnownVitals.Contains(x.Name))
-                .GroupBy(x => x.Name, StringComparer.OrdinalIgnoreCase)
-                .OrderBy(x => x.Key, StringComparer.OrdinalIgnoreCase)
-                .Select(x =>
-                    new ClientVitalStatModel
-                    {
-                        Name = x.Key.ToUpperInvariant(),
-                        SampleCount = x.Count(),
-                        AvgValue = x.Average(y => y.Value),
-                        P75Value = P75(x.Select(y => y.Value)),
-                    }),
-        ];
-    }
-
-    private async Task<List<StoredRequest>> LoadRequestsAsync(string application, DateTime from, CancellationToken ct)
-    {
-        var rows = await Events(application)
-            .Where(x => x.Type == ClientEventType.Request)
-            .Where(x => x.Timestamp >= from)
-            .OrderByDescending(x => x.Timestamp)
-            .Take(MaxRequests)
-            .Select(x => new { x.Name, x.Url, x.Value, x.Properties, x.TraceId, x.SessionId })
-            .ToListAsync(ct);
-
-        return rows.ConvertAll(x => new StoredRequest(
-            x.Name ?? "GET",
-            ErrorFingerprint.NormalizeMessage(x.Url),
-            x.Value ?? 0,
-            IsFailed(x.Properties),
-            x.TraceId,
-            x.SessionId));
+        // One parameter for the whole list: a parameter per key makes SQL Server compile a new statement (§8.35).
+        return await _context.Set<Statistic>()
+            .AsNoTracking()
+            .Where(x => EF.Parameter(keys).Contains(x.Key))
+            .Select(x => new { x.Key, x.Value })
+            .ToDictionaryAsync(x => x.Key, x => x.Value, StringComparer.Ordinal, ct);
     }
 
     private async Task<IReadOnlyList<ClientServerFailureModel>> LoadServerFailuresAsync(List<StoredRequest> requests, CancellationToken ct)
@@ -572,11 +619,13 @@ internal sealed class ClientApplicationQueryService : IClientApplicationQuerySer
         ];
     }
 
-    private sealed record HourCount(DateTime Hour, ClientEventType Type, bool IsCurrent, int Count);
+    private sealed record HourCount(int Day, int Hour, int Count);
 
-    private sealed record SessionCount(bool IsCurrent, int Sessions, int WithErrors);
+    private sealed record LatestEvent(ClientEventType Type, DateTime Timestamp, string? Name, string? Url, double? Value, string? Properties, Guid? TraceId, string? SessionId, string? Release);
 
-    private sealed record ReleaseRow(string Release, DateTime FirstSeenAt, DateTime LastSeenAt, int ErrorCount, int SessionCount, int SessionsWithErrors);
+    private sealed record RecentError(Guid Id, DateTime Timestamp, string? SessionId, string? Release);
+
+    private sealed record ReleaseRow(string Release, bool IsCurrent, DateTime LastSeenAt, int ErrorCount, int SessionsWithErrors);
 
     private sealed record StoredRequest(string Method, string Path, double DurationMs, bool HasFailed, Guid? TraceId, string? SessionId);
 

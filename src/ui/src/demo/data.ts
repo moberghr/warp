@@ -2032,18 +2032,18 @@ export function getClientOverviewDemo(application: string): ClientApplicationOve
       {
         fingerprint: checkout.fingerprint, exceptionType: checkout.exceptionType, title: checkout.title, culprit: checkout.culprit,
         firstSeenAt: checkout.firstSeenAt, lastSeenAt: checkout.lastSeenAt, count: checkout.count, recentCount: sum(checkoutTrend), trend: checkoutTrend,
-        isNew: true, isRegressed: false, sessionsAffected: 37, firstRelease: '1.4.2', isNewInLatestRelease: true, lastEventId: 'ce-1', lastSessionId: session,
+        isNew: true, isRegressed: false, sessionsAffected: 37, firstRelease: '1.4.2', isNewInCurrentRelease: true, lastEventId: 'ce-1', lastSessionId: session,
       },
       {
         fingerprint: demoChunkIssue.fingerprint, exceptionType: demoChunkIssue.exceptionType, title: demoChunkIssue.title, culprit: demoChunkIssue.culprit,
         firstSeenAt: demoChunkIssue.firstSeenAt, lastSeenAt: demoChunkIssue.lastSeenAt, count: demoChunkIssue.count, recentCount: sum(chunkTrend), trend: chunkTrend,
-        isNew: false, isRegressed: false, sessionsAffected: 21, firstRelease: null, isNewInLatestRelease: false, lastEventId: 'ce-6', lastSessionId: 'sess-1a2b3c4d',
+        isNew: false, isRegressed: false, sessionsAffected: 21, firstRelease: null, isNewInCurrentRelease: false, lastEventId: 'ce-6', lastSessionId: 'sess-1a2b3c4d',
       },
     ],
     issueCount: 2,
     releases: [
-      { release: '1.4.2', firstSeenAt: ago(60 * 60 * 2), lastSeenAt: ago(4), errorCount: 71, sessionCount: 412, sessionsWithErrors: 41, newIssueCount: 1 },
-      { release: '1.4.1', firstSeenAt: ago(60 * 60 * 24 * 5), lastSeenAt: ago(60 * 50), errorCount: 203, sessionCount: 8120, sessionsWithErrors: 139, newIssueCount: 0 },
+      { release: '1.4.2', isCurrent: true, lastSeenAt: ago(4), errorCount: 71, sessionsWithErrors: 41, newIssueCount: 1 },
+      { release: '1.4.1', isCurrent: false, lastSeenAt: ago(60 * 35), errorCount: 96, sessionsWithErrors: 48, newIssueCount: 0 },
     ],
     vitals: getClientSummaryDemo().vitals.map((x) => (x.name === 'INP' ? { ...x, avgValue: 240, p75Value: 310 } : x)),
     requests: [
@@ -2059,7 +2059,8 @@ export function getClientOverviewDemo(application: string): ClientApplicationOve
       { sessionId: 'sess-1a2b3c4d', errorCount: 1, lastErrorAt: ago(60 * 35), lastError: 'ChunkLoadError', release: '1.4.1' },
     ],
     errorsAreCapped: false,
-    requestsAreCapped: false,
+    errorCountsAreCapped: false,
+    latestEventsAreCapped: false,
   };
 }
 

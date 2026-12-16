@@ -60,19 +60,20 @@ public abstract class ClientApplicationQueryTestsBase : IAsyncLifetime
         var overview = (await CreateService().GetOverview(App, Ct)).ShouldNotBeNull();
 
         overview.Current.ErrorCount.ShouldBe(1);
-        overview.Current.EventCount.ShouldBe(4); // the request is not counted
-        overview.Current.ErrorRate.ShouldBe(0.25);
+        overview.Current.EventCount.ShouldBe(5); // every type, the request too
+        overview.Current.ErrorRate.ShouldBe(0.2);
         overview.Current.SessionCount.ShouldBe(2);
         overview.Current.SessionsWithErrors.ShouldBe(1);
 
         var previous = overview.Previous.ShouldNotBeNull();
         previous.ErrorCount.ShouldBe(2);
+        previous.EventCount.ShouldBe(2);
         previous.SessionCount.ShouldBe(1);
         previous.SessionsWithErrors.ShouldBe(1);
 
         overview.Hours.Count.ShouldBe(24);
         overview.Hours.Sum(x => x.Errors).ShouldBe(1);
-        overview.Hours.Sum(x => x.Events).ShouldBe(4);
+        overview.Hours.Sum(x => x.Events).ShouldBe(5);
     }
 
     [TimedFact]
@@ -83,6 +84,40 @@ public abstract class ClientApplicationQueryTestsBase : IAsyncLifetime
         var overview = (await CreateService().GetOverview(App, Ct)).ShouldNotBeNull();
 
         overview.Previous.ShouldBeNull();
+    }
+
+    [TimedFact]
+    public async Task GetOverview_MoreErrorsThanOneReadCounts_SaysSoAndDoesNotCompare()
+    {
+        var now = DateTime.UtcNow;
+        await InsertAsync(
+            Event(App, ClientEventType.Error, now.AddHours(-1), session: "a"),
+            Event(App, ClientEventType.Error, now.AddHours(-2), session: "b"),
+            Event(App, ClientEventType.Error, now.AddHours(-30), session: "c"),
+            Event(App, ClientEventType.Log, now.AddHours(-60), session: "d"));
+
+        var capped = (await CreateService(maxCountedErrors: 1).GetOverview(App, Ct)).ShouldNotBeNull();
+        capped.ErrorCountsAreCapped.ShouldBeTrue();
+        capped.Current.ErrorCount.ShouldBe(1);
+        capped.Previous.ShouldBeNull();
+
+        var exact = (await CreateService(maxCountedErrors: 3).GetOverview(App, Ct)).ShouldNotBeNull();
+        exact.ErrorCountsAreCapped.ShouldBeFalse();
+        exact.Current.ErrorCount.ShouldBe(2);
+        exact.Previous.ShouldNotBeNull().ErrorCount.ShouldBe(1);
+    }
+
+    [TimedFact]
+    public async Task GetOverview_MoreEventsThanOneReadTakes_SaysSo()
+    {
+        var now = DateTime.UtcNow;
+        await InsertAsync(Vital(App, "LCP", 1000, now.AddMinutes(-1)), Vital(App, "LCP", 9000, now.AddMinutes(-2)));
+
+        var capped = (await CreateService(maxLatestEvents: 1).GetOverview(App, Ct)).ShouldNotBeNull();
+        capped.LatestEventsAreCapped.ShouldBeTrue();
+        capped.Vitals.ShouldHaveSingleItem().P75Value.ShouldBe(1000);
+
+        (await CreateService().GetOverview(App, Ct)).ShouldNotBeNull().LatestEventsAreCapped.ShouldBeFalse();
     }
 
     [TimedFact]
@@ -102,7 +137,7 @@ public abstract class ClientApplicationQueryTestsBase : IAsyncLifetime
 
         var range = overview.Issues[0];
         range.FirstRelease.ShouldBe("2.0");
-        range.IsNewInLatestRelease.ShouldBeTrue();
+        range.IsNewInCurrentRelease.ShouldBeTrue();
         range.SessionsAffected.ShouldBe(1);
         range.LastEventId.ShouldBe(brandNew.Id);
         range.LastSessionId.ShouldBe("b");
@@ -110,11 +145,11 @@ public abstract class ClientApplicationQueryTestsBase : IAsyncLifetime
         var type = overview.Issues[1];
         type.Count.ShouldBe(2);
         type.FirstRelease.ShouldBe("1.0");
-        type.IsNewInLatestRelease.ShouldBeFalse();
+        type.IsNewInCurrentRelease.ShouldBeFalse();
         type.SessionsAffected.ShouldBe(2);
 
-        overview.Releases.Select(x => (x.Release, x.ErrorCount, x.SessionsWithErrors, x.NewIssueCount))
-            .ShouldBe([("2.0", 2, 1, 1), ("1.0", 1, 1, 1)]);
+        overview.Releases.Select(x => (x.Release, x.IsCurrent, x.ErrorCount, x.SessionsWithErrors, x.NewIssueCount))
+            .ShouldBe([("2.0", true, 2, 1, 1), ("1.0", false, 1, 1, 1)]);
         overview.ErrorSessions.Select(x => (x.SessionId, x.ErrorCount, x.LastError))
             .ShouldBe([("b", 2, "RangeError"), ("a", 1, "TypeError")]);
     }
@@ -133,7 +168,7 @@ public abstract class ClientApplicationQueryTestsBase : IAsyncLifetime
         var issue = overview.Issues.ShouldHaveSingleItem();
         issue.Count.ShouldBe(2);
         issue.FirstRelease.ShouldBeNull();
-        issue.IsNewInLatestRelease.ShouldBeFalse();
+        issue.IsNewInCurrentRelease.ShouldBeFalse();
     }
 
     [TimedFact]
@@ -312,8 +347,8 @@ public abstract class ClientApplicationQueryTestsBase : IAsyncLifetime
             TraceId = traceId,
         };
 
-    private ClientApplicationQueryService CreateService()
-        => new(_fixture.CreateContext(), TimeProvider.System, Options.Create(new WarpConfiguration()));
+    private ClientApplicationQueryService CreateService(int maxCountedErrors = 10_000, int maxLatestEvents = 3_000)
+        => new(_fixture.CreateContext(), TimeProvider.System, Options.Create(new WarpConfiguration()), maxCountedErrors, maxLatestEvents);
 
     private async Task InsertAsync(params object[] rows)
     {

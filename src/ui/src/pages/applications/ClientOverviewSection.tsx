@@ -42,6 +42,7 @@ export function ClientOverviewSection({ application }: { application: string }) 
           <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
             {data.vitals.map((x) => <VitalTile key={x.name} vital={x} />)}
           </div>
+          {data.latestEventsAreCapped && <p className="mt-2 text-xs text-muted-foreground">From the latest stored events only.</p>}
         </section>
       )}
       <Requests data={data} />
@@ -55,26 +56,32 @@ function Health({ data }: { data: ClientApplicationOverview }) {
   const { current } = data;
   const previous = data.previous ?? undefined;
   const errorFree = errorFreeSessions(current);
+  // A capped read counted the newest errors only: there are at least this many, and at most this share without one.
+  const plus = data.errorCountsAreCapped ? '+' : '';
 
   return (
     <section>
       <h2 className="text-sm font-semibold text-muted-foreground uppercase mb-2">Last 24 hours</h2>
       <div className="grid grid-cols-2 md:grid-cols-4 gap-3 mb-3">
-        <HealthTile label="Errors" value={number(current.errorCount)} change={countChange(current.errorCount, previous?.errorCount)} />
+        <HealthTile label="Errors" value={`${number(current.errorCount)}${plus}`} change={countChange(current.errorCount, previous?.errorCount)} />
         <HealthTile
           label="Error rate"
-          value={`${(current.errorRate * 100).toFixed(1)}%`}
+          value={`${(current.errorRate * 100).toFixed(1)}%${plus}`}
           change={shareChange(current.errorRate, previous?.errorRate, true)}
         />
         <HealthTile
           label="Error-free sessions"
-          value={errorFree === null ? '—' : floorPercent(errorFree)}
+          value={errorFree === null ? '—' : `${plus && '≤ '}${floorPercent(errorFree)}`}
           change={shareChange(errorFree, previous && errorFreeSessions(previous), false)}
         />
-        <HealthTile label="Sessions with errors" value={`${number(current.sessionsWithErrors)} of ${number(current.sessionCount)}`} change={null} />
+        <HealthTile label="Sessions with errors" value={`${number(current.sessionsWithErrors)}${plus} of ${number(current.sessionCount)}`} change={null} />
       </div>
       {!data.previous && (
-        <p className="text-xs text-muted-foreground mb-3">No comparison: the stored events do not reach back to the 24 hours before.</p>
+        <p className="text-xs text-muted-foreground mb-3">
+          {data.errorCountsAreCapped
+            ? 'Counted from the latest errors only, so there is no comparison with the 24 hours before.'
+            : 'No comparison: the stored events do not reach back to the 24 hours before.'}
+        </p>
       )}
       <Card>
         <CardContent className="p-3 grid gap-4 md:grid-cols-2">
@@ -177,7 +184,7 @@ function IssueRow({ issue, application }: { issue: ClientIssue; application: str
           <span className="flex items-center gap-2">
             <span className="font-mono text-xs text-primary truncate">{issue.exceptionType}</span>
             <IssueFlags isNew={issue.isNew} isRegressed={issue.isRegressed} />
-            {issue.isNewInLatestRelease && (
+            {issue.isNewInCurrentRelease && (
               <span className="shrink-0 rounded-full bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-300 px-1.5 py-0.5 text-[11px] font-medium">
                 since {issue.firstRelease}
               </span>
@@ -223,7 +230,7 @@ function Releases({ data }: { data: ClientApplicationOverview }) {
   if (data.releases.length === 0) return null;
 
   return (
-    <Section title="Releases" note="From the stored events, newest first.">
+    <Section title="Releases" note="Errors in the last 48 hours.">
       <Table>
         <TableHeader>
           <TableRow>
@@ -231,18 +238,19 @@ function Releases({ data }: { data: ClientApplicationOverview }) {
             <TableHead className="w-24 text-right">New issues</TableHead>
             <TableHead className="w-20 text-right">Errors</TableHead>
             <TableHead className="hidden sm:table-cell w-44 text-right">Sessions with errors</TableHead>
-            <TableHead className="hidden md:table-cell w-32">First event</TableHead>
             <TableHead className="hidden sm:table-cell w-28">Last event</TableHead>
           </TableRow>
         </TableHeader>
         <TableBody>
           {data.releases.map((x) => (
             <TableRow key={x.release}>
-              <TableCell className="font-mono text-sm break-all whitespace-normal">{x.release}</TableCell>
+              <TableCell className="font-mono text-sm break-all whitespace-normal">
+                {x.release}
+                {x.isCurrent && <span className="ml-2 font-sans text-xs text-muted-foreground">current</span>}
+              </TableCell>
               <TableCell className={`text-right tabular-nums ${x.newIssueCount > 0 ? 'text-destructive font-medium' : ''}`}>{number(x.newIssueCount)}</TableCell>
               <TableCell className="text-right tabular-nums">{number(x.errorCount)}</TableCell>
-              <TableCell className="hidden sm:table-cell text-right tabular-nums">{number(x.sessionsWithErrors)} of {number(x.sessionCount)}</TableCell>
-              <TableCell className="hidden md:table-cell text-sm text-muted-foreground"><RelativeTime date={x.firstSeenAt} display="relative" /></TableCell>
+              <TableCell className="hidden sm:table-cell text-right tabular-nums">{number(x.sessionsWithErrors)}</TableCell>
               <TableCell className="hidden sm:table-cell text-sm text-muted-foreground"><RelativeTime date={x.lastSeenAt} display="relative" /></TableCell>
             </TableRow>
           ))}
@@ -280,7 +288,7 @@ function Requests({ data }: { data: ClientApplicationOverview }) {
           ))}
         </TableBody>
       </Table>
-      {data.requestsAreCapped && <Note>From the latest stored requests only.</Note>}
+      {data.latestEventsAreCapped && <Note>From the latest stored events only.</Note>}
     </Section>
   );
 }

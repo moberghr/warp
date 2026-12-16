@@ -15,7 +15,7 @@ public sealed class ClientApplicationOverviewModel
     /// <summary>The last 24 hours.</summary>
     public ClientPeriodModel Current { get; init; } = new();
 
-    /// <summary>The 24 hours before, or null when the stored events do not reach back that far: there is nothing fair to compare with.</summary>
+    /// <summary>The 24 hours before, or null when the events or errors read do not reach back that far: there is nothing fair to compare with.</summary>
     public ClientPeriodModel? Previous { get; init; }
 
     /// <summary>Events per hour over the last 24 clock hours, oldest first, the hours without events included.</summary>
@@ -27,13 +27,13 @@ public sealed class ClientApplicationOverviewModel
     /// <summary>All unresolved issues of this application, also those past the listed ones.</summary>
     public int IssueCount { get; init; }
 
-    /// <summary>Releases with stored events, newest first, at most ten.</summary>
+    /// <summary>The releases of the latest events and errors, the current one first, then by last seen; at most ten.</summary>
     public IReadOnlyList<ClientReleaseModel> Releases { get; init; } = [];
 
-    /// <summary>Core Web Vitals over the last 24 hours, at most the newest 5,000 samples.</summary>
+    /// <summary>Core Web Vitals over the last 24 hours, among the newest 3,000 events.</summary>
     public IReadOnlyList<ClientVitalStatModel> Vitals { get; init; } = [];
 
-    /// <summary>API requests by method and path over the last 24 hours, most failures first, then slowest; at most ten.</summary>
+    /// <summary>API requests by method and path over the last 24 hours, among the newest 3,000 events: most failures first, then slowest; at most ten.</summary>
     public IReadOnlyList<ClientRequestStatModel> Requests { get; init; } = [];
 
     /// <summary>Failed endpoint calls and jobs on the traces this frontend's requests started, newest first, at most ten.</summary>
@@ -45,15 +45,18 @@ public sealed class ClientApplicationOverviewModel
     /// <summary>True when more errors are stored than one read takes: the per-issue and per-session numbers cover the newest ones.</summary>
     public bool ErrorsAreCapped { get; init; }
 
-    /// <summary>True when more requests were stored than one read takes: the request numbers cover the newest ones.</summary>
-    public bool RequestsAreCapped { get; init; }
+    /// <summary>True when the 48 hours hold more errors than one read counts: the error counts are then lower bounds.</summary>
+    public bool ErrorCountsAreCapped { get; init; }
+
+    /// <summary>True when the last 24 hours hold more than the 3,000 events one read takes: vitals and requests cover the newest ones.</summary>
+    public bool LatestEventsAreCapped { get; init; }
 }
 
 public sealed class ClientPeriodModel
 {
     public int ErrorCount { get; init; }
 
-    /// <summary>Errors, logs, vitals and custom events; API requests are not counted, as in the client summary.</summary>
+    /// <summary>Events of every type, API requests included, as on the Applications page.</summary>
     public int EventCount { get; init; }
 
     /// <summary>Errors ÷ events (0 when there are none).</summary>
@@ -108,8 +111,8 @@ public sealed class ClientIssueModel
     /// <summary>The release of the first occurrence; null when that event is no longer stored or carried none.</summary>
     public string? FirstRelease { get; init; }
 
-    /// <summary>True when the issue first appeared in the newest release, and an older release is stored to compare with.</summary>
-    public bool IsNewInLatestRelease { get; init; }
+    /// <summary>True when the issue first appeared in the current release, and another release is known to compare with.</summary>
+    public bool IsNewInCurrentRelease { get; init; }
 
     public Guid? LastEventId { get; init; }
 
@@ -121,15 +124,15 @@ public sealed class ClientReleaseModel
 {
     public string Release { get; init; } = string.Empty;
 
-    /// <summary>Its oldest stored event.</summary>
-    public DateTime FirstSeenAt { get; init; }
+    /// <summary>The release most of the latest events carry.</summary>
+    public bool IsCurrent { get; init; }
 
     public DateTime LastSeenAt { get; init; }
 
+    /// <summary>Errors in the last 48 hours.</summary>
     public int ErrorCount { get; init; }
 
-    public int SessionCount { get; init; }
-
+    /// <summary>Sessions with an error in the last 48 hours.</summary>
     public int SessionsWithErrors { get; init; }
 
     /// <summary>Listed issues whose first occurrence was in this release.</summary>

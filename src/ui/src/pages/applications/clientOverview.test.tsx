@@ -109,6 +109,32 @@ describe("a frontend's page", () => {
   });
 });
 
+describe('a capped read', () => {
+  it('says the vitals and the requests cover the latest events only', async () => {
+    serve({ latestEventsAreCapped: true });
+    renderAt(detail);
+
+    expect(await screen.findAllByText('From the latest stored events only.')).toHaveLength(2);
+  });
+
+  it('says nothing when it is not capped', async () => {
+    renderAt(detail);
+    await screen.findByText('Error-free sessions');
+
+    expect(screen.queryByText('From the latest stored events only.')).toBeNull();
+  });
+
+  it('shows capped error counts as bounds', async () => {
+    serve({ errorCountsAreCapped: true, previous: null, current: { errorCount: 10_000, eventCount: 40_000, errorRate: 0.25, sessionCount: 100, sessionsWithErrors: 10 } });
+    renderAt(detail);
+
+    expect(await screen.findByText('10,000+')).toBeTruthy();
+    expect(screen.getByText('≤ 90.0%')).toBeTruthy();
+    expect(screen.getByText('10+ of 100')).toBeTruthy();
+    expect(screen.getByText(/Counted from the latest errors only/)).toBeTruthy();
+  });
+});
+
 describe('a browser issue', () => {
   it('lists its events for the application the reader came from', async () => {
     renderAt('/issues/client-typeerror-checkout?application=admin-web');
