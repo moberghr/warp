@@ -202,7 +202,7 @@ public abstract class CompletionAfterHostStopTestsBase : IntegrationTestBase
             .Skip(skip)
             .Where(x => x.Level >= LogLevel.Warning)
             .Where(x => x.Category.StartsWith("Warp.Worker.Warp", StringComparison.Ordinal) || x.Category.StartsWith("Warp.Worker.Completion", StringComparison.Ordinal))
-            .Select(x => x.Message),
+            .Select(x => $"{x.Message}{Environment.NewLine}{x.Exception}"),
     ];
 
     private Task<State> StateOfAsync(Guid jobId) =>
