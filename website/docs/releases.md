@@ -55,6 +55,8 @@ sidebar_position: 6
 
 **Fix: "View affected jobs" on an issue opened an empty list.** The link carries the issue's culprit, the job type's name without its assembly (`Shop.Orders.ChargeOrder`), while a job's type is stored assembly-qualified (`Shop.Orders.ChargeOrder, Shop, Version=…`), and the jobs-by-type list matched the two exactly, so it found nothing. The list (`GET {prefix}/api/jobs/by-type`, `IJobQueryService.GetJobsByType`) now matches a type given without an assembly part against the stored name up to its first comma, so it lists that type's jobs from every assembly version; its total and paging come from the same match, and the page's metrics header adds the matching rows up (percentiles shown as upper bounds). A name that carries an assembly part is matched exactly as before, and a type that only starts with the same text (`ChargeOrderV2`, a nested or generic type) is not matched. The overflow issue (`{other}`) and an issue of a job stored without a type no longer show the link. The list is of the type's jobs in every state, not only the ones that failed with that error. No migration, no API change, no configuration change.
 
+**Fix: the columns of dashboard tables no longer move while the times tick.** A label such as "9 seconds ago" changes length as it counts, and the tables sized their columns from it, so the columns shifted every few seconds, most visibly on the Applications page. Time columns now keep room for the longest label. The instance tables on the Applications pages also have fixed column widths, so the columns line up across applications; a long instance name, version or environment is cut off, with the full text on hover.
+
 ## 9.1.0
 
 *2026-12-14*
