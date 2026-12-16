@@ -181,9 +181,34 @@ public class RecordingSinkWiringTests
     }
 
     [TimedFact]
+    public void AddWarp_Only_WiresTheClientPipelineOnceWithoutTheMarker()
+    {
+        var services = BuildServices(_ => { });
+        services.AddWarp<TestContext>();
+
+        services.Count(x => x.ImplementationType == typeof(ClientEventFlusher<TestContext>)).ShouldBe(1);
+
+        using var sp = services.BuildServiceProvider();
+        sp.GetRequiredService<IClientEventRecorder>().ShouldBeOfType<DbClientEventRecorder>();
+        sp.GetRequiredService<ClientFrontends>().IngestPath.ShouldBeNull();
+        sp.GetService<IClientObservabilityMarker>().ShouldBeNull();
+    }
+
+    [TimedFact]
+    public void AddClientObservability_OtelSinkAfterAPlainAddWarp_RemovesTheDefaultRecorder()
+    {
+        var services = BuildServices(_ => { });
+        services.AddWarp<TestContext>(x => x.AddClientObservability(o => o.Sink = RecordingSink.Otel));
+
+        services.ShouldNotContain(x => x.ImplementationType == typeof(ClientEventFlusher<TestContext>));
+        using var sp = services.BuildServiceProvider();
+        sp.GetService<IClientEventRecorder>().ShouldBeNull();
+    }
+
+    [TimedFact]
     public void AddClientObservability_DatabaseSink_WiresRecorderFlusherCardinalityAndMarker()
     {
-        var services = BuildServices(opt => opt.AddClientObservability(o => o.AddIngestKey("app", "pk")));
+        var services = BuildServices(opt => opt.AddClientObservability(o => o.AllowOrigin("https://shop.test")));
 
         services.ShouldContain(d => d.ImplementationType == typeof(ClientEventFlusher<TestContext>));
 
@@ -199,7 +224,7 @@ public class RecordingSinkWiringTests
         var services = BuildServices(opt => opt.AddClientObservability(o =>
         {
             o.Sink = RecordingSink.Otel;
-            o.AddIngestKey("app", "pk");
+            o.AllowOrigin("https://shop.test");
         }));
 
         services.ShouldNotContain(d => d.ImplementationType == typeof(ClientEventFlusher<TestContext>));

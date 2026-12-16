@@ -11,31 +11,33 @@ namespace Warp.Core.ClientObservability;
 /// </summary>
 public sealed class WarpClientObservabilityOptions
 {
+    internal const string IngestKeyObsoleteMessage =
+        "Ingest keys are no longer needed: name the application with data-app on the script tag, and allow a page on another origin "
+        + "with AllowOrigin. Configured keys keep working until they are removed in a later major version.";
+
     /// <summary>Where completed events are routed (§8.24). <c>Otel</c> skips the DB recorder/flusher; the meters still fire.</summary>
     public RecordingSink Sink { get; set; } = RecordingSink.Database;
 
     /// <summary>The path the ingest endpoint + browser script are mapped at by <c>MapWarpClientObservability()</c>. The script is served at <c>{IngestPath}/client.js</c>.</summary>
     public string IngestPath { get; set; } = "/warp/ingest";
 
-    /// <summary>Public write-only ingest keys → the TRUSTED application name they authorize (a DSN). Keys created in the dashboard are used beside them. No key of either kind ⇒ ingest disabled (endpoint 404s).</summary>
+    /// <summary>Public write-only ingest keys and the application each one writes as. A key wins over the name the page sends.</summary>
+#pragma warning disable S1133 // Kept until the next major version: hosts with keys configured keep working.
+    [Obsolete(IngestKeyObsoleteMessage)]
+#pragma warning restore S1133
     public IDictionary<string, string> IngestKeys { get; } = new Dictionary<string, string>(StringComparer.Ordinal);
 
-    /// <summary>Browser origins allowed to post (CORS allowlist). Empty ⇒ no cross-origin posts accepted.</summary>
+    /// <summary>
+    /// Browser origins that may post, besides the endpoint's own. See <see cref="AllowOrigin"/>, which also
+    /// checks the value.
+    /// </summary>
     public ISet<string> AllowedOrigins { get; } = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
-    /// The public URL of the ingest endpoint as a browser reaches it, such as <c>https://api.example.com/warp/ingest</c>.
-    /// Only for the dashboard, which fills it into the setup snippet of a frontend application that has no URL of its
-    /// own; set it in the process that serves the dashboard.
+    /// How many different <c>data-app</c> names a process accepts until it restarts. Requests for a further name are refused
+    /// and counted, so forged requests cannot fill the dashboard.
     /// </summary>
-    public string? PublicIngestUrl { get; set; }
-
-    /// <summary>
-    /// How often this process reloads the keys managed in the dashboard (at least one second). The longest a key created
-    /// or disabled in another process takes to apply here; a change made in this process, or announced by
-    /// <c>UseDatabasePush()</c>, applies at once.
-    /// </summary>
-    public TimeSpan KeyRefreshInterval { get; set; } = TimeSpan.FromSeconds(15);
+    public int MaxFrontendNames { get; set; } = 50;
 
     /// <summary>Capture the caller IP (PII, §1.2) — off by default; opt in explicitly.</summary>
     public bool CaptureRemoteIp { get; set; }
@@ -68,7 +70,26 @@ public sealed class WarpClientObservabilityOptions
         "authorization", "cookie", "password", "token", "secret", "apikey", "api_key",
     };
 
+    /// <summary>
+    /// Allows browsers on <paramref name="origin"/> (scheme, host and port, such as <c>https://shop.example.com</c>) to send
+    /// events. The endpoint's own origin needs no call.
+    /// </summary>
+    public WarpClientObservabilityOptions AllowOrigin(string origin)
+    {
+        if (!ClientFrontend.TryNormalizeOrigin(origin, out var normalized))
+        {
+            throw new ArgumentException($"'{origin}' is not an origin. Use scheme, host and port only, such as https://shop.example.com.", nameof(origin));
+        }
+
+        AllowedOrigins.Add(normalized);
+
+        return this;
+    }
+
     /// <summary>Registers a DSN: a public write-only <paramref name="key"/> that authorizes writes as <paramref name="application"/>.</summary>
+#pragma warning disable S1133 // Kept until the next major version: hosts with keys configured keep working.
+    [Obsolete(IngestKeyObsoleteMessage)]
+#pragma warning restore S1133
     public WarpClientObservabilityOptions AddIngestKey(string application, string key)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(application);

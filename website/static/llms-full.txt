@@ -1594,19 +1594,23 @@ When several applications share one Warp schema, set `opt.ApplicationName` (and 
 
 ## Client (Browser) Observability
 
-Opt-in. Collects errors, Core Web Vitals, logs and custom events from your frontend. Register it once, then create each frontend app on the dashboard's Applications page: it generates a public ingest key and the script tag, and keys are disabled or replaced there without a deploy. Keys can also be set in code with `AddIngestKey`; the two work side by side.
+Opt-in. Collects errors, Core Web Vitals, logs and custom events from your frontend. Needs only `app.MapWarpClientObservability()` and the script tag: no key, no registration. A page on another origin than the endpoint must be allowed with `o.AllowOrigin(...)`. `data-app` names the application; without it the dashboard shows the host, marked Unnamed.
 
 ```csharp
 opt.AddClientObservability(o =>
 {
-    o.PublicIngestUrl = "https://api.example.com/warp/ingest";   // optional: used in the dashboard's script tag
-    o.AddIngestKey("shop-web", "pk_live_abc123");   // optional, a key in code: public write-only key -> trusted app name
-    o.AllowedOrigins.Add("https://shop.example.com");
+    o.AllowOrigin("https://shop.example.com");       // only for pages on another origin
     o.CaptureRemoteIp = false;                       // IP is personal data; opt in explicitly
 });
 
 app.MapWarpClientObservability();   // POST /warp/ingest + GET /warp/ingest/client.js
 ```
+
+```html
+<script src="/warp/ingest/client.js" data-app="shop-web"></script>
+```
+
+`AddIngestKey` and `data-key` are obsolete (compiler warning CS0618); configured keys keep working until a later major version.
 
 Detail: https://moberghr.github.io/warp/docs/features/client-observability.md
 

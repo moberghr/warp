@@ -1,6 +1,6 @@
 import type { InternalAxiosRequestConfig, AxiosResponse } from 'axios';
 import * as data from './data';
-import { demoClientAppsFor } from './data/clientApps';
+import { demoClientSetup } from './data/clientFrontends';
 import { decodeUrlSafeId } from '@/lib/urlSafeId';
 import { matchesJobType } from '@/pages/jobs/jobTypeMatch';
 import { demoAdapters, demoAdapterDetails, demoAdapterCalls } from './data/adapters';
@@ -111,9 +111,9 @@ export function createDemoAdapter(isLoginMode: boolean) {
       return applicationResult;
     }
 
-    // Frontend applications managed in the dashboard (§8.27): GET serves the fixture; writes succeed without persisting.
-    if (/^\/client\/(apps|keys)(\/|\?|$)/.test(url)) {
-      return resolve(method === 'get' ? demoClientAppsFor(config.params?.name) : { id: 0 }, config);
+    // Setup of browser frontends (§8.27).
+    if (url === '/client/setup') {
+      return resolve(demoClientSetup, config);
     }
 
     // Issues: error grouping (§8.29) — always-on Core feature. The detail route (and its status
@@ -736,7 +736,7 @@ function routeApplications(
     const name = decodeAppId(decodeURIComponent(detailMatch[1]));
     const detail = demoApplicationDetails[name];
     if (!detail) {
-      return Promise.reject({ isAxiosError: true, response: { status: 404, statusText: 'Not Found', data: {}, headers: {}, config } });
+      return Promise.reject({ response: { status: 404, statusText: 'Not Found', data: {}, headers: {}, config } });
     }
 
     return resolve(detail, config);

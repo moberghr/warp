@@ -237,7 +237,7 @@ Activities carry a `warp.application` OpenTelemetry attribute when `ApplicationN
 
 ### Frontend applications
 
-A browser frontend is an application too, though it runs no Warp process. Create it on the Applications page to get its ingest key and script tag; see [client observability](./client-observability.md#setup).
+A browser frontend runs no Warp process and needs no registration: map the ingest endpoint and add a script tag. The Applications page builds the tag for you, and shows the client events refused in the last 24 hours. See [client observability](./client-observability.md#setup).
 
 ### The Applications dashboard page
 

@@ -14,11 +14,10 @@ namespace Warp.Http.ClientObservability;
 
 /// <summary>
 /// Maps the public browser ingest endpoint (§8.27): <c>POST {IngestPath}</c> accepts a batch of client events,
-/// <c>GET {IngestPath}/client.js</c> serves the shipped browser script. Auth is a public write-only DSN key
-/// (<c>x-warp-key</c> → the trusted application name); a CORS origin allowlist, an in-memory per-key rate
-/// limit, and hard size/batch caps guard the public surface. Recording is lossy — a full buffer drops
-/// (<c>warp.client.events.dropped</c>); the browser is never blocked or failed. Requires
-/// <c>AddClientObservability()</c> in the <c>AddWarp</c> lambda.
+/// <c>GET {IngestPath}/client.js</c> serves the shipped browser script. Needs only <c>AddWarp</c>. A page is on the
+/// endpoint's own origin or on an allowed one, and names its application itself (<c>data-app</c>) or is shown by its host.
+/// A script can forge all of that: the per-IP rate limit, the size and batch caps and the cap on names bound it. Recording
+/// is lossy: a full buffer drops (<c>warp.client.events.dropped</c>); the browser is never blocked or failed.
 /// </summary>
 public static class WarpClientObservabilityEndpoints
 {
@@ -28,18 +27,13 @@ public static class WarpClientObservabilityEndpoints
     {
         ArgumentNullException.ThrowIfNull(app);
 
-        var options = app.ServiceProvider.GetService<IOptions<WarpClientObservabilityOptions>>()?.Value
-            ?? throw new InvalidOperationException(
-                "MapWarpClientObservability() requires AddClientObservability() to have been called inside the "
-                + "AddWarp<TContext>() configuration lambda.");
+        var frontends = app.ServiceProvider.GetService<ClientFrontends>()
+            ?? throw new InvalidOperationException("MapWarpClientObservability() requires AddWarp<TContext>() or AddWarpServer<TContext>().");
+        var path = app.ServiceProvider.GetRequiredService<IOptions<WarpClientObservabilityOptions>>().Value.IngestPath;
+        frontends.MarkMapped(path);
 
-        var path = options.IngestPath;
-
-        // Without AddClientObservability() (a host that registers the pieces itself) only the keys in code exist.
-        var keys = app.ServiceProvider.GetService<ClientIngestKeyTable>() ?? new ClientIngestKeyTable(Options.Create(options));
-
-        app.MapPost(path, (Delegate)((HttpContext ctx) => IngestAsync(ctx, keys))).AllowAnonymous();
-        app.MapMethods(path, ["OPTIONS"], (Delegate)((HttpContext ctx) => Preflight(ctx, keys))).AllowAnonymous();
+        app.MapPost(path, (Delegate)IngestAsync).AllowAnonymous();
+        app.MapMethods(path, ["OPTIONS"], (Delegate)Preflight).AllowAnonymous();
         app.MapGet(path + "/client.js", (Delegate)ServeScript).AllowAnonymous();
 
         return app;
@@ -47,65 +41,55 @@ public static class WarpClientObservabilityEndpoints
 
     private static IResult ServeScript() => Results.Text(WarpClientScript.Content, "text/javascript; charset=utf-8");
 
-    private static IResult Preflight(HttpContext ctx, ClientIngestKeyTable keys)
+    private static IResult Preflight(HttpContext ctx)
     {
-        ApplyCors(ctx, keys);
+        var frontends = ctx.RequestServices.GetRequiredService<ClientFrontends>();
+        var origin = ctx.Request.Headers.Origin.ToString();
+        if (!string.IsNullOrEmpty(origin) && !IsAllowedOrigin(ctx, frontends, origin))
+        {
+            // A browser stops here and never sends the events, so this is the only sign of a site that is not allowed.
+            Track(ctx, ClientIngestRejection.OriginNotAllowed);
+        }
+
+        ApplyCors(ctx, frontends);
         ctx.Response.Headers.AccessControlAllowMethods = "POST, OPTIONS";
         ctx.Response.Headers.AccessControlAllowHeaders = "content-type, x-warp-key";
 
         return Results.NoContent();
     }
 
-    private static async Task<IResult> IngestAsync(HttpContext ctx, ClientIngestKeyTable keys)
+    private static async Task<IResult> IngestAsync(HttpContext ctx)
     {
         var options = ctx.RequestServices.GetRequiredService<IOptions<WarpClientObservabilityOptions>>().Value;
 
-        // Ingest disabled unless there is a DSN key, in code or enabled in the dashboard (safe default).
-        if (keys.IsEmpty)
-        {
-            return Results.NotFound();
-        }
-
-        // Origin allowlist. A missing Origin is a non-browser/same-origin caller; a same-origin request
-        // (Origin == this server's scheme://host) needs no CORS grant. Cross-origin must be allowlisted.
-        // The key is not known yet, so this passes an origin of any application; the key's own are checked below.
+        // Before the body is read. A request without an Origin is decided below: it needs a key, because nothing else says which frontend it is.
+        var frontends = ctx.RequestServices.GetRequiredService<ClientFrontends>();
         var origin = ctx.Request.Headers.Origin.ToString();
-        var isCrossOrigin = !string.IsNullOrEmpty(origin)
-            && !string.Equals(origin, $"{ctx.Request.Scheme}://{ctx.Request.Host}", StringComparison.OrdinalIgnoreCase);
-        if (isCrossOrigin && !keys.IsOriginKnown(origin))
+        if (!string.IsNullOrEmpty(origin) && !IsAllowedOrigin(ctx, frontends, origin))
         {
-            return Results.StatusCode(StatusCodes.Status403Forbidden);
+            return Reject(ctx, ClientIngestRejection.OriginNotAllowed, StatusCodes.Status403Forbidden);
         }
 
-        ApplyCors(ctx, keys);
+        ApplyCors(ctx, frontends);
 
-        // Rate-limit per CALLER IP, BEFORE the body read/parse — the DSN key is public (shipped in the bundle),
-        // so keying on it lets any holder exhaust the shared budget; the IP is the meaningful abuse dimension.
-        // Checking here (one token per request) bounds floods of bad-key / empty / oversized posts cheaply.
+        // Rate-limit per CALLER IP, BEFORE the body read/parse: origin, name and key are all the caller's word, so the IP
+        // is the only meaningful abuse dimension. One token per request bounds floods of refused posts cheaply.
         var limiter = ctx.RequestServices.GetRequiredService<ClientIngestRateLimiter>();
         var rateKey = ctx.Connection.RemoteIpAddress?.ToString() ?? "unknown";
         if (!limiter.TryAcquire(rateKey, 1))
         {
-            return Results.StatusCode(StatusCodes.Status429TooManyRequests);
-        }
-
-        // A key in the header is checked before the body is read, so a request with an unknown or disabled key costs no
-        // more than this lookup.
-        var headerKey = ctx.Request.Headers["x-warp-key"].ToString();
-        if (headerKey.Length > 0 && !keys.TryResolve(headerKey, out _))
-        {
-            return Results.Unauthorized();
+            return Reject(ctx, ClientIngestRejection.RateLimited, StatusCodes.Status429TooManyRequests);
         }
 
         if (ctx.Request.ContentLength is long declared && declared > options.MaxIngestBytes)
         {
-            return Results.StatusCode(StatusCodes.Status413PayloadTooLarge);
+            return Reject(ctx, ClientIngestRejection.TooLarge, StatusCodes.Status413PayloadTooLarge);
         }
 
         var body = await ReadCappedAsync(ctx.Request.Body, options.MaxIngestBytes, ctx.RequestAborted);
         if (body is null)
         {
-            return Results.StatusCode(StatusCodes.Status413PayloadTooLarge);
+            return Reject(ctx, ClientIngestRejection.TooLarge, StatusCodes.Status413PayloadTooLarge);
         }
 
         ClientIngestBatch? batch;
@@ -115,21 +99,34 @@ public static class WarpClientObservabilityEndpoints
         }
         catch (JsonException)
         {
-            return Results.BadRequest();
+            return Reject(ctx, ClientIngestRejection.Malformed, StatusCodes.Status400BadRequest);
         }
 
-        // DSN key → trusted application (never client-declared). Header wins; body is the sendBeacon fallback.
-        if (!keys.TryResolve(headerKey.Length > 0 ? headerKey : batch?.Key, out var key))
+#pragma warning disable CS0618 // Keys stay honoured until they are removed. Header wins; body is the sendBeacon fallback.
+        var key = ctx.Request.Headers["x-warp-key"].ToString();
+        if (string.IsNullOrEmpty(key))
         {
-            return Results.Unauthorized();
+            key = batch?.Key;
         }
 
-        if (isCrossOrigin && !keys.IsOriginAllowed(key, origin))
+        string? application;
+        if (!string.IsNullOrEmpty(key))
         {
-            return Results.StatusCode(StatusCodes.Status403Forbidden);
+            // Never falls back to the page's own name: a typo in a key would otherwise move events without a sign.
+            if (!options.IngestKeys.TryGetValue(key, out application))
+            {
+                return Reject(ctx, ClientIngestRejection.UnknownKey, StatusCodes.Status401Unauthorized);
+            }
         }
-
-        var application = key.Application;
+#pragma warning restore CS0618
+        else if (string.IsNullOrEmpty(origin))
+        {
+            return Reject(ctx, ClientIngestRejection.OriginMissing, StatusCodes.Status403Forbidden);
+        }
+        else if (!frontends.TryResolve(batch?.App, NamingOrigin(ctx, origin), out application, out var rejection))
+        {
+            return Reject(ctx, rejection, rejection == ClientIngestRejection.InvalidName ? StatusCodes.Status400BadRequest : StatusCodes.Status403Forbidden);
+        }
 
         var events = batch?.Events;
         if (events is null || events.Count == 0)
@@ -140,7 +137,6 @@ public static class WarpClientObservabilityEndpoints
         var recorder = ctx.RequestServices.GetService<IClientEventRecorder>();
         var time = ctx.RequestServices.GetRequiredService<TimeProvider>();
         var now = time.GetUtcNow().UtcDateTime;
-        keys.MarkUsed(key, now);
 
         var remoteIp = options.CaptureRemoteIp ? ctx.Connection.RemoteIpAddress?.ToString() : null;
         var userAgent = options.CaptureUserAgent ? Truncate(ctx.Request.Headers.UserAgent.ToString(), 1024) : null;
@@ -249,10 +245,36 @@ public static class WarpClientObservabilityEndpoints
         }
     }
 
-    private static void ApplyCors(HttpContext ctx, ClientIngestKeyTable keys)
+    private static bool IsAllowedOrigin(HttpContext ctx, ClientFrontends frontends, string origin)
+        => IsSameOrigin(ctx, origin) || frontends.IsOriginAllowed(origin);
+
+    // A page on the endpoint's own origin needs no entry and no CORS grant. The browser's own word comes first: behind a
+    // proxy that ends TLS or rewrites Host, the request does not show the address the page was loaded from. Without the
+    // header (a plain-http page, an old browser) the host decides, whatever the scheme.
+    private static bool IsSameOrigin(HttpContext ctx, string origin)
+        => string.Equals(ctx.Request.Headers["Sec-Fetch-Site"].ToString(), "same-origin", StringComparison.Ordinal)
+            || (Uri.TryCreate(origin, UriKind.Absolute, out var uri)
+                && string.Equals(uri.Host, ctx.Request.Host.Host, StringComparison.OrdinalIgnoreCase)
+                && (ctx.Request.Host.Port is { } port ? port == uri.Port : uri.IsDefaultPort));
+
+    // A page with a strict referrer policy can send "null" to its own origin.
+    private static string NamingOrigin(HttpContext ctx, string origin)
+        => string.Equals(origin, "null", StringComparison.Ordinal) ? $"{ctx.Request.Scheme}://{ctx.Request.Host}" : origin;
+
+    private static IResult Reject(HttpContext ctx, ClientIngestRejection reason, int statusCode)
+    {
+        Track(ctx, reason);
+
+        return Results.StatusCode(statusCode);
+    }
+
+    private static void Track(HttpContext ctx, ClientIngestRejection reason)
+        => ctx.RequestServices.GetRequiredService<ClientIngestRejections>().Track(reason, ctx.Request.Headers.Origin.ToString());
+
+    private static void ApplyCors(HttpContext ctx, ClientFrontends frontends)
     {
         var origin = ctx.Request.Headers.Origin.ToString();
-        if (!string.IsNullOrEmpty(origin) && keys.IsOriginKnown(origin))
+        if (!string.IsNullOrEmpty(origin) && frontends.IsOriginAllowed(origin))
         {
             ctx.Response.Headers.AccessControlAllowOrigin = origin;
             ctx.Response.Headers.Vary = "Origin";

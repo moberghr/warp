@@ -530,25 +530,9 @@ export const upsertAnnotation = (body: import('@/types/annotations').MetricAnnot
 
 export const deleteAnnotation = (id: number) => api.delete(`/annotations/${id}`);
 
-// Frontend applications managed in the dashboard (§8.27). Enabling and disabling answer 404 with { error } for a key that is gone.
-export const getClientApps = (name?: string) =>
-  api.get<import('@/types/clientApps').ClientApps>('/client/apps', { params: { name } }).then(r => r.data);
-
-export const createClientApp = (body: { name: string } & import('@/types/clientApps').ClientAppSettings) =>
-  api.post<{ id: number }>('/client/apps', body).then(r => r.data);
-
-export const updateClientApp = (id: number, body: import('@/types/clientApps').ClientAppSettings) =>
-  api.put<{ id: number }>(`/client/apps/${id}`, body).then(r => r.data);
-
-export const deleteClientApp = (id: number) => api.delete(`/client/apps/${id}`);
-
-export const createClientAppKey = (appId: number, label: string | null) =>
-  api.post<{ id: number }>(`/client/apps/${appId}/keys`, { label }).then(r => r.data);
-
-export const setClientAppKeyEnabled = (keyId: number, enabled: boolean) =>
-  api.post(`/client/keys/${keyId}/${enabled ? 'enable' : 'disable'}`);
-
-export const deleteClientAppKey = (keyId: number) => api.delete(`/client/keys/${keyId}`);
+// Setup of browser frontends (§8.27): refused requests, and the path for the script tag.
+export const getClientSetup = () =>
+  api.get<import('@/types/clientFrontends').ClientFrontendSetup>('/client/setup').then(r => r.data);
 
 // Extensions
 export const getExtensions = () =>

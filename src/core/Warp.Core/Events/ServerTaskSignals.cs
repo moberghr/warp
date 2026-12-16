@@ -24,7 +24,6 @@ public sealed class ServerTaskSignals<TContext>
     private readonly List<Action> _messageEnqueuedWakers = [];
     private readonly List<Action<string?>> _jobEnqueuedWakers = [];
     private readonly List<Action<string>> _backgroundServiceLeaseLostWakers = [];
-    private readonly List<Action> _clientKeysChangedWakers = [];
     private const int MaxFinalizedParents = 10_000;
 
     // The share of the sweep interval after which a sweep is due: enough under one that the jitter of a
@@ -228,12 +227,6 @@ public sealed class ServerTaskSignals<TContext>
     public void SignalMessageEnqueued() => Fire(_messageEnqueuedWakers);
 
     /// <summary>
-    /// Called when a frontend application or one of its ingest keys changed (§8.27): wakes all subscribers to
-    /// <see cref="ServerTaskSignal.ClientKeysChanged"/>, so this process's ingest endpoint reloads its key table.
-    /// </summary>
-    public void SignalClientKeysChanged() => Fire(_clientKeysChangedWakers);
-
-    /// <summary>
     /// Called when a <c>Kind=Job</c> row is enqueued or activated — wakes the subscribers to
     /// <see cref="ServerTaskSignal.JobEnqueued"/> that drain <paramref name="queue"/>. Bare workers and
     /// dispatchers subscribe with their group's queues (<see cref="SubscribeJobEnqueued"/>) so they bypass
@@ -254,7 +247,6 @@ public sealed class ServerTaskSignals<TContext>
         ServerTaskSignal.JobFinalized => Subscribe(_jobFinalizedWakers, wake),
         ServerTaskSignal.MessageEnqueued => Subscribe(_messageEnqueuedWakers, wake),
         ServerTaskSignal.JobEnqueued => SubscribeWithPayload(_jobEnqueuedWakers, _ => wake()),
-        ServerTaskSignal.ClientKeysChanged => Subscribe(_clientKeysChangedWakers, wake),
         _ => throw new ArgumentOutOfRangeException(nameof(channel), channel, "Unknown server-task signal channel."),
     };
 

@@ -126,8 +126,7 @@ public sealed class PostgresNotificationTransport : IWarpNotificationTransport
         return conn;
     }
 
-    // Payload grammar: "<kind>:<queue>?". Kind is one char: J=JobEnqueued, M=MessageEnqueued, F=JobFinalized,
-    // C=ClientKeysChanged (a version that does not know it skips it).
+    // Payload grammar: "<kind>:<queue>?". Kind is one char: J=JobEnqueued, M=MessageEnqueued, F=JobFinalized.
     // After "F:" come the parents worth checking (FinalizedParentsPayload). A server from before 8.0 sends
     // and reads a bare "F:", which is still valid: it asks for a check of every parent.
     internal static string Encode(NotificationKind kind, string? queue)
@@ -137,7 +136,6 @@ public sealed class PostgresNotificationTransport : IWarpNotificationTransport
             NotificationKind.JobEnqueued => "J:" + (queue ?? "default"),
             NotificationKind.MessageEnqueued => "M:",
             NotificationKind.JobFinalized => "F:" + queue,
-            NotificationKind.ClientKeysChanged => "C:",
             _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, "Unknown notification kind"),
         };
     }
@@ -161,9 +159,6 @@ public sealed class PostgresNotificationTransport : IWarpNotificationTransport
                 return true;
             case 'F':
                 notification = new Notification(NotificationKind.JobFinalized, raw.Length > 2 ? raw.Substring(2) : null);
-                return true;
-            case 'C':
-                notification = new Notification(NotificationKind.ClientKeysChanged, null);
                 return true;
             default:
                 return false;

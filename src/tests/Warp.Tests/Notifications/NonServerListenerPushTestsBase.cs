@@ -104,8 +104,6 @@ public abstract class NonServerListenerPushTestsBase : IAsyncLifetime
 
             var finalizedFired = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var messageFired = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            var clientKeysFired = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            using var clientKeysSub = signals.Subscribe(ServerTaskSignal.ClientKeysChanged, () => clientKeysFired.TrySetResult());
             using var finalizedSub = signals.Subscribe(ServerTaskSignal.JobFinalized, () => finalizedFired.TrySetResult());
             using var messageSub = signals.Subscribe(ServerTaskSignal.MessageEnqueued, () => messageFired.TrySetResult());
 
@@ -119,11 +117,8 @@ public abstract class NonServerListenerPushTestsBase : IAsyncLifetime
             await publisher.PublishAsync(NotificationKind.JobFinalized, null, ct);
             await publisher.PublishAsync(NotificationKind.MessageEnqueued, null, ct);
 
-            await publisher.PublishAsync(NotificationKind.ClientKeysChanged, null, ct);
-
             await finalizedFired.Task.WaitAsync(ct);
             await messageFired.Task.WaitAsync(ct);
-            await clientKeysFired.Task.WaitAsync(ct);
 
             finalizedFired.Task.IsCompletedSuccessfully.ShouldBeTrue(
                 "the AddWarp-only listener must republish a cross-process JobFinalized NOTIFY onto local signals");

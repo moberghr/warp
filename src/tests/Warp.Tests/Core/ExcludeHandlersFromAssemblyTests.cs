@@ -175,8 +175,6 @@ public sealed class AlwaysOnAddonEntitiesTests
             typeof(SagaState),
             typeof(SagaJobLink),
             typeof(ReceivedMessage),
-            typeof(ClientApp),
-            typeof(ClientAppKey),
         };
         foreach (var entity in addonEntities)
         {

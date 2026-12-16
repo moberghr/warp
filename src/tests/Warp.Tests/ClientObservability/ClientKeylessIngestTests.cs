@@ -1,0 +1,288 @@
+using System.Net;
+using System.Net.Http.Json;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.TestHost;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
+using Shouldly;
+using Warp.Core.ClientObservability;
+using Warp.Http.ClientObservability;
+
+namespace Warp.Tests.ClientObservability;
+
+/// <summary>The ingest endpoint without an ingest key (§8.27): which name an event gets, what is refused and how it is counted.</summary>
+[Trait("Category", "NoDb")]
+public sealed class ClientKeylessIngestTests
+{
+    private const string Path = "/warp/ingest";
+    private const string Origin = "https://shop.test";
+    private const string OwnOrigin = "http://localhost";
+
+    private static CancellationToken Ct => Xunit.TestContext.Current.CancellationToken;
+
+    [TimedFact]
+    public async Task Post_BareScriptTag_IsStoredUnderItsHostMarkedAsUnnamed()
+    {
+        await using var host = await Host.StartAsync(x => x.AllowOrigin("https://shop.test:8443"));
+
+        (await host.PostAsync("https://shop.test:8443")).StatusCode.ShouldBe(HttpStatusCode.NoContent);
+
+        host.Applications.ShouldBe(["~shop.test~8443"]);
+        host.Rejected.ShouldBeEmpty();
+    }
+
+    [TimedFact]
+    public async Task Post_PageNamesItself_IsStoredUnderThatName()
+    {
+        await using var host = await Host.StartAsync();
+
+        (await host.PostAsync(Origin, app: " shop-web ")).StatusCode.ShouldBe(HttpStatusCode.NoContent);
+
+        host.Applications.ShouldBe(["shop-web"]);
+    }
+
+    [TimedTheory]
+    [InlineData("page-name", null, "page-name")]
+    [InlineData("page-name", "pk_test", "key-name")]
+    [InlineData(null, "pk_test", "key-name")]
+    public async Task Post_KeyAndPageName_TheKeyWins(string? app, string? key, string expected)
+    {
+        await using var host = await Host.StartAsync(AddKey);
+
+        (await host.PostAsync(Origin, app, key)).StatusCode.ShouldBe(HttpStatusCode.NoContent);
+
+        host.Applications.ShouldBe([expected]);
+    }
+
+    [TimedFact]
+    public async Task Post_UnknownKey_IsRefusedEvenWhenThePageNamesItself()
+    {
+        await using var host = await Host.StartAsync();
+
+        (await host.PostAsync(Origin, "shop-web", "pk_typo")).StatusCode.ShouldBe(HttpStatusCode.Unauthorized);
+
+        host.Applications.ShouldBeEmpty();
+        host.Rejected[(ClientIngestRejection.UnknownKey, Origin)].ShouldBe(1);
+    }
+
+    [TimedFact]
+    public async Task Post_OwnOrigin_NeedsNoEntry()
+    {
+        await using var host = await Host.StartAsync();
+
+        (await host.PostAsync(OwnOrigin)).StatusCode.ShouldBe(HttpStatusCode.NoContent);
+
+        host.Applications.ShouldBe(["~localhost"]);
+    }
+
+    [TimedTheory]
+    [InlineData("https://localhost", null)]
+    [InlineData("https://shop.public.test", "same-origin")]
+    public async Task Post_OwnOriginBehindAProxy_NeedsNoEntry(string origin, string? fetchSite)
+    {
+        // TLS ended at the proxy; in the second case it also sends its own Host. The app sees http://localhost in both.
+        await using var host = await Host.StartAsync();
+
+        (await host.PostAsync(origin, "shop-web", fetchSite: fetchSite)).StatusCode.ShouldBe(HttpStatusCode.NoContent);
+
+        host.Applications.ShouldBe(["shop-web"]);
+    }
+
+    [TimedFact]
+    public async Task Post_OwnPageThatHidesItsOrigin_IsShownByTheRequestsHost()
+    {
+        await using var host = await Host.StartAsync();
+
+        (await host.PostAsync("null", fetchSite: "same-origin")).StatusCode.ShouldBe(HttpStatusCode.NoContent);
+
+        host.Applications.ShouldBe(["~localhost"]);
+    }
+
+    [TimedTheory]
+    [InlineData("http://localhost:5173", "same-site")]
+    [InlineData("https://localhost.other.test", "cross-site")]
+    public async Task Post_AnotherPortOrHost_IsNotTheOwnOrigin(string origin, string fetchSite)
+    {
+        await using var host = await Host.StartAsync();
+
+        (await host.PostAsync(origin, fetchSite: fetchSite)).StatusCode.ShouldBe(HttpStatusCode.Forbidden);
+
+        host.Rejected[(ClientIngestRejection.OriginNotAllowed, origin)].ShouldBe(1);
+    }
+
+    [TimedTheory]
+    [InlineData("https://other.test", "https://other.test", ClientIngestRejection.OriginNotAllowed)]
+    [InlineData("null", ClientIngestRejections.OtherOrigin, ClientIngestRejection.OriginNotAllowed)]
+    [InlineData(null, ClientIngestRejections.NoOrigin, ClientIngestRejection.OriginMissing)]
+    public async Task Post_OriginNotUsable_IsForbiddenAndCounted(string? origin, string counted, ClientIngestRejection reason)
+    {
+        await using var host = await Host.StartAsync();
+
+        (await host.PostAsync(origin, "shop-web")).StatusCode.ShouldBe(HttpStatusCode.Forbidden);
+
+        host.Applications.ShouldBeEmpty();
+        host.Rejected[(reason, counted)].ShouldBe(1);
+    }
+
+    [TimedFact]
+    public async Task Post_NoOriginButAKey_IsAcceptedAsBefore()
+    {
+        await using var host = await Host.StartAsync(AddKey);
+
+        (await host.PostAsync(origin: null, key: "pk_test")).StatusCode.ShouldBe(HttpStatusCode.NoContent);
+
+        host.Applications.ShouldBe(["key-name"]);
+    }
+
+    [TimedTheory]
+    [InlineData("https://shop.test")]
+    [InlineData("shop:web")]
+    [InlineData("shop/web")]
+    [InlineData("<b>shop</b>")]
+    [InlineData("-shop")]
+    [InlineData("~shop.test")]
+    [InlineData("tržnica")]
+    public async Task Post_InvalidName_IsABadRequest(string app)
+    {
+        await using var host = await Host.StartAsync();
+
+        (await host.PostAsync(Origin, app)).StatusCode.ShouldBe(HttpStatusCode.BadRequest);
+
+        host.Applications.ShouldBeEmpty();
+        host.Rejected[(ClientIngestRejection.InvalidName, Origin)].ShouldBe(1);
+    }
+
+    [TimedFact]
+    public async Task Post_BeyondTheNameCap_RefusesNewNamesOnly()
+    {
+        await using var host = await Host.StartAsync(x => x.MaxFrontendNames = 1);
+
+        (await host.PostAsync(Origin, "first")).StatusCode.ShouldBe(HttpStatusCode.NoContent);
+        (await host.PostAsync(Origin, "second")).StatusCode.ShouldBe(HttpStatusCode.Forbidden);
+        (await host.PostAsync(Origin, "first")).StatusCode.ShouldBe(HttpStatusCode.NoContent);
+        (await host.PostAsync(Origin)).StatusCode.ShouldBe(HttpStatusCode.NoContent);
+
+        // An unnamed page on an allowed origin takes no place: the host set that origin up.
+        host.Applications.ShouldBe(["first", "first", "~shop.test"]);
+        host.Rejected[(ClientIngestRejection.TooManyNames, Origin)].ShouldBe(1);
+    }
+
+    [TimedFact]
+    public async Task Preflight_OriginNotAllowed_IsCountedAndGetsNoGrant()
+    {
+        await using var host = await Host.StartAsync();
+
+        var refused = await host.PreflightAsync("https://other.test");
+        var allowed = await host.PreflightAsync(Origin);
+
+        refused.Headers.Contains("Access-Control-Allow-Origin").ShouldBeFalse();
+        allowed.Headers.GetValues("Access-Control-Allow-Origin").ShouldBe([Origin]);
+        host.Rejected.ShouldHaveSingleItem().Key.ShouldBe((ClientIngestRejection.OriginNotAllowed, "https://other.test"));
+    }
+
+    [TimedFact]
+    public async Task Post_RateLimited_IsCounted()
+    {
+        await using var host = await Host.StartAsync(x => x.RateLimitPerMinute = 1);
+        await host.PostAsync(Origin);
+
+        (await host.PostAsync(Origin)).StatusCode.ShouldBe(HttpStatusCode.TooManyRequests);
+
+        host.Rejected[(ClientIngestRejection.RateLimited, Origin)].ShouldBe(1);
+    }
+
+    private static void AddKey(WarpClientObservabilityOptions options)
+#pragma warning disable CS0618 // Keys keep working, and winning, until they are removed.
+        => options.AddIngestKey("key-name", "pk_test");
+#pragma warning restore CS0618
+
+    private sealed class Host : IAsyncDisposable
+    {
+        private readonly WebApplication _app;
+        private readonly HttpClient _client;
+        private readonly CapturingRecorder _recorder;
+
+        private Host(WebApplication app, CapturingRecorder recorder)
+        {
+            _app = app;
+            _client = app.GetTestClient();
+            _recorder = recorder;
+        }
+
+        public IReadOnlyList<string?> Applications => [.. _recorder.Records.Select(x => x.Application)];
+
+        // Reads and empties the counts, so a test asks once.
+        public IReadOnlyDictionary<(ClientIngestRejection Reason, string Origin), int> Rejected => _app.Services.GetRequiredService<ClientIngestRejections>().Drain();
+
+        public static async Task<Host> StartAsync(Action<WarpClientObservabilityOptions>? configure = null)
+        {
+            var recorder = new CapturingRecorder();
+            var builder = WebApplication.CreateSlimBuilder();
+            builder.WebHost.UseTestServer();
+            builder.Services.AddRouting();
+            builder.Services.AddSingleton(TimeProvider.System);
+            builder.Services.Configure<WarpClientObservabilityOptions>(x =>
+            {
+                x.AllowOrigin(Origin);
+                configure?.Invoke(x);
+            });
+            builder.Services.AddSingleton(x => new ClientIngestRateLimiter(
+                x.GetRequiredService<IOptions<WarpClientObservabilityOptions>>().Value.RateLimitPerMinute,
+                x.GetRequiredService<TimeProvider>()));
+            builder.Services.AddSingleton<ClientFrontends>();
+            builder.Services.AddSingleton<ClientIngestRejections>();
+            builder.Services.AddSingleton<IClientEventRecorder>(recorder);
+            var app = builder.Build();
+            app.MapWarpClientObservability();
+            await app.StartAsync(Ct);
+
+            return new Host(app, recorder);
+        }
+
+        public async Task<HttpResponseMessage> PostAsync(string? origin, string? app = null, string? key = null, string? fetchSite = null)
+        {
+            var request = new HttpRequestMessage(HttpMethod.Post, Path)
+            {
+                Content = JsonContent.Create(new { app, key, events = new[] { new { type = "log", message = "x" } } }),
+            };
+            if (origin is not null)
+            {
+                request.Headers.Add("Origin", origin);
+            }
+
+            if (fetchSite is not null)
+            {
+                request.Headers.Add("Sec-Fetch-Site", fetchSite);
+            }
+
+            return await _client.SendAsync(request, Ct);
+        }
+
+        public async Task<HttpResponseMessage> PreflightAsync(string origin)
+        {
+            var request = new HttpRequestMessage(HttpMethod.Options, Path);
+            request.Headers.Add("Origin", origin);
+
+            return await _client.SendAsync(request, Ct);
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            _client.Dispose();
+            await _app.DisposeAsync();
+        }
+    }
+
+    private sealed class CapturingRecorder : IClientEventRecorder
+    {
+        public List<ClientEventRecord> Records { get; } = [];
+
+        public bool Record(ClientEventRecord record)
+        {
+            Records.Add(record);
+
+            return true;
+        }
+    }
+}

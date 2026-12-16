@@ -57,15 +57,6 @@ Click an application to see its instances, and an instance to see its detail.
 
 <Screenshot light="/img/screenshots/27-application-detail.png" dark="/img/screenshots/27-application-detail-dark.png" alt="Application detail showing instances and job execution stats" />
 
-## Frontend apps
-
-**New frontend app** creates an application for a browser frontend, with an ingest key and the script tag for its
-pages. Apps that have nothing else on this page yet are listed under **Frontend apps set up here**. The app's page has a
-**Frontend setup** section: the script tag, its keys (add, disable, enable, delete), its allowed origins and the ingest URL.
-
-The action shows where the dashboard's process has `AddClientObservability`, where `ShowClient()` is set, and wherever
-an app already exists. See [Client observability](/docs/features/client-observability#managing-keys).
-
 ## Background tasks
 
 Each Warp **server** runs a set of background tasks for orchestration and maintenance. A service-only
@@ -98,6 +89,12 @@ The server detail page shows each task's last status, duration and run time, alo
 <Screenshot light="/img/screenshots/15-server-detail.png" dark="/img/screenshots/15-server-detail-dark.png" alt="Server detail with worker groups and background task status" />
 
 Individual workers have their own page — see [Workers](/docs/dashboard/workers).
+
+### Frontends
+
+**Add a frontend** gives you the script tag for [client observability](/docs/features/client-observability). It is shown when the process that serves the dashboard also maps the ingest endpoint.
+
+**Client events refused in the last 24 hours** appears at the top of the page when the endpoint turned requests away, with the origin, the reason and the number of requests. For an origin that is not allowed it shows the line of code that allows it. The origin is what the request claims, so only allow sites you know.
 
 ## See also
 

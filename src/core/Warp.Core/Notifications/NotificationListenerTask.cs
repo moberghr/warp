@@ -129,7 +129,6 @@ public class NotificationListenerTask<TContext> : BackgroundService
         _signals.SignalJobEnqueued(null);
         _signals.SignalMessageEnqueued();
         _signals.SignalJobFinalized();
-        _signals.SignalClientKeysChanged();
     }
 
     private void Dispatch(Notification notification)
@@ -151,9 +150,6 @@ public class NotificationListenerTask<TContext> : BackgroundService
                 break;
             case NotificationKind.JobFinalized:
                 FinalizedParentsPayload.Signal(_signals, notification.Queue);
-                break;
-            case NotificationKind.ClientKeysChanged:
-                _signals.SignalClientKeysChanged();
                 break;
             default:
                 break;

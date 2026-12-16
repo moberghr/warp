@@ -7,12 +7,9 @@ using Warp.Core.Observability;
 namespace Warp.Core.ClientObservability;
 
 /// <summary>
-/// Opt-in registration for client (browser) observability (§8.27), called inside the <c>AddWarp</c> lambda:
-/// <c>opt.AddClientObservability(o =&gt; o.AddIngestKey("app", "pk_..."))</c>. Registers the recording pipeline +
-/// options + cardinality guard; the HTTP binding's <c>MapWarpClientObservability()</c> exposes the ingest
-/// endpoint. The read service <see cref="Services.IClientEventQueryService"/> is registered by <c>AddWarp</c>
-/// itself, so the dashboard serves <c>/api/client</c> even in processes that don't record. This method gates
-/// the recorder/flusher (by sink, §8.24) and the addons flag (keyed on <see cref="IClientObservabilityMarker"/>).
+/// Options for client (browser) observability (§8.27), set inside the <c>AddWarp</c> lambda:
+/// <c>opt.AddClientObservability(o =&gt; o.AllowOrigin("https://shop.example.com"))</c>. Optional: <c>AddWarp</c> registers
+/// the pipeline with its defaults, and it stays idle until <c>MapWarpClientObservability()</c> maps the ingest endpoint.
 /// </summary>
 public static class ClientObservabilityServiceConfiguration
 {
@@ -24,45 +21,16 @@ public static class ClientObservabilityServiceConfiguration
 
         var options = new WarpClientObservabilityOptions();
         configure?.Invoke(options);
-        var sink = options.Sink;
 
-        var contextType = ResolveContextType(builder);
+        if (!builder.Services.Any(x => x.ServiceType == typeof(IClientObservabilityMarker)))
+        {
+            // An earlier AddWarp registered the defaults: this call decides the sink and the context.
+            RemoveDefaultPipeline(builder.Services);
+        }
 
         // Presence marker for the dashboard "client" flag, registered regardless of sink.
         builder.Services.TryAddSingleton<IClientObservabilityMarker, ClientObservabilityMarker>();
-
-        // The in-memory ingest rate limiter applies under every sink (it guards the public endpoint, not the
-        // DB write). Reads the per-minute cap from options at resolve time.
-        builder.Services.TryAddSingleton(x =>
-        {
-            var o = x.GetRequiredService<IOptions<WarpClientObservabilityOptions>>().Value;
-
-            return new ClientIngestRateLimiter(o.RateLimitPerMinute, x.GetRequiredService<TimeProvider>());
-        });
-
-        // The keys the ingest endpoint accepts: the ones in code, and the dashboard's, which the refresher reloads off the
-        // request path. Under every sink, like the rate limiter: they decide who may post, not where events go.
-        builder.Services.TryAddSingleton<ClientIngestKeyTable>();
-        builder.Services.TryAddEnumerable(ServiceDescriptor.Singleton(typeof(IHostedService), typeof(ClientIngestKeyRefresher<>).MakeGenericType(contextType)));
-
-        // The cardinality guard is a process-level singleton (holds the distinct-name sets); needed under any
-        // sink that writes counters. Registered with the DB pipeline only (Otel writes no counters).
-        if (sink is RecordingSink.Database or RecordingSink.Both)
-        {
-            builder.Services.TryAddSingleton(x =>
-            {
-                var o = x.GetRequiredService<IOptions<WarpClientObservabilityOptions>>().Value;
-
-                return new ClientEventCardinality(o.MaxDistinctErrorNames, o.MaxDistinctEventNames, o.MaxDistinctLogNames);
-            });
-
-            builder.Services.TryAddSingleton(x => new DbClientEventRecorder(
-                x.GetRequiredService<IOptions<WarpConfiguration>>().Value.CallLogBufferCapacity));
-            builder.Services.TryAddSingleton<IClientEventRecorder>(x => x.GetRequiredService<DbClientEventRecorder>());
-
-            var flusherType = typeof(ClientEventFlusher<>).MakeGenericType(contextType);
-            builder.Services.TryAddEnumerable(ServiceDescriptor.Singleton(typeof(IHostedService), flusherType));
-        }
+        AddPipeline(builder.Services, ResolveContextType(builder), options.Sink);
 
         if (configure is not null)
         {
@@ -70,6 +38,64 @@ public static class ClientObservabilityServiceConfiguration
         }
 
         return builder;
+    }
+
+    /// <summary>The pipeline with its defaults, for a host that only maps the endpoint. The first context wins: the queue has one reader.</summary>
+    internal static void AddDefaultPipeline(IServiceCollection services, Type contextType)
+    {
+        if (!services.Any(x => x.ServiceType == typeof(ClientFrontends)))
+        {
+            AddPipeline(services, contextType, RecordingSink.Database);
+        }
+    }
+
+    private static void RemoveDefaultPipeline(IServiceCollection services)
+    {
+        services.RemoveAll<DbClientEventRecorder>();
+        services.RemoveAll<IClientEventRecorder>();
+        foreach (var descriptor in services.Where(x => IsPipelineService(x.ImplementationType)).ToList())
+        {
+            services.Remove(descriptor);
+        }
+    }
+
+    private static bool IsPipelineService(Type? type)
+        => type is { IsGenericType: true }
+            && (type.GetGenericTypeDefinition() == typeof(ClientEventFlusher<>) || type.GetGenericTypeDefinition() == typeof(ClientIngestRejectionFlusher<>));
+
+    private static void AddPipeline(IServiceCollection services, Type contextType, RecordingSink sink)
+    {
+        // The in-memory ingest rate limiter applies under every sink (it guards the public endpoint, not the
+        // DB write). Reads the per-minute cap from options at resolve time.
+        services.TryAddSingleton(x =>
+        {
+            var o = x.GetRequiredService<IOptions<WarpClientObservabilityOptions>>().Value;
+
+            return new ClientIngestRateLimiter(o.RateLimitPerMinute, x.GetRequiredService<TimeProvider>());
+        });
+
+        services.TryAddSingleton(x => new ClientFrontends(x.GetRequiredService<IOptions<WarpClientObservabilityOptions>>()));
+        services.TryAddSingleton(x => new ClientIngestRejections(x.GetRequiredService<TimeProvider>()));
+        services.TryAddEnumerable(ServiceDescriptor.Singleton(typeof(IHostedService), typeof(ClientIngestRejectionFlusher<>).MakeGenericType(contextType)));
+
+        // The recorder, its flusher and the cardinality guard (which holds the distinct-name sets) belong to the DB
+        // pipeline only: Otel writes no rows and no counters.
+        if (sink is not (RecordingSink.Database or RecordingSink.Both))
+        {
+            return;
+        }
+
+        services.TryAddSingleton(x =>
+        {
+            var o = x.GetRequiredService<IOptions<WarpClientObservabilityOptions>>().Value;
+
+            return new ClientEventCardinality(o.MaxDistinctErrorNames, o.MaxDistinctEventNames, o.MaxDistinctLogNames);
+        });
+
+        services.TryAddSingleton(x => new DbClientEventRecorder(
+            x.GetRequiredService<IOptions<WarpConfiguration>>().Value.CallLogBufferCapacity));
+        services.TryAddSingleton<IClientEventRecorder>(x => x.GetRequiredService<DbClientEventRecorder>());
+        services.TryAddEnumerable(ServiceDescriptor.Singleton(typeof(IHostedService), typeof(ClientEventFlusher<>).MakeGenericType(contextType)));
     }
 
     private static Type ResolveContextType(IWarpBuilder builder)
