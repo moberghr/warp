@@ -80,9 +80,9 @@ public abstract class ClientSchemaUpgradeTestsBase : IAsyncLifetime
         ];
         upgrade.Select(Describe).ShouldBe(expected, ignoreOrder: true);
 
-        // EF puts every drop first. The release note tells a host to move this one to the end of Up(), so the old index
-        // serves reads until the new one is built: applied here in that order. If EF ever orders it last by itself,
-        // this fails and the note's instruction can go.
+        // EF puts every drop first. The release note offers moving this one to the end of Up(), so the old index serves
+        // reads until the new one is built: applied here in that order. If EF ever orders it last by itself, this fails
+        // and the note's advice can go.
         var drop = upgrade[0].ShouldBeOfType<DropIndexOperation>();
         drop.Name.ShouldEndWith("_timestamp", Case.Insensitive);
         List<MigrationOperation> ordered = [.. upgrade.Skip(1), drop];

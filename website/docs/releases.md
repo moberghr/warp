@@ -120,14 +120,17 @@ Clicking a frontend opens its own page: errors and error-free sessions against t
 **Additive.** Generate it with `dotnet ef migrations add <Name>` and apply it before any process of this release starts: an older process ignores the new column and table, a new one fails without them.
 
 - A nullable `Fingerprint` column (string, 64) on the client event table (`ClientEventLog`), and an index on `Application`, `Fingerprint`, `Timestamp`. No backfill.
-- The index on `Application`, `Timestamp` of the same table is replaced by a new one on `Application`, `Timestamp`, `Type` that also includes `SessionId` and `Release`, so a frontend's page counts sessions (and on SQL Server lists errors) without reading the events themselves. SQLite cannot include columns, so there it is the three key columns. **Edit the generated migration:** EF drops the old index first; move its `DropIndex` (`IX_ClientEventLog_Application_Timestamp`, or the name your naming convention gives it) to the end of `Up()`, so reads keep the old index until the new one is built.
+- The index on `Application`, `Timestamp` of the same table is replaced by a new one on `Application`, `Timestamp`, `Type` that also includes `SessionId` and `Release`, so a frontend's page counts sessions (and on SQL Server lists errors) without reading the events themselves. SQLite cannot include columns, so there it is the three key columns.
 - A new table `ErrorGroupRelease`: `Id`, `ErrorGroupId` (foreign key to `ErrorGroup`, cascade delete), `Application`, `Release`, `FirstSeenAt`, with an index on `ErrorGroupId`.
 
 What the statements lock, while they run:
 
 - Adding the nullable column and creating the new table only change the catalog: a short exclusive lock, no rewrite of the rows.
-- Building an index lets the table be read but makes writes to it wait: a `SHARE` lock on PostgreSQL, a shared table lock on SQL Server, and the database's single write lock on SQLite, which holds up every write to that database file. Dropping the old index takes a short exclusive lock; at the end of `Up()` that lock is the last statement's, so readers wait only for the commit. Left where EF puts it, the drop's lock is held until the migration commits, and reads of the table wait for the whole migration.
-- The table holds at most `ClientEventLogRetentionCount` events per application, so the builds are short, but events that arrive meanwhile wait in memory and are dropped if the build outlasts the database command timeout or the buffer fills. On a large table you can edit the generated migration to build the indexes `CONCURRENTLY` (PostgreSQL, outside a transaction) or `WITH (ONLINE = ON)` (SQL Server editions that support it).
+- Building an index lets the table be read but makes writes to it wait: a `SHARE` lock on PostgreSQL, a shared table lock on SQL Server, and the database's single write lock on SQLite, which holds up every write to that database file.
+- EF drops the old `(Application, Timestamp)` index first, and the drop's exclusive lock lasts until the migration commits. So, with the migration as EF generates it, reads of the client event table wait until the migration commits; they are never served without an index. The table holds at most `ClientEventLogRetentionCount` events per application, so this is short.
+- Events that arrive meanwhile wait in memory, and are dropped if the migration outlasts the database command timeout or the buffer fills.
+
+On a large table you can avoid those waits by editing the generated migration: move the `DropIndex` of `IX_ClientEventLog_Application_Timestamp` (or the name your naming convention gives it) to the end of `Up()`, so reads use the old index until the new one is built and wait only for the commit; and build the indexes `CONCURRENTLY` (PostgreSQL, outside a transaction) or `WITH (ONLINE = ON)` (SQL Server editions that support it).
 
 ## 9.1.0
 
