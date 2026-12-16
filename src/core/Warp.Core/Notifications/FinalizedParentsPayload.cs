@@ -57,25 +57,34 @@ internal static class FinalizedParentsPayload
     /// <summary>
     /// Folds many payloads into as few as carry the same ids: the parents and the settled jobs of all of
     /// them, each once, split so no payload names more than <see cref="MaxIds"/>. A payload that says
-    /// "unknown" (empty, or one this version cannot read) asks the receiver to check everything, which
-    /// covers every other payload too, so the result is then that one "unknown" (null).
+    /// "unknown" (empty, or one this version cannot read) asks the receiver to sweep, and is kept as one
+    /// "unknown" (null) beside the known ids: a sweep covers one slice of the parents at a time, so it does
+    /// not stand in for the ids the others name.
     /// </summary>
     internal static List<string?> Merge(IEnumerable<string?> payloads)
     {
         var parents = new HashSet<Guid>();
         var settled = new HashSet<Guid>();
+        var unknown = false;
         foreach (var payload in payloads)
         {
             if (!TryParse(payload, out var someParents, out var someSettled))
             {
-                return [null];
+                unknown = true;
+
+                continue;
             }
 
             parents.UnionWith(someParents);
             settled.UnionWith(someSettled);
         }
 
-        var merged = new List<string?>();
+        List<string?> merged = unknown ? [null] : [];
+        if (unknown && parents.Count == 0 && settled.Count == 0)
+        {
+            return merged;
+        }
+
         var parentList = parents.ToList();
         var settledList = settled.ToList();
         var p = 0;
