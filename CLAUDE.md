@@ -36,7 +36,7 @@
 - **Test (SQL Server):** `... -- --filter-trait "Category=SqlServer"` (~1,910 tests)
 - **Test (SQLite):** `... -- --filter-trait "Category=Sqlite"` (~2,170 tests, no database container; the SQS bridge bases start Floci)
 - **Format:** `dotnet format --verbosity quiet`
-- **Frontend (from `src/ui/`):** `npm install && npm run dev` (Vite on :5173, proxies `/api` → :5000)
+- **Frontend (from `src/ui/`):** `npm install && npm run dev` (Vite on localhost:5173, proxies `/warp` → `http://localhost:5104`; `--mode demo` serves demo data with no proxy)
 
 For framework-specific guidance, see `.claude/skills/tech-stack-dotnet/SKILL.md` (in plugin cache).
 
