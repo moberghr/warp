@@ -468,8 +468,10 @@ public class JobCommandService<TContext> : IJobCommandService
             result.Succeeded += TimesPassed(passed, ids);
         }
 
-        await _context.SaveChangesAsync();
+        // Accepted only once committed: a commit that fails leaves every entity in the state it was saved from.
+        await _context.SaveChangesAsync(acceptAllChangesOnSuccess: false);
         await transaction.CommitAsync();
+        _context.ChangeTracker.AcceptAllChanges();
 
         return (result, deletedIds, parentsOfDeleted);
     }
@@ -482,19 +484,70 @@ public class JobCommandService<TContext> : IJobCommandService
     // it stay. Without a classifier (no provider registered one) nothing is retried.
     private async Task<T> RetryChunkOnDeadlockAsync<T>(Func<Task<T>> chunk)
     {
+        var before = SnapshotTracked();
         var attempt = 1;
         while (true)
         {
             try
             {
-                return await chunk();
+                var result = await chunk();
+                DetachAllBut(before);
+
+                return result;
             }
-            catch (Exception ex) when (attempt < MaxChunkAttempts && _exceptionClassifier?.IsTransientDeadlock(ex) == true)
+            catch (Exception ex)
             {
-                // What the rolled-back attempt staged in the change tracker (log rows, counters, tracked parents)
-                // was never saved; the next attempt stages its own.
-                _context.ChangeTracker.Clear();
+                // Never saved: the next attempt stages its own, and a caller that catches the error must not save it.
+                DetachAllBut(before);
+                RestoreValues(before);
+
+                if (attempt >= MaxChunkAttempts || _exceptionClassifier?.IsTransientDeadlock(ex) != true)
+                {
+                    throw;
+                }
+
                 attempt++;
+            }
+        }
+    }
+
+    // What the caller tracks in this context, with its values. Normally nothing (Warp's own context, rule 2.14), but
+    // the context can be the application's, with unsaved entities of its own.
+    private Dictionary<object, List<(string Name, object? Value, bool IsModified)>> SnapshotTracked() =>
+        _context.ChangeTracker.Entries()
+            .ToDictionary(
+                x => x.Entity,
+                x => x.Properties.Select(y => (y.Metadata.Name, y.CurrentValue, y.IsModified)).ToList(),
+                ReferenceEqualityComparer.Instance);
+
+    // A chunk leaves nothing of its own tracked, so the next one reads its parents fresh.
+    private void DetachAllBut(Dictionary<object, List<(string Name, object? Value, bool IsModified)>> before)
+    {
+        foreach (var entry in _context.ChangeTracker.Entries().Where(x => !before.ContainsKey(x.Entity)).ToList())
+        {
+            entry.State = EntityState.Detached;
+        }
+    }
+
+    // A requeue changes a tracked parent (JobCount, state). One the caller already tracked gets its values back, or
+    // the next attempt would count on top of the rolled-back one.
+    private void RestoreValues(Dictionary<object, List<(string Name, object? Value, bool IsModified)>> before)
+    {
+        foreach (var (entity, values) in before)
+        {
+            var entry = _context.Entry(entity);
+            foreach (var (name, value, isModified) in values)
+            {
+                var property = entry.Property(name);
+                if (!Equals(property.CurrentValue, value))
+                {
+                    property.CurrentValue = value;
+                }
+
+                if (property.IsModified != isModified)
+                {
+                    property.IsModified = isModified;
+                }
             }
         }
     }
@@ -758,8 +811,10 @@ public class JobCommandService<TContext> : IJobCommandService
             }
         }
 
-        await _context.SaveChangesAsync();
+        // Accepted only once committed: a commit that fails leaves every entity in the state it was saved from.
+        await _context.SaveChangesAsync(acceptAllChangesOnSuccess: false);
         await transaction.CommitAsync();
+        _context.ChangeTracker.AcceptAllChanges();
 
         return (result, queues, flippedForMeter);
     }

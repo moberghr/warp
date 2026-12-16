@@ -7,6 +7,7 @@ using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.Extensions.Options;
 using Shouldly;
 using Warp.Core;
+using Warp.Core.Data;
 using Warp.Core.Data.Entities;
 using Warp.Core.Data.Queries;
 using Warp.Core.Entities;
@@ -404,6 +405,53 @@ public abstract class CancellationModeTestsBase : IAsyncLifetime
         (await readCtx.Set<Counter>().AsNoTracking().Where(x => x.Key == statKey).SumAsync(x => (long)x.Value, ct)).ShouldBe(2);
     }
 
+    // The context can be the application's, with entities of its own tracked. A chunk rolled back at its commit, after
+    // everything was saved, gives them back as they were: the unsaved one still Added, the tracked parent not yet
+    // counted. The attempt that commits then saves the caller's entity with its own, once.
+    [TimedFact]
+    public async Task BulkRequeueJobs_ChunkRetried_KeepsWhatTheCallerTracks()
+    {
+        // Arrange
+        var ct = Xunit.TestContext.Current.CancellationToken;
+        var parentId = await InsertJobAsync(State.Completed, kind: JobKind.Batch);
+        var childId = await InsertJobAsync(State.Failed, parent: parentId);
+        var failure = new FailTheFirstCommit();
+        await using var context = CreateContextWith(failure);
+        var parent = await context.Set<Job>().SingleAsync(x => x.Id == parentId, ct);
+        var pending = new Job
+        {
+            Id = Guid.NewGuid(),
+            Kind = JobKind.Job,
+            CurrentState = State.Scheduled,
+            CreateTime = DateTime.UtcNow,
+            ScheduleTime = DateTime.UtcNow.AddHours(1),
+            Queue = "default",
+        };
+        context.Set<Job>().Add(pending);
+        var atRetry = string.Empty;
+        failure.OnSecondTransaction = () => atRetry = $"{context.Entry(pending).State}, {context.Entry(parent).State}, {parent.JobCount}";
+        var svc = new JobCommandService<TestContext>(
+            context,
+            TimeProvider.System,
+            Options.Create(new WarpConfiguration()),
+            Warp.Tests.Helpers.TestTasks.NullTransport,
+            Warp.Tests.Helpers.TestTasks.QueriesFor(context),
+            new ServerTaskSignals<TestContext>(),
+            failure);
+
+        // Act
+        var result = await svc.BulkRequeueJobs([childId]);
+
+        // Assert
+        atRetry.ShouldBe("Added, Unchanged, 0");
+        result.Succeeded.ShouldBe(1);
+        context.ChangeTracker.Entries().Select(x => x.Entity).ShouldBe([parent, pending], ignoreOrder: true);
+        var readCtx = _fixture.CreateContext();
+        (await readCtx.Set<Job>().AsNoTracking().CountAsync(x => x.Id == pending.Id, ct)).ShouldBe(1);
+        (await readCtx.Set<Job>().AsNoTracking().SingleAsync(x => x.Id == parentId, ct)).JobCount.ShouldBe(1);
+        (await readCtx.Set<JobLog>().AsNoTracking().CountAsync(x => x.JobId == childId, ct)).ShouldBe(1);
+    }
+
     // A job passed to the bulk delete is committed by a publisher only after the bulk delete's lock statement, and
     // another caller deletes it before the bulk delete's update. The bulk delete locks only what it read before it
     // locked, so it skips the job as missing: it does not count, log or announce the other caller's delete.
@@ -735,6 +783,40 @@ public abstract class CancellationModeTestsBase : IAsyncLifetime
             }
 
             return result;
+        }
+    }
+
+    // Fails the first commit with an error that it classifies as a deadlock itself.
+    private sealed class FailTheFirstCommit : DbTransactionInterceptor, IDatabaseExceptionClassifier
+    {
+        private const string Failure = "deadlock at commit";
+        private int _commits;
+        private int _transactions;
+
+        public Action? OnSecondTransaction { get; set; }
+
+        public bool IsUniqueConstraintViolation(DbUpdateException ex) => false;
+
+        public bool IsTransientDeadlock(Exception ex) => string.Equals(ex.Message, Failure, StringComparison.Ordinal);
+
+        public override ValueTask<InterceptionResult<DbTransaction>> TransactionStartingAsync(DbConnection connection, TransactionStartingEventData eventData, InterceptionResult<DbTransaction> result, CancellationToken cancellationToken = default)
+        {
+            if (++_transactions == 2)
+            {
+                OnSecondTransaction?.Invoke();
+            }
+
+            return ValueTask.FromResult(result);
+        }
+
+        public override ValueTask<InterceptionResult> TransactionCommittingAsync(DbTransaction transaction, TransactionEventData eventData, InterceptionResult result, CancellationToken cancellationToken = default)
+        {
+            if (++_commits == 1)
+            {
+                throw new InvalidOperationException(Failure);
+            }
+
+            return ValueTask.FromResult(result);
         }
     }
 }
