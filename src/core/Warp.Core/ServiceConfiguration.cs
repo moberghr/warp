@@ -158,8 +158,8 @@ public static class ServiceConfiguration
         {
             var context = x.GetRequiredService<IWarpContext>();
 
-            // Only on Warp's own lease does a bulk call retry a deadlock: that clears the change tracker, which on
-            // the application's context can hold unsaved entities of the application.
+            // Only on Warp's own lease does a command clear the change tracker and a bulk call retry a deadlock: on
+            // the application's context the tracker can hold unsaved entities of the application.
             return new JobCommandService<TContext>(
                 context.Context,
                 x.GetRequiredService<TimeProvider>(),

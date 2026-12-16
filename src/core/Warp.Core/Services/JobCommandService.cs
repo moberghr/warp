@@ -1,6 +1,5 @@
 using System.Globalization;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.EntityFrameworkCore.ChangeTracking;
 using Microsoft.Extensions.Options;
 using Warp.Core.Data;
 using Warp.Core.Data.Entities;
@@ -46,7 +45,7 @@ public interface IJobCommandService
     Task<BulkResultModel> CancelBatch(Guid batchId);
 }
 
-public class JobCommandService<TContext> : IJobCommandService
+internal sealed class JobCommandService<TContext> : IJobCommandService
     where TContext : DbContext
 {
     private const string StatsRequeued = "stats:requeued";
@@ -61,14 +60,12 @@ public class JobCommandService<TContext> : IJobCommandService
     private readonly ServerTaskSignals<TContext> _signals;
     private readonly IDatabaseExceptionClassifier? _leaseClassifier;
 
-    public JobCommandService(TContext context, TimeProvider timeProvider, IOptions<WarpConfiguration> configuration, IWarpNotificationTransport notificationTransport, IWarpSqlQueries<TContext> sqlQueries, ServerTaskSignals<TContext> signals)
-        : this((DbContext)context, timeProvider, configuration, notificationTransport, sqlQueries, signals)
-    {
-    }
-
-    // The Warp context (rule 2.14): AddWarp passes IWarpContext.Context, which is not a TContext. The classifier comes
-    // with a lease of Warp's own context only, and turns on the bulk calls' deadlock retry (RetryOnDeadlockAsync).
-    internal JobCommandService(DbContext context, TimeProvider timeProvider, IOptions<WarpConfiguration> configuration, IWarpNotificationTransport notificationTransport, IWarpSqlQueries<TContext> sqlQueries, ServerTaskSignals<TContext> signals, IDatabaseExceptionClassifier? leaseClassifier = null)
+    // The Warp context (rule 2.14): AddWarp passes IWarpContext.Context. The classifier comes with a lease of Warp's own
+    // context only: there every command starts from an empty change tracker (StartCommand) and a bulk chunk rolled back
+    // to break a deadlock is retried (RetryOnDeadlockAsync). Without it, IWarpContext fell back to the application's
+    // scoped context, whose change tracker holds the application's own unsaved entities, so neither happens. The
+    // fallback's removal (the follow-up to #506) removes this condition: the service then always owns its context.
+    public JobCommandService(DbContext context, TimeProvider timeProvider, IOptions<WarpConfiguration> configuration, IWarpNotificationTransport notificationTransport, IWarpSqlQueries<TContext> sqlQueries, ServerTaskSignals<TContext> signals, IDatabaseExceptionClassifier? leaseClassifier = null)
     {
         _leaseClassifier = leaseClassifier;
         _context = context;
@@ -81,9 +78,10 @@ public class JobCommandService<TContext> : IJobCommandService
 
     public async Task CancelJob(Guid jobId)
     {
+        StartCommand();
         await using var transaction = await _context.Database.BeginTransactionAsync();
 
-        var job = await LockJobAsync(jobId);
+        var job = await _sqlQueries.LockJobByIdWaitAsync(_context, jobId, default);
 
         if (job == null)
         {
@@ -120,9 +118,10 @@ public class JobCommandService<TContext> : IJobCommandService
 
     public async Task DeleteJob(Guid jobId)
     {
+        StartCommand();
         await using var transaction = await _context.Database.BeginTransactionAsync();
 
-        var job = await LockJobAsync(jobId);
+        var job = await _sqlQueries.LockJobByIdWaitAsync(_context, jobId, default);
 
         if (job == null)
         {
@@ -192,9 +191,10 @@ public class JobCommandService<TContext> : IJobCommandService
 
     public async Task RequeueJob(Guid jobId)
     {
+        StartCommand();
         await using var transaction = await _context.Database.BeginTransactionAsync();
 
-        var job = await LockJobAsync(jobId);
+        var job = await _sqlQueries.LockJobByIdWaitAsync(_context, jobId, default);
 
         if (job == null)
         {
@@ -224,7 +224,7 @@ public class JobCommandService<TContext> : IJobCommandService
         Job? parent = null;
         if (job.ParentJobId != null)
         {
-            parent = await LockJobAsync(job.ParentJobId.Value);
+            parent = await _sqlQueries.LockJobByIdWaitAsync(_context, job.ParentJobId.Value, default);
             if (parent != null)
             {
                 parent.JobCount++;
@@ -372,6 +372,7 @@ public class JobCommandService<TContext> : IJobCommandService
         var parentsOfDeleted = new HashSet<Guid>();
         var deletedIds = new List<Guid>();
 
+        StartCommand();
         await using var transaction = await _context.Database.BeginTransactionAsync();
         var candidateIds = candidates.Keys.Order().ToList();
         await _sqlQueries.LockJobsByIdWaitAsync(_context, candidateIds, default);
@@ -491,9 +492,8 @@ public class JobCommandService<TContext> : IJobCommandService
     // Lock order alone cannot rule a deadlock out: RequeueJob locks a child before its parent, a bulk call locks its
     // rows in id order, and a parent can start running again (a child requeued) between a bulk call's read and its
     // lock. When the attempts run out the error reaches the caller; every attempt was rolled back whole, chunks
-    // committed before it stay. Only on a lease of Warp's own context, where everything tracked is the failed attempt's
-    // own and can be cleared. On the application's context there is no classifier: the deadlock reaches the caller, and
-    // its change tracker is left alone.
+    // committed before it stay. Each attempt starts from an empty change tracker (StartCommand). Only on a lease of
+    // Warp's own context: see the constructor.
     private async Task<T> RetryOnDeadlockAsync<T>(Func<Task<T>> attemptAsync)
     {
         var attempt = 1;
@@ -505,7 +505,6 @@ public class JobCommandService<TContext> : IJobCommandService
             }
             catch (Exception ex) when (attempt < MaxChunkAttempts && _leaseClassifier?.IsTransientDeadlock(ex) == true)
             {
-                _context.ChangeTracker.Clear();
                 attempt++;
             }
         }
@@ -696,6 +695,7 @@ public class JobCommandService<TContext> : IJobCommandService
         var flippedForMeter = new List<(string? Type, string Queue)>();
         var queueById = requeueable.ToDictionary(x => x.Id, x => string.IsNullOrEmpty(x.Queue) ? "default" : x.Queue);
 
+        StartCommand();
         await using var transaction = await _context.Database.BeginTransactionAsync();
 
         // Every row this chunk may flip is locked first, in id order, in one statement: the order two
@@ -794,48 +794,14 @@ public class JobCommandService<TContext> : IJobCommandService
                 .SetProperty(j => j.ExpireAt, j => j.CurrentState == State.Completed || j.CurrentState == State.Failed ? null : j.ExpireAt)
                 .SetProperty(j => j.CurrentState, j => j.CurrentState == State.Completed || j.CurrentState == State.Failed ? reopened : j.CurrentState));
 
-    // Locks a job's row and returns it as it is under the lock. For a job the context already tracks (an earlier call
-    // in the scope, or the application on its own context) EF returns that instance with the values it had then, and
-    // what another caller committed since would be overwritten (a parent's JobCount) or decided on (a state). So its
-    // values are read again, except those the application changed and has not saved.
-    private async Task<Job?> LockJobAsync(Guid jobId)
+    // A command reads every job it changes under its own lock: a job an earlier command in the scope left tracked would
+    // come back from the locking query with the values it had then, and a parent's JobCount another caller raised since
+    // would be written over. Only on Warp's own lease (see the constructor).
+    private void StartCommand()
     {
-        var tracked = FindTracked(jobId);
-        var job = await _sqlQueries.LockJobByIdWaitAsync(_context, jobId, default);
-        if (job == null || tracked == null)
+        if (_leaseClassifier is not null)
         {
-            return job;
-        }
-
-        tracked.DetectChanges();
-        var stored = await tracked.GetDatabaseValuesAsync();
-        foreach (var property in tracked.Properties.Where(x => !x.IsModified))
-        {
-            var value = stored![property.Metadata];
-            if (!Equals(property.CurrentValue, value))
-            {
-                property.OriginalValue = value;
-                property.CurrentValue = value;
-                property.IsModified = false;
-            }
-        }
-
-        return job;
-    }
-
-    // A lookup by key. ChangeTracker.Entries, and Local while automatic detection is on, first detect changes over
-    // everything tracked, which a requeue would do with a row lock held.
-    private EntityEntry<Job>? FindTracked(Guid jobId)
-    {
-        var autoDetect = _context.ChangeTracker.AutoDetectChangesEnabled;
-        _context.ChangeTracker.AutoDetectChangesEnabled = false;
-        try
-        {
-            return _context.Set<Job>().Local.FindEntry(jobId);
-        }
-        finally
-        {
-            _context.ChangeTracker.AutoDetectChangesEnabled = autoDetect;
+            _context.ChangeTracker.Clear();
         }
     }
 

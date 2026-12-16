@@ -114,7 +114,7 @@ public static class TestTasks
         return QueriesFor(context);
     }
 
-    public static JobCommandService<TContext> CreateJobCommandService<TContext>(TContext context, TimeProvider? timeProvider = null, ServerTaskSignals<TContext>? signals = null)
+    public static IJobCommandService CreateJobCommandService<TContext>(TContext context, TimeProvider? timeProvider = null, ServerTaskSignals<TContext>? signals = null)
         where TContext : DbContext
     {
         return new JobCommandService<TContext>(

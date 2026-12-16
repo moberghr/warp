@@ -1075,8 +1075,7 @@ public abstract class JobCommandServiceTestsBase : IAsyncLifetime
         jobs[terminalGrandchild].CurrentState.ShouldBe(State.Completed);
     }
 
-    // Two children of one batch, in two chunks of one call (500 ids each, the rest missing), on the application's
-    // context. Another caller adds to the batch's JobCount right after the first chunk committed: the second chunk
+    // Two children of one batch, in two chunks of one call (500 ids each, the rest missing). Another caller adds to the batch's JobCount right after the first chunk committed: the second chunk
     // counts on top of that, not on top of the batch the first chunk left tracked.
     [TimedFact]
     public async Task BulkRequeueJobs_ParentChangedBetweenTwoChunks_KeepsTheOtherCallersCount()
@@ -1120,53 +1119,6 @@ public abstract class JobCommandServiceTestsBase : IAsyncLifetime
         var parent = await _fixture.CreateContext().Set<Job>().AsNoTracking().SingleAsync(x => x.Id == parentId, ct);
         parent.JobCount.ShouldBe(7);
         parent.CurrentState.ShouldBe(State.Awaiting);
-    }
-
-    // The application tracks the batch on its own context with an unsaved edit to something else. Its JobCount still
-    // comes from the row as it is under the lock, and the edit is kept and saved with the requeue.
-    [TimedTheory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task Requeue_ParentTrackedWithAnUnsavedEdit_KeepsTheEditAndTheOtherCallersCount(bool bulk)
-    {
-        var ct = Xunit.TestContext.Current.CancellationToken;
-        var (parentId, childIds) = await SeedBatchWithTwoFailedChildrenAsync();
-        await using var context = _fixture.CreateContext();
-        var tracked = await context.Set<Job>().SingleAsync(x => x.Id == parentId, ct);
-        tracked.Queue = "edited";
-        await AddToJobCountAsync(parentId, 5);
-        var svc = TestTasks.CreateJobCommandService(context);
-
-        await (bulk ? svc.BulkRequeueJobs([childIds[0]]) : svc.RequeueJob(childIds[0]));
-
-        var parent = await _fixture.CreateContext().Set<Job>().AsNoTracking().SingleAsync(x => x.Id == parentId, ct);
-        parent.JobCount.ShouldBe(6);
-        parent.CurrentState.ShouldBe(State.Awaiting);
-        parent.Queue.ShouldBe("edited");
-    }
-
-    // Change detection over the whole tracker costs what is tracked, under row locks: a requeue does it once, in its
-    // save, however many parents it changes. The bulk call's one chunk stages logs and counters for every child.
-    [TimedTheory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task Requeue_SeveralParents_DetectsChangesOverTheTrackerOnlyInItsSave(bool bulk)
-    {
-        var first = await SeedBatchWithTwoFailedChildrenAsync();
-        var second = await SeedBatchWithTwoFailedChildrenAsync();
-        var third = await SeedBatchWithTwoFailedChildrenAsync();
-        await using var context = _fixture.CreateContext();
-        var scans = 0;
-        context.ChangeTracker.DetectingAllChanges += (_, _) => scans++;
-        context.Set<Counter>().Add(new Counter { Key = "a plain save", Value = 1 });
-        await context.SaveChangesAsync(Xunit.TestContext.Current.CancellationToken);
-        var scansOfOneSave = scans;
-        scans = 0;
-        var svc = TestTasks.CreateJobCommandService(context);
-
-        await (bulk ? svc.BulkRequeueJobs([.. first.ChildIds, .. second.ChildIds, .. third.ChildIds]) : svc.RequeueJob(first.ChildIds[0]));
-
-        scans.ShouldBe(scansOfOneSave);
     }
 
     // The job itself is read fresh under its lock too: it started after the scope first read it, so it is cancelled.

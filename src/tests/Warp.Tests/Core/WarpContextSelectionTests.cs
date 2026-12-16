@@ -128,8 +128,8 @@ public sealed class WarpContextSelectionTests
         }
     }
 
-    // A bulk call retries a deadlock by clearing the change tracker, so on the application's context it does not: the
-    // error reaches the caller after one attempt, and what the application tracks is as it was.
+    // Until the fallback to the application's context goes, a command there neither clears the change tracker nor
+    // retries a deadlock: the error reaches the caller after one attempt, and what the application tracks is as it was.
     [TimedTheory]
     [InlineData(false)]
     [InlineData(true)]
