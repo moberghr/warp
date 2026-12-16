@@ -29,4 +29,10 @@ public enum ServerTaskSignal
     /// received via <c>NotificationListenerTask</c>.
     /// </summary>
     JobEnqueued = 3,
+
+    /// <summary>
+    /// A frontend application or one of its ingest keys changed (§8.27) — wake the refresher of the ingest
+    /// endpoint's key table.
+    /// </summary>
+    ClientKeysChanged = 4,
 }

@@ -14,12 +14,15 @@ public enum NotificationKind : byte
 
     // Child reached terminal state → wake Orchestrator (cross-server).
     JobFinalized = 3,
+
+    // A frontend application or one of its ingest keys changed → ingest processes reload their key table (§8.27).
+    ClientKeysChanged = 4,
 }
 
 /// <summary>
 /// Event payload carried over the notification transport. <paramref name="Queue"/> is the queue for
 /// <see cref="NotificationKind.JobEnqueued"/>. For <see cref="NotificationKind.JobFinalized"/> it carries
 /// the parents of the finished jobs (written and read by <c>FinalizedParentsPayload</c>), or null when
-/// the sender cannot name them. Null for <see cref="NotificationKind.MessageEnqueued"/>.
+/// the sender cannot name them. Null for <see cref="NotificationKind.MessageEnqueued"/> and <see cref="NotificationKind.ClientKeysChanged"/>.
 /// </summary>
 public readonly record struct Notification(NotificationKind Kind, string? Queue);

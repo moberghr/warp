@@ -524,6 +524,7 @@ public sealed class SqlServerNotificationTransport : IWarpNotificationTransport
             NotificationKind.JobEnqueued => "J:" + (queue ?? "default"),
             NotificationKind.MessageEnqueued => "M:",
             NotificationKind.JobFinalized => "F:" + queue,
+            NotificationKind.ClientKeysChanged => "C:",
             _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, "Unknown notification kind"),
         };
     }
@@ -547,6 +548,9 @@ public sealed class SqlServerNotificationTransport : IWarpNotificationTransport
                 return true;
             case 'F':
                 notification = new Notification(NotificationKind.JobFinalized, raw.Length > 2 ? raw.Substring(2) : null);
+                return true;
+            case 'C':
+                notification = new Notification(NotificationKind.ClientKeysChanged, null);
                 return true;
             default:
                 return false;

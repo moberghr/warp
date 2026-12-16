@@ -144,6 +144,9 @@ internal static class NotificationDispatch
                 case NotificationKind.JobFinalized:
                     FinalizedParentsPayload.Signal(signals, notifications[i].Queue);
                     break;
+                case NotificationKind.ClientKeysChanged:
+                    signals.SignalClientKeysChanged();
+                    break;
                 default:
                     break;
             }

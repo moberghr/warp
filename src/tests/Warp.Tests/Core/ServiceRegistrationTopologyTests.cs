@@ -258,6 +258,20 @@ public class ServiceRegistrationTopologyTests
     }
 
     [TimedFact]
+    public void AddWarp_Only_ResolvesTheClientAppServices()
+    {
+        // A dashboard-only host manages the keys another process accepts (§8.27), with no AddClientObservability.
+        var services = NewServices();
+        services.AddWarp<TestContext>(_ => { });
+
+        using var sp = services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true });
+        using var scope = sp.CreateScope();
+
+        scope.ServiceProvider.GetService<IClientAppQueryService>().ShouldNotBeNull();
+        scope.ServiceProvider.GetService<IClientAppCommandService>().ShouldNotBeNull();
+    }
+
+    [TimedFact]
     public void AddMetricBoard_CalledTwice_RegistersOneSeederAndOneMergedBoard()
     {
         var services = NewServices();

@@ -10,6 +10,7 @@ using Microsoft.Extensions.Options;
 using Warp.Core.Adapters;
 using Warp.Core.BackgroundServices;
 using Warp.Core.Bridging;
+using Warp.Core.ClientObservability;
 using Warp.Core.Data.Converters;
 using Warp.Core.Data.Entities;
 using Warp.Core.Data.Queries;
@@ -234,6 +235,19 @@ public static class ServiceConfiguration
         // ClientEventLog table is always in the schema (§2.11); AddClientObservability() gates only the
         // recorder/flusher/ingest endpoint plus the addons flag (§8.27).
         services.TryAddScoped<IClientEventQueryService>(x => new ClientEventQueryService<TContext>(x.GetRequiredService<IWarpContext>().Context));
+
+        // Frontend applications and their ingest keys (§8.27), by AddWarp so a dashboard-only process manages them. The
+        // marker and the options say whether THIS process also records client events; neither decides what is stored.
+        services.TryAddScoped<IClientAppQueryService>(x => new ClientAppQueryService<TContext>(
+            x.GetRequiredService<IWarpContext>().Context,
+            x.GetRequiredService<IOptions<WarpClientObservabilityOptions>>(),
+            x.GetService<IClientObservabilityMarker>()));
+        services.TryAddScoped<IClientAppCommandService>(x => new ClientAppCommandService<TContext>(
+            x.GetRequiredService<IWarpContext>().Context,
+            x.GetRequiredService<TimeProvider>(),
+            x.GetRequiredService<ServerTaskSignals<TContext>>(),
+            x.GetRequiredService<IWarpNotificationTransport>(),
+            x.GetRequiredService<ILogger<ClientAppCommandService<TContext>>>()));
 
         // Records an error no job, request or call carries (an unmappable bridge message) into the issue pipeline (§8.29).
         services.TryAddSingleton<IErrorOccurrenceRecorder, ErrorOccurrenceRecorder>();
@@ -657,6 +671,8 @@ public static class ServiceConfiguration
         AddWebhookEndpointEntity(modelBuilder, schema);
         AddEndpointCallLogEntity(modelBuilder, schema);
         AddClientEventLogEntity(modelBuilder, schema);
+        AddClientAppEntity(modelBuilder, schema);
+        AddClientAppKeyEntity(modelBuilder, schema);
         AddApplicationInstanceEntity(modelBuilder, schema);
         AddApplicationInstanceLogEntity(modelBuilder, schema);
         AddApplicationDeployEntity(modelBuilder, schema);
@@ -1324,6 +1340,54 @@ public static class ServiceConfiguration
         log.HasIndex(p => p.ExpireAt);
 
         log.Metadata.SetSchema(schema);
+    }
+
+    public static void AddClientAppEntity(ModelBuilder modelBuilder, string? schema)
+    {
+        var app = modelBuilder.Entity<ClientApp>();
+
+        app.Property(p => p.Id);
+        app.HasKey(p => p.Id);
+
+        app.Property(p => p.Name).HasMaxLength(200).IsRequired();
+        app.Property(p => p.AllowedOrigins).HasMaxLength(4000);
+        app.Property(p => p.IngestUrl).HasMaxLength(500);
+        app.Property(p => p.CreatedAt);
+        app.Property(p => p.CreatedBy).HasMaxLength(200).IsRequired();
+        app.Property(p => p.UpdatedAt);
+
+        // Settles two creations of one name at once; the command service also refuses a name that differs in case only.
+        app.HasIndex(p => p.Name).IsUnique();
+
+        app.Metadata.SetSchema(schema);
+    }
+
+    public static void AddClientAppKeyEntity(ModelBuilder modelBuilder, string? schema)
+    {
+        var key = modelBuilder.Entity<ClientAppKey>();
+
+        key.Property(p => p.Id);
+        key.HasKey(p => p.Id);
+
+        key.Property(p => p.ClientAppId);
+        key.Property(p => p.Key).HasMaxLength(100).IsRequired();
+        key.Property(p => p.Label).HasMaxLength(100);
+        key.Property(p => p.CreatedAt);
+        key.Property(p => p.CreatedBy).HasMaxLength(200).IsRequired();
+        key.Property(p => p.DisabledAt);
+        key.Property(p => p.DisabledBy).HasMaxLength(200);
+        key.Property(p => p.LastUsedAt);
+
+        // A key string maps to exactly one application.
+        key.HasIndex(p => p.Key).IsUnique();
+        key.HasIndex(p => p.ClientAppId);
+
+        key.HasOne<ClientApp>()
+            .WithMany()
+            .HasForeignKey(p => p.ClientAppId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        key.Metadata.SetSchema(schema);
     }
 
     public static void AddClientEventLogEntity(ModelBuilder modelBuilder, string? schema)

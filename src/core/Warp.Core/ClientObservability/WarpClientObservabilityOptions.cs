@@ -17,11 +17,25 @@ public sealed class WarpClientObservabilityOptions
     /// <summary>The path the ingest endpoint + browser script are mapped at by <c>MapWarpClientObservability()</c>. The script is served at <c>{IngestPath}/client.js</c>.</summary>
     public string IngestPath { get; set; } = "/warp/ingest";
 
-    /// <summary>Public write-only ingest keys → the TRUSTED application name they authorize (a DSN). Empty ⇒ ingest disabled (endpoint 404s).</summary>
+    /// <summary>Public write-only ingest keys → the TRUSTED application name they authorize (a DSN). Keys created in the dashboard are used beside them. No key of either kind ⇒ ingest disabled (endpoint 404s).</summary>
     public IDictionary<string, string> IngestKeys { get; } = new Dictionary<string, string>(StringComparer.Ordinal);
 
     /// <summary>Browser origins allowed to post (CORS allowlist). Empty ⇒ no cross-origin posts accepted.</summary>
     public ISet<string> AllowedOrigins { get; } = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// The public URL of the ingest endpoint as a browser reaches it, such as <c>https://api.example.com/warp/ingest</c>.
+    /// Only for the dashboard, which fills it into the setup snippet of a frontend application that has no URL of its
+    /// own; set it in the process that serves the dashboard.
+    /// </summary>
+    public string? PublicIngestUrl { get; set; }
+
+    /// <summary>
+    /// How often this process reloads the keys managed in the dashboard (at least one second). The longest a key created
+    /// or disabled in another process takes to apply here; a change made in this process, or announced by
+    /// <c>UseDatabasePush()</c>, applies at once.
+    /// </summary>
+    public TimeSpan KeyRefreshInterval { get; set; } = TimeSpan.FromSeconds(15);
 
     /// <summary>Capture the caller IP (PII, §1.2) — off by default; opt in explicitly.</summary>
     public bool CaptureRemoteIp { get; set; }

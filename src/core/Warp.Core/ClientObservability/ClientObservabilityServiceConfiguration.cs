@@ -40,6 +40,11 @@ public static class ClientObservabilityServiceConfiguration
             return new ClientIngestRateLimiter(o.RateLimitPerMinute, x.GetRequiredService<TimeProvider>());
         });
 
+        // The keys the ingest endpoint accepts: the ones in code, and the dashboard's, which the refresher reloads off the
+        // request path. Under every sink, like the rate limiter: they decide who may post, not where events go.
+        builder.Services.TryAddSingleton<ClientIngestKeyTable>();
+        builder.Services.TryAddEnumerable(ServiceDescriptor.Singleton(typeof(IHostedService), typeof(ClientIngestKeyRefresher<>).MakeGenericType(contextType)));
+
         // The cardinality guard is a process-level singleton (holds the distinct-name sets); needed under any
         // sink that writes counters. Registered with the DB pipeline only (Otel writes no counters).
         if (sink is RecordingSink.Database or RecordingSink.Both)

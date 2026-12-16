@@ -745,6 +745,32 @@ public static class WarpEndpoints
             return session is null ? Results.NotFound() : Results.Ok(session);
         });
 
+        // Frontend applications managed here (§8.27): the applications, their public ingest keys and what the setup snippet
+        // needs. Registered by AddWarp, so a dashboard-only process manages keys that another process accepts.
+        apiGroup.MapGet("client/apps", async ([FromServices] IClientAppQueryService svc, [FromQuery] string? name, CancellationToken ct) =>
+            Results.Ok(await svc.GetApps(name, ct)));
+
+        apiGroup.MapPost("client/apps", async ([FromServices] IClientAppCommandService svc, [FromBody] ClientAppCreateRequest body, HttpContext http, CancellationToken ct) =>
+            ClientAppRequests.ToResult(await svc.Create(body.Name, body.AllowedOrigins, body.IngestUrl, DashboardUser.Name(http), ct)));
+
+        apiGroup.MapPut("client/apps/{id:int}", async ([FromServices] IClientAppCommandService svc, int id, [FromBody] ClientAppSettingsRequest body, HttpContext http, CancellationToken ct) =>
+            ClientAppRequests.ToResult(await svc.UpdateSettings(id, body.AllowedOrigins, body.IngestUrl, DashboardUser.Name(http), ct)));
+
+        apiGroup.MapDelete("client/apps/{id:int}", async ([FromServices] IClientAppCommandService svc, int id, HttpContext http, CancellationToken ct) =>
+            ClientAppRequests.ToResult(await svc.Delete(id, DashboardUser.Name(http), ct)));
+
+        apiGroup.MapPost("client/apps/{id:int}/keys", async ([FromServices] IClientAppCommandService svc, int id, [FromBody] ClientAppKeyCreateRequest body, HttpContext http, CancellationToken ct) =>
+            ClientAppRequests.ToResult(await svc.CreateKey(id, body.Label, DashboardUser.Name(http), ct)));
+
+        apiGroup.MapPost("client/keys/{keyId:int}/enable", async ([FromServices] IClientAppCommandService svc, int keyId, HttpContext http, CancellationToken ct) =>
+            ClientAppRequests.ToResult(await svc.SetKeyEnabled(keyId, isEnabled: true, DashboardUser.Name(http), ct)));
+
+        apiGroup.MapPost("client/keys/{keyId:int}/disable", async ([FromServices] IClientAppCommandService svc, int keyId, HttpContext http, CancellationToken ct) =>
+            ClientAppRequests.ToResult(await svc.SetKeyEnabled(keyId, isEnabled: false, DashboardUser.Name(http), ct)));
+
+        apiGroup.MapDelete("client/keys/{keyId:int}", async ([FromServices] IClientAppCommandService svc, int keyId, HttpContext http, CancellationToken ct) =>
+            ClientAppRequests.ToResult(await svc.DeleteKey(keyId, DashboardUser.Name(http), ct)));
+
         // Error grouping / Issues per §8.29. The query + command services are always registered by AddWarp, so
         // dashboard-only processes resolve them and these data routes are non-nullable. The sidebar Issues nav is
         // always shown as a Core feature with no addons flag. Enum filters bind as nullable strings parsed

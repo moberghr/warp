@@ -35,8 +35,11 @@ public static class WarpClientObservabilityEndpoints
 
         var path = options.IngestPath;
 
-        app.MapPost(path, (Delegate)IngestAsync).AllowAnonymous();
-        app.MapMethods(path, ["OPTIONS"], (Delegate)Preflight).AllowAnonymous();
+        // Without AddClientObservability() (a host that registers the pieces itself) only the keys in code exist.
+        var keys = app.ServiceProvider.GetService<ClientIngestKeyTable>() ?? new ClientIngestKeyTable(Options.Create(options));
+
+        app.MapPost(path, (Delegate)((HttpContext ctx) => IngestAsync(ctx, keys))).AllowAnonymous();
+        app.MapMethods(path, ["OPTIONS"], (Delegate)((HttpContext ctx) => Preflight(ctx, keys))).AllowAnonymous();
         app.MapGet(path + "/client.js", (Delegate)ServeScript).AllowAnonymous();
 
         return app;
@@ -44,37 +47,37 @@ public static class WarpClientObservabilityEndpoints
 
     private static IResult ServeScript() => Results.Text(WarpClientScript.Content, "text/javascript; charset=utf-8");
 
-    private static IResult Preflight(HttpContext ctx)
+    private static IResult Preflight(HttpContext ctx, ClientIngestKeyTable keys)
     {
-        var options = ctx.RequestServices.GetRequiredService<IOptions<WarpClientObservabilityOptions>>().Value;
-        ApplyCors(ctx, options);
+        ApplyCors(ctx, keys);
         ctx.Response.Headers.AccessControlAllowMethods = "POST, OPTIONS";
         ctx.Response.Headers.AccessControlAllowHeaders = "content-type, x-warp-key";
 
         return Results.NoContent();
     }
 
-    private static async Task<IResult> IngestAsync(HttpContext ctx)
+    private static async Task<IResult> IngestAsync(HttpContext ctx, ClientIngestKeyTable keys)
     {
         var options = ctx.RequestServices.GetRequiredService<IOptions<WarpClientObservabilityOptions>>().Value;
 
-        // Ingest disabled unless at least one DSN key is configured (safe default).
-        if (options.IngestKeys.Count == 0)
+        // Ingest disabled unless there is a DSN key, in code or enabled in the dashboard (safe default).
+        if (keys.IsEmpty)
         {
             return Results.NotFound();
         }
 
         // Origin allowlist. A missing Origin is a non-browser/same-origin caller; a same-origin request
         // (Origin == this server's scheme://host) needs no CORS grant. Cross-origin must be allowlisted.
+        // The key is not known yet, so this passes an origin of any application; the key's own are checked below.
         var origin = ctx.Request.Headers.Origin.ToString();
-        if (!string.IsNullOrEmpty(origin)
-            && !string.Equals(origin, $"{ctx.Request.Scheme}://{ctx.Request.Host}", StringComparison.OrdinalIgnoreCase)
-            && !options.AllowedOrigins.Contains(origin))
+        var isCrossOrigin = !string.IsNullOrEmpty(origin)
+            && !string.Equals(origin, $"{ctx.Request.Scheme}://{ctx.Request.Host}", StringComparison.OrdinalIgnoreCase);
+        if (isCrossOrigin && !keys.IsOriginKnown(origin))
         {
             return Results.StatusCode(StatusCodes.Status403Forbidden);
         }
 
-        ApplyCors(ctx, options);
+        ApplyCors(ctx, keys);
 
         // Rate-limit per CALLER IP, BEFORE the body read/parse — the DSN key is public (shipped in the bundle),
         // so keying on it lets any holder exhaust the shared budget; the IP is the meaningful abuse dimension.
@@ -84,6 +87,14 @@ public static class WarpClientObservabilityEndpoints
         if (!limiter.TryAcquire(rateKey, 1))
         {
             return Results.StatusCode(StatusCodes.Status429TooManyRequests);
+        }
+
+        // A key in the header is checked before the body is read, so a request with an unknown or disabled key costs no
+        // more than this lookup.
+        var headerKey = ctx.Request.Headers["x-warp-key"].ToString();
+        if (headerKey.Length > 0 && !keys.TryResolve(headerKey, out _))
+        {
+            return Results.Unauthorized();
         }
 
         if (ctx.Request.ContentLength is long declared && declared > options.MaxIngestBytes)
@@ -108,16 +119,17 @@ public static class WarpClientObservabilityEndpoints
         }
 
         // DSN key → trusted application (never client-declared). Header wins; body is the sendBeacon fallback.
-        var key = ctx.Request.Headers["x-warp-key"].ToString();
-        if (string.IsNullOrEmpty(key))
-        {
-            key = batch?.Key ?? string.Empty;
-        }
-
-        if (string.IsNullOrEmpty(key) || !options.IngestKeys.TryGetValue(key, out var application))
+        if (!keys.TryResolve(headerKey.Length > 0 ? headerKey : batch?.Key, out var key))
         {
             return Results.Unauthorized();
         }
+
+        if (isCrossOrigin && !keys.IsOriginAllowed(key, origin))
+        {
+            return Results.StatusCode(StatusCodes.Status403Forbidden);
+        }
+
+        var application = key.Application;
 
         var events = batch?.Events;
         if (events is null || events.Count == 0)
@@ -128,6 +140,7 @@ public static class WarpClientObservabilityEndpoints
         var recorder = ctx.RequestServices.GetService<IClientEventRecorder>();
         var time = ctx.RequestServices.GetRequiredService<TimeProvider>();
         var now = time.GetUtcNow().UtcDateTime;
+        keys.MarkUsed(key, now);
 
         var remoteIp = options.CaptureRemoteIp ? ctx.Connection.RemoteIpAddress?.ToString() : null;
         var userAgent = options.CaptureUserAgent ? Truncate(ctx.Request.Headers.UserAgent.ToString(), 1024) : null;
@@ -236,10 +249,10 @@ public static class WarpClientObservabilityEndpoints
         }
     }
 
-    private static void ApplyCors(HttpContext ctx, WarpClientObservabilityOptions options)
+    private static void ApplyCors(HttpContext ctx, ClientIngestKeyTable keys)
     {
         var origin = ctx.Request.Headers.Origin.ToString();
-        if (!string.IsNullOrEmpty(origin) && options.AllowedOrigins.Contains(origin))
+        if (!string.IsNullOrEmpty(origin) && keys.IsOriginKnown(origin))
         {
             ctx.Response.Headers.AccessControlAllowOrigin = origin;
             ctx.Response.Headers.Vary = "Origin";
