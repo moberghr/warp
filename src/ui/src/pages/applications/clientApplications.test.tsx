@@ -47,6 +47,7 @@ function renderAt(path: string) {
 
 function client(overrides: Partial<ClientApplicationModel> = {}): ClientApplicationModel {
   return {
+    name: 'shop-web',
     lastEventAt: new Date(Date.now() - 60_000).toISOString(),
     isLive: true,
     liveWindowSeconds: 900,
@@ -145,6 +146,16 @@ describe('a frontend on the application detail page', () => {
     expect(screen.getByText('Instances')).toBeTruthy();
     expect(screen.getByText('Deploys')).toBeTruthy();
     expect(screen.getByText(/\/2 live instances/)).toBeTruthy();
+  });
+
+  it('asks for and links to the stored name when the backend spells it in another case', async () => {
+    const id = encodeAppId('orders-api');
+    const { data } = await demo({ url: `/applications/${id}`, method: 'get' } as InternalAxiosRequestConfig);
+    serve({ [`/applications/${id}`]: { ...(data as ApplicationDetailModel), name: 'Orders-Api', client: client({ name: 'orders-api' }) } });
+    renderAt(`/applications/${id}`);
+
+    expect((await screen.findByRole('link', { name: /Client events/ })).getAttribute('href')).toBe('/client?application=orders-api');
+    await waitFor(() => expect(requests.find((x) => x.url === '/client/overview')?.params.application).toBe('orders-api'));
   });
 });
 

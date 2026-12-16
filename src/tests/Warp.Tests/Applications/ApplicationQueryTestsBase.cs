@@ -1,4 +1,7 @@
+using System.Data.Common;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
+using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.Extensions.Options;
 using Shouldly;
 using Warp.Core;
@@ -192,6 +195,93 @@ public abstract class ApplicationQueryTestsBase : IAsyncLifetime
     }
 
     [TimedFact]
+    public async Task GetApplications_FrontendNameDiffersOnlyInCase_IsThatApplicationsClientPart()
+    {
+        // A data-app name is stored in lowercase, a process keeps its spelling. "admin-ui" is not "Admin".
+        await InsertServerAsync("Shop-Api", version: "2.0.0", environment: "prod", live: true, cpu: 10, memory: 100);
+        await InsertServerAsync("Admin", version: null, environment: null, live: true, cpu: null, memory: null);
+        await InsertClientEventsAsync(
+            ClientEvent("shop-api", ClientEventType.Error, DateTime.UtcNow.AddMinutes(-1), release: "web-7"),
+            ClientEvent("admin-ui", ClientEventType.Log, DateTime.UtcNow.AddMinutes(-1), release: null));
+
+        var roster = await CreateService().GetApplications(Ct);
+
+        roster.Select(x => x.Name).ShouldBe(["Admin", "Shop-Api", "admin-ui"]);
+        roster[0].Client.ShouldBeNull();
+        roster[1].InstanceCount.ShouldBe(1);
+        roster[1].Client.ShouldNotBeNull().Name.ShouldBe("shop-api");
+        roster[2].InstanceCount.ShouldBe(0);
+        roster[2].Client.ShouldNotBeNull().Name.ShouldBe("admin-ui");
+    }
+
+    [TimedFact]
+    public async Task GetApplicationDetail_FrontendNameDiffersOnlyInCase_HasTheInstancesAndTheClientPart()
+    {
+        await InsertServerAsync("Shop-Api", version: "2.0.0", environment: "prod", live: true, cpu: 10, memory: 100);
+        await InsertClientEventsAsync(ClientEvent("shop-api", ClientEventType.Error, DateTime.UtcNow.AddMinutes(-1), release: "web-7"));
+
+        var detail = (await CreateService().GetApplicationDetail("Shop-Api", Ct)).ShouldNotBeNull();
+
+        detail.Name.ShouldBe("Shop-Api");
+        detail.Instances.Count.ShouldBe(1);
+        var client = detail.Client.ShouldNotBeNull();
+        client.Name.ShouldBe("shop-api");
+        client.ErrorCount.ShouldBe(1);
+
+        // The frontend's own spelling opens the same application.
+        var byClientName = (await CreateService().GetApplicationDetail("shop-api", Ct)).ShouldNotBeNull();
+        byClientName.Name.ShouldBe("Shop-Api");
+        byClientName.Instances.Count.ShouldBe(1);
+        byClientName.Client.ShouldNotBeNull().Name.ShouldBe("shop-api");
+    }
+
+    [TimedFact]
+    public async Task GetApplications_ReleasesDifferingOnlyInCase_AreTwoReleases()
+    {
+        var now = DateTime.UtcNow;
+        await InsertClientEventsAsync(
+            ClientEvent("shop-web", ClientEventType.Log, now.AddMinutes(-1), release: "1.0-rc"),
+            ClientEvent("shop-web", ClientEventType.Log, now.AddMinutes(-2), release: "1.0-RC"));
+
+        var client = (await CreateService().GetApplications(Ct)).ShouldHaveSingleItem().Client.ShouldNotBeNull();
+
+        client.Releases.ShouldBe(["1.0-rc", "1.0-RC"]);
+    }
+
+    [TimedFact]
+    public async Task GetApplications_MoreFrontends_ReadsNoMoreStatements()
+    {
+        var now = DateTime.UtcNow;
+        await InsertClientEventsAsync(ClientEvent("a-web", ClientEventType.Log, now.AddMinutes(-1), release: "1"));
+        var one = await CountStatementsAsync(x => x.GetApplications(Ct));
+
+        await InsertClientEventsAsync(
+            ClientEvent("b-web", ClientEventType.Error, now.AddMinutes(-1), release: "1"),
+            ClientEvent("c-web", ClientEventType.Event, now.AddMinutes(-1), release: null));
+        var three = await CountStatementsAsync(x => x.GetApplications(Ct));
+
+        three.ShouldBe(one);
+    }
+
+    [TimedFact]
+    public async Task GetApplications_MoreFrontendsThanOneStatementCovers_ListsEveryOne()
+    {
+        // Two full statements of names, and one more name after them.
+        var now = DateTime.UtcNow;
+        var names = Enumerable.Range(0, (ClientApplicationReader.NamesPerStatement * 2) + 1)
+            .Select(x => $"web-{x:D2}")
+            .ToList();
+        await InsertClientEventsAsync([.. names.Select((x, i) => ClientEvent(x, i % 2 == 0 ? ClientEventType.Error : ClientEventType.Log, now.AddMinutes(-1), release: x))]);
+
+        var roster = await CreateService().GetApplications(Ct);
+
+        roster.Select(x => x.Name).ShouldBe(names);
+        roster.Select(x => x.Client!.Releases[0]).ShouldBe(names);
+        roster.Select(x => x.Client!.EventCount).ShouldAllBe(x => x == 1);
+        roster.Select(x => x.Client!.ErrorCount).ShouldBe(names.Select((_, i) => i % 2 == 0 ? 1 : 0));
+    }
+
+    [TimedFact]
     public async Task GetApplications_QuietFrontend_StaysListedAndIsNotLive()
     {
         var lastReceived = DateTime.UtcNow.AddHours(-5);
@@ -277,6 +367,17 @@ public abstract class ApplicationQueryTestsBase : IAsyncLifetime
             Options.Create(new WarpConfiguration { ApplicationInstanceStaleGrace = StaleGrace }));
     }
 
+    private async Task<int> CountStatementsAsync(Func<ApplicationQueryService<TestContext>, Task> act)
+    {
+        var counter = new StatementCounter();
+        var options = (DbContextOptions<TestContext>)_fixture.CreateContext().GetService<IDbContextOptions>();
+        await using var ctx = new TestContext(new DbContextOptionsBuilder<TestContext>(options).AddInterceptors(counter).Options);
+
+        await act(new ApplicationQueryService<TestContext>(ctx, TimeProvider.System, Options.Create(new WarpConfiguration { ApplicationInstanceStaleGrace = StaleGrace })));
+
+        return counter.Count;
+    }
+
     private async Task<Guid> InsertServerAsync(string? application, string? version, string? environment, bool live, double? cpu, long? memory)
     {
         var id = Guid.NewGuid();
@@ -337,5 +438,19 @@ public abstract class ApplicationQueryTestsBase : IAsyncLifetime
         });
 
         await ctx.SaveChangesAsync(Ct);
+    }
+
+    private sealed class StatementCounter : DbCommandInterceptor
+    {
+        private int _count;
+
+        public int Count => _count;
+
+        public override ValueTask<DbDataReader> ReaderExecutedAsync(DbCommand command, CommandExecutedEventData eventData, DbDataReader result, CancellationToken cancellationToken = default)
+        {
+            Interlocked.Increment(ref _count);
+
+            return ValueTask.FromResult(result);
+        }
     }
 }

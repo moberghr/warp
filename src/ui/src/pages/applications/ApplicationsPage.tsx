@@ -70,7 +70,7 @@ function ClientApplicationCard({ app }: { app: ApplicationSummaryModel }) {
             </Link>
             <ClientBadge />
           </div>
-          {app.client && <ClientApplicationFacts application={app.name} client={app.client} />}
+          {app.client && <ClientApplicationFacts client={app.client} />}
         </div>
       </CardHeader>
     </Card>
@@ -117,7 +117,7 @@ function ApplicationGroup({ app }: { app: ApplicationSummaryModel }) {
         {app.client && (
           <div className="flex flex-wrap items-center gap-x-4 gap-y-1 border-t px-4 pt-3">
             <Link to={`/applications/${encodeURIComponent(id)}`} aria-label={`Frontend details of ${app.name}`}><ClientBadge /></Link>
-            <ClientApplicationFacts application={app.name} client={app.client} />
+            <ClientApplicationFacts client={app.client} />
           </div>
         )}
       </CardContent>

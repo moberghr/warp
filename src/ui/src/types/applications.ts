@@ -21,6 +21,8 @@ export type ApplicationInstanceEventType =
  * Warp.Core/Models/ClientApplicationModel.cs.
  */
 export interface ClientApplicationModel {
+  /** The name its events are stored under: its pages are found by it. Can differ from the application's in case. */
+  name: string;
   /** When the server last received an event. */
   lastEventAt: string;
   isLive: boolean;

@@ -46,6 +46,7 @@ const BILLING_PROC = 'bb000000-0000-4000-a000-0000000000b2';
 // ============================================================
 
 const demoSpaClient: ClientApplicationModel = {
+  name: 'warp-demo-spa',
   lastEventAt: ago(0.06),
   isLive: true,
   liveWindowSeconds: 15 * 60,

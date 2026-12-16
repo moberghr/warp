@@ -9,6 +9,12 @@ namespace Warp.Core.Models;
 /// </summary>
 public sealed class ClientApplicationModel
 {
+    /// <summary>
+    /// The name the frontend's events are stored under: its pages (client events, overview, issues) are found by it. It
+    /// can differ from the application's name in case only: a data-app name is stored in lowercase.
+    /// </summary>
+    public string Name { get; init; } = string.Empty;
+
     /// <summary>When Warp last received an event from this application (server time, not the browser's clock).</summary>
     public DateTime LastEventAt { get; init; }
 

@@ -155,12 +155,12 @@ export default function ApplicationDetailPage() {
         <Card className={clientOnly ? undefined : 'mt-4'}>
           <CardHeader><CardTitle className="text-base">Client</CardTitle></CardHeader>
           <CardContent>
-            <ClientApplicationFacts application={detail.name} client={detail.client} />
+            <ClientApplicationFacts client={detail.client} />
           </CardContent>
         </Card>
       )}
 
-      {detail.client && <ClientOverviewSection application={detail.name} />}
+      {detail.client && <ClientOverviewSection application={detail.client.name} />}
 
       {verdict.kind !== 'hidden' && <VerdictCard panel={verdict} />}
 

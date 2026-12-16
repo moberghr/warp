@@ -44,32 +44,54 @@ public class ApplicationQueryService<TContext> : IApplicationQueryService, IAppl
         var instances = await LoadInstancesAsync(application: null, ct);
         var clients = await ClientApplicationReader.GetAll(_context, _timeProvider.GetUtcNow().UtcDateTime, ct);
 
-        // One row per name: a frontend that shares a server process's name is that row's Client part, and its events never
-        // count toward the instance totals.
+        // One row per name: a frontend whose name is a process's, ignoring case, is that row's Client part, and its events
+        // never count toward the instance totals.
         var instancesByName = instances.ToLookup(x => x.Application, StringComparer.Ordinal);
+        var names = instancesByName
+            .Select(x => x.Key)
+            .ToList();
+        var clientByName = names
+            .Select(x => (Name: x, Client: FindClientName(clients.Keys, names, x)))
+            .Where(x => x.Client is not null)
+            .ToDictionary(x => x.Name, x => x.Client!, StringComparer.Ordinal);
 
         return
         [
-            .. instancesByName
-                .Select(x => x.Key)
-                .Union(clients.Keys, StringComparer.Ordinal)
-                .OrderBy(x => x, StringComparer.Ordinal)
-                .Select(x => Summarize(x, [.. instancesByName[x]], clients.GetValueOrDefault(x))),
+            .. names
+                .Select(x => (Name: x, Client: clientByName.GetValueOrDefault(x)))
+                .Concat(clients.Keys
+                    .Except(clientByName.Values, StringComparer.Ordinal)
+                    .Select(x => (Name: x, Client: (string?)x)))
+                .OrderBy(x => x.Name, StringComparer.Ordinal)
+                .Select(x => Summarize(x.Name, [.. instancesByName[x.Name]], x.Client is null ? null : clients[x.Client])),
         ];
     }
 
     public async Task<ApplicationDetailModel?> GetApplicationDetail(string application, CancellationToken ct = default)
     {
-        var instances = await LoadInstancesAsync(application, ct);
-        var client = await ClientApplicationReader.Get(_context, application, _timeProvider.GetUtcNow().UtcDateTime, ct);
-        if (instances.Count == 0 && client is null)
+        // All names, matched here: whether the database tells "Shop-Api" from "shop-api" depends on its collation.
+        var all = await LoadInstancesAsync(application: null, ct);
+        var names = all
+            .Select(x => x.Application)
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
+        var clientNames = await ClientApplicationReader.GetNames(_context, ct);
+        var name = ClientApplicationReader.FindName(names, application);
+        var clientName = clientNames.Find(x => string.Equals(x, application, StringComparison.Ordinal))
+            ?? (name is null ? ClientApplicationReader.FindName(clientNames, application) : FindClientName(clientNames, names, name));
+        var client = clientName is null
+            ? null
+            : await ClientApplicationReader.Get(_context, clientName, _timeProvider.GetUtcNow().UtcDateTime, ct);
+        if (name is null && client is null)
         {
             return null;
         }
 
+        var instances = all.FindAll(x => string.Equals(x.Application, name, StringComparison.Ordinal));
+
         return new ApplicationDetailModel
         {
-            Name = application,
+            Name = name ?? client!.Name,
             Instances = instances,
             Versions = DistinctSorted(instances, x => x.Version),
             Environments = DistinctSorted(instances, x => x.Environment),
@@ -263,6 +285,13 @@ public class ApplicationQueryService<TContext> : IApplicationQueryService, IAppl
 
         return result;
     }
+
+    // The stored client name that is the client part of a process's application. With two processes that differ in case only,
+    // a frontend that matches neither exactly belongs to the one FindName picks.
+    private static string? FindClientName(IEnumerable<string> clients, List<string> applications, string application)
+        => ClientApplicationReader.FindName(
+            clients.Where(x => string.Equals(ClientApplicationReader.FindName(applications, x), application, StringComparison.Ordinal)),
+            application);
 
     private static ApplicationSummaryModel Summarize(string name, List<InstanceView> instances, ClientApplicationModel? client)
     {

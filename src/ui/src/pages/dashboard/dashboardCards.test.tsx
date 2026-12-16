@@ -88,6 +88,7 @@ function frontend(name: string): ApplicationSummaryModel {
   return {
     ...app(name, 0, 0),
     client: {
+      name,
       lastEventAt: '2026-12-01T00:00:00Z',
       isLive: false,
       liveWindowSeconds: 300,

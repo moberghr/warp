@@ -16,7 +16,7 @@ export function ClientBadge() {
  * What is known about an application's frontend, from its stored client events. Grey, never red, when it goes quiet: no
  * event means nobody is using it, or that it cannot report, and Warp cannot tell which.
  */
-export function ClientApplicationFacts({ application, client }: { application: string; client: ClientApplicationModel }) {
+export function ClientApplicationFacts({ client }: { client: ClientApplicationModel }) {
   const receiving = useTickingValue(useCallback((now: number) => isReceiving(client, now), [client]));
 
   return (
@@ -31,7 +31,7 @@ export function ClientApplicationFacts({ application, client }: { application: s
       <span>Last event <RelativeTime date={client.lastEventAt} display="relative" /></span>
       <span>{activityLabel(client)}</span>
       <Spread label="Releases" values={client.releases} />
-      <Link to={clientPageHref(application)} className="relative z-10 text-primary hover:underline">Client events →</Link>
+      <Link to={clientPageHref(client.name)} className="relative z-10 text-primary hover:underline">Client events →</Link>
     </div>
   );
 }
