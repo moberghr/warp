@@ -13,7 +13,7 @@ using Warp.Http.ClientObservability;
 namespace Warp.Tests.ClientObservability;
 
 /// <summary>
-/// NoDb TestHost coverage for the public ingest endpoint (§8.27): DSN key resolution (header + 401),
+/// NoDb TestHost coverage for the public ingest endpoint (§8.27) with the obsolete ingest key (ClientKeylessIngestTests has the rest): DSN key resolution (header + 401),
 /// CORS origin allowlist, batch/rate caps, redaction, and the browser-script route. Uses a capturing recorder
 /// (no DB), so it isolates the HTTP binding from the flusher.
 /// </summary>
@@ -35,7 +35,9 @@ public sealed class ClientIngestEndpointTests : IAsyncLifetime
         builder.Services.AddSingleton(TimeProvider.System);
         builder.Services.Configure<WarpClientObservabilityOptions>(o =>
         {
+#pragma warning disable CS0618 // This class covers requests with a key, which keep working until keys are removed.
             o.AddIngestKey("shop", "pk_test");
+#pragma warning restore CS0618
             o.AllowedOrigins.Add(Origin);
             o.MaxEventsPerBatch = 2;
             o.RateLimitPerMinute = 5;
@@ -43,6 +45,8 @@ public sealed class ClientIngestEndpointTests : IAsyncLifetime
         builder.Services.AddSingleton(x => new ClientIngestRateLimiter(
             x.GetRequiredService<IOptions<WarpClientObservabilityOptions>>().Value.RateLimitPerMinute,
             x.GetRequiredService<TimeProvider>()));
+        builder.Services.AddSingleton<ClientFrontends>();
+        builder.Services.AddSingleton<ClientIngestRejections>();
         _recorder = new CapturingRecorder();
         builder.Services.AddSingleton<IClientEventRecorder>(_recorder);
 
@@ -284,33 +288,6 @@ public sealed class ClientIngestEndpointTests : IAsyncLifetime
         // An empty batch is a valid no-op (the beacon fired with nothing to send) — accepted, nothing recorded.
         response.StatusCode.ShouldBe(HttpStatusCode.NoContent);
         _recorder.Records.ShouldBeEmpty();
-    }
-
-    [Fact]
-    public async Task Post_WhenNoIngestKeysConfigured_ReturnsNotFound()
-    {
-        // A host that enabled the endpoint but configured no DSN key must not silently accept writes.
-        var builder = WebApplication.CreateSlimBuilder();
-        builder.WebHost.UseTestServer();
-        builder.Services.AddRouting();
-        builder.Services.AddSingleton(TimeProvider.System);
-        builder.Services.Configure<WarpClientObservabilityOptions>(o => o.AllowedOrigins.Add(Origin));
-        builder.Services.AddSingleton(x => new ClientIngestRateLimiter(
-            x.GetRequiredService<IOptions<WarpClientObservabilityOptions>>().Value.RateLimitPerMinute,
-            x.GetRequiredService<TimeProvider>()));
-
-        await using var app = builder.Build();
-        app.MapWarpClientObservability();
-        await app.StartAsync();
-        using var client = app.GetTestClient();
-
-        var request = new HttpRequestMessage(HttpMethod.Post, Path) { Content = JsonContent.Create(OneLog()) };
-        request.Headers.Add("x-warp-key", "pk_test");
-        request.Headers.Add("Origin", Origin);
-
-        var response = await client.SendAsync(request, Xunit.TestContext.Current.CancellationToken);
-
-        response.StatusCode.ShouldBe(HttpStatusCode.NotFound);
     }
 
     private static object OneLog() => new { events = new[] { new { type = "log", message = "x" } } };

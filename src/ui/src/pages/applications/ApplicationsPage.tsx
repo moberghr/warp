@@ -7,6 +7,7 @@ import * as api from '@/api';
 import { encodeAppId } from '@/types/applications';
 import type { ApplicationSummaryModel } from '@/types/applications';
 import { InstancesTable, Spread } from './shared';
+import { FrontendSetup, RejectedFrontends } from './FrontendSetup';
 import { formatCpu, formatMem, fromInstanceView, fromServer } from './instanceModel';
 import { PageHeading } from '@/components/PageHeading';
 import { INSTANCE_ROSTER_POLL_MS, queryKeys } from '@/lib/queryClient';
@@ -36,11 +37,15 @@ export default function ApplicationsPage() {
         Every running Warp process — servers and non-server processes (publishers, APIs, dashboards) — grouped by application.
       </p>
 
+      <RejectedFrontends />
+
       <div className="space-y-4">
         {apps.map((app) => (
           <ApplicationGroup key={app.name} app={app} />
         ))}
       </div>
+
+      <FrontendSetup />
     </div>
   );
 }
@@ -107,6 +112,8 @@ function FlatServerList() {
       <PageHeading className="mb-1">Applications</PageHeading>
       <p className="text-sm text-muted-foreground mb-4">Connected Warp servers.</p>
 
+      <RejectedFrontends />
+
       {instances.length === 0 ? (
         <Card>
           <CardContent className="py-8 text-center text-muted-foreground">No servers connected</CardContent>
@@ -118,6 +125,8 @@ function FlatServerList() {
           </CardContent>
         </Card>
       )}
+
+      <FrontendSetup />
     </div>
   );
 }

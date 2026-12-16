@@ -10,6 +10,8 @@ internal sealed class ClientIngestEnvelope
 {
     public JsonElement? Key { get; set; }
 
+    public JsonElement? App { get; set; }
+
     public JsonElement? Session { get; set; }
 
     public JsonElement? Release { get; set; }

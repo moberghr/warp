@@ -253,6 +253,7 @@ public static class WarpEndpoints
             [FromServices] IAdapterRecordingMarker? adapters,
             [FromServices] IEndpointObservabilityMarker? endpoints,
             [FromServices] IClientObservabilityMarker? client,
+            [FromServices] ClientFrontends? frontends,
             [FromServices] IWebhookRedeliveryEnqueuer? webhooks,
             [FromServices] Warp.Core.Slo.ISloMarker? slo,
             [FromServices] Warp.Core.Metrics.IMetricsMarker? metrics,
@@ -283,9 +284,9 @@ public static class WarpEndpoints
                 // can't gate the flag. The endpoints nav shows wherever inbound requests are being observed.
                 Endpoints = options.Ui.Endpoints ?? endpoints is not null,
 
-                // IClientObservabilityMarker is registered only by AddClientObservability() (regardless of
-                // sink); IClientEventQueryService (always registered by AddWarp) can't gate the flag.
-                Client = options.Ui.Client ?? client is not null,
+                // Shown where this process maps the ingest endpoint or sets its options, whatever the sink. The query service
+                // can't gate the flag: AddWarp always registers it.
+                Client = options.Ui.Client ?? (client is not null || frontends?.IngestPath is not null),
 
                 // IWebhookRedeliveryEnqueuer is registered only by AddWebhooks(); IWebhookQueryService /
                 // IWebhookCommandService (always registered by AddWarp for dashboard-only processes) can't
@@ -746,6 +747,14 @@ public static class WarpEndpoints
             var session = await svc.GetSession(sessionId, ct);
 
             return session is null ? Results.NotFound() : Results.Ok(session);
+        });
+
+        // Setup of browser frontends (§8.27): refused requests, and the path for the script tag.
+        apiGroup.MapGet("client/setup", async ([FromServices] IClientFrontendQueryService svc, HttpContext http, CancellationToken ct) =>
+        {
+            var setup = await svc.GetSetup(ct);
+
+            return Results.Ok(setup.IngestPath is null ? setup : setup with { IngestPath = http.Request.PathBase + setup.IngestPath });
         });
 
         // Error grouping / Issues per §8.29. The query + command services are always registered by AddWarp, so
