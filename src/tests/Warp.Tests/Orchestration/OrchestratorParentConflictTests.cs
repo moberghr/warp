@@ -2,6 +2,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using Shouldly;
+using Warp.Core.Data.Entities;
 using Warp.Core.Entities;
 using Warp.Core.Enums;
 using Warp.Core.Events;
@@ -16,6 +17,9 @@ namespace Warp.Tests.Orchestration;
 [GenerateDatabaseTests(SerializeInCollection = "HeavyIntegration")]
 public abstract class OrchestratorParentConflictTestsBase : IntegrationTestBase
 {
+    private const string AfterDeletedQueue = "after-deleted";
+    private const string AfterOtherQueue = "after-other";
+
     protected OrchestratorParentConflictTestsBase(IDatabaseFixture fixture)
         : base(fixture)
     {
@@ -30,6 +34,8 @@ public abstract class OrchestratorParentConflictTestsBase : IntegrationTestBase
         var ct = Xunit.TestContext.Current.CancellationToken;
         var deleted = Guid.NewGuid();
         var other = Guid.NewGuid();
+        var afterDeleted = Guid.NewGuid();
+        var afterOther = Guid.NewGuid();
         await using (var arrange = Fixture.CreateContext())
         {
             foreach (var message in new[] { deleted, other })
@@ -38,11 +44,18 @@ public abstract class OrchestratorParentConflictTestsBase : IntegrationTestBase
                 arrange.Set<Job>().Add(NewJob(Guid.NewGuid(), JobKind.Job, State.Completed, message));
             }
 
+            // Each waits on its message, on a queue no worker here drains, so it stays where a pass puts it.
+            arrange.Set<Job>().Add(NewJob(afterDeleted, JobKind.Job, State.Awaiting, deleted, AfterDeletedQueue));
+            arrange.Set<Job>().Add(NewJob(afterOther, JobKind.Job, State.Awaiting, other, AfterOtherQueue));
+
             await arrange.SaveChangesAsync(ct);
         }
 
         var delete = new DeleteBeforeParentSave(Fixture, deleted);
         var signals = new ServerTaskSignals<TestContext>();
+        var wakes = new WakeCounts();
+        using var deletedWakes = signals.SubscribeJobEnqueued([AfterDeletedQueue], () => wakes.AfterDeleted++);
+        using var otherWakes = signals.SubscribeJobEnqueued([AfterOtherQueue], () => wakes.AfterOther++);
         await using var server = await WarpTestServer.StartAsync(
             Fixture,
             cfg =>
@@ -68,11 +81,31 @@ public abstract class OrchestratorParentConflictTestsBase : IntegrationTestBase
         postponed.CancellationMode.ShouldBe(CancellationMode.Graceful);
         signals.TakeFinalizedParents(TimeSpan.FromDays(1)).Parents.ShouldContain(deleted, "the next pass was not told about it");
 
+        // Nothing else of the postponed message went out with the others: its continuation waits, unannounced.
+        (await server.GetJob(afterDeleted)).CurrentState.ShouldBe(State.Awaiting);
+        (await server.GetJob(afterOther)).CurrentState.ShouldBe(State.Enqueued);
+        wakes.ShouldBe(new WakeCounts { AfterDeleted = 0, AfterOther = 1 });
+        await AssertNoLogOrOutcomeAsync(server, ct);
+
         await server.RunServerTaskInItsTransactionAsync<Orchestrator<TestContext>>(ct);
         (await server.GetJob(deleted)).CurrentState.ShouldBe(State.Completed);
+        (await server.GetJob(afterDeleted)).CurrentState.ShouldBe(State.Enqueued);
+        wakes.ShouldBe(new WakeCounts { AfterDeleted = 1, AfterOther = 1 });
+        await AssertNoLogOrOutcomeAsync(server, ct);
     }
 
-    private static Job NewJob(Guid id, JobKind kind, State state, Guid? parent) =>
+    // The Orchestrator logs and counts nothing for a message it finalizes, so there is nothing to write twice.
+    // Should that change, a postponed message must get its row and its count in the pass that finalizes it only.
+    private async Task AssertNoLogOrOutcomeAsync(WarpTestServer server, CancellationToken ct)
+    {
+        await server.FlushCountersAsync(ct);
+        await using var context = Fixture.CreateContext();
+        (await context.Set<JobLog>().CountAsync(ct)).ShouldBe(0);
+        (await context.Set<Counter>().CountAsync(x => x.Key.StartsWith("stats:"), ct)).ShouldBe(0);
+        (await context.Set<Statistic>().CountAsync(x => x.Key.StartsWith("stats:"), ct)).ShouldBe(0);
+    }
+
+    private static Job NewJob(Guid id, JobKind kind, State state, Guid? parent, string queue = "default") =>
         new()
         {
             Id = id,
@@ -80,9 +113,16 @@ public abstract class OrchestratorParentConflictTestsBase : IntegrationTestBase
             CurrentState = state,
             CreateTime = DateTime.UtcNow,
             ScheduleTime = DateTime.UtcNow,
-            Queue = "default",
+            Queue = queue,
             ParentJobId = parent,
         };
+
+    private sealed record WakeCounts
+    {
+        public int AfterDeleted { get; set; }
+
+        public int AfterOther { get; set; }
+    }
 
     // Marks the message from another connection as the pass starts to save it, so always after its read.
     private sealed class DeleteBeforeParentSave(IDatabaseFixture fixture, Guid messageId) : SaveChangesInterceptor
