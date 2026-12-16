@@ -154,14 +154,14 @@ public sealed class WebhookEndpointMonitor<TContext> : IServerTask
             .ThenBy(x => x.Id)
             .Take(ReleaseBatchSize)
             .Select(x =>
-                new ParkedDelivery(x.Id, x.Queue))
+                new ParkedDelivery(x.Id, x.Queue, x.ExpireAt))
             .ToListAsync(ct);
 
         var expireAt = now + _configuration.WebhookDeliveryRetention;
         var released = 0;
         for (var i = 0; i < parked.Count; i++)
         {
-            if (!await WebhookParkedRelease.ReleaseAsync(_context, parked[i].Id, attemptCount: 0, now, expireAt, ct))
+            if (!await WebhookParkedRelease.ReleaseAsync(_context, parked[i].Id, attemptCount: 0, now, expireAt, parked[i].ExpireAt, ct))
             {
                 continue;
             }

@@ -7,20 +7,22 @@ namespace Warp.Core.Webhooks;
 // Moves a Parked delivery back to Pending (8.1), shared by the endpoint monitor (server context) and the "Retry now"
 // command (TContext). Guarded on Parked, so a delivery cancelled or released meanwhile is left alone. The caller
 // stages the executor job in the same transaction. AttemptCount 0 is a full new attempt budget (a release after
-// recovery); RetrySchedule.Count leaves exactly one attempt (a probe).
+// recovery); RetrySchedule.Count leaves exactly one attempt (a probe). storedExpireAt is the row's, read before.
 internal static class WebhookParkedRelease
 {
-    internal static async Task<bool> ReleaseAsync(DbContext context, Guid deliveryId, int attemptCount, DateTime now, DateTime expireAt, CancellationToken ct)
+    internal static async Task<bool> ReleaseAsync(DbContext context, Guid deliveryId, int attemptCount, DateTime now, DateTime expireAt, DateTime? storedExpireAt, CancellationToken ct)
     {
+        var nextExpireAt = WebhookDeliveryExpiry.Restart(expireAt, storedExpireAt);
         var released = await context.Set<WebhookDelivery>()
             .Where(x => x.Id == deliveryId)
             .Where(x => x.Status == WebhookDeliveryStatus.Parked)
+            .Where(x => x.ExpireAt == storedExpireAt)
             .ExecuteUpdateAsync(
                 s => s
                     .SetProperty(x => x.Status, WebhookDeliveryStatus.Pending)
                     .SetProperty(x => x.AttemptCount, attemptCount)
                     .SetProperty(x => x.NextAttemptAt, now)
-                    .SetProperty(x => x.ExpireAt, expireAt),
+                    .SetProperty(x => x.ExpireAt, nextExpireAt),
                 ct);
 
         return released == 1;
@@ -43,6 +45,7 @@ internal static class WebhookParkedRelease
                     x.Id,
                     x.RetrySchedule,
                     x.Queue,
+                    x.ExpireAt,
                 })
             .FirstOrDefaultAsync(ct);
 
@@ -51,7 +54,7 @@ internal static class WebhookParkedRelease
             return null;
         }
 
-        return await ReleaseAsync(context, oldest.Id, oldest.RetrySchedule.Count, now, expireAt, ct) ? new ParkedDelivery(oldest.Id, oldest.Queue) : null;
+        return await ReleaseAsync(context, oldest.Id, oldest.RetrySchedule.Count, now, expireAt, oldest.ExpireAt, ct) ? new ParkedDelivery(oldest.Id, oldest.Queue, oldest.ExpireAt) : null;
     }
 
     // Pushes a failing group's next scheduled probe one interval out.
@@ -62,4 +65,4 @@ internal static class WebhookParkedRelease
             .ExecuteUpdateAsync(s => s.SetProperty(x => x.NextProbeAt, nextProbeAt), ct);
 }
 
-internal readonly record struct ParkedDelivery(Guid Id, string? Queue);
+internal readonly record struct ParkedDelivery(Guid Id, string? Queue, DateTime? ExpireAt);
