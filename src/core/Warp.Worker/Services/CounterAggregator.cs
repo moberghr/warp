@@ -1,6 +1,8 @@
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Warp.Core;
+using Warp.Core.Data;
 using Warp.Core.Data.Entities;
 
 namespace Warp.Worker.Services;
@@ -15,13 +17,16 @@ public sealed class CounterAggregator<TContext> : IServerTask
 {
     private readonly DbContext _context;
     private readonly WarpServerConfiguration _configuration;
+    private readonly ILogger<CounterAggregator<TContext>> _logger;
 
     public CounterAggregator(
         IWarpServerContext serverContext,
-        IOptions<WarpServerConfiguration> configuration)
+        IOptions<WarpServerConfiguration> configuration,
+        ILogger<CounterAggregator<TContext>> logger)
     {
         _context = serverContext.Context;
         _configuration = configuration.Value;
+        _logger = logger;
     }
 
     public string Name => "AggregateCounters";
@@ -95,31 +100,28 @@ public sealed class CounterAggregator<TContext> : IServerTask
                 break;
             }
 
-            var sums = batch
-                .GroupBy(x => x.Key, StringComparer.Ordinal)
-                .ToDictionary(g => g.Key, g => g.Sum(x => (long)x.Value), StringComparer.Ordinal);
+            // Keys are folded as the database compares them (StoreKeyComparer): on SQL Server "TypeError" and
+            // "typeerror" are one primary key, and inserting both failed the save. A key's first spelling is kept.
+            var sums = StatisticFold.Sum(_context, batch, x => x.Key, x => (long)x.Value);
 
             // One query for every existing Statistic in this batch instead of a FindAsync per distinct key
             // (the old N+1 that, at adapter cardinality, meant thousands of round-trips per tick).
-            var keys = sums.Keys.ToList();
-            var existing = await _context.Set<Statistic>()
-                .Where(x => keys.Contains(x.Key))
-                .ToDictionaryAsync(x => x.Key, ct);
-
-            foreach (var (key, sum) in sums)
-            {
-                if (existing.TryGetValue(key, out var stat))
-                {
-                    stat.Value += sum;
-                }
-                else
-                {
-                    _context.Set<Statistic>().Add(new Statistic { Key = key, Value = sum });
-                }
-            }
+            await StatisticFold.StageAsync(_context, sums, ct);
 
             _context.Set<Counter>().RemoveRange(batch);
-            await _context.SaveChangesAsync(ct);
+
+            try
+            {
+                await _context.SaveChangesAsync(ct);
+            }
+            catch (DbUpdateException ex)
+            {
+                // A key the comparer did not match (the database equates more spellings than case and trailing
+                // spaces) or anything else the database refused. Retrying the batch whole would fail on every tick
+                // and hold back every counter behind it, so its new keys are folded one by one instead.
+                _context.ChangeTracker.Clear();
+                await FoldKeyByKeyAsync(batch, sums, ex, ct);
+            }
 
             total += batch.Count;
 
@@ -130,5 +132,21 @@ public sealed class CounterAggregator<TContext> : IServerTask
         }
 
         return total;
+    }
+
+    private async Task FoldKeyByKeyAsync(List<Counter> batch, Dictionary<string, long> sums, DbUpdateException error, CancellationToken ct)
+    {
+        var refused = await StatisticFold.RefoldAsync(_context, sums, ct);
+
+        // The batch's counters go either way: a key that still failed on its own would fail every later tick too.
+        _context.Set<Counter>().RemoveRange(batch);
+        await _context.SaveChangesAsync(ct);
+
+        // Neither the keys nor the database's message: both can carry values a client sent (§1.2).
+        _logger.LogWarning(
+            "Counter aggregation folded a batch of {Count} counter rows key by key because its save failed ({Error}); {Refused} key(s) were still refused and their counts dropped.",
+            batch.Count,
+            error.InnerException?.GetType().Name ?? error.GetType().Name,
+            refused);
     }
 }

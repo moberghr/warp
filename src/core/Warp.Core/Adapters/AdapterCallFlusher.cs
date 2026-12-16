@@ -7,6 +7,7 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Warp.Core.Buffering;
+using Warp.Core.Data;
 using Warp.Core.Data.Entities;
 using Warp.Core.Enums;
 using Warp.Core.ErrorGrouping;
@@ -287,9 +288,12 @@ internal sealed class AdapterCallFlusher<TContext> : DrainService<AdapterCallRec
         DateTime now,
         CancellationToken ct)
     {
+        // Matched as the database compares names (StoreKeyComparer): the name has a unique index, and on SQL Server
+        // "Stripe" and "stripe" are one name there, so inserting both failed every flush that carried both.
+        var comparer = StoreKeyComparer.For(context);
         var names = batch
             .Select(x => x.AdapterName)
-            .Distinct(StringComparer.Ordinal)
+            .Distinct(comparer)
             .ToList();
 
         // Full entities (not a projection): existing rows may be updated in place (§5.3 read-for-update).
@@ -297,7 +301,11 @@ internal sealed class AdapterCallFlusher<TContext> : DrainService<AdapterCallRec
             .Where(x => names.Contains(x.Name))
             .ToListAsync(ct);
 
-        var byName = existing.ToDictionary(x => x.Name, StringComparer.Ordinal);
+        var byName = new Dictionary<string, AdapterDefinition>(comparer);
+        foreach (var definition in existing)
+        {
+            byName.TryAdd(definition.Name, definition);
+        }
 
         foreach (var name in names)
         {

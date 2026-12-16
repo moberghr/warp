@@ -1,7 +1,9 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Warp.Core;
+using Warp.Core.Data;
 using Warp.Core.Data.Entities;
 using Warp.Core.Services;
 
@@ -41,15 +43,18 @@ public sealed class StatisticRollup<TContext> : IServerTask
     private readonly DbContext _context;
     private readonly WarpServerConfiguration _configuration;
     private readonly TimeProvider _timeProvider;
+    private readonly ILogger<StatisticRollup<TContext>> _logger;
 
     public StatisticRollup(
         IWarpServerContext serverContext,
         IOptions<WarpServerConfiguration> configuration,
-        [FromKeyedServices(DatabaseClock.Key)] TimeProvider timeProvider)
+        [FromKeyedServices(DatabaseClock.Key)] TimeProvider timeProvider,
+        ILogger<StatisticRollup<TContext>> logger)
     {
         _context = serverContext.Context;
         _configuration = configuration.Value;
         _timeProvider = timeProvider;
+        _logger = logger;
     }
 
     public string Name => "RollupStatistics";
@@ -78,9 +83,12 @@ public sealed class StatisticRollup<TContext> : IServerTask
             .Select(x => new { x.Key, x.Value })
             .ToListAsync(ct);
 
-        var additions = new Dictionary<string, long>(StringComparer.Ordinal);
+        // Targets are matched as the database compares keys (StoreKeyComparer): on SQL Server two fine rows whose keys
+        // differ only in case roll into ONE hourly row, and inserting both spellings failed the tick on every run.
+        var keyComparer = StoreKeyComparer.For(_context);
+        var additions = new Dictionary<string, long>(keyComparer);
         var deletions = new List<string>();
-        var fineTargets = new HashSet<string>(StringComparer.Ordinal);
+        var fineTargets = new HashSet<string>(keyComparer);
 
         // Pass 1 — fine → hourly. Sum each stale fine bucket into its hourly parent and record which hourly keys
         // received a contribution this tick.
@@ -157,22 +165,7 @@ public sealed class StatisticRollup<TContext> : IServerTask
             return null;
         }
 
-        var targetKeys = additions.Keys.ToList();
-        var existing = await _context.Set<Statistic>()
-            .Where(x => targetKeys.Contains(x.Key))
-            .ToDictionaryAsync(x => x.Key, StringComparer.Ordinal, ct);
-
-        foreach (var (key, add) in additions)
-        {
-            if (existing.TryGetValue(key, out var stat))
-            {
-                stat.Value += add;
-            }
-            else
-            {
-                _context.Set<Statistic>().Add(new Statistic { Key = key, Value = add });
-            }
-        }
+        await StatisticFold.StageAsync(_context, additions, ct);
 
         if (deletions.Count > 0)
         {
@@ -181,7 +174,25 @@ public sealed class StatisticRollup<TContext> : IServerTask
                 .ExecuteDeleteAsync(ct);
         }
 
-        await _context.SaveChangesAsync(ct);
+        try
+        {
+            await _context.SaveChangesAsync(ct);
+        }
+        catch (DbUpdateException ex)
+        {
+            // A target the comparer did not match (SQL Server equates more spellings than case and trailing spaces).
+            // The sources are already deleted in this transaction; folding the new targets one by one lands their
+            // values instead of failing this pass, and every later one, again.
+            _context.ChangeTracker.Clear();
+            var refused = await StatisticFold.RefoldAsync(_context, additions, ct);
+
+            // Neither the keys nor the database's message: keys can carry values a client sent (§1.2).
+            _logger.LogWarning(
+                "Statistic rollup folded the new buckets of {Count} one by one because its save failed ({Error}); {Refused} were still refused and their values dropped.",
+                additions.Count,
+                ex.InnerException?.GetType().Name ?? ex.GetType().Name,
+                refused);
+        }
 
         return $"Rolled {additions.Count} bucket(s), removed {deletions.Count} source row(s)";
     }
