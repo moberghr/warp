@@ -5,7 +5,7 @@ namespace Warp.Tests.Benchmarks;
 
 /// <summary>
 /// The perf-CI gate decision (rule 6.24): where each line sits after the no-op calibration, which rows are
-/// report-only, and how a lopsided two-server case is judged on each provider.
+/// report-only, and when a two-server case is too lopsided to count.
 /// </summary>
 [Trait("Category", "NoDb")]
 public class PerfGatesTests
@@ -133,20 +133,18 @@ public class PerfGatesTests
     }
 
     [TimedFact]
+    public void LopsidedSides_BothSidesUnderAFifth_NamesBoth()
+    {
+        var sides = PerfGates.LopsidedSides(0.19, 0.12);
+
+        sides.ShouldBe(["base", "head"]);
+    }
+
+    [TimedFact]
     public void LopsidedSides_BothSidesShareTheWork_None()
     {
         var sides = PerfGates.LopsidedSides(0.5, 0.2);
 
         sides.ShouldBeEmpty();
-    }
-
-    [TimedTheory]
-    [InlineData(false, true)]
-    [InlineData(true, false)]
-    public void LopsidedFails_FailsOnPostgreSqlWarnsOnSqlServer(bool sqlServer, bool fails)
-    {
-        var result = PerfGates.LopsidedFails(sqlServer);
-
-        result.ShouldBe(fails);
     }
 }
