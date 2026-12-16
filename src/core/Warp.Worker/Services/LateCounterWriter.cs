@@ -36,7 +36,7 @@ internal static class LateCounterWriter
         {
             // Before the first await, so within the host's stop.
             using var scope = scopeFactory.CreateScope();
-            var context = scope.ServiceProvider.GetRequiredService<IWarpServerContext>().Context;
+            var context = LateContext.Open(scope);
             while (running.Count > 0)
             {
                 running.Remove(await Task.WhenAny(running).ConfigureAwait(false));

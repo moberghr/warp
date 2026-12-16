@@ -44,6 +44,8 @@ sidebar_position: 6
 
 **Fix: a server that stopped could lose what it was just sending or recording.** Push notifications, recorded adapter and endpoint calls, client events and bridge send statistics are written in batches in the background. A graceful stop wrote what was still waiting, but cancelled the batch being written at that moment, so it was lost. For a push notification this meant that another server could wait for its next poll before it picked up the job or completed the batch. The batch in progress now finishes within the same shutdown budget as the rest (5 seconds for notifications).
 
+**Fix: a job that finished after its server had stopped could still be lost now and then.** When a handler outlives the shutdown timeout, Warp writes its result after the server has stopped. Depending on timing, the database context kept for that could be one that had never been used, and it then failed: the job's counters were not written, or its completion was lost and the job ran again after recovery. The context is now made ready before the server stops.
+
 ## 9.1.0
 
 *2026-12-14*
