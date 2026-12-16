@@ -154,21 +154,14 @@ public static class ServiceConfiguration
             new RecurringJobPublisher<TContext>(x.GetRequiredService<TContext>(), x.GetRequiredService<TimeProvider>(), x.GetRequiredService<IWarpLockProvider>()));
         services.AddScoped<IJobQueryService>(x => new JobQueryService<TContext>(x.GetRequiredService<IWarpContext>().Context, x.GetRequiredService<TimeProvider>()));
         services.AddScoped<IJobLogQueryService>(x => new JobLogQueryService<TContext>(x.GetRequiredService<IWarpContext>().Context));
-        services.AddScoped<IJobCommandService>(x =>
-        {
-            var context = x.GetRequiredService<IWarpContext>();
-
-            // Only on Warp's own lease does a command clear the change tracker and a bulk call retry a deadlock: on
-            // the application's context the tracker can hold unsaved entities of the application.
-            return new JobCommandService<TContext>(
-                context.Context,
-                x.GetRequiredService<TimeProvider>(),
-                x.GetRequiredService<IOptions<WarpConfiguration>>(),
-                x.GetRequiredService<IWarpNotificationTransport>(),
-                x.GetRequiredService<IWarpSqlQueries<TContext>>(),
-                x.GetRequiredService<ServerTaskSignals<TContext>>(),
-                context.IsLeased ? x.GetService<IDatabaseExceptionClassifier>() : null);
-        });
+        services.AddScoped<IJobCommandService>(x => new JobCommandService<TContext>(
+            x.GetRequiredService<IWarpContext>().Context,
+            x.GetRequiredService<TimeProvider>(),
+            x.GetRequiredService<IOptions<WarpConfiguration>>(),
+            x.GetRequiredService<IWarpNotificationTransport>(),
+            x.GetRequiredService<IWarpSqlQueries<TContext>>(),
+            x.GetRequiredService<ServerTaskSignals<TContext>>(),
+            x.GetRequiredService<IDatabaseExceptionClassifier>()));
         services.AddScoped<IJobGroupQueryService>(x => new JobGroupQueryService<TContext>(x.GetRequiredService<IWarpContext>().Context));
         services.AddScoped<IRecurringJobService>(x => new RecurringJobService<TContext>(x.GetRequiredService<IWarpContext>().Context, x.GetRequiredService<TimeProvider>(), x.GetRequiredService<IWarpNotificationTransport>(), x.GetRequiredService<ServerTaskSignals<TContext>>()));
         services.AddScoped<IDashboardStatsService>(x => new DashboardStatsService<TContext>(x.GetRequiredService<IWarpContext>().Context, x.GetRequiredService<TimeProvider>()));
@@ -447,9 +440,10 @@ public static class ServiceConfiguration
     // Warp's own context (rule 2.14), registered in every AddWarp process and pooled. A server leases it as
     // IWarpServerContext (AddServerHostCore); the dashboard query, command and admin services and the background
     // writers (#344, #376) lease their own as IWarpContext, never the application's TContext (whose interceptors,
-    // logging, retry strategy and pool are the application's). IWarpContext falls back to the scoped TContext when no
-    // provider supports TContext's options — an application's tests on EF in-memory or SQLite (#359) — which is how
-    // these services behaved before. Nothing connects or builds a model until a service is first used.
+    // logging, retry strategy and pool are the application's). Its connection comes from the provider, or, when no
+    // provider runs on TContext's database (an application's tests on EF in-memory or SQLite, #359), from TContext's own
+    // provider options: a separate change tracker on the same store (WarpContextOptions.Configure). Nothing connects or
+    // builds a model until a service is first used.
     private static void AddWarpContext<TContext>(IServiceCollection services)
         where TContext : DbContext
     {
@@ -462,26 +456,29 @@ public static class ServiceConfiguration
             services,
             (sp, options) =>
             {
-                // IWarpContext resolves it only when WarpContextSelection found a configurator; a server resolves it
-                // for all of its work, and has none without a provider package.
-                var configurator = sp.GetService<IWarpServerContextConfigurator>()
-                    ?? throw new InvalidOperationException(
+                // A server's claims, completions and server tasks run the provider's SQL: only an AddWarp-only process
+                // borrows TContext's provider options without one.
+                var configurator = sp.GetService<IWarpServerContextConfigurator>();
+                if (configurator is null && sp.GetService<IWarpServerPresence>() is not null)
+                {
+                    throw new InvalidOperationException(
                         "AddWarpServer requires a Warp provider — call opt.UsePostgreSql(), "
                         + "opt.UseSqlServer() or opt.UseSqlite() so the server context can open against the same database "
                         + "as your DbContext.");
+                }
+
                 var logging = sp.GetService<WarpCommandLogging>();
-                WarpContextOptions.Configure(options, sp, configurator, demoteCommandLogging: logging is null || !logging.Enabled);
+                WarpContextOptions.Configure(
+                    options,
+                    sp,
+                    configurator,
+                    sp.GetRequiredService<WarpDatabaseConnection<TContext>>().Options,
+                    demoteCommandLogging: logging is null || !logging.Enabled);
             });
 
-        services.TryAddSingleton<WarpContextSelection<TContext>>();
-        services.TryAddScoped<IWarpContext>(x =>
-        {
-            var selection = x.GetRequiredService<WarpContextSelection<TContext>>();
-
-            return selection.UseWarpContext
-                ? WarpContextHandle.Lease(x.GetRequiredService<IDbContextFactory<WarpContext<TContext>>>(), selection.CommandTimeout)
-                : new WarpContextHandle(x.GetRequiredService<TContext>());
-        });
+        services.TryAddScoped<IWarpContext>(x => WarpContextHandle.Lease(
+            x.GetRequiredService<IDbContextFactory<WarpContext<TContext>>>(),
+            WarpContextOptions.CommandTimeoutOf(x.GetRequiredService<WarpDatabaseConnection<TContext>>().Options)));
     }
 
     // Fails fast when TContext isn't registered as Scoped. The common cause is the user

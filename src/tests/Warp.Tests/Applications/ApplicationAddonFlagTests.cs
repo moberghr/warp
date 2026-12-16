@@ -4,6 +4,7 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Moq;
@@ -28,6 +29,9 @@ namespace Warp.Tests.Applications;
 [Trait("Category", "NoDb")]
 public class ApplicationAddonFlagTests
 {
+    // Warp's own context shares the test's EF in-memory store only through a root (rule 2.14).
+    private static readonly InMemoryDatabaseRoot InMemoryRoot = new();
+
     private static readonly JsonSerializerOptions WebJson = new(JsonSerializerDefaults.Web);
 
     [TimedFact]
@@ -92,7 +96,7 @@ public class ApplicationAddonFlagTests
         // and the request scope share the same InMemory store.
         var dbName = $"addonflag-app-{Guid.NewGuid():N}";
         builder.Services.AddLogging();
-        builder.Services.AddDbContext<TestContext>(o => o.UseInMemoryDatabase(dbName));
+        builder.Services.AddDbContext<TestContext>(o => o.UseInMemoryDatabase(dbName, InMemoryRoot));
         builder.Services.AddSingleton(Mock.Of<IWarpSqlQueries<TestContext>>());
         builder.Services.AddSingleton(Mock.Of<IWarpLockProvider>());
         builder.Services.AddWarp<TestContext>();
@@ -176,7 +180,7 @@ public class ApplicationAddonFlagTests
     private static void RegisterMinimalDependencies(IServiceCollection services)
     {
         services.AddLogging();
-        services.AddDbContext<TestContext>(o => o.UseInMemoryDatabase($"addonflag-{Guid.NewGuid():N}"));
+        services.AddDbContext<TestContext>(o => o.UseInMemoryDatabase($"addonflag-{Guid.NewGuid():N}", InMemoryRoot));
         services.AddSingleton(Mock.Of<IWarpSqlQueries<TestContext>>());
         services.AddSingleton(Mock.Of<IWarpLockProvider>());
     }

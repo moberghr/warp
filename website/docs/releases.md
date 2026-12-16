@@ -18,6 +18,13 @@ sidebar_position: 6
 - **No migration.** `Server.CoordinationVersion` stays and is still written, because 8.x and 9.x servers read it during the deploy.
 - **API, breaking for a custom `IWarpSqlQueries` only:** `HeartbeatAsync` no longer takes `writeLocalTime` (always write the database's time), and `ClusterTaskClaims` no longer has `LegacyServersAlive`.
 
+**Behaviour change, breaking for an application's tests on EF Core in-memory: Warp's services always run on Warp's own context.** The dashboard's query and command services, the admin managers and Warp's background writers used to run on your context when Warp's provider did not run on it (an application's tests that swap the context to EF Core in-memory or in-memory SQLite). They now always run on Warp's own context, which takes your context's provider settings in that case, so it reads and writes the same rows through a change tracker of its own. See [Testing apps that use Warp](./operations/testing-apps.md).
+
+- **EF Core in-memory needs a root:** configure the test's context with `UseInMemoryDatabase(name, root)`, `root` being one `InMemoryDatabaseRoot` the test keeps (a static field is enough). Without it Warp refuses to build its context, with a message that says so.
+- **In-memory SQLite** works on one open connection (`UseSqlite(connection)`) or a named shared-cache database. On a shared-cache database, a Warp read while the test holds a transaction with uncommitted writes fails with "database table is locked".
+- **Your context's interceptors, warnings configuration and retry strategy no longer see Warp's reads and writes in those tests**, as in production since 8.2. Its command timeout still applies.
+- PostgreSQL, SQL Server and SQLite file deployments: no change.
+
 **New: a frontend needs one line and a script tag.** `app.MapWarpClientObservability()` and `<script src="/warp/ingest/client.js" data-app="shop-web"></script>` are enough for pages on the same origin; `AddClientObservability` is only for options. No key and no registration. See [Client observability](./features/client-observability.md#setup).
 
 - **Another origin** needs one line: `o.AllowOrigin("https://shop.example.com")`.

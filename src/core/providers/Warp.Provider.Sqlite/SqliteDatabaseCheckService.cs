@@ -12,8 +12,8 @@ namespace Warp.Provider.Sqlite;
 // What decides between "refuse" and "stand down" for a database with no file is whether a Warp server is
 // registered (IWarpServerPresence, as the other providers' checks). A server refuses: its workers and server tasks
 // would each open an empty database of their own. A process without one (AddWarp only) is the application-test
-// case: it publishes on its own in-memory context, Warp's services fall back to that context
-// (SqliteServerContextConfigurator.Supports is false), and nothing else is checked.
+// case: it publishes on its own in-memory context, Warp's context shares that database (an open connection, or the
+// named shared-cache memory database, SqliteServerContextConfigurator), and nothing else is checked.
 //
 // A file database gets every check, server or not: a publisher writes the rows the servers read. A context on
 // another provider (EF in-memory in an application's tests) has no SQLite database to ask, so the check stands down.

@@ -9,6 +9,7 @@ using Moq;
 using Shouldly;
 using Warp.Core;
 using Warp.Core.BackgroundServices;
+using Warp.Core.Data;
 using Warp.Core.Data.Queries;
 using Warp.Core.Entities;
 using Warp.Core.Handlers;
@@ -54,6 +55,7 @@ public class DeploymentShapeTests
         services.AddDbContext<TestContext>(o => o.UseInMemoryDatabase($"shape-{Guid.NewGuid():N}"));
         services.AddSingleton(Mock.Of<IWarpSqlQueries<TestContext>>());
         services.AddSingleton(Mock.Of<IWarpLockProvider>());
+        services.AddSingleton(Mock.Of<IDatabaseExceptionClassifier>());
 
         // Provider packages register IWarpServerContextConfigurator in production (UsePostgreSql /
         // UseSqlServer). For a NoDb shape test, point the server context at InMemory so AddWarpServer's

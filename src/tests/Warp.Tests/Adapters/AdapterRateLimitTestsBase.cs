@@ -455,7 +455,7 @@ public abstract class AdapterRateLimitTestsBase : IAsyncLifetime
 
                 if (serviceType == typeof(IWarpContext))
                 {
-                    return new WarpContextHandle(_context);
+                    return new TestWarpContext(_context);
                 }
 
                 if (serviceType == typeof(IWarpSqlQueries<TestContext>))

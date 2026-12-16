@@ -4,6 +4,7 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.DependencyInjection;
 using Moq;
 using Shouldly;
@@ -23,6 +24,9 @@ namespace Warp.Tests.Admin;
 [Trait("Category", "NoDb")]
 public class AddonsEndpointTests
 {
+    // Warp's own context shares the test's EF in-memory store only through a root (rule 2.14).
+    private static readonly InMemoryDatabaseRoot InMemoryRoot = new();
+
     private static async Task<(WebApplication App, HttpClient Client)> CreateApp(
         Action<IServiceCollection>? configureServices = null,
         Action<WarpDashboardOptions>? configureDashboard = null)
@@ -403,7 +407,7 @@ public class AddonsEndpointTests
     // The real AddWarp registration over an in-memory context, as a dashboard-only host would run it.
     private static void AddWarp(IServiceCollection services, Action<WarpBuilder<TestContext>> configure)
     {
-        services.AddDbContext<TestContext>(x => x.UseInMemoryDatabase($"addons-{Guid.NewGuid():N}"));
+        services.AddDbContext<TestContext>(x => x.UseInMemoryDatabase($"addons-{Guid.NewGuid():N}", InMemoryRoot));
         services.AddSingleton(Mock.Of<IWarpSqlQueries<TestContext>>());
         services.AddSingleton(Mock.Of<IWarpLockProvider>());
         services.AddWarp<TestContext>(configure);

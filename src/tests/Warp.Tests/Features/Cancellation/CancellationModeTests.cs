@@ -322,7 +322,8 @@ public abstract class CancellationModeTestsBase : IAsyncLifetime
             Options.Create(new WarpConfiguration()),
             Warp.Tests.Helpers.TestTasks.NullTransport,
             queries,
-            new ServerTaskSignals<TestContext>());
+            new ServerTaskSignals<TestContext>(),
+            Warp.Tests.Helpers.TestTasks.ClassifierFor(context));
 
         // Act
         var result = await svc.BulkDeleteJobs([deletedParentId, runningParentId, firstChildId, secondChildId]);

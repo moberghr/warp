@@ -58,16 +58,14 @@ internal sealed class JobCommandService<TContext> : IJobCommandService
     private readonly IWarpNotificationTransport _notificationTransport;
     private readonly IWarpSqlQueries<TContext> _sqlQueries;
     private readonly ServerTaskSignals<TContext> _signals;
-    private readonly IDatabaseExceptionClassifier? _leaseClassifier;
+    private readonly IDatabaseExceptionClassifier _classifier;
 
-    // The Warp context (rule 2.14): AddWarp passes IWarpContext.Context. The classifier comes with a lease of Warp's own
-    // context only: there every command starts from an empty change tracker (StartCommand) and a bulk chunk rolled back
-    // to break a deadlock is retried (RetryOnDeadlockAsync). Without it, IWarpContext fell back to the application's
-    // scoped context, whose change tracker holds the application's own unsaved entities, so neither happens. The
-    // fallback's removal (the follow-up to #506) removes this condition: the service then always owns its context.
-    public JobCommandService(DbContext context, TimeProvider timeProvider, IOptions<WarpConfiguration> configuration, IWarpNotificationTransport notificationTransport, IWarpSqlQueries<TContext> sqlQueries, ServerTaskSignals<TContext> signals, IDatabaseExceptionClassifier? leaseClassifier = null)
+    // The Warp context (rule 2.14): AddWarp passes IWarpContext.Context, a lease of Warp's own context that only Warp's
+    // services track anything in, so every command starts from an empty change tracker (StartCommand) and a bulk chunk
+    // rolled back to break a deadlock is retried (the classifier).
+    public JobCommandService(DbContext context, TimeProvider timeProvider, IOptions<WarpConfiguration> configuration, IWarpNotificationTransport notificationTransport, IWarpSqlQueries<TContext> sqlQueries, ServerTaskSignals<TContext> signals, IDatabaseExceptionClassifier classifier)
     {
-        _leaseClassifier = leaseClassifier;
+        _classifier = classifier;
         _context = context;
         _timeProvider = timeProvider;
         _configuration = configuration.Value;
@@ -492,8 +490,7 @@ internal sealed class JobCommandService<TContext> : IJobCommandService
     // Lock order alone cannot rule a deadlock out: RequeueJob locks a child before its parent, a bulk call locks its
     // rows in id order, and a parent can start running again (a child requeued) between a bulk call's read and its
     // lock. When the attempts run out the error reaches the caller; every attempt was rolled back whole, chunks
-    // committed before it stay. Each attempt starts from an empty change tracker (StartCommand). Only on a lease of
-    // Warp's own context: see the constructor.
+    // committed before it stay. Each attempt starts from an empty change tracker (StartCommand).
     private async Task<T> RetryOnDeadlockAsync<T>(Func<Task<T>> attemptAsync)
     {
         var attempt = 1;
@@ -503,7 +500,7 @@ internal sealed class JobCommandService<TContext> : IJobCommandService
             {
                 return await attemptAsync();
             }
-            catch (Exception ex) when (attempt < MaxChunkAttempts && _leaseClassifier?.IsTransientDeadlock(ex) == true)
+            catch (Exception ex) when (attempt < MaxChunkAttempts && _classifier.IsTransientDeadlock(ex))
             {
                 attempt++;
             }
@@ -796,14 +793,8 @@ internal sealed class JobCommandService<TContext> : IJobCommandService
 
     // A command reads every job it changes under its own lock: a job an earlier command in the scope left tracked would
     // come back from the locking query with the values it had then, and a parent's JobCount another caller raised since
-    // would be written over. Only on Warp's own lease (see the constructor).
-    private void StartCommand()
-    {
-        if (_leaseClassifier is not null)
-        {
-            _context.ChangeTracker.Clear();
-        }
-    }
+    // would be written over.
+    private void StartCommand() => _context.ChangeTracker.Clear();
 
     private async Task<int> ExecuteRequeueUpdate(Guid[] ids, State sourceState, DateTime now, bool clearHandler)
     {

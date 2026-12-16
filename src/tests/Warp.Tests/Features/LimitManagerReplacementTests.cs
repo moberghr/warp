@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.DependencyInjection;
 using Moq;
 using Shouldly;
@@ -17,6 +18,9 @@ namespace Warp.Tests.Features;
 [Trait("Category", "NoDb")]
 public class LimitManagerReplacementTests
 {
+    // Warp's own context shares the test's EF in-memory store only through a root (rule 2.14).
+    private static readonly InMemoryDatabaseRoot InMemoryRoot = new();
+
     [TimedFact]
     public async Task GetLimit_HostReplacedTheConcurrencyManager_ReturnsTheManagersLimit()
     {
@@ -123,7 +127,7 @@ public class LimitManagerReplacementTests
     private static void AddWarp(IServiceCollection services, string databaseName)
     {
         services.AddLogging();
-        services.AddDbContext<TestContext>(o => o.UseInMemoryDatabase(databaseName));
+        services.AddDbContext<TestContext>(o => o.UseInMemoryDatabase(databaseName, InMemoryRoot));
         services.AddSingleton(Mock.Of<IWarpSqlQueries<TestContext>>());
         services.AddSingleton(Mock.Of<IWarpLockProvider>());
         services.AddSingleton(Mock.Of<IWarpSemaphoreProvider>());
