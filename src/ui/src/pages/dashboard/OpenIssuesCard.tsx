@@ -35,18 +35,20 @@ export function OpenIssuesCard({ className = '' }: { className?: string }) {
       </CardHeader>
       <CardContent className="px-0">
         <div className="min-h-60 flex flex-col">
-          {/* A failed poll keeps the rows it already had: stale rows beat a card that blanks every time one request drops. */}
-          {query.data ? (
-            issues.length > 0 ? (
+          {/* A failed poll keeps the rows it already had, marked as the last read: stale rows beat a card that
+              blanks every time one request drops. The all-clear does not survive it: it would be a guess. */}
+          {query.data && issues.length > 0 ? (
+            <>
               <ul className="divide-y">
                 {issues.map((x) => <IssueRow key={x.fingerprint} issue={x} />)}
               </ul>
-            ) : (
-              <Filler>
-                <CircleCheck className="h-5 w-5 text-green-600 dark:text-green-500" />
-                <span>No open issues</span>
-              </Filler>
-            )
+              {query.isError && <p className="px-4 pt-2 text-xs text-muted-foreground">Unable to refresh: showing the last read</p>}
+            </>
+          ) : query.data && !query.isError ? (
+            <Filler>
+              <CircleCheck className="h-5 w-5 text-green-600 dark:text-green-500" />
+              <span>No open issues</span>
+            </Filler>
           ) : query.isError ? (
             <Filler>
               <AlertTriangle className="h-5 w-5 text-destructive" />

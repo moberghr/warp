@@ -226,6 +226,33 @@ describe('OpenIssuesCard', () => {
     expect(screen.queryByText('No open issues')).toBeNull();
     expect(screen.getByRole('link', { name: 'View all issues' })).toBeTruthy();
   });
+
+  it('withdraws "no open issues" when a later poll fails', async () => {
+    const qc = newQueryClient();
+    getIssues.mockResolvedValueOnce({ items: [], total: 0 }).mockRejectedValue(new Error('boom'));
+
+    renderCard(<OpenIssuesCard />, null, qc);
+    await screen.findByText('No open issues');
+
+    await poll(qc, queryKeys.openIssues);
+
+    expect(await screen.findByText('Unable to load issues')).toBeTruthy();
+    expect(screen.queryByText('No open issues')).toBeNull();
+  });
+
+  it('keeps the rows of the last read when a later poll fails, marked as the last read', async () => {
+    const qc = newQueryClient();
+    getIssues.mockResolvedValueOnce({ items: [issue('job-nullref', { title: 'Object reference not set' })], total: 1 }).mockRejectedValue(new Error('boom'));
+
+    renderCard(<OpenIssuesCard />, null, qc);
+    await screen.findByText('Object reference not set');
+    expect(screen.queryByText('Unable to refresh: showing the last read')).toBeNull();
+
+    await poll(qc, queryKeys.openIssues);
+
+    expect(await screen.findByText('Unable to refresh: showing the last read')).toBeTruthy();
+    expect(screen.getByText('Object reference not set')).toBeTruthy();
+  });
 });
 
 describe('HealthCard', () => {
