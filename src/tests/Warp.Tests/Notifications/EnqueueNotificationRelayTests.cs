@@ -140,6 +140,30 @@ public class EnqueueNotificationRelayTests
     }
 
     [TimedFact]
+    public async Task FinalizedRelay_StoppedWhilePublishing_PublishesThatAndWhatIsStillQueued()
+    {
+        var ct = Xunit.TestContext.Current.CancellationToken;
+        var announcements = new EnqueueAnnouncements([new EnqueueNotificationRelayMarker()]);
+        using var transport = new RecordingTransport();
+        using var relay = new FinalizedNotificationRelay(announcements, transport);
+        var publishing = Guid.NewGuid();
+        var queued = Guid.NewGuid();
+        transport.HoldNextPublish();
+        await relay.StartAsync(ct);
+        announcements.Announce([Finalized(Guid.NewGuid(), publishing)]);
+        await transport.WaitForPublishStarted();
+        announcements.Announce([Finalized(Guid.NewGuid(), queued)]);
+
+        var stopping = relay.StopAsync(ct);
+        transport.ReleaseHeldPublish();
+        await stopping;
+
+        transport.Published.Count.ShouldBe(2);
+        transport.Published[0].Queue.ShouldNotBeNull().ShouldContain(publishing.ToString("N"));
+        transport.Published[1].Queue.ShouldNotBeNull().ShouldContain(queued.ToString("N"));
+    }
+
+    [TimedFact]
     public async Task Relays_FinishedJobsWaitForTheirSpacing_EnqueueIsPublishedAtOnce()
     {
         // The clock never moves again, so an enqueue that shared the wait of the finished job would never go out.
@@ -270,6 +294,8 @@ public class EnqueueNotificationRelayTests
                 (await _release.WaitAsync(TimeSpan.FromSeconds(5), CancellationToken.None)).ShouldBeTrue("the held publish was never released");
             }
 
+            // As a real transport does: a publish whose token is cancelled is not sent.
+            ct.ThrowIfCancellationRequested();
             _published.Enqueue((kind, queue));
             _publishedSignal.Release();
         }

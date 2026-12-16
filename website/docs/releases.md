@@ -42,6 +42,8 @@ sidebar_position: 6
 
 **Fix: with database push, finished jobs could delay the wake-up for new ones.** With `UseDispatcher = false`, a busy server sent a notification to every other server for nearly every job it finished. On SQL Server several busy servers could send more of them than a server could read, and the wake-up for newly enqueued jobs waited behind them. A server now announces its finished jobs together, at most about every 100 ms, on PostgreSQL and SQL Server alike. Notifications for new jobs and messages are sent on their own and never wait. Under load, a continuation or batch completed by another server can start up to 100 ms later; by default the orchestrator runs at most every 500 ms anyway. No configuration change. See [DB Push](./features/db-push.md). ([#369](https://github.com/moberghr/warp/issues/369))
 
+**Fix: a server that stopped could lose what it was just sending or recording.** Push notifications, recorded adapter and endpoint calls, client events and bridge send statistics are written in batches in the background. A graceful stop wrote what was still waiting, but cancelled the batch being written at that moment, so it was lost. For a push notification this meant that another server could wait for its next poll before it picked up the job or completed the batch. The batch in progress now finishes within the same shutdown budget as the rest (5 seconds for notifications).
+
 ## 9.1.0
 
 *2026-12-14*
