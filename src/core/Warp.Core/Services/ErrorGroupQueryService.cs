@@ -20,17 +20,19 @@ public sealed class ErrorGroupQueryService<TContext> : IErrorGroupQueryService
 
     private readonly DbContext _context;
     private readonly TimeProvider _timeProvider;
+    private readonly List<string> _inAppDenylist;
 
     public ErrorGroupQueryService(TContext context, TimeProvider timeProvider)
-        : this((DbContext)context, timeProvider)
+        : this(context, timeProvider, new WarpConfiguration())
     {
     }
 
     // The Warp context (rule 2.14): AddWarp passes IWarpContext.Context, which is not a TContext.
-    internal ErrorGroupQueryService(DbContext context, TimeProvider timeProvider)
+    internal ErrorGroupQueryService(DbContext context, TimeProvider timeProvider, WarpConfiguration configuration)
     {
         _context = context;
         _timeProvider = timeProvider;
+        _inAppDenylist = [.. configuration.InAppNamespaceDenylist];
     }
 
     public async Task<ErrorGroupListModel> GetGroups(ErrorSource? source, ErrorGroupStatus? status, string? application, ErrorKind? kind, int page, int pageSize, CancellationToken ct)
@@ -52,7 +54,11 @@ public sealed class ErrorGroupQueryService<TContext> : IErrorGroupQueryService
 
         if (application is not null)
         {
-            query = query.Where(x => x.Application == application);
+            // Only a browser issue lists the other applications that have its errors: their events are stored with it.
+            query = source is null or ErrorSource.Client
+                ? await ErrorGroupApplicationFilter.ApplyAsync(
+                    _context, query, application, await ErrorGroupApplicationFilter.FindFrontendAsync(_context, application, ct), _inAppDenylist, ct)
+                : query.Where(x => x.Application == application);
         }
 
         if (kind is not null)
@@ -101,8 +107,8 @@ public sealed class ErrorGroupQueryService<TContext> : IErrorGroupQueryService
                 LastSeenAt = x.LastSeenAt,
                 Count = x.Count,
                 Status = x.Status,
-                IsNew = IsNew(x.FirstSeenAt, now),
-                IsRegressed = IsRegressed(x.Status, x.StatusChangedAt),
+                IsNew = ErrorGroupFlags.IsNew(x.FirstSeenAt, now),
+                IsRegressed = ErrorGroupFlags.IsRegressed(x.Status, x.StatusChangedAt),
             });
 
         return new ErrorGroupListModel { Items = items, Total = total };
@@ -136,12 +142,24 @@ public sealed class ErrorGroupQueryService<TContext> : IErrorGroupQueryService
             LastSeenAt = group.LastSeenAt,
             Count = group.Count,
             Status = group.Status,
-            IsNew = IsNew(group.FirstSeenAt, now),
-            IsRegressed = IsRegressed(group.Status, group.StatusChangedAt),
+            IsNew = ErrorGroupFlags.IsNew(group.FirstSeenAt, now),
+            IsRegressed = ErrorGroupFlags.IsRegressed(group.Status, group.StatusChangedAt),
             LastSample = group.LastSample,
             SampleTraceId = group.SampleTraceId,
             FirstSeenVersion = group.FirstSeenVersion,
             LastSeenVersion = group.LastSeenVersion,
+            Releases = await _context.Set<ErrorGroupRelease>()
+                .AsNoTracking()
+                .Where(x => x.ErrorGroupId == group.Id)
+                .OrderByDescending(x => x.FirstSeenAt)
+                .Select(x =>
+                    new ErrorGroupReleaseModel
+                    {
+                        Application = x.Application == string.Empty ? null : x.Application,
+                        Release = x.Release,
+                        FirstSeenAt = x.FirstSeenAt,
+                    })
+                .ToListAsync(ct),
             Environment = group.Environment,
             RecentSamples = ParseSamples(group.RecentSamples),
             Trend = await LoadTrendAsync(fingerprint, ct),
@@ -194,16 +212,20 @@ public sealed class ErrorGroupQueryService<TContext> : IErrorGroupQueryService
             .Select(x =>
                 new ErrorGroupTrendPoint { Hour = x.Key, Count = x.Value }),];
     }
-
-    private static bool IsNew(DateTime firstSeenAt, DateTime now)
-        => firstSeenAt >= now.AddHours(-24);
-
-    private static bool IsRegressed(ErrorGroupStatus status, DateTime? statusChangedAt)
-        => status == ErrorGroupStatus.Unresolved && statusChangedAt is not null;
 }
 
 /// <summary>Shared camelCase options for the <c>RecentSamples</c> JSON (§8.29) — non-generic to avoid a static field in a generic type (S2743).</summary>
 internal static class ErrorSampleJson
 {
     public static readonly JsonSerializerOptions Options = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
+}
+
+/// <summary>The two derived issue flags (§8.29), shared by every read that lists issues.</summary>
+internal static class ErrorGroupFlags
+{
+    public static bool IsNew(DateTime firstSeenAt, DateTime now)
+        => firstSeenAt >= now.AddHours(-24);
+
+    public static bool IsRegressed(ErrorGroupStatus status, DateTime? statusChangedAt)
+        => status == ErrorGroupStatus.Unresolved && statusChangedAt is not null;
 }

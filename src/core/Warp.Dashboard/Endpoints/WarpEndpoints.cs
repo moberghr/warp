@@ -711,6 +711,29 @@ public static class WarpEndpoints
         apiGroup.MapGet("client/applications", async ([FromServices] IClientEventQueryService svc, CancellationToken ct) =>
             Results.Ok(await svc.GetApplications(ct)));
 
+        // One frontend's health and problems, by application NAME. 404 when no client event of it is stored.
+        apiGroup.MapGet("client/overview", async ([FromServices] IClientApplicationQueryService svc, [FromQuery] string? application, CancellationToken ct) =>
+        {
+            if (string.IsNullOrWhiteSpace(application))
+            {
+                return Results.BadRequest(new { error = "'application' is required." });
+            }
+
+            var overview = await svc.GetOverview(application, ct);
+
+            return overview is null ? Results.NotFound() : Results.Ok(overview);
+        });
+
+        // The stored browser errors behind an issue, for its drill-down to an event and a session.
+        apiGroup.MapGet("client/issues/{fingerprint}/events", async (
+            [FromServices] IClientApplicationQueryService svc,
+            string fingerprint,
+            [FromQuery] string? application,
+            CancellationToken ct) =>
+            string.IsNullOrWhiteSpace(application)
+                ? Results.BadRequest(new { error = "'application' is required." })
+                : Results.Ok(await svc.GetIssueEvents(application, fingerprint, ct)));
+
         apiGroup.MapGet("client/events", async (
             [FromServices] IClientEventQueryService svc,
             [FromQuery] string? application,

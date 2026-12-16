@@ -41,7 +41,8 @@ public class ClientEventLog
     /// W3C trace id the browser propagated on the API call this event represents (a <see cref="ClientEventType.Request"/>),
     /// stored as a <see cref="Guid"/> in the SAME form the server uses (<c>new Guid(traceId.ToString("N"))</c>) so it joins
     /// directly to <c>EndpointCallLog.TraceId</c> / <c>Job.TraceId</c> — the client end of the unified session timeline.
-    /// Null for events not tied to a request.
+    /// On a <see cref="ClientEventType.Error"/> it is the trace of the last failed request before it: possibly related, by
+    /// time only. Null for events not tied to a request.
     /// </summary>
     public Guid? TraceId { get; set; }
 
@@ -67,4 +68,7 @@ public class ClientEventLog
     public DateTime ReceivedAt { get; set; }
 
     public DateTime? ExpireAt { get; set; }
+
+    /// <summary>The issue (<see cref="ErrorGroup.Fingerprint"/>) of an error. Null for other events, and for errors stored before the column existed: those are recomputed on read.</summary>
+    public string? Fingerprint { get; set; }
 }

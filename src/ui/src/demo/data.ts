@@ -1,4 +1,5 @@
 import { State, CancellationMode } from '@/types';
+import type { ClientApplicationOverview, ClientIssueEvent } from '@/types/client';
 import type {
   DashboardStatistics,
   JobModel,
@@ -1996,6 +1997,87 @@ const demoIssues = [
   },
 ];
 
+// Only reached from the demo frontend's own page, so the Issues list stays a short sample of every source.
+const demoChunkIssue = {
+  fingerprint: 'client-chunkload',
+  source: 4, kind: 1,
+  exceptionType: 'ChunkLoadError',
+  title: 'Loading chunk <num> failed',
+  culprit: '/product/42',
+  statusCode: null, application: 'warp-demo-spa',
+  firstSeenAt: ago(60 * 60 * 24 * 12), lastSeenAt: ago(60 * 35), count: 288,
+  status: 1, isNew: false, isRegressed: false,
+};
+
+// The demo frontend's overview. Its checkout issue is the one in the list above, so both pages tell the same story.
+export function getClientOverviewDemo(application: string): ClientApplicationOverview {
+  const hour = new Date(NOW);
+  hour.setMinutes(0, 0, 0);
+  const trace = '0af7651916cd43dd8448eb211c80319c';
+  const session = 'sess-8f3a2b1c';
+  const checkout = demoIssues.find((x) => x.fingerprint === 'client-typeerror-checkout')!;
+  const checkoutTrend = [...Array.from({ length: 23 }, () => 0), 24, 39];
+  const chunkTrend = Array.from({ length: 25 }, (_, i) => Math.round(seeded(i + 4) * 4));
+  const sum = (values: number[]) => values.reduce((total, x) => total + x, 0);
+  // 24 hours touch 25 clock hours, as in the API.
+  const hours = checkoutTrend.map((x, i) => ({
+    hour: new Date(hour.getTime() - (24 - i) * 3600_000).toISOString(),
+    errors: x + chunkTrend[i],
+    events: 900 + Math.round(seeded(i + 40) * 500) + x + chunkTrend[i],
+  }));
+  const errorCount = sum(hours.map((x) => x.errors));
+  const eventCount = sum(hours.map((x) => x.events));
+
+  return {
+    application,
+    current: { errorCount, eventCount, errorRate: errorCount / eventCount, sessionCount: 1840, sessionsWithErrors: 58 },
+    previous: { errorCount: 52, eventCount: 27_310, errorRate: 52 / 27_310, sessionCount: 1795, sessionsWithErrors: 31 },
+    hours,
+    issues: [
+      {
+        fingerprint: checkout.fingerprint, exceptionType: checkout.exceptionType, title: checkout.title, culprit: checkout.culprit,
+        firstSeenAt: checkout.firstSeenAt, lastSeenAt: checkout.lastSeenAt, count: checkout.count, recentCount: sum(checkoutTrend), trend: checkoutTrend,
+        isNew: true, isRegressed: false, sessionsAffected: 37, firstRelease: '1.4.2', isNewInCurrentRelease: true, lastEventId: 'ce-1', lastSessionId: session,
+      },
+      {
+        fingerprint: demoChunkIssue.fingerprint, exceptionType: demoChunkIssue.exceptionType, title: demoChunkIssue.title, culprit: demoChunkIssue.culprit,
+        firstSeenAt: demoChunkIssue.firstSeenAt, lastSeenAt: demoChunkIssue.lastSeenAt, count: demoChunkIssue.count, recentCount: sum(chunkTrend), trend: chunkTrend,
+        isNew: false, isRegressed: false, sessionsAffected: 21, firstRelease: null, isNewInCurrentRelease: false, lastEventId: 'ce-6', lastSessionId: 'sess-1a2b3c4d',
+      },
+    ],
+    issueCount: 2,
+    releases: [
+      { release: '1.4.2', isCurrent: true, lastSeenAt: ago(4), errorCount: 71, sessionsWithErrors: 41, newIssueCount: 1 },
+      { release: '1.4.1', isCurrent: false, lastSeenAt: ago(60 * 35), errorCount: 96, sessionsWithErrors: 48, newIssueCount: 0 },
+    ],
+    vitals: getClientSummaryDemo().vitals.map((x) => (x.name === 'INP' ? { ...x, avgValue: 240, p75Value: 310 } : x)),
+    requests: [
+      { method: 'POST', path: '/api/checkout', count: 428, failedCount: 39, p75Ms: 610, lastFailedTraceId: trace },
+      { method: 'GET', path: '/api/products/<num>', count: 6210, failedCount: 0, p75Ms: 184, lastFailedTraceId: null },
+      { method: 'GET', path: '/api/cart', count: 3904, failedCount: 0, p75Ms: 96, lastFailedTraceId: null },
+    ],
+    serverFailures: [
+      { source: 2, name: 'POST /api/checkout', application: 'orders-api', timestamp: ago(120), traceId: trace, jobId: null, isRetrying: false, issueFingerprint: null, sessionId: session },
+    ],
+    errorSessions: [
+      { sessionId: session, errorCount: 2, lastErrorAt: ago(120), lastError: 'TypeError', release: '1.4.2' },
+      { sessionId: 'sess-1a2b3c4d', errorCount: 1, lastErrorAt: ago(60 * 35), lastError: 'ChunkLoadError', release: '1.4.1' },
+    ],
+    errorsAreCapped: false,
+    errorCountsAreCapped: false,
+    latestEventsAreCapped: false,
+  };
+}
+
+export function getClientIssueEventsDemo(): ClientIssueEvent[] {
+  const message = "Cannot read properties of undefined (reading 'total')";
+
+  return [
+    { id: 'ce-1', timestamp: ago(120), message, url: '/checkout', release: '1.4.2', sessionId: 'sess-8f3a2b1c', relatedTraceId: '4bf92f3577b34da6a3ce929d0e0e4736' },
+    { id: 'ce-7', timestamp: ago(60 * 9), message, url: '/checkout', release: '1.4.2', sessionId: 'sess-77d0e2aa', relatedTraceId: null },
+  ];
+}
+
 export interface IssuesDemoParams {
   status?: number;
   kind?: number;
@@ -2042,7 +2124,7 @@ const demoIssueSamples: Record<string, string> = {
 };
 
 export function getIssueDetailDemo(fingerprint: string) {
-  const summary = demoIssues.find((x) => x.fingerprint === fingerprint) ?? demoIssues[0];
+  const summary = [...demoIssues, demoChunkIssue].find((x) => x.fingerprint === fingerprint) ?? demoIssues[0];
   const now = new Date(NOW);
   now.setMinutes(0, 0, 0);
   const trend = Array.from({ length: 24 }, (_, i) => {
@@ -2060,6 +2142,10 @@ export function getIssueDetailDemo(fingerprint: string) {
     trend,
     firstSeenVersion: '1.4.2',
     lastSeenVersion: '1.5.0',
+    releases: [
+      { application: summary.application, release: '1.5.0', firstSeenAt: ago(430) },
+      { application: summary.application, release: '1.4.2', firstSeenAt: summary.firstSeenAt },
+    ],
     environment: 'production',
     recentSamples: [
       { traceId: '4bf92f3577b34da6a3ce929d0e0e4736', timestamp: ago(90), message: 'Payment gateway did not respond for order 1017 within 30s', version: '1.5.0' },

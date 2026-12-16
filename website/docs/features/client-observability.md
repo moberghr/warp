@@ -118,7 +118,7 @@ A matching URL is replaced by the pattern: `/success/Zk3x9` is stored as `/succe
 - **In the browser**, before the event is sent, so the script does not send the secret.
 - **At ingest**, before anything is counted, metered or stored, under every [sink](./observability-sinks.md). An old cached script or a hand-made request does not get past it.
 
-At ingest it covers every text the browser sends: the URL, the message and stack, breadcrumbs, event and error names (which become counter keys), log levels, the release and session id, the name in `data-app` (if it repeats a secret, the page is shown by its host instead), and property names and values at any depth. [Issues](./error-grouping.md) are built from the redacted event.
+At ingest it covers every text the browser sends: the URL, the message and stack, breadcrumbs, event and error names (which become counter keys), log levels, the session id, the name in `data-app` and the release. The name and the release are the application's own: one that repeats a secret is left out (the page is then shown by its host, and its events have no release), never stored redacted, so a release is never listed under two spellings, and property names and values at any depth. [Issues](./error-grouping.md) are built from the redacted event.
 
 ### The value is removed, not only the URL
 
@@ -249,16 +249,18 @@ Browser payloads are PII-dense, so capture is tiered and host-owned (§1.2): cal
 
 ## Multi-application
 
-A frontend has an application name of its own on the **Client** pages (`data-app`). It is not on the [Applications](./applications.md) roster: that lists running processes (servers, and other instances that send a heartbeat), and a browser is not one. Per-type event counts are sliced per app; vital percentiles and top-error lists are global in v1.
+A page names its application with `data-app`, and the frontend appears on the [Applications](./applications.md#frontend-applications) page under that name once an event of it is stored. Without a name it is listed by the host it is served from, marked **Unnamed**. It is marked **Client** and shows when the last event was received, events and errors in the last hour and the latest releases (`data-release`), not instances, CPU or memory, which a browser does not have. It stays listed while it has stored `ClientEventLog` rows (`ClientEventLogRetention`, 7 days by default). A frontend that never sent an event is not listed, and with `o.Sink = Otel` no frontend is, because nothing is stored. Clicking it opens the [frontend's own page](./applications.md#a-frontends-page) with its issues, releases, vitals and requests. On the **Client** page the per-type event counts can be narrowed to one app; its vital percentiles and top-error lists cover every app, because those lifetime counters are not kept per app.
 
 ## Session correlation (client ↔ server)
 
 The shipped script propagates two W3C headers on same-origin API calls, so a frontend session threads through the whole system:
 
-- **`traceparent`** — a per-request **trace id**. The server adopts it into its request/job telemetry (`EndpointCallLog.TraceId`, `Job.TraceId`), so a single action's client request → endpoint → jobs share one trace and drill into the [job trace waterfall](./tracing.md).
+- **`traceparent`** — a per-request **trace id**. The server adopts it into its request/job telemetry (`EndpointCallLog.TraceId`, `Job.TraceId`), so a single action's client request → endpoint → jobs share one trace and drill into the [job trace waterfall](./tracing.md). A `traceparent` your page sets itself is kept, and its trace id is the one reported when the header is a complete, valid W3C `traceparent` (otherwise the request reports no trace id).
 - **`baggage: session.id=…`** — the [OTel `session.id`](https://opentelemetry.io/docs/specs/semconv/general/session/) for the whole browser session. The API stamps it onto `EndpointCallLog.Session` and sets it as the `session.id` span attribute on the request span, so any OTel backend can slice by session. Jobs aren't stamped with the session — a job already carries the trace id, which ties it back to the request that carries the session, so session stays a request-level dimension and the trace id is the job↔request join.
 
 The **Client → session timeline** page uses this: it merges the session's client events (errors, logs, vitals, custom events, and the API **requests** it made) with the **server endpoint calls** stamped with that session id, in one chronological view — then each request/server row links into the [unified trace view](./tracing.md). One session, client and server, on one page. A long session (a tab left open all day) shows its most recent 500 client events and 500 server calls, and says so.
+
+An error event carries the trace id of the last same-origin request that failed (no response or a 5xx) in the 30 seconds before it. The dashboard links it as **possibly related**: the two are close in time, which does not prove that one caused the other, so the error is not drawn as a part of that trace.
 
 A trace id identifies *one action* end-to-end; a session id groups *all the actions* in a visit — they're complementary, and Warp propagates both.
 
@@ -268,5 +270,7 @@ A trace id identifies *one action* end-to-end; a session id groups *all the acti
 - `GET {prefix}/api/client/events` — recent event stream (filter by `application`/`type`/`session`, paged).
 - `GET {prefix}/api/client/events/{id}` — a single event (stack, properties, breadcrumbs, redacted).
 - `GET {prefix}/api/client/applications` — the apps reporting client events.
+- `GET {prefix}/api/client/overview?application=` — one frontend's health, issues, releases, vitals, requests, server failures and recent error sessions. 404 when no event of it is stored.
+- `GET {prefix}/api/client/issues/{fingerprint}/events?application=` — the latest stored browser errors of an issue, at most 20.
 
 All resolve in any `AddWarp` process (dashboard-only / publisher-only included).

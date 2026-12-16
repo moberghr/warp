@@ -38,6 +38,9 @@ public abstract class TraceQueryTestsBase : IAsyncLifetime
         // 1) browser request (client)
         ctx.Set<ClientEventLog>().Add(new ClientEventLog { Application = "shop", Type = ClientEventType.Request, Name = "POST", Url = "/api/checkout", Value = 30, TraceId = trace, Timestamp = basis, ReceivedAt = basis });
 
+        // An error that names this trace as possibly related is not a part of it.
+        ctx.Set<ClientEventLog>().Add(new ClientEventLog { Application = "shop", Type = ClientEventType.Error, Name = "TypeError", TraceId = trace, Timestamp = basis, ReceivedAt = basis });
+
         // 2) server endpoint call
         ctx.Set<EndpointCallLog>().Add(new EndpointCallLog { Method = "POST", RouteTemplate = "/api/checkout", Operation = "Checkout", Outcome = AdapterCallOutcome.Success, StatusCode = 200, MachineName = "srv", DurationMs = 28, TraceId = trace, Timestamp = basis.AddMilliseconds(5) });
 
@@ -74,6 +77,26 @@ public abstract class TraceQueryTestsBase : IAsyncLifetime
         // placeholder with a null duration, whereas the other sources all carry precise timing.
         result.Spans.Where(x => string.Equals(x.Source, "job", StringComparison.Ordinal)).ShouldAllBe(x => x.DurationMs == null);
         result.Spans.Single(x => string.Equals(x.Source, "adapter", StringComparison.Ordinal)).DurationMs.ShouldNotBeNull();
+    }
+
+    [TimedFact]
+    public async Task GetTrace_TracedClientLog_IsPartOfTheTrace_ButATracedErrorIsNot()
+    {
+        var trace = Guid.NewGuid();
+        var basis = new DateTime(2026, 7, 27, 9, 0, 0, DateTimeKind.Utc);
+        var ctx = _fixture.CreateContext();
+
+        // A log with an explicit trace id (beforeSend or hand-made) is part of the trace; an error's is a guess by time.
+        ctx.Set<ClientEventLog>().Add(new ClientEventLog { Application = "shop", Type = ClientEventType.Log, Name = "info", TraceId = trace, Timestamp = basis, ReceivedAt = basis });
+        ctx.Set<ClientEventLog>().Add(new ClientEventLog { Application = "shop", Type = ClientEventType.Error, Name = "TypeError", TraceId = trace, Timestamp = basis.AddMilliseconds(1), ReceivedAt = basis });
+        await ctx.SaveChangesAsync(Ct);
+
+        var result = await new TraceQueryService<TestContext>(_fixture.CreateContext()).GetTrace(trace, Ct);
+
+        result.ShouldNotBeNull();
+        result!.ClientCount.ShouldBe(1);
+        result.Spans.ShouldHaveSingleItem().Status.ShouldBe(nameof(ClientEventType.Log));
+        result.ErrorCount.ShouldBe(0);
     }
 
     [TimedFact]

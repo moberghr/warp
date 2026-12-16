@@ -439,6 +439,14 @@ public abstract class FullStackObservabilityTestsBase : IAsyncLifetime
         var clientEvents = await client.GetFromJsonAsync<ClientEventPageModel>("/warp/api/client/events", Ct);
         clientEvents.ShouldNotBeNull();
 
+        // A frontend's overview: the application is required, and one without stored events is not found.
+        using var overviewWithoutName = await client.GetAsync("/warp/api/client/overview", Ct);
+        overviewWithoutName.StatusCode.ShouldBe(System.Net.HttpStatusCode.BadRequest);
+        using var overviewUnknown = await client.GetAsync("/warp/api/client/overview?application=no-such-frontend", Ct);
+        overviewUnknown.StatusCode.ShouldBe(System.Net.HttpStatusCode.NotFound);
+        var issueEvents = await client.GetFromJsonAsync<List<ClientIssueEventModel>>("/warp/api/client/issues/none/events?application=no-such-frontend", Ct);
+        issueEvents.ShouldNotBeNull().ShouldBeEmpty();
+
         await app.StopAsync(Ct);
     }
 
