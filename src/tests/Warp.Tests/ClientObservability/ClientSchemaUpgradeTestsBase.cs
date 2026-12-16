@@ -80,9 +80,9 @@ public abstract class ClientSchemaUpgradeTestsBase : IAsyncLifetime
         ];
         upgrade.Select(Describe).ShouldBe(expected, ignoreOrder: true);
 
-        // EF puts every drop first. The release note offers moving this one to the end of Up(), so the old index serves
-        // reads until the new one is built: applied here in that order. If EF ever orders it last by itself, this fails
-        // and the note's advice can go.
+        // EF puts every drop first. In its one transaction the order does not matter: the new column already locks the table
+        // until the commit. The release note's split for a large table builds the indexes outside a transaction and drops
+        // the old one last: applied here in that order.
         var drop = upgrade[0].ShouldBeOfType<DropIndexOperation>();
         drop.Name.ShouldEndWith("_timestamp", Case.Insensitive);
         List<MigrationOperation> ordered = [.. upgrade.Skip(1), drop];
