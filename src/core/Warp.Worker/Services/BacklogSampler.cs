@@ -97,24 +97,29 @@ public sealed class BacklogSampler<TContext> : IServerTask
             existing.TryAdd(stat.Key, stat);
         }
 
+        // A key the comparer misses can still be one the database holds under another spelling (width, for example),
+        // and inserting it would fail the save and every queue's sample. Such a row was read above and matches none of
+        // the samples' keys; only when one like that exists is a miss asked for by key, else a miss costs no round trip.
+        var sampled = samples
+            .Select(x => QueueBacklogKeys.Sanitize(x.Queue))
+            .SelectMany(x => new[] { QueueBacklogKeys.Total(x, QueueBacklogKeys.DepthToken), QueueBacklogKeys.Total(x, QueueBacklogKeys.OldestAgeToken) })
+            .ToHashSet(StoreKeyComparer.For(_context));
+        var aliased = stored.Exists(x => !sampled.Contains(x.Key));
+
         foreach (var sample in samples)
         {
             var queue = QueueBacklogKeys.Sanitize(sample.Queue);
-            await SetStatisticAsync(existing, QueueBacklogKeys.Total(queue, QueueBacklogKeys.DepthToken), sample.Depth, ct);
-            await SetStatisticAsync(existing, QueueBacklogKeys.Total(queue, QueueBacklogKeys.OldestAgeToken), (long)sample.OldestAgeSeconds, ct);
+            await SetStatisticAsync(existing, QueueBacklogKeys.Total(queue, QueueBacklogKeys.DepthToken), sample.Depth, aliased, ct);
+            await SetStatisticAsync(existing, QueueBacklogKeys.Total(queue, QueueBacklogKeys.OldestAgeToken), (long)sample.OldestAgeSeconds, aliased, ct);
         }
 
         await _context.SaveChangesAsync(ct);
     }
 
-    private async Task SetStatisticAsync(Dictionary<string, Statistic> existing, string key, long value, CancellationToken ct)
+    private async Task SetStatisticAsync(Dictionary<string, Statistic> existing, string key, long value, bool aliased, CancellationToken ct)
     {
-        // A key the comparer does not match is asked for by the database's own comparison before it is inserted: one it
-        // holds under another equal spelling (width, for example) would fail the save, and with it every queue's sample.
         var stat = existing.GetValueOrDefault(key)
-            ?? await _context.Set<Statistic>()
-                .Where(x => x.Key == key)
-                .FirstOrDefaultAsync(ct);
+            ?? (aliased ? await _context.Set<Statistic>().Where(x => x.Key == key).FirstOrDefaultAsync(ct) : null);
         if (stat is not null)
         {
             stat.Value = value;

@@ -322,16 +322,19 @@ internal sealed class AdapterCallFlusher<TContext> : DrainService<AdapterCallRec
             byName.TryAdd(definition.Name, definition);
         }
 
+        // The IN above compares as the database does, so a stored spelling it equates with a name of the batch that the
+        // comparer does not (width, for example) came back too, matching none of them. Only then can a miss be such a
+        // row, and only then is it asked for by name; otherwise a miss is conclusive and costs no round trip.
+        var batchNames = names.ToHashSet(comparer);
+        var aliased = existing.Exists(x => !batchNames.Contains(x.Name));
+
         var resolved = new Dictionary<string, AdapterNames>(comparer);
 
         foreach (var group in spellings)
         {
-            // The comparer knows the common equal spellings only. Before inserting, the database is asked by its own
-            // comparison (width, for example), or the insert fails on the unique index and the calls are dropped.
+            // Inserting a spelling the database holds under another one fails the unique index and drops the calls.
             var definition = byName.GetValueOrDefault(group.Key)
-                ?? await context.Set<AdapterDefinition>()
-                    .Where(x => x.Name == group.Key)
-                    .FirstOrDefaultAsync(ct);
+                ?? (aliased ? await context.Set<AdapterDefinition>().Where(x => x.Name == group.Key).FirstOrDefaultAsync(ct) : null);
             var optionsName = OptionsSpelling(registry, group, definition?.Name);
 
             // Non-secret config summary + group label registered at AddAdapter time; both null for ad-hoc

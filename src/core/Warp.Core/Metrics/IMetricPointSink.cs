@@ -83,13 +83,16 @@ internal static class MetricSinkWriter
             byName.TryAdd(row.Name, row);
         }
 
+        // The read above compares as the database does, which equates more than case (width, for example): a stored
+        // name it returned that matches none of the batch's is such a spelling. Only then is a miss asked for by name,
+        // otherwise a miss is conclusive and costs no round trip.
+        var batchNames = names.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var aliased = existing.Exists(x => !batchNames.Contains(x.Name));
+
         foreach (var row in rows)
         {
-            // A miss is asked for by the database's own comparison, which equates more than case (width, for example).
             var current = byName.GetValueOrDefault(row.Name)
-                ?? await context.Set<MetricInstrument>()
-                    .Where(x => x.Name == row.Name)
-                    .FirstOrDefaultAsync(ct);
+                ?? (aliased ? await context.Set<MetricInstrument>().Where(x => x.Name == row.Name).FirstOrDefaultAsync(ct) : null);
             if (current is not null)
             {
                 Merge(current, row);

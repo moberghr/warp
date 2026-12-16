@@ -1,3 +1,4 @@
+using System.Data.Common;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
@@ -342,6 +343,52 @@ public abstract class CounterKeyCollationTestsBase : IAsyncLifetime
             .ToListAsync(Ct);
         seen.Count.ShouldBe(IsSqlServer() ? 1 : 2);
         seen.Max().ShouldBeGreaterThan(first.AddMinutes(30));
+    }
+
+    // A miss is asked for by name only when the read found a stored spelling no name of the batch matches: a flush of
+    // new names reads the definitions as often for three names as for one, as before the lookup existed.
+    [TimedFact]
+    public async Task PersistAdapterCalls_NewNames_ReadDefinitionsOnceWhateverTheirNumber()
+    {
+        var one = new CountSelects("definition");
+        await AdapterCallFlusher<TestContext>.PersistBatchAsync(Counted(one), [AdapterCall("Payments")], new AdapterRegistry(), new WarpConfiguration(), TimeProvider.System, Ct);
+
+        var three = new CountSelects("definition");
+        await AdapterCallFlusher<TestContext>.PersistBatchAsync(Counted(three), [AdapterCall("Orders"), AdapterCall("Invoices"), AdapterCall("Refunds")], new AdapterRegistry(), new WarpConfiguration(), TimeProvider.System, Ct);
+
+        one.Count.ShouldBe(1);
+        three.Count.ShouldBe(1);
+    }
+
+    [TimedFact]
+    public async Task UpsertInstruments_NewNames_ReadInstrumentsOnceWhateverTheirNumber()
+    {
+        var seen = DateTime.UtcNow;
+        var one = new CountSelects("instrument");
+        await MetricSinkWriter.UpsertInstrumentsAsync(Counted(one), [Instrument("orders.placed", seen)], Ct);
+
+        var three = new CountSelects("instrument");
+        await MetricSinkWriter.UpsertInstrumentsAsync(Counted(three), [Instrument("orders.paid", seen), Instrument("orders.sent", seen), Instrument("orders.lost", seen)], Ct);
+
+        one.Count.ShouldBe(1);
+        three.Count.ShouldBe(1);
+    }
+
+    [TimedFact]
+    public async Task SampleBacklog_NewQueues_ReadStatisticsOnceWhateverTheirNumber()
+    {
+        await SeedJobAsync("orders");
+        var one = new CountSelects("statistic");
+        await new BacklogSampler<TestContext>(new TestServerContext(Counted(one)), TimeProvider.System, Options.Create(new WarpServerConfiguration())).ExecuteAsync(Ct);
+
+        await SeedJobAsync("invoices");
+        await SeedJobAsync("refunds");
+        await SeedJobAsync("payments");
+        var three = new CountSelects("statistic");
+        await new BacklogSampler<TestContext>(new TestServerContext(Counted(three)), TimeProvider.System, Options.Create(new WarpServerConfiguration())).ExecuteAsync(Ct);
+
+        one.Count.ShouldBe(1);
+        three.Count.ShouldBe(1);
     }
 
     private static MetricInstrument Instrument(string name, DateTime seenAt)
@@ -746,6 +793,30 @@ public abstract class CounterKeyCollationTestsBase : IAsyncLifetime
     }
 
     // Stands in for a failure that is not a key collision, such as a command timeout.
+    private TestContext Counted(CountSelects counter)
+    {
+        var options = (DbContextOptions<TestContext>)_fixture.CreateContext().GetService<IDbContextOptions>();
+
+        return new TestContext(new DbContextOptionsBuilder<TestContext>(options).AddInterceptors(counter).Options);
+    }
+
+    // Counts the SELECT commands that read the table whose name contains the marker.
+    private sealed class CountSelects(string table) : DbCommandInterceptor
+    {
+        public int Count { get; private set; }
+
+        public override ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(DbCommand command, CommandEventData eventData, InterceptionResult<DbDataReader> result, CancellationToken cancellationToken = default)
+        {
+            var text = command.CommandText.TrimStart();
+            if (text.StartsWith("SELECT", StringComparison.OrdinalIgnoreCase) && text.Contains(table, StringComparison.OrdinalIgnoreCase))
+            {
+                Count++;
+            }
+
+            return ValueTask.FromResult(result);
+        }
+    }
+
     private sealed class FailFirstSave : SaveChangesInterceptor
     {
         private bool _failed;
