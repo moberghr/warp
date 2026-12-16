@@ -173,8 +173,50 @@ public class DrainServiceTests
         drain.Flushed.ShouldBeEmpty();
     }
 
-    // Holds every flush until it is released or its token is cancelled.
-    private sealed class PinnedDrain(TimeSpan budget) : DrainService<int>, IAsyncDisposable
+    [TimedFact]
+    public async Task Stop_FlushInFlightIgnoresItsToken_ReturnsWhenTheBudgetRunsOut()
+    {
+        // The host's token never fires here, so only the budget can end the wait for the loop.
+        await using var drain = new PinnedDrain(TimeSpan.FromMilliseconds(250), ignoresToken: true);
+        await drain.StartAsync(CancellationToken.None);
+        drain.Queue.TryAdd(1).ShouldBeTrue();
+        await drain.FlushStarted.Task.WaitAsync(Xunit.TestContext.Current.CancellationToken);
+
+        try
+        {
+            await drain.StopAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(3), CancellationToken.None);
+        }
+        finally
+        {
+            drain.CanFinish.Release();
+        }
+    }
+
+    [TimedFact]
+    public async Task Dispose_DuringTheShutdownDrain_CancelsItsFlush()
+    {
+        // Never started, so the flush is the drain's and not the loop's. The budget is far beyond the wait.
+        await using var drain = new PinnedDrain(TimeSpan.FromMinutes(1));
+        drain.Queue.TryAdd(1).ShouldBeTrue();
+        var stopping = drain.StopAsync(CancellationToken.None);
+        await drain.FlushStarted.Task.WaitAsync(Xunit.TestContext.Current.CancellationToken);
+
+        drain.DisposeWithoutStopping();
+
+        try
+        {
+            await stopping.WaitAsync(TimeSpan.FromSeconds(3), CancellationToken.None);
+        }
+        finally
+        {
+            drain.CanFinish.Release();
+        }
+
+        drain.Flushed.ShouldBeEmpty();
+    }
+
+    // Holds every flush until it is released or, unless it ignores it, its token is cancelled.
+    private sealed class PinnedDrain(TimeSpan budget, bool ignoresToken = false) : DrainService<int>, IAsyncDisposable
     {
         public DrainQueue<int> Queue { get; } = new(16);
 
@@ -196,12 +238,15 @@ public class DrainServiceTests
             Dispose();
         }
 
+        // As a host disposes a service whose stop it gave up on.
+        public void DisposeWithoutStopping() => Dispose();
+
         protected override void CompleteWriting() => Queue.Complete();
 
         protected override async Task FlushAsync(List<int> batch, CancellationToken cancellationToken)
         {
             FlushStarted.TrySetResult(cancellationToken);
-            await CanFinish.WaitAsync(cancellationToken);
+            await CanFinish.WaitAsync(ignoresToken ? CancellationToken.None : cancellationToken);
             Flushed.AddRange(batch);
         }
     }

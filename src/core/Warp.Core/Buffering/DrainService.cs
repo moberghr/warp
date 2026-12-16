@@ -10,7 +10,7 @@ namespace Warp.Core.Buffering;
 /// <para>
 /// Shutdown: stop accepting new items (<see cref="CompleteWriting"/>), let the flush in flight finish, then
 /// drain what is still queued, all within one <see cref="ShutdownDrainBudget"/>. Every flush gets a token
-/// that only the budget cancels, never the host's shutdown token, so graceful shutdown can discard neither
+/// that only the budget (or Dispose) cancels, never the host's shutdown token, so graceful shutdown can discard neither
 /// the batch being written nor the queued tail, and a hung database or transport cannot hang shutdown
 /// either. What is left when the budget runs out is dropped:
 /// these pipelines carry diagnostics and wake-ups, not an audit trail.
@@ -59,17 +59,25 @@ public abstract class DrainService<TItem> : BackgroundService
         using var budget = new CancellationTokenSource(ShutdownDrainBudget);
         await using var cutOff = budget.Token.Register(_flushCancellation.Cancel);
 
+        // Everything below waits on the flush token, not on the budget's own: once the budget has run out, the drain
+        // must already see it cancelled.
+        var flushToken = _flushCancellation.Token;
+
         // base.StopAsync signals stoppingToken and awaits ExecuteAsync, so the loop has stopped reading
-        // before the drain below starts (the queue has a single reader).
-        await base.StopAsync(cancellationToken);
+        // before the drain below starts (the queue has a single reader). The flush token bounds that wait too: a
+        // flush may ignore its cancellation, and the host's token may never fire.
+        using (var giveUp = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, flushToken))
+        {
+            await base.StopAsync(giveUp.Token);
+        }
 
         // Unless the host gave up first (its token is spent): then wait here, as long as the budget lasts.
         if (ExecuteTask is { IsCompleted: false } loop)
         {
-            await loop.WaitAsync(budget.Token).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            await loop.WaitAsync(flushToken).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
         }
 
-        await DrainRemainingAsync(Reader, FlushAsync, BatchSize, budget.Token);
+        await DrainRemainingAsync(Reader, FlushAsync, BatchSize, flushToken);
     }
 
     public override void Dispose()

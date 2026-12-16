@@ -1,3 +1,5 @@
+using System.Runtime.CompilerServices;
+using System.Threading.Channels;
 using Microsoft.Extensions.DependencyInjection;
 using Shouldly;
 using Warp.Core.Enums;
@@ -125,21 +127,25 @@ public abstract class DatabasePushIntegrationTestsBase : IntegrationTestBase
     [TimedFact]
     public async Task BatchFinishedByAnotherHost_LastJobEndsWithinTheSpacing_OrchestratorCompletesItWithoutItsInterval()
     {
-        // The first job is announced at once, which leaves the batch unfinished. The second, which settles it, ends
-        // while the relay still waits: only the notification that follows the wait can have the batch completed.
+        // The plain job is announced at once, so the batch's job, finished next, has to wait out the spacing. The
+        // received notification is asserted too: a sweep of the Orchestrator can complete the batch without one.
         var ct = Xunit.TestContext.Current.CancellationToken;
-        var barrier = new BarrierSignal();
         var clock = new SignallingTimeProvider();
-        await using var orchestrating = await StartOrchestratingHostAsync("warp_push_it_batch");
-        await using var working = await StartWorkingHostAsync("warp_push_it_batch", barrier, clock);
-        var publisher = working.CreateBatchPublisher();
-        var batchId = await publisher.StartNew([new BarrierRequest(), new BarrierRequest()]);
+        var received = Channel.CreateUnbounded<Notification>();
+        await using var orchestrating = await StartOrchestratingHostAsync("warp_push_it_batch", received.Writer);
+        await using var working = await StartWorkingHostAsync("warp_push_it_batch", new BarrierSignal(), clock);
+        var publisher = working.CreatePublisher();
+        await publisher.Enqueue(new CounterRequest());
         await publisher.SaveChangesAsync(ct);
-        await WaitForRunningAsync(barrier, 2);
-        await FinishOneAndHoldTheOtherBackAsync(barrier, clock);
+        await clock.TimestampRead.Task.WaitAsync(ct);
+        var batchPublisher = working.CreateBatchPublisher();
+        var batchId = await batchPublisher.StartNew([new CounterRequest()]);
+        await batchPublisher.SaveChangesAsync(ct);
+        await clock.TimerCreated.Task.WaitAsync(ct);
 
         clock.Advance(FinalizedNotificationRelay.MinSpacing);
 
+        await WaitForFinalizedAsync(received.Reader, batchId);
         await working.WaitForJobState(batchId, State.Completed, PushDeadline);
     }
 
@@ -167,7 +173,7 @@ public abstract class DatabasePushIntegrationTestsBase : IntegrationTestBase
 
     // Runs the Orchestrator, at an interval no test waits for, and only the jobs of its own queue. It has a worker
     // because the Orchestrator comes with one (DisableWorker leaves both out).
-    private Task<WarpTestServer> StartOrchestratingHostAsync(string channel) =>
+    private Task<WarpTestServer> StartOrchestratingHostAsync(string channel, ChannelWriter<Notification>? received = null) =>
         WarpTestServer.StartAsync(
             Fixture,
             cfg =>
@@ -177,6 +183,18 @@ public abstract class DatabasePushIntegrationTestsBase : IntegrationTestBase
                 cfg.MaxPollingInterval = TimeSpan.FromSeconds(10);
                 cfg.OrchestrationInterval = TimeSpan.FromMinutes(10);
                 cfg.UseDatabasePush(o => o.ChannelName = channel);
+            },
+            services =>
+            {
+                if (received is null)
+                {
+                    return;
+                }
+
+                var transport = services.Single(x => x.ServiceType == typeof(IWarpNotificationTransport));
+                services.Remove(transport);
+                services.AddSingleton<IWarpNotificationTransport>(x =>
+                    new ReceiveRecordingTransport((IWarpNotificationTransport)transport.ImplementationFactory!(x), received));
             });
 
     // Runs the jobs in single-worker mode, which announces every finished job, and has no Orchestrator of its own.
@@ -203,6 +221,24 @@ public abstract class DatabasePushIntegrationTestsBase : IntegrationTestBase
                     });
             });
 
+    private static async Task WaitForFinalizedAsync(ChannelReader<Notification> received, Guid parentId)
+    {
+        var ct = Xunit.TestContext.Current.CancellationToken;
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        deadline.CancelAfter(PushDeadline);
+        try
+        {
+            await received.ReadAllAsync(deadline.Token)
+                .Where(x => x.Kind == NotificationKind.JobFinalized)
+                .Where(x => x.Queue?.Contains(parentId.ToString("N"), StringComparison.OrdinalIgnoreCase) == true)
+                .FirstAsync(deadline.Token);
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            throw new TimeoutException($"no JobFinalized notification named the parent {parentId} within {PushDeadline}");
+        }
+    }
+
     private static async Task WaitForRunningAsync(BarrierSignal barrier, int count)
     {
         for (var i = 0; i < count; i++)
@@ -219,5 +255,23 @@ public abstract class DatabasePushIntegrationTestsBase : IntegrationTestBase
         await clock.TimestampRead.Task.WaitAsync(ct);
         barrier.CanFinish.Release();
         await clock.TimerCreated.Task.WaitAsync(ct);
+    }
+
+    // The real transport, with everything its listener receives written down before the server sees it.
+    private sealed class ReceiveRecordingTransport(IWarpNotificationTransport inner, ChannelWriter<Notification> received) : IWarpNotificationTransport
+    {
+        public Task ListenerReady => inner.ListenerReady;
+
+        public Task PublishAsync(NotificationKind kind, string? queue, CancellationToken ct) => inner.PublishAsync(kind, queue, ct);
+
+        public async IAsyncEnumerable<Notification> ListenAsync([EnumeratorCancellation] CancellationToken ct)
+        {
+            await foreach (var notification in inner.ListenAsync(ct))
+            {
+                received.TryWrite(notification);
+
+                yield return notification;
+            }
+        }
     }
 }
