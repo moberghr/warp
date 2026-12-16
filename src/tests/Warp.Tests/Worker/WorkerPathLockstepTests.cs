@@ -44,8 +44,13 @@ public abstract partial class WorkerPathLockstepTestsBase : IntegrationTestBase
         DeadlineMissed = 7,
         RequeuedOnceByOutcome = 8,
         DeletedByOutcome = 9,
-        CancelledThenFailed = 10,
-        CancelledThenRequeued = 11,
+        CancelledAsFailed = 10,
+        DeletedWhileWrappingItsCancellation = 11,
+        CancelledThenFailed = 12,
+        CancelledThenRequeued = 13,
+        CancelPendingThenFailed = 14,
+        CancelPendingThenRequeued = 15,
+        CancelIgnoredThenFailedAfterReturning = 16,
     }
 
     // Two full hosts run one after the other, and the failing case waits out a retry delay in each.
@@ -59,8 +64,13 @@ public abstract partial class WorkerPathLockstepTestsBase : IntegrationTestBase
     [InlineData(Scenario.DeadlineMissed)]
     [InlineData(Scenario.RequeuedOnceByOutcome)]
     [InlineData(Scenario.DeletedByOutcome)]
+    [InlineData(Scenario.CancelledAsFailed)]
+    [InlineData(Scenario.DeletedWhileWrappingItsCancellation)]
     [InlineData(Scenario.CancelledThenFailed)]
     [InlineData(Scenario.CancelledThenRequeued)]
+    [InlineData(Scenario.CancelPendingThenFailed)]
+    [InlineData(Scenario.CancelPendingThenRequeued)]
+    [InlineData(Scenario.CancelIgnoredThenFailedAfterReturning)]
     public async Task FinalizedRow_IsTheSameInSingleWorkerAndDispatcherMode(Scenario scenario)
     {
         var single = await RunToRestAsync(scenario, useDispatcher: false);
@@ -104,6 +114,25 @@ public abstract partial class WorkerPathLockstepTestsBase : IntegrationTestBase
                 single["counter stats:deleted-ratelimit"].ShouldBe("1");
                 break;
 
+            case Scenario.CancelledAsFailed:
+                // Rule 8.5: a cancel ends the job Failed with the cancelled reason, unretried, and counts as
+                // the state total plus the reason. No execution sample: an operator stopping a job says
+                // nothing about the handler's error rate.
+                single[nameof(Job.CurrentState)].ShouldBe(nameof(State.Failed));
+                single[nameof(Job.ExpireAt)].ShouldBe("null");
+                single["counter stats:failed"].ShouldBe("1");
+                single["counter stats:failed-cancelled"].ShouldBe("1");
+                counted.ShouldNotContain("counter stats:retried-jobs");
+                counted.ShouldNotContain(x => x.StartsWith("counter jobstat", StringComparison.Ordinal));
+                break;
+
+            case Scenario.DeletedWhileWrappingItsCancellation:
+                single[nameof(Job.CurrentState)].ShouldBe(nameof(State.Deleted));
+                single["counter stats:deleted"].ShouldBe("1");
+                counted.ShouldNotContain("counter stats:failed");
+                counted.ShouldNotContain("counter stats:retried-jobs");
+                break;
+
             case Scenario.CancelledThenFailed:
             case Scenario.CancelledThenRequeued:
                 // The deletion is what counts (#490), not the retry or requeue the attempt asked for.
@@ -112,6 +141,25 @@ public abstract partial class WorkerPathLockstepTestsBase : IntegrationTestBase
                 counted.ShouldNotContain(x => x.StartsWith("counter stats:requeued", StringComparison.Ordinal));
                 counted.ShouldNotContain(x => x.StartsWith("counter stats:retried-jobs", StringComparison.Ordinal));
                 counted.ShouldNotContain(x => x.StartsWith("counter stats:failed", StringComparison.Ordinal));
+                break;
+
+            case Scenario.CancelPendingThenFailed:
+            case Scenario.CancelPendingThenRequeued:
+                // A cancel turns the retry or requeue into a failure with the cancelled reason (rule 8.5).
+                single[nameof(Job.CurrentState)].ShouldBe(nameof(State.Failed));
+                single[nameof(Job.ExpireAt)].ShouldBe("null");
+                single["counter stats:failed"].ShouldBe("1");
+                single["counter stats:failed-cancelled"].ShouldBe("1");
+                counted.ShouldNotContain(x => x.StartsWith("counter stats:requeued", StringComparison.Ordinal));
+                counted.ShouldNotContain(x => x.StartsWith("counter stats:retried-jobs", StringComparison.Ordinal));
+                counted.ShouldNotContain(x => x.StartsWith("counter stats:deleted", StringComparison.Ordinal));
+                break;
+
+            case Scenario.CancelIgnoredThenFailedAfterReturning:
+                // The handler returned: the error after it is the worker's, not part of the cancellation.
+                single[nameof(Job.CurrentState)].ShouldBe(nameof(State.Failed));
+                single["counter stats:failed"].ShouldBe("1");
+                counted.ShouldNotContain("counter stats:failed-cancelled");
                 break;
 
             default:
@@ -141,7 +189,7 @@ public abstract partial class WorkerPathLockstepTestsBase : IntegrationTestBase
                 cfg.CompletionFlushInterval = TimeSpan.FromMilliseconds(50);
                 cfg.AddTimeout();
                 cfg.Services.AddSingleton(barrier);
-                if (scenario is Scenario.CancelledThenFailed or Scenario.CancelledThenRequeued)
+                if (scenario is Scenario.CancelledThenFailed or Scenario.CancelledThenRequeued or Scenario.CancelPendingThenFailed or Scenario.CancelPendingThenRequeued)
                 {
                     // Far beyond the test: the monitor must not be what cancels the handler.
                     cfg.CancellationCheckInterval = TimeSpan.FromMinutes(10);
@@ -152,6 +200,11 @@ public abstract partial class WorkerPathLockstepTestsBase : IntegrationTestBase
                 {
                     cfg.JobMetricsSink = RecordingSink.Otel;
                 }
+            },
+            services =>
+            {
+                services.AddSingleton(barrier);
+                services.AddScoped<ThrowsOnDispose>();
             }))
         {
             jobId = await RunScenarioAsync(server, scenario, barrier, ct);
@@ -224,6 +277,31 @@ public abstract partial class WorkerPathLockstepTestsBase : IntegrationTestBase
                 await server.WaitForJobLog(jobId, "Cancelled");
                 break;
 
+            case Scenario.CancelledAsFailed:
+                // The handler reports the cancellation of its token as an error of its own (#477).
+                jobId = await publisher.Enqueue(new WrapsCancellationRequest());
+                await publisher.SaveChangesAsync(ct);
+                (await barrier.Running.WaitAsync(TimeSpan.FromSeconds(5), ct)).ShouldBeTrue("the handler never started");
+                await server.CreateCommandService().CancelJob(jobId);
+                await server.WaitForJobState(jobId, State.Failed);
+                break;
+
+            case Scenario.DeletedWhileWrappingItsCancellation:
+                jobId = await publisher.Enqueue(new WrapsCancellationRequest());
+                await publisher.SaveChangesAsync(ct);
+                (await barrier.Running.WaitAsync(TimeSpan.FromSeconds(5), ct)).ShouldBeTrue("the handler never started");
+                await server.CreateCommandService().DeleteJob(jobId);
+                await server.WaitForJobState(jobId, State.Deleted);
+                break;
+
+            case Scenario.CancelIgnoredThenFailedAfterReturning:
+                jobId = await publisher.Enqueue(new FailsAfterReturningRequest());
+                await publisher.SaveChangesAsync(ct);
+                (await barrier.Running.WaitAsync(TimeSpan.FromSeconds(5), ct)).ShouldBeTrue("the handler never started");
+                await server.CreateCommandService().CancelJob(jobId);
+                await server.WaitForJobState(jobId, State.Failed);
+                break;
+
             case Scenario.ParkedByOutcome:
                 jobId = await publisher.Enqueue(new ParkInFutureRequest());
                 await publisher.SaveChangesAsync(ct);
@@ -275,6 +353,17 @@ public abstract partial class WorkerPathLockstepTestsBase : IntegrationTestBase
                 await server.CreateCommandService().DeleteJob(jobId);
                 barrier.CanFinish.Release();
                 await server.WaitForJobState(jobId, State.Deleted);
+                break;
+
+            case Scenario.CancelPendingThenFailed:
+            case Scenario.CancelPendingThenRequeued:
+                var pendingEnding = scenario == Scenario.CancelPendingThenFailed ? PinnedEnding.Throw : PinnedEnding.RequeueNow;
+                jobId = await publisher.Enqueue(new PinnedEndingRequest { Ending = pendingEnding }, new JobParameters().WithRetry(3, [3600]));
+                await publisher.SaveChangesAsync(ct);
+                (await barrier.Running.WaitAsync(TimeSpan.FromSeconds(5), ct)).ShouldBeTrue();
+                await server.CreateCommandService().CancelJob(jobId);
+                barrier.CanFinish.Release();
+                await server.WaitForJobState(jobId, State.Failed);
                 break;
 
             default:

@@ -4,6 +4,7 @@ using Microsoft.Extensions.Logging;
 using Warp.Core;
 using Warp.Core.Data.Entities;
 using Warp.Core.Data.Queries;
+using Warp.Core.Enums;
 using Warp.Core.Logging;
 
 namespace Warp.Worker;
@@ -71,20 +72,32 @@ internal sealed class RunningJobMonitor
 
     /// <summary>
     /// Renews the keep-alive of the given runs' jobs, stamping each with its worker, and returns the ones
-    /// whose cancellation was requested; a row no longer the run's is left alone (<see cref="JobRunOwner"/>).
-    /// Supplied by the provider (<c>IWarpSqlQueries.RenewRunningJobsAsync</c>).
+    /// whose cancellation was requested, each with the mode its row carries; a row no longer the run's is left
+    /// alone (<see cref="JobRunOwner"/>). Supplied by the provider
+    /// (<c>IWarpSqlQueries.RenewRunningJobsWithModeAsync</c>).
     /// </summary>
-    public delegate Task<IReadOnlyCollection<Guid>> RenewRunningJobs(
+    public delegate Task<IReadOnlyCollection<RunningJobCancellation>> RenewRunningJobs(
         DbContext context,
         IReadOnlyList<JobRunOwner> runs,
         DateTime now,
         CancellationToken ct);
 
+    /// <summary>A job this monitor watches, as its worker holds it.</summary>
+    public interface IWatchedJob : IDisposable
+    {
+        /// <summary>
+        /// What this monitor was asked for when it cancelled the job's token: <c>Graceful</c> for a delete,
+        /// <c>GracefulFail</c> for a cancel. <c>None</c> while it has not cancelled it. Set before the token
+        /// is cancelled, so a worker that sees its token cancelled reads the mode that cancelled it.
+        /// </summary>
+        CancellationMode RequestedCancellation { get; }
+    }
+
     /// <summary>
     /// Starts watching a job. Dispose the result when the job's handler has returned, before its
     /// finalizing write: from then on the job is neither renewed nor flushed by this monitor.
     /// </summary>
-    public IDisposable Register(
+    public IWatchedJob Register(
         JobRunOwner run,
         JobLogCollector logs,
         JobProgressCollector progress,
@@ -222,7 +235,7 @@ internal sealed class RunningJobMonitor
             return;
         }
 
-        IReadOnlyCollection<Guid> cancelled = [];
+        IReadOnlyCollection<RunningJobCancellation> cancelled = [];
         try
         {
             using var scope = _scopeFactory.CreateScope();
@@ -250,14 +263,19 @@ internal sealed class RunningJobMonitor
 
         // Whether or not the logs were saved. Not awaited: CancelAsync returns only once the job token's
         // callbacks have run, and a handler's callback that blocks would hold the whole group's tick.
-        foreach (var entry in watched.Where(x => cancelled.Contains(x.JobId)))
+        foreach (var cancellation in cancelled)
         {
+            if (watched.Find(x => x.JobId == cancellation.JobId) is not { } entry)
+            {
+                continue;
+            }
+
             _logger.LogInformation("Job {jobId} cancellation requested, cancelling handler", entry.JobId);
-            _ = CancelAsync(entry);
+            _ = CancelAsync(entry, cancellation.Mode);
         }
     }
 
-    private async Task<IReadOnlyCollection<Guid>> RenewAsync(DbContext context, List<Entry> watched)
+    private async Task<IReadOnlyCollection<RunningJobCancellation>> RenewAsync(DbContext context, List<Entry> watched)
     {
         // In id order, as the completion writes them, so the two never lock rows the opposite way round.
         var ordered = watched.OrderBy(x => x.JobId).ToArray();
@@ -343,11 +361,11 @@ internal sealed class RunningJobMonitor
         await context.SaveChangesAsync(CancellationToken.None).ConfigureAwait(false);
     }
 
-    private async Task CancelAsync(Entry entry)
+    private async Task CancelAsync(Entry entry, CancellationMode mode)
     {
         try
         {
-            await entry.CancelAsync().ConfigureAwait(false);
+            await entry.CancelAsync(mode).ConfigureAwait(false);
         }
         catch (Exception e)
         {
@@ -369,12 +387,13 @@ internal sealed class RunningJobMonitor
     // What one tick took from one running job.
     private sealed record Taken(Entry Entry, List<JobLog> Rows);
 
-    private sealed class Entry : IDisposable
+    private sealed class Entry : IWatchedJob
     {
         private readonly RunningJobMonitor _owner;
         private readonly CancellationTokenSource _jobCts;
         private readonly Lock _gate = new();
         private bool _released;
+        private int _requestedCancellation;
 
         public Entry(
             RunningJobMonitor owner,
@@ -410,6 +429,8 @@ internal sealed class RunningJobMonitor
 
         public long StartedAt { get; }
 
+        public CancellationMode RequestedCancellation => (CancellationMode)Volatile.Read(ref _requestedCancellation);
+
         public bool IsReleased
         {
             get
@@ -444,8 +465,9 @@ internal sealed class RunningJobMonitor
         }
 
         // Cancels the handler unless the job has already left: its worker disposes the token source
-        // soon after, so cancelling a job that has gone could touch a disposed one.
-        public async Task CancelAsync()
+        // soon after, so cancelling a job that has gone could touch a disposed one. The mode is recorded
+        // before the token is cancelled: the worker reads it only once it has seen the token cancelled.
+        public async Task CancelAsync(CancellationMode mode)
         {
             lock (_gate)
             {
@@ -455,6 +477,7 @@ internal sealed class RunningJobMonitor
                 }
 
                 _released = true;
+                Volatile.Write(ref _requestedCancellation, (int)mode);
             }
 
             _owner.Remove(this);

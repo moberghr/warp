@@ -1844,6 +1844,7 @@ export function getClientSummaryDemo() {
     logCount: 8213,
     eventCount: 4021,
     vitalCount: 15903,
+    requestCount: 48210,
     errorRate: 0.043,
     topErrors: [
       { name: 'TypeError', count: 612 },

@@ -35,6 +35,7 @@ const builtInColors: Record<string, string> = {
   'stats:failed-retry-exhausted': '#f87171',
   'stats:failed-saga': '#fca5a5',
   'stats:failed-non-retryable': '#dc2626',
+  'stats:failed-cancelled': '#fecaca',
   'stats:deleted': '#9ca3af',
   'stats:deleted-concurrency': '#b3bac4',
   'stats:deleted-ratelimit': '#c3c9d2',

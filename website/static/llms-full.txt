@@ -1602,10 +1602,13 @@ opt.AddClientObservability(o =>
     o.AddIngestKey("shop-web", "pk_live_abc123");   // public write-only key -> trusted app name
     o.AllowedOrigins.Add("https://shop.example.com");
     o.CaptureRemoteIp = false;                       // IP is personal data; opt in explicitly
+    o.RedactUrl("/success/{key}");                   // a secret in a path: stored as the pattern, in every field
 });
 
 app.MapWarpClientObservability();   // POST /warp/ingest + GET /warp/ingest/client.js
 ```
+
+`RedactUrl` takes literal segments, `{name}` for one whole segment and a last `{**rest}`; no constraints, optional parameters or partial segments, and the first segment must be literal. Applied in the browser and again at ingest. `CaptureRequests`, `CaptureBreadcrumbs` and `PersistSessionId` (all on by default) switch parts off. `window.warp.beforeSend = event => event` changes an event; returning nothing drops it.
 
 Detail: https://moberghr.github.io/warp/docs/features/client-observability.md
 

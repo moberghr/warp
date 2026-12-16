@@ -83,7 +83,7 @@ NoRestart has two moving parts:
 
 - **`NoRestartPublishBehavior<T>`** runs at publish time. If metadata doesn't already carry a `CanBeRestarted` value, it inspects the job type for `[NoRestart]` / `[Restart]` and writes `CanBeRestarted = false` / `true` into the job's metadata. Attribute lookups are cached per closed generic type.
 - **`StaleJobRecovery`** runs on each server (default every 30s). It finds jobs in `Processing` with `LastKeepAlive` older than `InvisibilityTimeout`, then for each:
-  - If `CancellationMode != None` → `Deleted` (user intent wins).
+  - If a cancel or a delete was pending (`CancellationMode != None`) → `Failed` as cancelled for a cancel, `Deleted` for a delete (user intent wins).
   - Else read `CanBeRestarted` from metadata, fall back to `RestartStaleJobsByDefault`.
     - `true` → `Enqueued` with an `EventType = "Requeued"` warning log.
     - `false` → `Failed`, `ExpireAt = null`, `stats:failed` counter incremented, `EventType = "Failed"` error log `"Failed by crash recovery — job opted out of restart"`.

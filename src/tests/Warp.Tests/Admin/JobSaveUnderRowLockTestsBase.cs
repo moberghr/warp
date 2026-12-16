@@ -67,6 +67,25 @@ public abstract class JobSaveUnderRowLockTestsBase : IAsyncLifetime
         _guard.Violations.ShouldBeEmpty();
     }
 
+    // The same for a cancel (#477): a tracked update of a running job, guarded on its run's id.
+    [TimedFact]
+    public async Task CancelJob_ProcessingJobWithARunId_RequestsCancellationUnderItsRowLock()
+    {
+        var job = Job(State.Processing);
+        job.RunId = Guid.NewGuid();
+        var jobId = await SeedAsync(job);
+        await using var host = BuildHost();
+        await using var scope = host.Services.CreateAsyncScope();
+
+        await scope.ServiceProvider.GetRequiredService<IJobCommandService>().CancelJob(jobId);
+
+        var saved = await ReadAsync(jobId);
+        saved.CancellationMode.ShouldBe(CancellationMode.GracefulFail);
+        saved.RunId.ShouldBe(job.RunId);
+        _guard.GuardedSaves.ShouldBe(1);
+        _guard.Violations.ShouldBeEmpty();
+    }
+
     [TimedFact]
     public async Task RequeueJob_FailedChildOfACompletedBatch_SavesTheJobAndItsParentUnderTheirRowLocks()
     {

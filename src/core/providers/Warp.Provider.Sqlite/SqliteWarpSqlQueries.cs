@@ -137,7 +137,8 @@ public sealed class SqliteWarpSqlQueries<TContext> : IWarpSqlQueries<TContext>
         // fed by a JSON document (SQLite has no array parameters). A row is written only while it is still
         // Processing and still this run's (JobRunOwner): the run's own run id (IS is SQLite's null-safe equality),
         // and renewed by its worker or exactly as its claim left it. A job deleted while it ran is written only as
-        // Completed or Deleted (#490): any other completion is refused, and the caller sends it again as a deletion.
+        // Completed or Deleted (#490), one cancelled while it ran also as Failed (rule 8.5): any other completion is
+        // refused, and the caller sends it again as the request asks.
         // The log rows follow in a second statement, only for the jobs this one wrote, in the same transaction
         // (CompleteJobsAsync).
         var log = names.JobLog ?? throw new InvalidOperationException("The JobLog table names were not resolved from the model.");
@@ -165,7 +166,8 @@ public sealed class SqliteWarpSqlQueries<TContext> : IWarpSqlQueries<TContext>
               AND (t.{worker} = c.o
                    OR (t.{worker} = c.b AND t.{keepAlive} = c.a))
               AND (t.{cancellation} = {(int)CancellationMode.None}
-                   OR c.s IN ({(int)State.Completed}, {(int)State.Deleted}))
+                   OR c.s IN ({(int)State.Completed}, {(int)State.Deleted})
+                   OR (t.{cancellation} = {(int)CancellationMode.GracefulFail} AND c.s = {(int)State.Failed}))
             RETURNING {id}";
 
         _insertCompletedLogsSql = $@"
@@ -541,9 +543,20 @@ public sealed class SqliteWarpSqlQueries<TContext> : IWarpSqlQueries<TContext>
             ct);
     }
 
+    public async Task<IReadOnlyCollection<Guid>> RenewRunningJobsAsync(
+        DbContext context,
+        IReadOnlyList<JobRunOwner> runs,
+        DateTime now,
+        CancellationToken ct)
+    {
+        var cancelled = await RenewRunningJobsWithModeAsync(context, runs, now, ct);
+
+        return [.. cancelled.Select(x => x.JobId)];
+    }
+
     // Through EF's raw-SQL query, not a bare command: it runs on the context's connection and in its transaction
     // like any other statement, and EF's command interceptors see it, which is how a test makes one renewal fail.
-    public async Task<IReadOnlyCollection<Guid>> RenewRunningJobsAsync(
+    public async Task<IReadOnlyCollection<RunningJobCancellation>> RenewRunningJobsWithModeAsync(
         DbContext context,
         IReadOnlyList<JobRunOwner> runs,
         DateTime now,
@@ -571,7 +584,7 @@ public sealed class SqliteWarpSqlQueries<TContext> : IWarpSqlQueries<TContext>
         [
             .. renewed
                 .Where(x => x.Mode != (int)CancellationMode.None)
-                .Select(x => x.Id),
+                .Select(x => new RunningJobCancellation(x.Id, (CancellationMode)x.Mode)),
         ];
     }
 

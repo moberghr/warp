@@ -95,11 +95,12 @@ export default function ClientPage() {
         <p className="text-sm text-muted-foreground mt-1">Errors, logs, web vitals and custom events reported by your frontend apps.</p>
       </div>
 
-      <div className="grid grid-cols-2 md:grid-cols-5 gap-3 mb-4">
+      <div className="grid grid-cols-2 md:grid-cols-6 gap-3 mb-4">
         <MetricTile label="Error rate" value={`${(Math.round(s.errorRate * 1000) / 10).toFixed(1)}%`} emphasis={s.errorRate > 0 ? 'text-destructive' : undefined} />
         <MetricTile label="Errors" value={s.errorCount.toLocaleString(DASHBOARD_LOCALE)} />
         <MetricTile label="Logs" value={s.logCount.toLocaleString(DASHBOARD_LOCALE)} />
         <MetricTile label="Events" value={s.eventCount.toLocaleString(DASHBOARD_LOCALE)} />
+        <MetricTile label="Requests" value={s.requestCount.toLocaleString(DASHBOARD_LOCALE)} />
         <MetricTile label="Vitals" value={s.vitalCount.toLocaleString(DASHBOARD_LOCALE)} />
       </div>
 

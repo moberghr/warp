@@ -49,6 +49,7 @@ internal static class ClientEventKeys
         ClientEventType.Vital => "vital",
         ClientEventType.Log => "log",
         ClientEventType.Event => "event",
+        ClientEventType.Request => "request",
         _ => "unknown",
     };
 

@@ -14,6 +14,20 @@ namespace Warp.Core.Services;
 
 public interface IJobCommandService
 {
+    /// <summary>
+    /// Cancels a running job: its handler's <c>CancellationToken</c> is cancelled and, once the handler has
+    /// stopped, the job ends <c>Failed</c> with <see cref="OutcomeReason.Cancelled"/>. It is not retried,
+    /// whatever its retry budget, and it stays until it is requeued or deleted. A job that is not
+    /// <c>Processing</c> is left as it is, as is one whose deletion is already pending; a handler that ignores
+    /// its token and finishes ends <c>Completed</c>. Throws <see cref="ArgumentException"/> when the job does
+    /// not exist. Use <see cref="DeleteJob"/> to stop a running job and delete it.
+    /// </summary>
+    /// <remarks>
+    /// Has a default implementation so that an implementation written before this member existed keeps
+    /// compiling; it throws <see cref="NotSupportedException"/>.
+    /// </remarks>
+    Task CancelJob(Guid jobId) => throw new NotSupportedException("This IJobCommandService does not support cancelling a job.");
+
     Task DeleteJob(Guid jobId);
 
     Task RequeueJob(Guid jobId);
@@ -56,6 +70,43 @@ public class JobCommandService<TContext> : IJobCommandService
         _notificationTransport = notificationTransport;
         _sqlQueries = sqlQueries;
         _signals = signals;
+    }
+
+    public async Task CancelJob(Guid jobId)
+    {
+        await using var transaction = await _context.Database.BeginTransactionAsync();
+
+        var job = await _sqlQueries.LockJobByIdWaitAsync(_context, jobId, default);
+
+        if (job == null)
+        {
+            await transaction.RollbackAsync();
+            throw new ArgumentException("Job not found.", nameof(jobId));
+        }
+
+        // Only a running job can be cancelled: one that is not running has no handler to stop, and failing a
+        // job that never ran would count a failure that did not happen. A pending delete is the stronger
+        // request and stays; a pending cancel needs no second log row.
+        if (job.CurrentState != State.Processing || job.CancellationMode != CancellationMode.None)
+        {
+            await transaction.RollbackAsync();
+            return;
+        }
+
+        // The worker reads the mode back through its group's RunningJobMonitor, cancels the handler's token
+        // and, because the mode is GracefulFail and not Graceful, ends the job Failed instead of Deleted.
+        job.CancellationMode = CancellationMode.GracefulFail;
+
+        await _context.Set<JobLog>().AddAsync(new JobLog
+        {
+            JobId = job.Id,
+            EventType = "CancellationRequested",
+            Timestamp = _timeProvider.GetUtcNow().UtcDateTime,
+            Level = "Information",
+            Message = $"Cancellation requested for job {job.Id}: it will be marked failed and not retried",
+        });
+        await _context.SaveChangesAsync();
+        await transaction.CommitAsync();
     }
 
     public async Task DeleteJob(Guid jobId)
@@ -146,7 +197,7 @@ public class JobCommandService<TContext> : IJobCommandService
         }
 
         // Can't requeue a Processing job — worker is still executing it.
-        // Use DeleteJob to cancel it instead.
+        // Use CancelJob to stop it (it ends Failed and can then be requeued), or DeleteJob to stop and delete it.
         if (job.CurrentState == State.Processing)
         {
             await transaction.RollbackAsync();

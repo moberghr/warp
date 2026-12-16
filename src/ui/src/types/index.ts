@@ -9,9 +9,12 @@ export const State = {
 } as const;
 export type State = (typeof State)[keyof typeof State];
 
+// Graceful: a delete was requested, the running job ends Deleted. GracefulFail: a cancel was requested,
+// it ends Failed and is not retried.
 export const CancellationMode = {
   None: 0,
   Graceful: 1,
+  GracefulFail: 2,
 } as const;
 export type CancellationMode = (typeof CancellationMode)[keyof typeof CancellationMode];
 

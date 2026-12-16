@@ -108,6 +108,8 @@ If you reverse the order, timed-out jobs in `Fail` mode end `Failed` after one a
 
 Same rules as `DeleteJob`: the handler must honour its `CancellationToken`. If it ignores the token and runs to completion, the job ends `Completed` — the timeout doesn't fire after-the-fact. .NET removed `Thread.Abort` precisely because tearing down a thread mid-flight corrupts whatever it was touching; there is no safe in-process "hard kill". For truly unresponsive handlers the escape hatch is to recycle the worker process — `StaleJobRecovery` then re-enqueues any jobs whose `LastKeepAlive` aged out.
 
+Whatever the handler throws once the timeout has cancelled its token is the timeout: an `OperationCanceledException`, or an exception of its own that wraps one (an HTTP client's, for instance). In `Fail` mode such a wrapping exception becomes the `TimeoutException`'s `InnerException`. A cancel or a delete of the running job is not a timeout, even when the deadline passes at the same moment: the job ends as [cancelled or deleted](/docs/features/cancellation), with no timeout outcome and no retry.
+
 ```csharp
 public class GenerateReport : IJobHandler<GenerateReportRequest>
 {
