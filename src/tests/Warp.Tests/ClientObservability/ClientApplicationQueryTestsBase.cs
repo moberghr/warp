@@ -1,3 +1,7 @@
+using System.Data.Common;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
+using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Microsoft.Extensions.Time.Testing;
@@ -197,6 +201,23 @@ public abstract class ClientApplicationQueryTestsBase : IAsyncLifetime
     }
 
     [TimedFact]
+    public async Task GetOverview_SessionWithAnErrorStoredBetweenTheTwoCounts_IsNoMoreSessionsWithErrorsThanSessions()
+    {
+        var now = DateTime.UtcNow;
+        await InsertAsync(Event(App, ClientEventType.Error, now.AddHours(-1), session: "a"));
+        var late = Event(App, ClientEventType.Error, now.AddMinutes(-1), session: "b");
+        var flush = new StoreBeforeSecondSessionCount(() => InsertAsync(late));
+        var options = (DbContextOptions<TestContext>)_fixture.CreateContext().GetService<IDbContextOptions>();
+        await using var ctx = new TestContext(new DbContextOptionsBuilder<TestContext>(options).AddInterceptors(flush).Options);
+
+        var overview = (await new ClientApplicationQueryService(ctx, TimeProvider.System, Options.Create(new WarpConfiguration())).GetOverview(App, Ct)).ShouldNotBeNull();
+
+        flush.HasStored.ShouldBeTrue();
+        overview.Current.SessionCount.ShouldBe(1);
+        overview.Current.SessionsWithErrors.ShouldBe(1);
+    }
+
+    [TimedFact]
     public async Task GetOverview_JobFailedAnAttempt_IsListedWhileItRetriesAndNotOnceItSucceeded()
     {
         var now = DateTime.UtcNow;
@@ -352,7 +373,7 @@ public abstract class ClientApplicationQueryTestsBase : IAsyncLifetime
         await GroupAsync(error);
 
         var ctx = _fixture.CreateContext();
-        ctx.Set<ErrorGroup>().Single().Status = ErrorGroupStatus.Resolved;
+        (await ctx.Set<ErrorGroup>().SingleAsync(Ct)).Status = ErrorGroupStatus.Resolved;
         await ctx.SaveChangesAsync(Ct);
 
         var overview = (await CreateService().GetOverview(App, Ct)).ShouldNotBeNull();
@@ -675,6 +696,25 @@ public abstract class ClientApplicationQueryTestsBase : IAsyncLifetime
             ScheduleTime = at,
             TraceId = traceId,
         };
+
+    // A flush that lands between the period's session count and its count of sessions with errors.
+    private sealed class StoreBeforeSecondSessionCount(Func<Task> store) : DbCommandInterceptor
+    {
+        private int _distinctCounts;
+
+        public bool HasStored { get; private set; }
+
+        public override async ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(DbCommand command, CommandEventData eventData, InterceptionResult<DbDataReader> result, CancellationToken cancellationToken = default)
+        {
+            if (command.CommandText.Contains("DISTINCT", StringComparison.OrdinalIgnoreCase) && ++_distinctCounts == 2)
+            {
+                await store();
+                HasStored = true;
+            }
+
+            return result;
+        }
+    }
 
     private ClientApplicationQueryService CreateService(int maxCountedErrors = 10_000, int maxLatestEvents = 3_000, DateTime? now = null)
         => new(_fixture.CreateContext(), now is null ? TimeProvider.System : new FakeTimeProvider(new DateTimeOffset(now.Value, TimeSpan.Zero)), Options.Create(new WarpConfiguration()), maxCountedErrors, maxLatestEvents);

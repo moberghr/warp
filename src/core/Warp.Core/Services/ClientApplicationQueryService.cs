@@ -393,7 +393,8 @@ internal sealed class ClientApplicationQueryService : IClientApplicationQuerySer
 
         // By the database too, not from the errors read: the two counts are compared, and whether two session ids are the
         // same depends on its collation. It also makes this one exact when that read is capped.
-        var sessionsWithErrors = await CountSessionsAsync(period.Where(x => x.Type == ClientEventType.Error), ct);
+        // Two statements, two snapshots: a session that arrives between them is counted only by the second.
+        var sessionsWithErrors = Math.Min(sessions, await CountSessionsAsync(period.Where(x => x.Type == ClientEventType.Error), ct));
         var errors = recent.FindAll(x => x.Timestamp >= from && x.Timestamp < to);
 
         return new ClientPeriodModel
