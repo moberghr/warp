@@ -88,6 +88,58 @@ public abstract class WebhookLateAttemptTestsBase : IntegrationTestBase
         delivery.NextAttemptAt.ShouldBeNull();
     }
 
+    // The last attempt fails after the host had gone: its exhausted callback would resolve from the disposed services, so
+    // it stays owed, and the recovery task of a server started later has it run there, once, without another POST.
+    [TimedTheory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task LateExhaustion_ServerStartedLater_RunsTheOwedCallback(bool useDispatcher)
+    {
+        var observed = new ObservedStatusRecorder();
+        var (delivery, warnings) = await RunLateAttemptAsync(
+            useDispatcher,
+            HttpStatusCode.InternalServerError,
+            [],
+            trackEndpointHealth: false,
+            endpointRowExists: false,
+            observed: observed);
+
+        delivery.Status.ShouldBe(WebhookDeliveryStatus.Exhausted, warnings);
+        delivery.ExhaustedCallbackPending.ShouldBeTrue();
+        observed.For(delivery.Id).ShouldBeNull();
+
+        // Act: a live server, whose own StaleJobRecovery does the rest.
+        await using var server = await WarpTestServer.StartAsync(
+            Fixture,
+            configure: cfg =>
+            {
+                cfg.Queues = ["default"];
+                cfg.AddWebhooks(w => w.OnDeliveryExhausted<StatusObservingExhaustedHandler>());
+            },
+            configureServices: services =>
+            {
+                services.AddSingleton(observed);
+                services.AddHttpClient(WebhookConstants.AdapterName)
+                    .ConfigurePrimaryHttpMessageHandler(() => new StubWebhookHandler(HttpStatusCode.OK));
+            });
+        await WarpTestServer.WaitUntil(
+            async () => !await server.CreateContext().Set<WebhookDelivery>()
+                .Where(x => x.Id == delivery.Id)
+                .Select(x => x.ExhaustedCallbackPending)
+                .SingleAsync(Ct),
+            timeout: TimeSpan.FromSeconds(5),
+            ct: Ct);
+
+        // Assert
+        observed.For(delivery.Id).ShouldBe(WebhookDeliveryStatus.Exhausted);
+        var settled = await server.CreateContext().Set<WebhookDelivery>()
+            .AsNoTracking()
+            .Where(x => x.Id == delivery.Id)
+            .SingleAsync(Ct);
+        settled.Status.ShouldBe(WebhookDeliveryStatus.Exhausted);
+        settled.AttemptCount.ShouldBe(1);
+    }
+
     // While the attempt outlives its host, the stuck-delivery sweep has started a later attempt (it claimed attempt 2).
     // The first attempt's late failure must not settle the delivery: the later attempt owns the outcome now.
     [TimedTheory]
@@ -181,7 +233,8 @@ public abstract class WebhookLateAttemptTestsBase : IntegrationTestBase
         IReadOnlyList<TimeSpan> retrySchedule,
         bool trackEndpointHealth,
         bool endpointRowExists,
-        Func<Guid, Task>? whilePinnedAfterTheStop = null)
+        Func<Guid, Task>? whilePinnedAfterTheStop = null,
+        ObservedStatusRecorder? observed = null)
     {
         if (endpointRowExists)
         {
@@ -200,11 +253,16 @@ public abstract class WebhookLateAttemptTestsBase : IntegrationTestBase
                 cfg.WorkerCount = 1;
                 cfg.PrefetchCount = 0;
                 cfg.Queues = ["default"];
-                cfg.AddWebhooks(w => w.TrackEndpointHealth = trackEndpointHealth);
+                cfg.AddWebhooks(w =>
+                {
+                    w.TrackEndpointHealth = trackEndpointHealth;
+                    w.OnDeliveryExhausted<StatusObservingExhaustedHandler>();
+                });
             },
             configureServices: services =>
             {
                 services.AddSingleton<ILoggerProvider>(logs);
+                services.AddSingleton(observed ?? new ObservedStatusRecorder());
                 services.Configure<HostOptions>(x => x.ShutdownTimeout = TimeSpan.FromMilliseconds(500));
                 services.AddHttpClient(WebhookConstants.AdapterName)
                     .ConfigurePrimaryHttpMessageHandler(() => new PinnedHandler(barrier, status));

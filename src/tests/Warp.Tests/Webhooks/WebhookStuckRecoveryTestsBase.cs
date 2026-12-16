@@ -221,6 +221,31 @@ public abstract class WebhookStuckRecoveryTestsBase : IntegrationTestBase
             ct: Ct);
     }
 
+    [TimedFact]
+    public async Task RecoverExhaustedCallbacks_CalledTwice_StagesOneJobForTheOwedCallbackOnly()
+    {
+        await using var server = await StartIdleServerAsync();
+        var owed = await SeedDeliveryAsync(server, DateTime.UtcNow, WebhookDeliveryStatus.Exhausted);
+        await SeedDeliveryAsync(server, DateTime.UtcNow, WebhookDeliveryStatus.Exhausted);
+        await server.CreateContext().Set<WebhookDelivery>()
+            .Where(x => x.Id == owed)
+            .ExecuteUpdateAsync(s => s.SetProperty(x => x.ExhaustedCallbackPending, true), Ct);
+
+        using var scope = server.GetService<IServiceScopeFactory>().CreateScope();
+        var first = await CreateRecovery(scope).RecoverExhaustedCallbacksAsync(Ct);
+
+        // The staged job is still live (nothing drains its queue), which is what keeps the second pass off.
+        var second = await CreateRecovery(scope).RecoverExhaustedCallbacksAsync(Ct);
+
+        first.ShouldBe(1);
+        second.ShouldBe(0);
+        var message = await server.CreateContext().Set<Job>()
+            .Where(x => x.Queue == IdleWebhookQueue)
+            .Select(x => x.Message)
+            .SingleAsync(Ct);
+        message.ShouldNotBeNull().ShouldContain(owed.ToString());
+    }
+
     private static CancellationToken Ct => Xunit.TestContext.Current.CancellationToken;
 
     private Task<WarpTestServer> StartIdleServerAsync()

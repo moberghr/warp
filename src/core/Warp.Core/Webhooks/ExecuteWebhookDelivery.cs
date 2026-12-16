@@ -6,6 +6,7 @@ using System.Text;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Warp.Core.Adapters;
@@ -72,6 +73,7 @@ internal sealed class ExecuteWebhookDeliveryHandler<TContext> : IJobHandler<Exec
     private readonly TimeSpan _attemptTimeout;
     private readonly TimeSpan _probeInterval;
     private readonly ILogger<ExecuteWebhookDeliveryHandler<TContext>> _logger;
+    private readonly IHostApplicationLifetime? _lifetime;
 
     public ExecuteWebhookDeliveryHandler(
         TContext context,
@@ -88,7 +90,8 @@ internal sealed class ExecuteWebhookDeliveryHandler<TContext> : IJobHandler<Exec
         IServiceScopeFactory scopeFactory,
         IOptions<WarpConfiguration> configuration,
         IOptions<WebhookSendBehavior> behavior,
-        ILogger<ExecuteWebhookDeliveryHandler<TContext>> logger)
+        ILogger<ExecuteWebhookDeliveryHandler<TContext>> logger,
+        IHostApplicationLifetime? lifetime = null)
     {
         _context = context;
         _publisher = publisher;
@@ -107,6 +110,7 @@ internal sealed class ExecuteWebhookDeliveryHandler<TContext> : IJobHandler<Exec
         _attemptTimeout = configuration.Value.WebhookAttemptTimeout;
         _probeInterval = configuration.Value.WebhookEndpointProbeInterval;
         _logger = logger;
+        _lifetime = lifetime;
     }
 
     public async Task HandleAsync(ExecuteWebhookDelivery message, CancellationToken cancellationToken)
@@ -155,11 +159,11 @@ internal sealed class ExecuteWebhookDeliveryHandler<TContext> : IJobHandler<Exec
                 ? delivery.AttemptCount
                 : delivery.RetrySchedule.Count + 1;
 
-            await InvokeExhaustedHandlersAsync(delivery, exhaustedAttemptCount, cancellationToken);
-            delivery.ExhaustedCallbackPending = false;
-            await _publisher.SaveChangesAsync(cancellationToken);
+            var notified = await NotifyExhaustedAsync(delivery, exhaustedAttemptCount, cancellationToken);
 
-            if (delivery.Status == WebhookDeliveryStatus.Exhausted)
+            // Not notified: this host is stopping. A redelivered (Pending) row waits for the stuck-delivery sweep too,
+            // so its attempt cannot settle the row and leave the callback where no sweep looks for it.
+            if (!notified || delivery.Status == WebhookDeliveryStatus.Exhausted)
             {
                 return;
             }
@@ -334,12 +338,11 @@ internal sealed class ExecuteWebhookDeliveryHandler<TContext> : IJobHandler<Exec
 
         // Post-commit: the Exhausted row is durable, so invoke the host callback now (guarded), then clear the
         // callback-pending flag in a second small commit. At-least-once on a crash between the two commits —
-        // the recovery path at the top of ExecuteAsync re-runs the (idempotent) callback.
+        // the recovery path at the top of ExecuteAsync re-runs the (idempotent) callback. On a stopping host the flag
+        // stays set and StaleJobRecovery queues that re-run for a live one.
         if (exhausted)
         {
-            await InvokeExhaustedHandlersAsync(delivery, delivery.AttemptCount, cancellationToken);
-            delivery.ExhaustedCallbackPending = false;
-            await _publisher.SaveChangesAsync(cancellationToken);
+            await NotifyExhaustedAsync(delivery, delivery.AttemptCount, cancellationToken);
         }
     }
 
@@ -730,9 +733,35 @@ internal sealed class ExecuteWebhookDeliveryHandler<TContext> : IJobHandler<Exec
         }
     }
 
+    // False when the callback is still owed: the host is stopping, or began to while a callback ran and it failed. A
+    // callback there may resolve from services already disposed (#446), and its exception is swallowed, so clearing the
+    // flag would lose the notification for good. StaleJobRecovery hands the row to a live host.
+    private async Task<bool> NotifyExhaustedAsync(WebhookDelivery delivery, int attemptCount, CancellationToken cancellationToken)
+    {
+        if (IsHostStopping)
+        {
+            _logger.LogInformation("The host is stopping; another server runs the exhausted callback of webhook delivery {DeliveryId}", delivery.Id);
+
+            return false;
+        }
+
+        var succeeded = await InvokeExhaustedHandlersAsync(delivery, attemptCount, cancellationToken);
+        if (!succeeded && IsHostStopping)
+        {
+            return false;
+        }
+
+        delivery.ExhaustedCallbackPending = false;
+        await _publisher.SaveChangesAsync(cancellationToken);
+
+        return true;
+    }
+
+    private bool IsHostStopping => _lifetime?.ApplicationStopping.IsCancellationRequested ?? false;
+
     // attemptCount is passed explicitly rather than read from the row: on the post-Redeliver recovery path
     // the live column has already been reset to 0, and the snapshot must report the exhaustion's own count.
-    private async Task InvokeExhaustedHandlersAsync(WebhookDelivery delivery, int attemptCount, CancellationToken cancellationToken)
+    private async Task<bool> InvokeExhaustedHandlersAsync(WebhookDelivery delivery, int attemptCount, CancellationToken cancellationToken)
     {
         var snapshot = new WebhookDeliveryExhausted
         {
@@ -745,6 +774,7 @@ internal sealed class ExecuteWebhookDeliveryHandler<TContext> : IJobHandler<Exec
             AttemptCount = attemptCount,
         };
 
+        var succeeded = true;
         foreach (var handler in _exhaustedHandlers)
         {
             try
@@ -755,6 +785,7 @@ internal sealed class ExecuteWebhookDeliveryHandler<TContext> : IJobHandler<Exec
             catch (Exception ex)
 #pragma warning restore CA1031
             {
+                succeeded = false;
                 _logger.LogWarning(ex, "IWebhookDeliveryExhaustedHandler threw for delivery {DeliveryId}; delivery stays Exhausted.", delivery.Id);
             }
         }
@@ -780,6 +811,8 @@ internal sealed class ExecuteWebhookDeliveryHandler<TContext> : IJobHandler<Exec
                 AttemptCount = snapshot.AttemptCount,
             },
             CancellationToken.None); // None: don't abandon an already-committed exhaustion alert on shutdown.
+
+        return succeeded;
     }
 
     // Signs the attempt per the delivery's SigningMode. None adds nothing; StandardWebhooks uses the
