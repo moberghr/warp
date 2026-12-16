@@ -1,15 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter, Outlet, Route, Routes, matchRoutes } from 'react-router-dom';
 import { appRoutes } from '@/appRoutes';
 import { resetLivenessForTests } from '@/lib/liveness';
+import { queryKeys } from '@/lib/queryClient';
 import type { ServerModel, WarpAddonsInfo } from '@/types';
 import type { ApplicationSummaryModel } from '@/types/applications';
 import { ErrorGroupKind, ErrorGroupStatus, ErrorSource, type ErrorGroupSummary } from '@/types/issues';
 import { SloKind, SloState, type SloObjective } from '@/types/slo';
 import { HealthCard } from './HealthCard';
 import { OpenIssuesCard } from './OpenIssuesCard';
+import DashboardPage from './DashboardPage';
 
 // The dashboard's two "what is wrong right now" cards, against a mocked API: what each shows when
 // there is something to say, the calm line when there is not, and that a failed read stays inside
@@ -23,6 +25,7 @@ vi.mock('@/api', () => ({
   getSlos: () => getSlos(),
   getApplications: () => getApplications(),
   getServers: () => getServers(),
+  getStatsHistory: () => new Promise(() => {}),
 }));
 
 function issue(fingerprint: string, patch: Partial<ErrorGroupSummary> = {}): ErrorGroupSummary {
@@ -80,10 +83,11 @@ function app(name: string, live: number, total: number): ApplicationSummaryModel
   };
 }
 
-function server(serverName: string, silentForMs: number, pausedAt: string | null = null): ServerModel {
+function server(serverName: string, silentForMs: number, pausedAt: string | null = null, application: string | null = null): ServerModel {
   return {
     id: `id-${serverName}`,
     serverName,
+    application,
     startedTime: '2026-12-01T00:00:00Z',
     lastHeartbeatTime: new Date(Date.now() - silentForMs).toISOString(),
     serviceCount: 0,
@@ -98,10 +102,17 @@ function notFound() {
   return Object.assign(new Error('Request failed with status code 404'), { response: { status: 404 } });
 }
 
-// The cards sit under the layout's Outlet, which is where the addons probe result comes from.
-function renderCard(card: React.ReactNode, addons: Partial<WarpAddonsInfo> | null = null) {
-  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+function newQueryClient() {
+  return new QueryClient({ defaultOptions: { queries: { retry: false } } });
+}
 
+/** One poll of a key, as its refetchInterval would run it; a failure stays in the query, as it does live. */
+async function poll(qc: QueryClient, queryKey: readonly unknown[]) {
+  await act(() => qc.refetchQueries({ queryKey }));
+}
+
+// The cards sit under the layout's Outlet, which is where the addons probe result comes from.
+function renderCard(card: React.ReactNode, addons: Partial<WarpAddonsInfo> | null = null, qc = newQueryClient()) {
   return render(
     <QueryClientProvider client={qc}>
       <MemoryRouter initialEntries={['/']}>
@@ -124,6 +135,8 @@ beforeEach(() => {
   getSlos.mockReset();
   getApplications.mockReset();
   getServers.mockReset();
+  // A cluster whose servers all name an application, unless a test says otherwise.
+  getServers.mockResolvedValue([]);
 });
 
 afterEach(() => resetLivenessForTests());
@@ -369,5 +382,126 @@ describe('HealthCard', () => {
 
     expect(await screen.findByText('No servers connected')).toBeTruthy();
     expect(screen.queryByText('All servers checking in')).toBeNull();
+  });
+
+  it('keeps judging the servers when a poll fails after an empty roster, never "all instances live"', async () => {
+    const qc = newQueryClient();
+    getApplications.mockResolvedValueOnce([]).mockRejectedValue(new Error('boom'));
+    getServers.mockResolvedValueOnce([server('web-1', 1_000), server('web-2', 10 * 60_000)])
+      .mockResolvedValue([server('web-1', 1_000), server('web-2', 10 * 60_000), server('web-3', 10 * 60_000)]);
+
+    renderCard(<HealthCard />, null, qc);
+    await screen.findByText('web-2');
+
+    await poll(qc, queryKeys.applications);
+    expect(qc.getQueryState(queryKeys.applications)?.status).toBe('error');
+    // The next server poll lands after the failed one, so seeing it proves the failure has rendered
+    // and the servers section is still the one being judged.
+    await poll(qc, queryKeys.serverList);
+
+    expect(await screen.findByText('web-3')).toBeTruthy();
+    expect(screen.queryByText('All instances live')).toBeNull();
+    expect(screen.queryByText('0 applications')).toBeNull();
+  });
+
+  it('withdraws "all instances live" when a later poll fails', async () => {
+    const qc = newQueryClient();
+    getApplications.mockResolvedValueOnce([app('orders-api', 2, 2)]).mockRejectedValue(new Error('boom'));
+
+    renderCard(<HealthCard />, null, qc);
+    await screen.findByText('All instances live');
+
+    await poll(qc, queryKeys.applications);
+
+    expect(await screen.findByText('Unable to load applications')).toBeTruthy();
+    expect(screen.queryByText('All instances live')).toBeNull();
+  });
+
+  it('keeps the rows of the last read when a later poll fails, marked as the last read', async () => {
+    const qc = newQueryClient();
+    getApplications.mockResolvedValueOnce([app('orders-api', 1, 2)]).mockRejectedValue(new Error('boom'));
+
+    renderCard(<HealthCard />, null, qc);
+    await screen.findByText('orders-api');
+    expect(screen.queryByText('Unable to refresh: showing the last read')).toBeNull();
+
+    await poll(qc, queryKeys.applications);
+
+    expect(await screen.findByText('Unable to refresh: showing the last read')).toBeTruthy();
+    expect(screen.getByText('orders-api').closest('a')!.textContent).toContain('1/2 live');
+  });
+
+  it('withdraws "nothing burning" when a later SLO poll fails', async () => {
+    const qc = newQueryClient();
+    getApplications.mockResolvedValue([app('orders-api', 1, 1)]);
+    getSlos.mockResolvedValueOnce({ items: [slo(1, 'Fine', SloState.Healthy)] }).mockRejectedValue(new Error('boom'));
+
+    renderCard(<HealthCard />, { slo: true }, qc);
+    await screen.findByText('Nothing burning or breached');
+
+    await poll(qc, queryKeys.slos);
+
+    expect(await screen.findByText('Unable to load SLOs')).toBeTruthy();
+    expect(screen.queryByText('Nothing burning or breached')).toBeNull();
+  });
+
+  it('also judges the servers that name no application when applications are named', async () => {
+    getApplications.mockResolvedValue([app('orders-api', 2, 2)]);
+    getServers.mockResolvedValue([
+      server('orders-1', 10 * 60_000, null, 'orders-api'),
+      server('batch-1', 1_000),
+      server('batch-2', 10 * 60_000),
+    ]);
+
+    renderCard(<HealthCard />);
+
+    const row = (await screen.findByText('batch-2')).closest('a')!;
+    expect(row.getAttribute('href')).toBe('/servers/id-batch-2');
+    expect(screen.getByText('Servers without an application')).toBeTruthy();
+    expect(screen.getByText('All instances live')).toBeTruthy();
+    // A named server is the roster's to judge, not this section's.
+    expect(screen.queryByText('orders-1')).toBeNull();
+    expect(screen.queryByText('batch-1')).toBeNull();
+  });
+
+  it('says the servers outside every application check in, and shows no such section when there are none', async () => {
+    getApplications.mockResolvedValue([app('orders-api', 2, 2)]);
+    getServers.mockResolvedValue([server('batch-1', 1_000), server('orders-1', 1_000, null, 'orders-api')]);
+
+    const mixed = renderCard(<HealthCard />);
+    expect(await screen.findByText('All servers checking in')).toBeTruthy();
+    expect(screen.getByText('1 server')).toBeTruthy();
+    mixed.unmount();
+
+    getServers.mockResolvedValue([server('orders-1', 1_000, null, 'orders-api')]);
+
+    const qc = newQueryClient();
+    renderCard(<HealthCard />, null, qc);
+    await screen.findByText('All instances live');
+    await waitFor(() => expect(qc.getQueryState(queryKeys.serverList)?.status).toBe('success'));
+    expect(screen.queryByText('Servers without an application')).toBeNull();
+  });
+
+  it('says the server list failed when applications are named, since it cannot say none is silent', async () => {
+    getApplications.mockResolvedValue([app('orders-api', 2, 2)]);
+    getServers.mockRejectedValue(new Error('boom'));
+
+    renderCard(<HealthCard />);
+
+    expect(await screen.findByText('Unable to load servers')).toBeTruthy();
+    expect(screen.getByText('Servers without an application')).toBeTruthy();
+  });
+});
+
+describe('DashboardPage', () => {
+  it('shows both cards before the statistics feed has ever answered', async () => {
+    getIssues.mockResolvedValue({ items: [], total: 0 });
+    getApplications.mockResolvedValue([app('orders-api', 1, 1)]);
+
+    renderCard(<DashboardPage />);
+
+    expect(screen.getByText('Connecting to Warp...')).toBeTruthy();
+    expect(await screen.findByText('No open issues')).toBeTruthy();
+    expect(await screen.findByText('All instances live')).toBeTruthy();
   });
 });

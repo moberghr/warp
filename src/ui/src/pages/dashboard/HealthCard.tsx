@@ -13,16 +13,28 @@ import type { ServerModel } from '@/types';
 import { encodeAppId } from '@/types/applications';
 import { SloState } from '@/types/slo';
 import { formatDateTimeExact } from '@/utils/format';
-import { HEALTH_ROWS_LIMIT, reportingSlos, silentServers, unhealthyApplications, unhealthySlos } from './healthModel';
+import {
+  HEALTH_ROWS_LIMIT,
+  reportingSlos,
+  serversWithoutApplication,
+  silentServers,
+  unhealthyApplications,
+  unhealthySlos,
+} from './healthModel';
 
 /** The SLO page's own cadence: objectives move when the evaluator runs, not per event. */
 const SLO_POLL_MS = 30_000;
 
-// What is unhealthy right now, on the landing page: applications (or, with none named, servers) that
-// have stopped checking in, and objectives that are burning or breached. Each section is one calm line
-// while there is nothing to say and names what is wrong when there is, linking to the page that owns
-// the detail. It reads the lists those pages already read, on their cache keys and cadences, so
+// What is unhealthy right now, on the landing page: applications (and servers no application counts)
+// that have stopped checking in, and objectives that are burning or breached. Each section is one calm
+// line while there is nothing to say and names what is wrong when there is, linking to the page that
+// owns the detail. It reads the lists those pages already read, on their cache keys and cadences, so
 // opening one afterwards costs no request and the two can never show different answers.
+//
+// A poll that fails after a section has had an answer keeps that answer (React Query keeps `data` on a
+// failed refetch). Rows that name a problem stay, marked as the last read; the calm line does not,
+// because "all fine" from a read that can no longer be repeated is the one claim this card must not
+// make. Any section that cannot vouch for its subject says it could not load.
 export function HealthCard({ className = '' }: { className?: string }) {
   // SLOs are gated exactly as the nav gates them. Null (the probe has not answered) is "not known yet",
   // so the section and its request wait rather than flash in and out.
@@ -45,15 +57,16 @@ function ApplicationsHealth() {
     queryFn: () => api.getApplications(),
     refetchInterval: INSTANCE_ROSTER_POLL_MS,
   });
-  const applications = useMemo(() => (Array.isArray(query.data) ? query.data : []), [query.data]);
+  const applications = Array.isArray(query.data) ? query.data : null;
 
-  // No application is named: the roster is empty and the Applications page shows the flat server
-  // list instead, so that is what gets judged here too.
-  if (query.isSuccess && applications.length === 0) {
+  // No application is named: the roster is empty and the Applications page shows the flat server list
+  // instead, so that is what gets judged here too. Tested on the data, not on a successful status: a
+  // later failed poll keeps the empty roster, and the server list is still the thing to judge.
+  if (applications?.length === 0) {
     return <ServersHealth />;
   }
 
-  if (!query.data) {
+  if (applications === null) {
     return (
       <Section title="Applications" to="/applications">
         {query.isError ? <Unavailable>Unable to load applications</Unavailable> : <Pending />}
@@ -64,47 +77,67 @@ function ApplicationsHealth() {
   const unhealthy = unhealthyApplications(applications);
 
   return (
-    <Section title="Applications" to="/applications">
-      {unhealthy.length === 0 ? (
-        <Calm detail={plural(applications.length, 'application')}>All instances live</Calm>
-      ) : (
-        <Rows to="/applications" hidden={unhealthy.length - HEALTH_ROWS_LIMIT}>
-          {unhealthy.slice(0, HEALTH_ROWS_LIMIT).map((x) => (
-            <Row key={x.name} to={`/applications/${encodeURIComponent(encodeAppId(x.name))}`} dot="bg-red-500" name={x.name}>
-              <span className="tabular-nums text-red-600 dark:text-red-400">{x.liveInstanceCount}/{x.instanceCount} live</span>
-            </Row>
-          ))}
-        </Rows>
-      )}
-    </Section>
+    <>
+      <Section title="Applications" to="/applications">
+        {unhealthy.length > 0 ? (
+          <Rows to="/applications" hidden={unhealthy.length - HEALTH_ROWS_LIMIT} lastRead={query.isError}>
+            {unhealthy.slice(0, HEALTH_ROWS_LIMIT).map((x) => (
+              <Row key={x.name} to={`/applications/${encodeURIComponent(encodeAppId(x.name))}`} dot="bg-red-500" name={x.name}>
+                <span className="tabular-nums text-red-600 dark:text-red-400">{x.liveInstanceCount}/{x.instanceCount} live</span>
+              </Row>
+            ))}
+          </Rows>
+        ) : query.isError ? (
+          <Unavailable>Unable to load applications</Unavailable>
+        ) : (
+          <Calm detail={plural(applications.length, 'application')}>All instances live</Calm>
+        )}
+      </Section>
+      {/* GET /applications counts only servers that name an application; one that names none would
+          otherwise be judged nowhere, and could be the silent one. */}
+      <ServersHealth withoutApplication />
+    </>
   );
 }
 
-function ServersHealth() {
+/**
+ * The servers to judge: every server when no application is named, or (withoutApplication) only the
+ * ones outside every application. That second section appears only when there are such servers, or
+ * when the list could not be read and so cannot say there are none.
+ */
+function ServersHealth({ withoutApplication = false }: { withoutApplication?: boolean }) {
   const query = useQuery({
     queryKey: queryKeys.serverList,
     queryFn: () => api.getServers(),
     refetchInterval: INSTANCE_ROSTER_POLL_MS,
   });
-  const servers = useMemo(() => (Array.isArray(query.data) ? query.data : []), [query.data]);
+  const servers = useMemo(() => {
+    const all = Array.isArray(query.data) ? query.data : [];
+
+    return withoutApplication ? serversWithoutApplication(all) : all;
+  }, [query.data, withoutApplication]);
   const silent = useSilentServers(servers);
+  // The Applications page lists only the named instances when some are named, so the narrowed section
+  // has no list page to link to; its rows still link to each server.
+  const title = withoutApplication ? 'Servers without an application' : 'Servers';
+  const to = withoutApplication ? undefined : '/applications';
 
   if (!query.data) {
+    if (!query.isError && withoutApplication) {
+      return null;
+    }
+
     return (
-      <Section title="Servers" to="/applications">
+      <Section title={title} to={to}>
         {query.isError ? <Unavailable>Unable to load servers</Unavailable> : <Pending />}
       </Section>
     );
   }
 
-  return (
-    <Section title="Servers" to="/applications">
-      {servers.length === 0 ? (
-        <Calm dot="bg-muted-foreground/40">No servers connected</Calm>
-      ) : silent.length === 0 ? (
-        <Calm detail={plural(servers.length, 'server')}>All servers checking in</Calm>
-      ) : (
-        <Rows to="/applications" hidden={silent.length - HEALTH_ROWS_LIMIT}>
+  if (silent.length > 0) {
+    return (
+      <Section title={title} to={to}>
+        <Rows to={to} hidden={silent.length - HEALTH_ROWS_LIMIT} lastRead={query.isError}>
           {silent.slice(0, HEALTH_ROWS_LIMIT).map((x) => (
             <Row key={x.id} to={`/servers/${x.id}`} dot="bg-red-500" name={x.serverName}>
               <span className="text-red-600 dark:text-red-400" title={formatDateTimeExact(x.lastHeartbeatTime)}>
@@ -113,7 +146,23 @@ function ServersHealth() {
             </Row>
           ))}
         </Rows>
-      )}
+      </Section>
+    );
+  }
+
+  if (query.isError) {
+    return <Section title={title} to={to}><Unavailable>Unable to load servers</Unavailable></Section>;
+  }
+
+  if (servers.length === 0) {
+    return withoutApplication ? null : (
+      <Section title={title} to={to}><Calm dot="bg-muted-foreground/40">No servers connected</Calm></Section>
+    );
+  }
+
+  return (
+    <Section title={title} to={to}>
+      <Calm detail={plural(servers.length, 'server')}>All servers checking in</Calm>
     </Section>
   );
 }
@@ -163,12 +212,8 @@ function SloHealth() {
 
   return (
     <Section title="SLOs" to="/slo">
-      {objectives.length === 0 ? (
-        <Calm dot="bg-muted-foreground/40">No objectives defined</Calm>
-      ) : unhealthy.length === 0 ? (
-        <Calm detail={detail}>Nothing burning or breached</Calm>
-      ) : (
-        <Rows to="/slo" hidden={unhealthy.length - HEALTH_ROWS_LIMIT}>
+      {unhealthy.length > 0 ? (
+        <Rows to="/slo" hidden={unhealthy.length - HEALTH_ROWS_LIMIT} lastRead={query.isError}>
           {unhealthy.slice(0, HEALTH_ROWS_LIMIT).map((x) => (
             <Row key={x.id} to={`/slo/${x.id}`} name={x.name}>
               <span className="hidden sm:inline tabular-nums text-muted-foreground">budget {formatBudget(x.budgetRemaining)}</span>
@@ -176,6 +221,12 @@ function SloHealth() {
             </Row>
           ))}
         </Rows>
+      ) : query.isError ? (
+        <Unavailable>Unable to load SLOs</Unavailable>
+      ) : objectives.length === 0 ? (
+        <Calm dot="bg-muted-foreground/40">No objectives defined</Calm>
+      ) : (
+        <Calm detail={detail}>Nothing burning or breached</Calm>
       )}
     </Section>
   );
@@ -189,11 +240,11 @@ function plural(count: number, noun: string): string {
   return `${count} ${noun}${count === 1 ? '' : 's'}`;
 }
 
-function Section({ title, to, children }: { title: string; to: string; children: React.ReactNode }) {
+function Section({ title, to, children }: { title: string; to?: string; children: React.ReactNode }) {
   return (
     <section>
       <h3 className="mb-1.5 text-xs font-semibold uppercase text-muted-foreground">
-        <Link to={to} className="hover:text-foreground hover:underline">{title}</Link>
+        {to ? <Link to={to} className="hover:text-foreground hover:underline">{title}</Link> : title}
       </h3>
       {children}
     </section>
@@ -219,15 +270,19 @@ function Unavailable({ children }: { children: React.ReactNode }) {
   return <p className="flex min-h-7 items-center text-sm text-muted-foreground">{children}</p>;
 }
 
-function Rows({ to, hidden, children }: { to: string; hidden: number; children: React.ReactNode }) {
+/** The rows that name a problem. `lastRead` marks them as the last answer when the latest poll failed. */
+function Rows({ to, hidden, lastRead, children }: { to?: string; hidden: number; lastRead: boolean; children: React.ReactNode }) {
   return (
     <div>
       <ul className="-mx-2">{children}</ul>
-      {hidden > 0 && (
+      {hidden > 0 && (to ? (
         <Link to={to} className="mt-1 inline-block text-xs text-muted-foreground hover:text-foreground hover:underline">
           +{hidden} more
         </Link>
-      )}
+      ) : (
+        <span className="mt-1 inline-block text-xs text-muted-foreground">+{hidden} more</span>
+      ))}
+      {lastRead && <p className="mt-1 text-xs text-muted-foreground">Unable to refresh: showing the last read</p>}
     </div>
   );
 }

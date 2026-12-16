@@ -201,6 +201,7 @@ public class DashboardStatsService<TContext> : IDashboardStatsService
         {
             Id = s.Id,
             ServerName = s.ServerName,
+            Application = s.Application,
             StartedTime = s.StartedTime,
             LastHeartbeatTime = s.LastHeartbeatTime,
             ServiceCount = s.ServiceCount,
@@ -261,6 +262,7 @@ public class DashboardStatsService<TContext> : IDashboardStatsService
         {
             Id = server.Id,
             ServerName = server.ServerName,
+            Application = server.Application,
             StartedTime = server.StartedTime,
             LastHeartbeatTime = server.LastHeartbeatTime,
             ServiceCount = server.ServiceCount,

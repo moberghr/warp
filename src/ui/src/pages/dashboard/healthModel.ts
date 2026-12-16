@@ -51,8 +51,17 @@ export function unhealthyApplications(applications: readonly ApplicationSummaryM
 }
 
 /**
- * Servers that have gone silent, for a deployment with no named applications (the flat server list
- * the Applications page falls back to). Silent is lib/liveness' rule against the threshold the server
+ * The servers no application roster counts: GET /applications groups only servers that name an
+ * application, so in a mixed deployment a server without one is judged nowhere else on the card.
+ * The same null test the API applies, so no server is counted in both places or in neither.
+ */
+export function serversWithoutApplication(servers: readonly ServerModel[]): ServerModel[] {
+  return servers.filter((x) => x.application == null);
+}
+
+/**
+ * Servers that have gone silent: the whole flat list when no application is named (what the
+ * Applications page falls back to), or only those outside every application when some are. Silent is lib/liveness' rule against the threshold the server
  * sent; a paused server is left out because paused outranks stale on every status dot — it stopped on
  * purpose, and calling that a fault sends the operator after a problem they created.
  */

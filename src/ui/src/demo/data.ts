@@ -1058,6 +1058,8 @@ export const servers: ServerModel[] = [
   {
     id: IDS.server1,
     serverName: 'warp-prod-server-1',
+    // The demo applications roster lists both servers as checkout-worker instances.
+    application: 'checkout-worker',
     startedTime: ago(7200),
     lastHeartbeatTime: ago(3),
     serviceCount: 10,
@@ -1069,6 +1071,7 @@ export const servers: ServerModel[] = [
   {
     id: IDS.server2,
     serverName: 'warp-prod-server-2',
+    application: 'checkout-worker',
     startedTime: ago(3600),
     lastHeartbeatTime: ago(5),
     serviceCount: 5,

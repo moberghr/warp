@@ -69,28 +69,39 @@ export default function DashboardPage() {
   useEffect(() => { fetchHistory(); }, [fetchHistory]);
   useLivePoll(fetchHistory, true, 60_000);
 
-  if (!stats) {
-    return (
-      <div>
-        <h1 className="text-2xl font-bold mb-6">Dashboard</h1>
-        <div className="flex items-center gap-2 text-muted-foreground">
-          <Loader className="h-4 w-4 animate-spin" />
-          <span>Connecting to Warp...</span>
-        </div>
-      </div>
-    );
-  }
+  const showHistory = (hours: number) => {
+    setHistoryHours(hours);
+    getStatsHistory(hours).then(setHistory).catch(() => {});
+  };
 
   return (
     <div>
       <h1 className="text-2xl font-bold mb-6">Dashboard</h1>
       {/* What is broken or unhealthy right now, ahead of the charts. Each card owns its own reads and
-          its own failure, so neither can take the charts below down with it. */}
+          its own failure, so neither waits on the statistics feed below nor can take the charts down
+          with it. */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 mb-8">
         <OpenIssuesCard className="lg:col-span-2" />
         <HealthCard />
       </div>
 
+      {stats ? <Charts history={history} historyHours={historyHours} onHistoryHours={showHistory} /> : (
+        <div className="flex items-center gap-2 text-muted-foreground">
+          <Loader className="h-4 w-4 animate-spin" />
+          <span>Connecting to Warp...</span>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function Charts({ history, historyHours, onHistoryHours }: {
+  history: StatsHistoryPoint[];
+  historyHours: number;
+  onHistoryHours: (hours: number) => void;
+}) {
+  return (
+    <>
       {/* Realtime Graph */}
       <Card className="mb-8">
         <CardHeader className="pb-2"><CardTitle className="text-sm">Realtime — last 60 seconds</CardTitle></CardHeader>
@@ -111,7 +122,7 @@ export default function DashboardPage() {
               ].map(({ label, hours }) => (
                 <button
                   key={label}
-                  onClick={() => { setHistoryHours(hours); getStatsHistory(hours).then(setHistory).catch(() => {}); }}
+                  onClick={() => onHistoryHours(hours)}
                   className={`px-2 py-0.5 text-xs rounded-md transition-colors ${
                     historyHours === hours
                       ? 'bg-primary text-primary-foreground'
@@ -128,7 +139,7 @@ export default function DashboardPage() {
           <HistoryChart data={padHistory(history, historyHours)} />
         </CardContent>
       </Card>
-    </div>
+    </>
   );
 }
 

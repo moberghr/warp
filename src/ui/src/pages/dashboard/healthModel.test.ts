@@ -3,7 +3,7 @@ import { FALLBACK_STALE_MS, resetLivenessForTests, setInstanceStaleGrace } from 
 import type { ServerModel } from '@/types';
 import type { ApplicationSummaryModel } from '@/types/applications';
 import { SloKind, SloState, type SloObjective } from '@/types/slo';
-import { reportingSlos, silentServers, unhealthyApplications, unhealthySlos } from './healthModel';
+import { reportingSlos, serversWithoutApplication, silentServers, unhealthyApplications, unhealthySlos } from './healthModel';
 
 function slo(id: number, state: SloState, patch: Partial<SloObjective> = {}): SloObjective {
   return {
@@ -163,5 +163,15 @@ describe('silentServers', () => {
     const silent = silentServers([server('b', 600_000), server('a', 600_000)], NOW);
 
     expect(silent.map((x) => x.serverName)).toEqual(['a', 'b']);
+  });
+});
+
+describe('serversWithoutApplication', () => {
+  it('keeps the servers that name no application, the ones the applications roster leaves out', () => {
+    const named = { ...server('named', 0), application: 'orders-api' };
+    const unnamed = { ...server('unnamed', 0), application: null };
+    const older = server('older-backend', 0);
+
+    expect(serversWithoutApplication([named, unnamed, older]).map((x) => x.serverName)).toEqual(['unnamed', 'older-backend']);
   });
 });
