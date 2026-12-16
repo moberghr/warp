@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import * as api from '@/api';
 import { COUNTDOWN_POLL_MS, queryKeys, queryScopes } from '@/lib/queryClient';
+import { samePagedList } from '@/lib/pagedList';
 import type { JobModel, PagedList } from '@/types';
 
 type StateFetcher = (page: number, pageSize: number) => Promise<PagedList<JobModel>>;
@@ -18,10 +19,28 @@ const stateEndpoints: Record<string, StateFetcher> = {
   deleted: api.getDeletedJobs,
 };
 
-export function useJobsList(state: string, page: number, pageSize: number) {
+/**
+ * One list of the Jobs pages: the jobs in a state, or (`type` given, failed only) the failed jobs of one type.
+ *
+ * A page or page-size change keeps the previous rows as placeholder data until the new page arrives, so the table
+ * never empties while paging. A state or type switch does not: those rows belong to another list, and the table shows
+ * skeleton rows instead. It is ONE query for both endpoints so that "previous" is always the list the table last
+ * showed; with a query per endpoint, the unfiltered failed list would come back from a type filter showing whichever
+ * page it held before the filter was chosen.
+ */
+export function useJobList(state: string, type: string | null, page: number, pageSize: number) {
+  const failedType = state === 'failed' ? type : null;
+  const queryKey = failedType === null
+    ? queryKeys.jobs(state, page, pageSize)
+    : queryKeys.failedJobsByType(failedType, page, pageSize);
+
   return useQuery({
-    queryKey: queryKeys.jobs(state, page, pageSize),
+    queryKey,
     queryFn: () => {
+      if (failedType !== null) {
+        return api.getFailedJobsByType(failedType, page, pageSize);
+      }
+
       const fetcher = stateEndpoints[state];
       if (!fetcher) {
         return Promise.resolve<PagedList<JobModel>>({ items: [], totalCount: 0, pageCount: 0 });
@@ -33,6 +52,7 @@ export function useJobsList(state: string, page: number, pageSize: number) {
     // Scheduled and Retrying render a countdown; the other tabs ride JobFinalized, which only
     // arrives on a push-enabled deployment but also carries no instant those tabs are waiting for.
     refetchInterval: state === 'scheduled' || state === 'retrying' ? COUNTDOWN_POLL_MS : undefined,
+    placeholderData: (previous, previousQuery) => (samePagedList(previousQuery?.queryKey, queryKey) ? previous : undefined),
   });
 }
 
@@ -57,19 +77,15 @@ export function useRetryingJobsCount(enabled: boolean) {
   });
 }
 
-export function useFailedJobsByType(type: string, page: number, pageSize: number, enabled: boolean) {
-  return useQuery({
-    queryKey: queryKeys.failedJobsByType(type, page, pageSize),
-    queryFn: () => api.getFailedJobsByType(type, page, pageSize),
-    enabled,
-  });
-}
-
 export function useJobsByType(type: string, page: number, pageSize: number, state?: string, edge?: JobEdgeFilter) {
+  // Page and page size last, like the other paged keys: what comes before them is the list (samePagedList).
+  const queryKey = ['jobsByType', type, state ?? null, edge ?? null, page, pageSize] as const;
+
   return useQuery({
-    queryKey: ['jobsByType', type, state ?? null, page, pageSize, edge ?? null],
+    queryKey,
     queryFn: () => api.getJobsByType(type, page, pageSize, state, edge),
     enabled: !!type,
+    placeholderData: (previous, previousQuery) => (samePagedList(previousQuery?.queryKey, queryKey) ? previous : undefined),
   });
 }
 

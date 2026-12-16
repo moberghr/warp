@@ -19,6 +19,7 @@ import type { UnifiedJobDetailModel, JobLogModel, JobProgressModel, PagedSlice }
 import * as api from '@/api';
 import { Hint } from '@/components/ui/tooltip';
 import { Pagination } from '@/components/Pagination';
+import { DELETE_ONE_DESCRIPTION } from '@/pages/jobs/jobsModel';
 
 type DetailPendingAction = 'cancel' | 'requeue' | 'delete' | 'cancelBatch';
 
@@ -350,7 +351,10 @@ export default function DetailPage() {
         ) : isJob ? (
           <>
             <Button variant="outline" size="sm" onClick={() => setPending('requeue')}>Requeue</Button>
-            <Button variant="destructive" size="sm" onClick={() => setPending('delete')}>Delete</Button>
+            {/* Deleting moves a job to Deleted, so for one already there it would change nothing (#474). */}
+            {job.currentState !== State.Deleted && (
+              <Button variant="destructive" size="sm" onClick={() => setPending('delete')}>Delete</Button>
+            )}
           </>
         ) : job.kind === 3 && (job.currentState === State.Processing || job.currentState === State.Awaiting) ? (
           <Button variant="destructive" size="sm" onClick={() => setPending('cancelBatch')}>Cancel batch</Button>
@@ -549,7 +553,7 @@ export default function DetailPage() {
             : pending === 'requeue'
               ? 'The job will be re-enqueued and picked up by a worker on the next poll.'
               : pending === 'delete'
-                ? 'The job will be removed permanently. This cannot be undone.'
+                ? DELETE_ONE_DESCRIPTION
                 : pending === 'cancelBatch'
                   ? 'Every child job that has not finished yet will be cancelled: enqueued/scheduled children are deleted, and running children are signalled for graceful cancellation. Completed and failed children are left as-is.'
                   : null
