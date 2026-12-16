@@ -18,13 +18,16 @@ public sealed class ClientApplicationOverviewModel
     /// <summary>The 24 hours before, or null when the events or errors read do not reach back that far: there is nothing fair to compare with.</summary>
     public ClientPeriodModel? Previous { get; init; }
 
-    /// <summary>Events per hour over the last 24 clock hours, oldest first, the hours without events included.</summary>
+    /// <summary>
+    /// Events per clock hour of <see cref="Current"/>, oldest first, the hours without events included. 24 hours touch 25
+    /// clock hours: the first one counts only its events within the period, so the hours add up to the period's totals.
+    /// </summary>
     public IReadOnlyList<ClientHourModel> Hours { get; init; } = [];
 
     /// <summary>Unresolved issues with this application's errors, most recently seen first, at most 50.</summary>
     public IReadOnlyList<ClientIssueModel> Issues { get; init; } = [];
 
-    /// <summary>All unresolved issues of this application, also those past the listed ones.</summary>
+    /// <summary>All unresolved issues of this application, also those past the listed ones: the total of the issues list for it.</summary>
     public int IssueCount { get; init; }
 
     /// <summary>The releases of the latest events and errors, the current one first, then by last seen; at most ten.</summary>
@@ -36,7 +39,10 @@ public sealed class ClientApplicationOverviewModel
     /// <summary>API requests by method and path over the last 24 hours, among the newest 3,000 events: most failures first, then slowest; at most ten.</summary>
     public IReadOnlyList<ClientRequestStatModel> Requests { get; init; } = [];
 
-    /// <summary>Failed endpoint calls and jobs on the traces this frontend's requests started, newest first, at most ten.</summary>
+    /// <summary>
+    /// Failed endpoint calls and jobs on the traces of this frontend's requests in the last 24 hours, among the newest 3,000
+    /// events: latest failure first, at most ten.
+    /// </summary>
     public IReadOnlyList<ClientServerFailureModel> ServerFailures { get; init; } = [];
 
     /// <summary>The sessions of the latest errors, newest first, at most ten.</summary>
@@ -48,7 +54,7 @@ public sealed class ClientApplicationOverviewModel
     /// <summary>True when the 48 hours hold more errors than one read counts: the error counts are then lower bounds.</summary>
     public bool ErrorCountsAreCapped { get; init; }
 
-    /// <summary>True when the last 24 hours hold more than the 3,000 events one read takes: vitals and requests cover the newest ones.</summary>
+    /// <summary>True when the last 24 hours hold more than the 3,000 events one read takes: vitals, requests and server failures cover the newest ones.</summary>
     public bool LatestEventsAreCapped { get; init; }
 }
 
@@ -95,10 +101,13 @@ public sealed class ClientIssueModel
     /// <summary>Every occurrence since the issue was first seen, in any application that has it.</summary>
     public long Count { get; init; }
 
-    /// <summary>This application's occurrences in the hours of <see cref="Trend"/>.</summary>
+    /// <summary>This application's occurrences in the hours of <see cref="Trend"/>: always its sum.</summary>
     public long RecentCount { get; init; }
 
-    /// <summary>This application's occurrences per hour, the same hours as <see cref="ClientApplicationOverviewModel.Hours"/>.</summary>
+    /// <summary>
+    /// This application's occurrences per hour, the same hours as <see cref="ClientApplicationOverviewModel.Hours"/>. They are
+    /// counted by whole hours, so the first one also holds what came before the 24 hours began: up to an hour more.
+    /// </summary>
     public IReadOnlyList<long> Trend { get; init; } = [];
 
     public bool IsNew { get; init; }
@@ -168,6 +177,7 @@ public sealed class ClientServerFailureModel
 
     public string? Application { get; init; }
 
+    /// <summary>When the call was made, or when the job last failed (when it was created, once that is no longer logged).</summary>
     public DateTime Timestamp { get; init; }
 
     public Guid TraceId { get; init; }

@@ -1,8 +1,11 @@
 using System.Globalization;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
 using Shouldly;
+using Warp.Core;
 using Warp.Core.Data.Entities;
 using Warp.Core.Enums;
+using Warp.Core.ErrorGrouping;
 using Warp.Core.Services;
 using Warp.Tests.Fixtures;
 
@@ -44,6 +47,54 @@ public abstract class ErrorGroupQueryTestsBase : IAsyncLifetime
         (await Service().GetGroups(null, ErrorGroupStatus.Unresolved, null, null, 0, 50, Ct)).Total.ShouldBe(3);
         (await Service().GetGroups(null, null, "shop", null, 0, 50, Ct)).Total.ShouldBe(3);
         (await Service().GetGroups(ErrorSource.Job, ErrorGroupStatus.Unresolved, "shop", null, 0, 50, Ct)).Total.ShouldBe(1);
+    }
+
+    [TimedFact]
+    public async Task GetGroups_ApplicationFilter_AlsoListsClientIssuesItsFrontendShares()
+    {
+        // "shared" was first seen by admin-web; shop-web has a stored error of it, as the frontend overview counts it.
+        var ctx = _fixture.CreateContext();
+        ctx.Set<ErrorGroup>().AddRange(
+            Group("fp-own", ErrorSource.Client, ErrorGroupStatus.Unresolved, "shop-web"),
+            Group("fp-shared", ErrorSource.Client, ErrorGroupStatus.Unresolved, "admin-web"),
+            Group("fp-foreign", ErrorSource.Client, ErrorGroupStatus.Unresolved, "admin-web"),
+            Group("fp-job", ErrorSource.Job, ErrorGroupStatus.Unresolved, "admin-web"));
+        ctx.Set<ClientEventLog>().AddRange(
+            ClientError("shop-web", "fp-shared"),
+            ClientError("admin-web", "fp-foreign"),
+            ClientError("shop-web", "fp-job"));
+        await ctx.SaveChangesAsync(Ct);
+
+        // Without a source filter: a job group is never matched by a frontend's error.
+        var list = await Service().GetGroups(null, ErrorGroupStatus.Unresolved, "shop-web", null, 0, 50, Ct);
+
+        list.Total.ShouldBe(2);
+        list.Items.Select(x => x.Fingerprint).Order(StringComparer.Ordinal).ShouldBe(["fp-own", "fp-shared"]);
+    }
+
+    [TimedFact]
+    public async Task GetGroups_ClientApplicationFilter_TotalIsTheOverviewsIssueCount()
+    {
+        // A shared issue whose error was stored before the fingerprint column counts in both.
+        var before = ClientError("shop-web", fingerprint: null);
+        before.Name = "TypeError";
+        before.Url = "/cart";
+        var ctx = _fixture.CreateContext();
+        ctx.Set<ErrorGroup>().AddRange(
+            Group("fp-own", ErrorSource.Client, ErrorGroupStatus.Unresolved, "shop-web"),
+            Group("fp-shared", ErrorSource.Client, ErrorGroupStatus.Unresolved, "admin-web"),
+            Group(ErrorFingerprint.Compute(ErrorSource.Client, "TypeError", "/cart"), ErrorSource.Client, ErrorGroupStatus.Unresolved, "admin-web"),
+            Group("fp-foreign", ErrorSource.Client, ErrorGroupStatus.Unresolved, "admin-web"));
+        ctx.Set<ClientEventLog>().AddRange(before, ClientError("shop-web", "fp-shared"));
+        await ctx.SaveChangesAsync(Ct);
+
+        var list = await Service().GetGroups(ErrorSource.Client, ErrorGroupStatus.Unresolved, "shop-web", null, 0, 50, Ct);
+
+        var overview = (await new ClientApplicationQueryService(_fixture.CreateContext(), TimeProvider.System, Options.Create(new WarpConfiguration())).GetOverview("shop-web", Ct)).ShouldNotBeNull();
+        list.Total.ShouldBe(3);
+        overview.IssueCount.ShouldBe(3);
+        list.Items.Select(x => x.Fingerprint).Order(StringComparer.Ordinal)
+            .ShouldBe(overview.Issues.Select(x => x.Fingerprint).Order(StringComparer.Ordinal));
     }
 
     [TimedFact]
@@ -213,6 +264,15 @@ public abstract class ErrorGroupQueryTestsBase : IAsyncLifetime
         LastSeenAt = DateTime.UtcNow,
         Count = 1,
         Status = status,
+    };
+
+    private static ClientEventLog ClientError(string application, string? fingerprint) => new()
+    {
+        Application = application,
+        Type = ClientEventType.Error,
+        Fingerprint = fingerprint,
+        Timestamp = DateTime.UtcNow,
+        ReceivedAt = DateTime.UtcNow,
     };
 
     private static Statistic Stat(string fingerprint, DateTime hourUtc, long value) => new()

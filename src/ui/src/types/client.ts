@@ -125,8 +125,9 @@ export interface ClientIssue {
   lastSeenAt: string;
   /** Since it was first seen, in any application that has it. */
   count: number;
-  /** This application's, over the hours of `trend`. */
+  /** This application's: the sum of `trend`. */
   recentCount: number;
+  /** By whole clock hours, the same ones as `hours`: the first also holds what came before the 24 hours began. */
   trend: number[];
   isNew: boolean;
   isRegressed: boolean;
@@ -182,6 +183,7 @@ export interface ClientApplicationOverview {
   current: ClientPeriod;
   /** Null when the stored events do not reach back to the period before. */
   previous: ClientPeriod | null;
+  /** The 25 clock hours the last 24 hours touch, oldest first; they add up to `current`. */
   hours: { hour: string; errors: number; events: number }[];
   issues: ClientIssue[];
   issueCount: number;
@@ -193,7 +195,7 @@ export interface ClientApplicationOverview {
   errorsAreCapped: boolean;
   /** The error counts are lower bounds. */
   errorCountsAreCapped: boolean;
-  /** Vitals and requests cover the newest events of the day only. */
+  /** Vitals, requests and server failures cover the newest events of the day only. */
   latestEventsAreCapped: boolean;
 }
 

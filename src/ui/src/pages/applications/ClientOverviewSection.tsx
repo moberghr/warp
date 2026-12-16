@@ -161,7 +161,7 @@ function Issues({ data }: { data: ClientApplicationOverview }) {
           <TableHeader>
             <TableRow>
               <TableHead>Issue</TableHead>
-              <TableHead className="hidden lg:table-cell w-36">Last 24 h</TableHead>
+              <TableHead className="hidden lg:table-cell w-40" title="Counted by whole hours: up to an hour more than the last 24">Last 24 h</TableHead>
               <TableHead className="w-20 text-right">Events</TableHead>
               <TableHead className="hidden sm:table-cell w-20 text-right" title="Among the latest stored errors">Sessions</TableHead>
               <TableHead className="hidden md:table-cell w-32">First seen</TableHead>
@@ -216,9 +216,10 @@ function IssueRow({ issue, application }: { issue: ClientIssue; application: str
 
 function Sparkline({ values, total }: { values: number[]; total: number }) {
   const max = Math.max(1, ...values);
+  const width = values.length * 5;
 
   return (
-    <svg width="120" height="24" viewBox="0 0 120 24" className="text-destructive" role="img" aria-label={`${number(total)} in the last 24 hours`}>
+    <svg width={width} height="24" viewBox={`0 0 ${width} 24`} className="text-destructive" role="img" aria-label={`${number(total)} in the last 24 hours`}>
       {values.map((x, i) => {
         const h = x > 0 ? Math.max(2, (x / max) * 22) : 1;
 
@@ -304,10 +305,11 @@ function Requests({ data }: { data: ClientApplicationOverview }) {
 }
 
 function ServerFailures({ data }: { data: ClientApplicationOverview }) {
-  if (data.serverFailures.length === 0) return null;
+  if (data.serverFailures.length === 0 && !data.latestEventsAreCapped) return null;
 
   return (
     <Section title="Server failures behind its requests" note="Endpoints and jobs that failed on a trace this frontend started.">
+      {data.serverFailures.length === 0 && <Empty>None behind the latest requests.</Empty>}
       <div className="divide-y">
         {data.serverFailures.map((x) => (
           <div key={`${x.source}-${x.jobId ?? `${x.traceId}-${x.timestamp}`}`} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2 text-sm">
@@ -322,6 +324,7 @@ function ServerFailures({ data }: { data: ClientApplicationOverview }) {
           </div>
         ))}
       </div>
+      {data.latestEventsAreCapped && <Note>From the latest stored events only.</Note>}
     </Section>
   );
 }

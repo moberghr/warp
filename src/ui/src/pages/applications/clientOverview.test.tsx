@@ -84,6 +84,17 @@ describe("a frontend's page", () => {
     ]));
   });
 
+  it('draws every hour of an issue inside its sparkline', async () => {
+    const { issues, hours } = getClientOverviewDemo(APP);
+    renderAt(detail);
+
+    const chart = await screen.findByRole('img', { name: `${issues[0].recentCount} in the last 24 hours` });
+    const bars = [...chart.querySelectorAll('rect')];
+    expect(bars).toHaveLength(hours.length);
+    const end = Math.max(...bars.map((x) => Number(x.getAttribute('x')) + Number(x.getAttribute('width'))));
+    expect(end).toBeLessThanOrEqual(Number(chart.getAttribute('viewBox')!.split(' ')[2]));
+  });
+
   it('sorts the issues by frequency', async () => {
     const [first, second] = getClientOverviewDemo(APP).issues;
     serve({ issues: [{ ...first, recentCount: 1 }, { ...second, recentCount: 99 }] });
@@ -131,11 +142,28 @@ describe("a frontend's page", () => {
 });
 
 describe('a capped read', () => {
-  it('says the vitals and the requests cover the latest events only', async () => {
+  it('says the vitals, the requests and the server failures cover the latest events only', async () => {
     serve({ latestEventsAreCapped: true });
     renderAt(detail);
 
-    expect(await screen.findAllByText('From the latest stored events only.')).toHaveLength(2);
+    expect(await screen.findAllByText('From the latest stored events only.')).toHaveLength(3);
+  });
+
+  it('says so too when no server failure was found', async () => {
+    serve({ latestEventsAreCapped: true, serverFailures: [] });
+    renderAt(detail);
+
+    const failures = (await screen.findByText('Server failures behind its requests')).closest<HTMLElement>('[data-slot="card"]')!;
+    expect(within(failures).getByText('None behind the latest requests.')).toBeTruthy();
+    expect(within(failures).getByText('From the latest stored events only.')).toBeTruthy();
+  });
+
+  it('leaves the server failures out when an exact read found none', async () => {
+    serve({ serverFailures: [] });
+    renderAt(detail);
+    await screen.findByText('Error-free sessions');
+
+    expect(screen.queryByText('Server failures behind its requests')).toBeNull();
   });
 
   it('says nothing when it is not capped', async () => {

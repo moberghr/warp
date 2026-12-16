@@ -68,19 +68,19 @@ A browser has no instance, heartbeat, CPU or memory, so a frontend shows what it
 
 Click the card to see what is wrong with that frontend, in this order:
 
-- **Last 24 hours**: errors, error rate, error-free sessions and sessions with errors, each against the 24 hours before, with errors and events per hour. A session is one browser tab, not a person. There is no comparison when the stored events do not reach back that far.
-- **Issues**: the unresolved [issues](./error-grouping.md) its errors are grouped into, by last seen, newest or most frequent. Each has its event count since it was first seen, an hourly trend, the sessions affected, and the release it first appeared in. For an issue from before releases were recorded, that is known only while its first event is still stored. **since 1.4.2** marks one that is new in the current release. An issue opens to its browser events, and each event to its stack, breadcrumbs and session.
+- **Last 24 hours**: errors, error rate, error-free sessions and sessions with errors, each against the 24 hours before, with errors and events per hour. They are shown by clock hour, so the first bar is the part of its hour that is within the 24 hours. A session is one browser tab, not a person. There is no comparison when the stored events do not reach back that far.
+- **Issues**: the unresolved [issues](./error-grouping.md) its errors are grouped into, by last seen, newest or most frequent. Each has its event count since it was first seen, an hourly trend (by whole clock hours, so up to an hour more than the last 24), the sessions affected, and the release it first appeared in. For an issue from before releases were recorded, that is known only while its first event is still stored. **since 1.4.2** marks one that is new in the current release. An issue opens to its browser events, and each event to its stack, breadcrumbs and session. **All issues** opens the issues list for this frontend, with the same issues.
 - **Releases**: errors and sessions with errors in the last 48 hours, and new issues, for each `data-release`. The current release is the one most of the latest events carry.
 - **Core Web Vitals**: p75 of this frontend only, read against Google's good and poor thresholds.
 - **API requests**: the paths with the most failures, then the slowest. A request failed when it got no response or a 5xx.
-- **Server failures behind its requests**: endpoints and jobs that failed on a trace one of its requests started, linked to the trace.
+- **Server failures behind its requests**: endpoints and jobs that failed on a trace one of its requests started, the latest failure first, linked to the trace.
 - **Recent sessions with errors**, each linked to its timeline.
 
-Issue counts and trends come from the error groups, so they outlive the events. Everything else is read from the stored events and reaches back as far as `ClientEventLogRetention` and `ClientEventLogRetentionCount` keep them. To stay cheap, one read takes at most the newest 10,000 errors, and takes vitals and requests from the newest 3,000 events. Of errors stored before the upgrade that records each error's issue, only the newest 1,000 are matched to their issue. The page says so when any of them is cut.
+Issue counts and trends come from the error groups, so they outlive the events. Everything else is read from the stored events and reaches back as far as `ClientEventLogRetention` and `ClientEventLogRetentionCount` keep them. To stay cheap, one read takes at most the newest 10,000 errors, and takes vitals, requests and the traces of server failures from the newest 3,000 events. Of errors stored before the upgrade that records each error's issue, only the newest 1,000 are matched to their issue. The page says so when any of them is cut.
 
 An issue belongs to every application that has the error, but its total count is for all of them together; the hourly trend is this frontend's own.
 
-**A name used by both a backend and a frontend** is one application with one card. The frontend is a separate row in it, marked **Client**, and is not counted in the card's instances, CPU, memory or versions. Give the frontend a name of its own (`shop-web` beside `shop-api`) to get two cards.
+**A name used by both a backend and a frontend** is one application with one card, under the backend's spelling: `Shop-Api` and `data-app="Shop-Api"`, which is stored as `shop-api`, are the same name. The frontend is a separate row in it, marked **Client**, and is not counted in the card's instances, CPU, memory or versions. Give the frontend a name of its own (`shop-web` beside `shop-api`) to get two cards.
 
 **Deploys, verdict and alerts.** A frontend records no [deploy](#deploy-history) and so gets no [verdict](#post-deploy-verdict); its detail page leaves both out. Its events change no verdict, it is never an offline instance, and going quiet sends no `InstanceDown` notification.
 

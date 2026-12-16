@@ -2016,11 +2016,12 @@ export function getClientOverviewDemo(application: string): ClientApplicationOve
   const trace = '0af7651916cd43dd8448eb211c80319c';
   const session = 'sess-8f3a2b1c';
   const checkout = demoIssues.find((x) => x.fingerprint === 'client-typeerror-checkout')!;
-  const checkoutTrend = [...Array.from({ length: 22 }, () => 0), 24, 39];
-  const chunkTrend = Array.from({ length: 24 }, (_, i) => Math.round(seeded(i + 5) * 4));
+  const checkoutTrend = [...Array.from({ length: 23 }, () => 0), 24, 39];
+  const chunkTrend = Array.from({ length: 25 }, (_, i) => Math.round(seeded(i + 4) * 4));
   const sum = (values: number[]) => values.reduce((total, x) => total + x, 0);
+  // 24 hours touch 25 clock hours, as in the API.
   const hours = checkoutTrend.map((x, i) => ({
-    hour: new Date(hour.getTime() - (23 - i) * 3600_000).toISOString(),
+    hour: new Date(hour.getTime() - (24 - i) * 3600_000).toISOString(),
     errors: x + chunkTrend[i],
     events: 900 + Math.round(seeded(i + 40) * 500) + x + chunkTrend[i],
   }));

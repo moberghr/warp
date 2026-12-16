@@ -1,5 +1,6 @@
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
+using Microsoft.Extensions.Time.Testing;
 using Shouldly;
 using Warp.Core;
 using Warp.Core.Data.Entities;
@@ -71,9 +72,77 @@ public abstract class ClientApplicationQueryTestsBase : IAsyncLifetime
         previous.SessionCount.ShouldBe(1);
         previous.SessionsWithErrors.ShouldBe(1);
 
-        overview.Hours.Count.ShouldBe(24);
+        overview.Hours.Count.ShouldBe(25);
         overview.Hours.Sum(x => x.Errors).ShouldBe(1);
         overview.Hours.Sum(x => x.Events).ShouldBe(5);
+    }
+
+    [TimedFact]
+    public async Task GetOverview_PeriodStartsWithinAnHour_HoursAddUpToThePeriod()
+    {
+        // 12:45 yesterday is in the period, 12:15 is not; both are in the first clock hour.
+        var now = new DateTime(2026, 5, 12, 12, 30, 0, DateTimeKind.Utc);
+        var fingerprint = ErrorFingerprint.Compute(ErrorSource.Client, "TypeError", "/cart");
+        var error = Error("TypeError", "/cart", now.AddHours(-24).AddMinutes(15), "a", "1.0");
+        await InsertAsync(
+            error,
+            Event(App, ClientEventType.Error, now.AddHours(-24).AddMinutes(-15)),
+            Event(App, ClientEventType.Log, now.AddHours(-24).AddMinutes(20)),
+            Event(App, ClientEventType.Log, now));
+        await GroupAsync(error);
+        await InsertAsync(new Statistic { Key = ErrorGroupKeys.HourlyAppKey(fingerprint, App, error.Timestamp), Value = 1 });
+
+        var overview = (await CreateService(now: now).GetOverview(App, Ct)).ShouldNotBeNull();
+
+        overview.Hours.Count.ShouldBe(25);
+        overview.Hours[0].Hour.ShouldBe(new DateTime(2026, 5, 11, 12, 0, 0, DateTimeKind.Utc));
+        (overview.Hours[0].Errors, overview.Hours[0].Events).ShouldBe((1, 2));
+        (overview.Hours[^1].Errors, overview.Hours[^1].Events).ShouldBe((0, 1));
+        overview.Hours.Sum(x => x.Errors).ShouldBe(overview.Current.ErrorCount);
+        overview.Hours.Sum(x => x.Events).ShouldBe(overview.Current.EventCount);
+
+        var issue = overview.Issues.ShouldHaveSingleItem();
+        issue.Trend.Count.ShouldBe(25);
+        issue.Trend[0].ShouldBe(1);
+        issue.RecentCount.ShouldBe(issue.Trend.Sum());
+    }
+
+    [TimedFact]
+    public async Task GetOverview_BrowserClockAheadIntoTheNextHour_CountsInTheCurrentHour()
+    {
+        var now = new DateTime(2026, 5, 12, 12, 58, 0, DateTimeKind.Utc);
+        await InsertAsync(Event(App, ClientEventType.Error, now.AddMinutes(4)));
+
+        var overview = (await CreateService(now: now).GetOverview(App, Ct)).ShouldNotBeNull();
+
+        overview.Current.ErrorCount.ShouldBe(1);
+        (overview.Hours[^1].Errors, overview.Hours[^1].Events).ShouldBe((1, 1));
+    }
+
+    [TimedFact]
+    public async Task GetOverview_NameInAnotherCase_IsTheStoredFrontendWithItsTrend()
+    {
+        var now = Now();
+        var error = Error("TypeError", "/cart", now.AddHours(-1), "a", "1.0");
+        await InsertAsync(error);
+        await GroupAsync(error);
+        await InsertAsync(new Statistic { Key = ErrorGroupKeys.HourlyAppKey(ErrorFingerprint.Compute(ErrorSource.Client, "TypeError", "/cart"), App, error.Timestamp), Value = 3 });
+
+        var overview = (await CreateService().GetOverview("Shop-Web", Ct)).ShouldNotBeNull();
+
+        overview.Application.ShouldBe(App);
+        overview.Issues.ShouldHaveSingleItem().RecentCount.ShouldBe(3);
+    }
+
+    [TimedFact]
+    public async Task GetIssueEvents_NameInAnotherCase_FindsTheStoredFrontendsEvents()
+    {
+        var error = Error("TypeError", "/cart", Now(), "a", "1.0");
+        await InsertAsync(error);
+
+        var events = await CreateService().GetIssueEvents("Shop-Web", ErrorFingerprint.Compute(ErrorSource.Client, "TypeError", "/cart"), Ct);
+
+        events.ShouldHaveSingleItem().Id.ShouldBe(error.Id);
     }
 
     [TimedFact]
@@ -207,7 +276,7 @@ public abstract class ClientApplicationQueryTestsBase : IAsyncLifetime
         var issue = overview.Issues.ShouldHaveSingleItem();
         issue.Fingerprint.ShouldBe(fingerprint);
         issue.RecentCount.ShouldBe(3);
-        issue.Trend.Count.ShouldBe(24);
+        issue.Trend.Count.ShouldBe(25);
         issue.Trend[^2].ShouldBe(3);
         issue.SessionsAffected.ShouldBe(1);
     }
@@ -319,6 +388,144 @@ public abstract class ClientApplicationQueryTestsBase : IAsyncLifetime
     }
 
     [TimedFact]
+    public async Task GetIssueEvents_RowFromBeforeTheColumnNewerThanAFullPage_ComesFirst()
+    {
+        // A browser clock a day behind puts rows stored after the upgrade below one stored before it.
+        var now = Now();
+        var fingerprint = ErrorFingerprint.Compute(ErrorSource.Client, "TypeError", "/cart");
+        var before = Error("TypeError", "/cart", now.AddHours(-1), "a", "1.0");
+        var stored = Enumerable.Range(0, 20)
+            .Select(x =>
+            {
+                var row = Error("TypeError", "/cart", now.AddHours(-2).AddMinutes(-x), "b", "1.0");
+                row.Fingerprint = fingerprint;
+
+                return row;
+            })
+            .ToList();
+        await InsertAsync([before, .. stored]);
+
+        var events = await CreateService().GetIssueEvents(App, fingerprint, Ct);
+
+        events.Count.ShouldBe(20);
+        events[0].Id.ShouldBe(before.Id);
+        events[^1].Id.ShouldBe(stored[18].Id);
+    }
+
+    [TimedFact]
+    public async Task GetIssueEvents_OldestErrorHasAFingerprint_StillFindsALaterRowFromBeforeTheColumn()
+    {
+        var now = Now();
+        var fingerprint = ErrorFingerprint.Compute(ErrorSource.Client, "TypeError", "/cart");
+        var stored = Error("TypeError", "/cart", now.AddHours(-3), "a", "1.0");
+        stored.Fingerprint = fingerprint;
+        var before = Error("TypeError", "/cart", now.AddHours(-1), "b", "1.0");
+        await InsertAsync(stored, before);
+
+        var events = await CreateService().GetIssueEvents(App, fingerprint, Ct);
+
+        events.Select(x => x.Id).ShouldBe([before.Id, stored.Id]);
+    }
+
+    [TimedFact]
+    public async Task GetOverview_MoreSharedIssuesThanTwoHundred_CountsEveryOne()
+    {
+        // Every group was first seen by admin-web; this frontend has a stored error of each.
+        var now = Now();
+        var groups = Enumerable.Range(0, 201)
+            .Select(x => new ErrorGroup
+            {
+                Fingerprint = $"fp-{x}",
+                Source = ErrorSource.Client,
+                Kind = ErrorKind.Exception,
+                ExceptionType = "TypeError",
+                Title = "boom",
+                Culprit = "/cart",
+                Application = "admin-web",
+                FirstSeenAt = now.AddHours(-2),
+                LastSeenAt = now.AddHours(-1),
+                Count = 1,
+                Status = ErrorGroupStatus.Unresolved,
+            });
+        var errors = Enumerable.Range(0, 201)
+            .Select(x =>
+            {
+                var row = Error("TypeError", "/cart", now.AddMinutes(-x), "a", "1.0");
+                row.Fingerprint = $"fp-{x}";
+
+                return row;
+            });
+        await InsertAsync([.. groups, .. errors]);
+
+        var overview = (await CreateService().GetOverview(App, Ct)).ShouldNotBeNull();
+
+        overview.IssueCount.ShouldBe(201);
+    }
+
+    [TimedFact]
+    public async Task GetOverview_JobCreatedLongAgoFailedNow_IsTheLatestServerFailureAtItsFailureTime()
+    {
+        var now = DateTime.UtcNow;
+        var trace = Guid.NewGuid();
+        var old = Guid.NewGuid();
+        var recent = Guid.NewGuid();
+        await InsertAsync(
+            Request("/api/orders", 100, """{"status":202}""", now.AddMinutes(-3), trace),
+            FailedJob(old, trace, now.AddDays(-3)),
+            FailedJob(recent, trace, now.AddMinutes(-10)),
+            new JobLog { JobId = old, EventType = "Failed", Timestamp = now.AddMinutes(-1) },
+            new JobLog { JobId = old, EventType = "Failed", Timestamp = now.AddDays(-3) },
+            new JobLog { JobId = recent, EventType = "Failed", Timestamp = now.AddMinutes(-9) });
+
+        var overview = (await CreateService().GetOverview(App, Ct)).ShouldNotBeNull();
+
+        overview.ServerFailures.Select(x => x.JobId).ShouldBe([old, recent]);
+        overview.ServerFailures[0].Timestamp.ShouldBe(now.AddMinutes(-1), TimeSpan.FromMilliseconds(1));
+    }
+
+    [TimedFact]
+    public async Task GetOverview_MoreFailedJobsThanListed_KeepsTheLatestFailuresNotTheLatestCreated()
+    {
+        // Ten jobs without a failure log, so known by their creation, and an older one that failed last.
+        var now = DateTime.UtcNow;
+        var trace = Guid.NewGuid();
+        var old = Guid.NewGuid();
+        await InsertAsync(
+            [
+                Request("/api/orders", 100, """{"status":202}""", now.AddMinutes(-3), trace),
+                FailedJob(old, trace, now.AddDays(-3)),
+                new JobLog { JobId = old, EventType = "Failed", Timestamp = now.AddMinutes(-1) },
+                .. Enumerable.Range(0, 10).Select(x => FailedJob(Guid.NewGuid(), trace, now.AddMinutes(-10 - x))),
+            ]);
+
+        var overview = (await CreateService().GetOverview(App, Ct)).ShouldNotBeNull();
+
+        overview.ServerFailures.Count.ShouldBe(10);
+        overview.ServerFailures[0].JobId.ShouldBe(old);
+        overview.ServerFailures[^1].Timestamp.ShouldBe(now.AddMinutes(-18), TimeSpan.FromMilliseconds(1));
+    }
+
+    [TimedFact]
+    public async Task GetOverview_FailureBehindTheOldestOfManyTraces_IsListed()
+    {
+        // The request itself succeeded, so nothing puts its trace ahead of the 200 newer ones.
+        var now = DateTime.UtcNow;
+        var trace = Guid.NewGuid();
+        var jobId = Guid.NewGuid();
+        await InsertAsync(
+            [
+                .. Enumerable.Range(0, 200).Select(x => Request("/api/cart", 100, """{"status":200}""", now.AddMinutes(-1).AddSeconds(-x), Guid.NewGuid())),
+                Request("/api/orders", 100, """{"status":202}""", now.AddHours(-1), trace),
+                FailedJob(jobId, trace, now.AddHours(-1)),
+            ]);
+
+        var overview = (await CreateService().GetOverview(App, Ct)).ShouldNotBeNull();
+
+        overview.ServerFailures.ShouldHaveSingleItem().JobId.ShouldBe(jobId);
+        overview.LatestEventsAreCapped.ShouldBeFalse();
+    }
+
+    [TimedFact]
     public async Task GetOverview_StoredFingerprints_ReachPastTheNewestThousandErrors()
     {
         var now = Now();
@@ -406,8 +613,8 @@ public abstract class ClientApplicationQueryTestsBase : IAsyncLifetime
             TraceId = traceId,
         };
 
-    private ClientApplicationQueryService CreateService(int maxCountedErrors = 10_000, int maxLatestEvents = 3_000)
-        => new(_fixture.CreateContext(), TimeProvider.System, Options.Create(new WarpConfiguration()), maxCountedErrors, maxLatestEvents);
+    private ClientApplicationQueryService CreateService(int maxCountedErrors = 10_000, int maxLatestEvents = 3_000, DateTime? now = null)
+        => new(_fixture.CreateContext(), now is null ? TimeProvider.System : new FakeTimeProvider(new DateTimeOffset(now.Value, TimeSpan.Zero)), Options.Create(new WarpConfiguration()), maxCountedErrors, maxLatestEvents);
 
     private async Task InsertAsync(params object[] rows)
     {

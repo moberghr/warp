@@ -19,14 +19,13 @@ namespace Warp.Core.Services;
 internal sealed class ClientApplicationQueryService : IClientApplicationQueryService
 {
     private const int PeriodHours = 24;
-    private const int MaxRecomputed = 1_000;
     private const int MaxCountedErrors = 10_000;
     private const int MaxLatestEvents = 3_000;
     private const int ReleaseSample = 1_000;
-    private const int MaxLookups = 200;
     private const int MaxIssues = 50;
     private const int MaxIssueEvents = 20;
     private const int MaxRows = 10;
+    private const string FailedEvent = nameof(State.Failed);
 
     private static readonly TimeSpan Period = TimeSpan.FromHours(PeriodHours);
 
@@ -48,6 +47,7 @@ internal sealed class ClientApplicationQueryService : IClientApplicationQuerySer
     public async Task<ClientApplicationOverviewModel?> GetOverview(string application, CancellationToken ct = default)
     {
         var now = _timeProvider.GetUtcNow().UtcDateTime;
+        application = await FindStoredNameAsync(application, ct);
         var oldest = await Events(application)
             .OrderBy(x => x.Timestamp)
             .Select(x => (DateTime?)x.Timestamp)
@@ -66,11 +66,15 @@ internal sealed class ClientApplicationQueryService : IClientApplicationQuerySer
 
         // A capped read knows the errors only from its oldest one on.
         var errorsFrom = errorCountsAreCapped ? recent[^1].Timestamp : previousFrom;
-        var compared = recent.FindAll(x => x.Timestamp >= previousFrom);
+        var compared = recent
+            .Take(_maxCountedErrors)
+            .Where(x => x.Timestamp >= previousFrom)
+            .ToList();
 
+        // The period starts within an hour, so it touches one clock hour more than it is long.
         var currentHour = new DateTime(now.Year, now.Month, now.Day, now.Hour, 0, 0, DateTimeKind.Utc);
-        var hours = Enumerable.Range(0, PeriodHours)
-            .Select(x => currentHour.AddHours(x - PeriodHours + 1))
+        var hours = Enumerable.Range(-PeriodHours, PeriodHours + 1)
+            .Select(x => currentHour.AddHours(x))
             .ToList();
         var (errors, errorsAreCapped) = await ResolveIssuesAsync(application, recent, ct);
         var latest = await LoadLatestEventsAsync(application, ct);
@@ -87,16 +91,7 @@ internal sealed class ClientApplicationQueryService : IClientApplicationQuerySer
             Previous = oldest <= previousFrom && errorsFrom <= previousFrom
                 ? await LoadPeriodAsync(application, previousFrom, currentFrom, eventCount: null, compared, ct)
                 : null,
-            Hours =
-            [
-                .. hours.Select(x =>
-                    new ClientHourModel
-                    {
-                        Hour = x,
-                        Errors = compared.Count(y => y.Timestamp >= currentFrom && y.Timestamp >= x && y.Timestamp < x.AddHours(1)),
-                        Events = hourly.Where(y => y.Day == x.Day && y.Hour == x.Hour).Sum(y => y.Count),
-                    }),
-            ],
+            Hours = BuildHours(hours, hourly, compared.FindAll(x => x.Timestamp >= currentFrom)),
             Issues = issues,
             IssueCount = issueCount,
             Releases =
@@ -124,29 +119,24 @@ internal sealed class ClientApplicationQueryService : IClientApplicationQuerySer
 
     public async Task<IReadOnlyList<ClientIssueEventModel>> GetIssueEvents(string application, string fingerprint, CancellationToken ct = default)
     {
+        application = await FindStoredNameAsync(application, ct);
         var stored = await SelectIssueEvents(Events(application)
                 .Where(x => x.Fingerprint == fingerprint)
                 .OrderByDescending(x => x.Timestamp)
                 .Take(MaxIssueEvents))
             .ToListAsync(ct);
 
-        if (stored.Count == MaxIssueEvents || !await HasErrorsWithoutFingerprintAsync(application, ct))
-        {
-            return stored;
-        }
-
-        var older = await RecomputeAsync(
-            application,
-            Events(application)
-                .Where(x => x.Type == ClientEventType.Error)
-                .Where(x => x.Fingerprint == null)
-                .OrderByDescending(x => x.Timestamp)
-                .Take(MaxRecomputed),
-            ct);
+        // Also when the page is full: by the browsers' clocks, an error from before the column can be newer than one after it.
+        var older = await ClientErrorFingerprints.LoadMissingAsync(_context, application, _inAppDenylist, ct);
         var ids = older
             .Where(x => string.Equals(x.Value, fingerprint, StringComparison.Ordinal))
             .Select(x => x.Key)
             .ToList();
+        if (ids.Count == 0)
+        {
+            return stored;
+        }
+
         var recomputed = await SelectIssueEvents(_context.Set<ClientEventLog>()
                 .AsNoTracking()
                 .Where(x => EF.Parameter(ids).Contains(x.Id))
@@ -175,6 +165,28 @@ internal sealed class ClientApplicationQueryService : IClientApplicationQuerySer
                 SessionId = x.SessionId,
                 RelatedTraceId = x.TraceId,
             });
+
+    // A browser's clock may be five minutes ahead: an event past the current hour counts in it, so the hours add up to the
+    // period's totals.
+    private static List<ClientHourModel> BuildHours(List<DateTime> hours, List<HourCount> events, List<RecentError> errors)
+    {
+        var last = hours.Count - 1;
+        var eventsByHour = events.ToLookup(
+            x => hours.FindIndex(y => y.Day == x.Day && y.Hour == x.Hour) is var index and >= 0 ? index : last,
+            x => x.Count);
+        var errorsByHour = errors.ToLookup(x => hours.FindLastIndex(y => y <= x.Timestamp));
+
+        return
+        [
+            .. hours.Select((x, i) =>
+                new ClientHourModel
+                {
+                    Hour = x,
+                    Errors = errorsByHour[i].Count(),
+                    Events = eventsByHour[i].Sum(),
+                }),
+        ];
+    }
 
     private static List<ClientRequestStatModel> BuildRequests(List<StoredRequest> requests)
     {
@@ -317,7 +329,21 @@ internal sealed class ClientApplicationQueryService : IClientApplicationQuerySer
             .Where(x => x.Application == application);
     }
 
-    // Day and hour alone name an hour within these 24, and each date part costs the database a conversion per row.
+    // The spelling the events are stored under: the counter keys hold it, and a caller may pass a process's spelling of the
+    // same name (§8.23), which the database may or may not find them by.
+    private async Task<string> FindStoredNameAsync(string application, CancellationToken ct)
+    {
+        var stored = await Events(application)
+            .Select(x => x.Application)
+            .Take(1)
+            .ToListAsync(ct);
+
+        return stored.FirstOrDefault()
+            ?? ClientApplicationReader.FindName(await ClientApplicationReader.GetNames(_context, ct), application)
+            ?? application;
+    }
+
+    // Day and hour alone name an hour within these 25, and each date part costs the database a conversion per row.
     private async Task<List<HourCount>> LoadHourlyCountsAsync(string application, DateTime from, CancellationToken ct)
     {
         var rows = await Events(application)
@@ -382,25 +408,12 @@ internal sealed class ClientApplicationQueryService : IClientApplicationQuerySer
 
         return new ClientPeriodModel
         {
-            ErrorCount = Math.Min(errors.Count, _maxCountedErrors),
+            ErrorCount = errors.Count,
             EventCount = events,
             ErrorRate = events > 0 ? (double)errors.Count / events : 0,
             SessionCount = sessions,
             SessionsWithErrors = CountSessions(errors),
         };
-    }
-
-    // The oldest error tells: they expire first. Looking for one without a fingerprint would read every error once they
-    // are gone.
-    private async Task<bool> HasErrorsWithoutFingerprintAsync(string application, CancellationToken ct)
-    {
-        var oldest = await Events(application)
-            .Where(x => x.Type == ClientEventType.Error)
-            .OrderBy(x => x.Timestamp)
-            .Select(x => new { x.Fingerprint })
-            .FirstOrDefaultAsync(ct);
-
-        return oldest is { Fingerprint: null };
     }
 
     private async Task<(List<StoredError> Errors, bool AreCapped)> ResolveIssuesAsync(string application, List<RecentError> recent, CancellationToken ct)
@@ -413,15 +426,16 @@ internal sealed class ClientApplicationQueryService : IClientApplicationQuerySer
             .Select(x => x.Id)
             .ToList();
         var ids = missing
-            .Take(MaxRecomputed)
+            .Take(ClientErrorFingerprints.MaxRecomputed)
             .ToList();
         var recomputed = ids.Count == 0
             ? []
-            : await RecomputeAsync(
-                application,
+            : await ClientErrorFingerprints.RecomputeAsync(
                 _context.Set<ClientEventLog>()
                     .AsNoTracking()
                     .Where(x => EF.Parameter(ids).Contains(x.Id)),
+                application,
+                _inAppDenylist,
                 ct);
 
         var errors = counted
@@ -435,21 +449,7 @@ internal sealed class ClientApplicationQueryService : IClientApplicationQuerySer
                 string.IsNullOrEmpty(x.Row.Release) ? null : x.Row.Release))
             .ToList();
 
-        return (errors, recent.Count > _maxCountedErrors || missing.Count > MaxRecomputed);
-    }
-
-    private async Task<Dictionary<Guid, string>> RecomputeAsync(string application, IQueryable<ClientEventLog> errors, CancellationToken ct)
-    {
-        var rows = await errors
-            .Select(x => new { x.Id, x.Name, x.Message, x.Stack, x.Url, x.Timestamp })
-            .ToListAsync(ct);
-
-        // Through the factory the flusher uses, so the same truncated text reaches the fingerprint.
-        return rows.ToDictionary(
-            x => x.Id,
-            x => ErrorFingerprint.ComputeForOccurrence(
-                ErrorOccurrenceFactory.FromError(ErrorSource.Client, x.Name, x.Message, x.Stack, x.Url ?? string.Empty, traceId: null, application, x.Timestamp),
-                _inAppDenylist));
+        return (errors, recent.Count > _maxCountedErrors || missing.Count > ClientErrorFingerprints.MaxRecomputed);
     }
 
     private async Task<IReadOnlyList<ClientErrorSessionModel>> LoadErrorSessionsAsync(List<StoredError> errors, CancellationToken ct)
@@ -494,17 +494,12 @@ internal sealed class ClientApplicationQueryService : IClientApplicationQuerySer
     {
         var stored = errors.ToLookup(x => x.Fingerprint, StringComparer.Ordinal);
 
-        // A group carries the application that had it first. The stored errors name the ones this application shares.
-        var fingerprints = stored
-            .Select(x => x.Key)
-            .Take(MaxLookups)
-            .ToList();
-
-        var query = _context.Set<ErrorGroup>()
+        // The Issues list's own rule: the overview links to it, so both must hold the same issues.
+        var unresolved = _context.Set<ErrorGroup>()
             .AsNoTracking()
             .Where(x => x.Source == ErrorSource.Client)
-            .Where(x => x.Status == ErrorGroupStatus.Unresolved)
-            .Where(x => x.Application == application || fingerprints.Contains(x.Fingerprint));
+            .Where(x => x.Status == ErrorGroupStatus.Unresolved);
+        var query = await ErrorGroupApplicationFilter.ApplyAsync(_context, unresolved, application, _inAppDenylist, ct);
 
         var total = await query.CountAsync(ct);
         var groups = await query
@@ -600,7 +595,6 @@ internal sealed class ClientApplicationQueryService : IClientApplicationQuerySer
             .Where(x => x.TraceId is not null)
             .OrderByDescending(x => x.HasFailed)
             .DistinctBy(x => x.TraceId)
-            .Take(MaxLookups)
             .ToDictionary(x => x.TraceId!.Value, x => x.SessionId);
 
         if (sessionByTrace.Count == 0)
@@ -614,22 +608,14 @@ internal sealed class ClientApplicationQueryService : IClientApplicationQuerySer
 
         var calls = await _context.Set<EndpointCallLog>()
             .AsNoTracking()
-            .Where(x => traceIds.Contains(x.TraceId))
+            .Where(x => EF.Parameter(traceIds).Contains(x.TraceId))
             .Where(x => x.Outcome == AdapterCallOutcome.Failed)
             .OrderByDescending(x => x.Timestamp)
             .Take(MaxRows)
             .Select(x => new { x.Method, x.RouteTemplate, x.ExceptionType, x.Application, x.Timestamp, TraceId = x.TraceId!.Value })
             .ToListAsync(ct);
 
-        var jobs = await _context.Set<Job>()
-            .AsNoTracking()
-            .Where(x => traceIds.Contains(x.TraceId))
-            .Where(x => x.Kind == JobKind.Job)
-            .Where(x => x.CurrentState == State.Failed)
-            .OrderByDescending(x => x.CreateTime)
-            .Take(MaxRows)
-            .Select(x => new { x.Id, x.Type, x.Application, x.CreateTime, TraceId = x.TraceId!.Value })
-            .ToListAsync(ct);
+        var jobs = await LoadFailedJobsAsync(traceIds, ct);
 
         var issueOf = calls
             .DistinctBy(x => (x.Method, x.RouteTemplate, x.ExceptionType))
@@ -642,7 +628,7 @@ internal sealed class ClientApplicationQueryService : IClientApplicationQuerySer
         var fingerprints = issueOf.Values.ToList();
         var known = await _context.Set<ErrorGroup>()
             .AsNoTracking()
-            .Where(x => fingerprints.Contains(x.Fingerprint))
+            .Where(x => EF.Parameter(fingerprints).Contains(x.Fingerprint))
             .Select(x => x.Fingerprint)
             .ToListAsync(ct);
 
@@ -664,7 +650,7 @@ internal sealed class ClientApplicationQueryService : IClientApplicationQuerySer
                 Source = ErrorSource.Job,
                 Name = x.Type ?? "Job",
                 Application = x.Application,
-                Timestamp = x.CreateTime,
+                Timestamp = x.FailedAt,
                 TraceId = x.TraceId,
                 JobId = x.Id,
                 SessionId = sessionByTrace[x.TraceId],
@@ -678,6 +664,44 @@ internal sealed class ClientApplicationQueryService : IClientApplicationQuerySer
                 .Take(MaxRows),
         ];
     }
+
+    // By the time of its latest failure: a scheduled, retried or requeued job was created long before. Its log may be gone,
+    // and then its creation is all that is known.
+    private async Task<List<FailedJob>> LoadFailedJobsAsync(List<Guid?> traceIds, CancellationToken ct)
+    {
+        var failures = _context.Set<JobLog>()
+            .AsNoTracking()
+            .Where(x => x.EventType == FailedEvent);
+
+        var latest = await _context.Set<Job>()
+            .AsNoTracking()
+            .Where(x => EF.Parameter(traceIds).Contains(x.TraceId))
+            .Where(x => x.Kind == JobKind.Job)
+            .Where(x => x.CurrentState == State.Failed)
+            .LeftJoin(failures, x => x.Id, x => x.JobId, (x, y) => new { x.Id, x.CreateTime, FailedAt = (DateTime?)y!.Timestamp })
+            .GroupBy(x => new { x.Id, x.CreateTime })
+            .Select(x => new { x.Key.Id, FailedAt = x.Max(y => y.FailedAt) ?? x.Key.CreateTime })
+            .OrderByDescending(x => x.FailedAt)
+            .Take(MaxRows)
+            .ToListAsync(ct);
+
+        var ids = latest.ConvertAll(x => x.Id);
+        var jobs = await _context.Set<Job>()
+            .AsNoTracking()
+            .Where(x => EF.Parameter(ids).Contains(x.Id))
+            .Select(x => new { x.Id, x.Type, x.Application, x.TraceId })
+            .ToDictionaryAsync(x => x.Id, ct);
+
+        // A job deleted between the two reads is left out.
+        return
+        [
+            .. latest
+                .Where(x => jobs.ContainsKey(x.Id))
+                .Select(x => new FailedJob(x.Id, jobs[x.Id].Type, jobs[x.Id].Application, jobs[x.Id].TraceId!.Value, x.FailedAt)),
+        ];
+    }
+
+    private sealed record FailedJob(Guid Id, string? Type, string? Application, Guid TraceId, DateTime FailedAt);
 
     private sealed record HourCount(int Day, int Hour, int Count);
 

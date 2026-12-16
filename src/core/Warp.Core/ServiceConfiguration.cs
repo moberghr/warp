@@ -282,7 +282,8 @@ public static class ServiceConfiguration
         // (which does the folding) runs only on a server.
         services.TryAddScoped<IErrorGroupQueryService>(x => new ErrorGroupQueryService<TContext>(
             x.GetRequiredService<IWarpContext>().Context,
-            x.GetRequiredService<TimeProvider>()));
+            x.GetRequiredService<TimeProvider>(),
+            x.GetRequiredService<IOptions<WarpConfiguration>>().Value));
         services.TryAddScoped<IErrorGroupCommandService>(x => new ErrorGroupCommandService<TContext>(
             x.GetRequiredService<IWarpContext>().Context,
             x.GetRequiredService<TimeProvider>(),
@@ -1368,7 +1369,7 @@ public static class ServiceConfiguration
         // wide rows (§8.27). Core references no provider, so the INCLUDE is the providers' own annotation, by name; each
         // ignores the other's (SQLite has none). Type is in the key, not only included, so the index has a name of its
         // own: an upgrade creates it beside the plain (Application, Timestamp) index it replaces, never in its place.
-        string[] included = [nameof(ClientEventLog.SessionId), nameof(ClientEventLog.Release)];
+        string[] included = [nameof(ClientEventLog.SessionId), nameof(ClientEventLog.Release), nameof(ClientEventLog.Fingerprint)];
         log.HasIndex(p => new { p.Application, p.Timestamp, p.Type })
             .HasAnnotation("Npgsql:IndexInclude", included)
             .HasAnnotation("SqlServer:Include", included);

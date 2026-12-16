@@ -20,17 +20,19 @@ public sealed class ErrorGroupQueryService<TContext> : IErrorGroupQueryService
 
     private readonly DbContext _context;
     private readonly TimeProvider _timeProvider;
+    private readonly List<string> _inAppDenylist;
 
     public ErrorGroupQueryService(TContext context, TimeProvider timeProvider)
-        : this((DbContext)context, timeProvider)
+        : this(context, timeProvider, new WarpConfiguration())
     {
     }
 
     // The Warp context (rule 2.14): AddWarp passes IWarpContext.Context, which is not a TContext.
-    internal ErrorGroupQueryService(DbContext context, TimeProvider timeProvider)
+    internal ErrorGroupQueryService(DbContext context, TimeProvider timeProvider, WarpConfiguration configuration)
     {
         _context = context;
         _timeProvider = timeProvider;
+        _inAppDenylist = [.. configuration.InAppNamespaceDenylist];
     }
 
     public async Task<ErrorGroupListModel> GetGroups(ErrorSource? source, ErrorGroupStatus? status, string? application, ErrorKind? kind, int page, int pageSize, CancellationToken ct)
@@ -52,7 +54,10 @@ public sealed class ErrorGroupQueryService<TContext> : IErrorGroupQueryService
 
         if (application is not null)
         {
-            query = query.Where(x => x.Application == application);
+            // Only a browser issue lists the other applications that have its errors: their events are stored with it.
+            query = source is null or ErrorSource.Client
+                ? await ErrorGroupApplicationFilter.ApplyAsync(_context, query, application, _inAppDenylist, ct)
+                : query.Where(x => x.Application == application);
         }
 
         if (kind is not null)

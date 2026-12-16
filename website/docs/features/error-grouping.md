@@ -83,7 +83,7 @@ Retention is enforced by `ExpirationCleanup` on **both** age and count (whicheve
 
 The `MaxDistinctErrorGroups` cap matters most for the **client** source, which is fed from a public ingest endpoint (hostile input) — a crafted flood of distinct error names can't explode the issue table; it collapses into `{other}` after the cap, still counted, with a one-time warning.
 
-**Multi-application** ([applications](./applications.md)): an issue's `Application` is the **executor** app for jobs (execution attribution) and the source app otherwise, under a disjoint `errorgroup` / `errorgroup-app` counter namespace; filter the list with `?application=`.
+**Multi-application** ([applications](./applications.md)): an issue's `Application` is the **executor** app for jobs (execution attribution) and the source app otherwise, under a disjoint `errorgroup` / `errorgroup-app` counter namespace; filter the list with `?application=`. For browser issues the filter also matches an application that has a stored error of the issue when another one had it first.
 
 **Sinks** ([observability sinks](./observability-sinks.md)): an `Otel`-only source writes no rows, so it produces no inbox rows and no issues (consistent — `Otel`-only means no DB dashboards). Jobs always feed the inbox because they always persist `JobLog`; use `ErrorGroupingInterval = null` to disable grouping outright.
 

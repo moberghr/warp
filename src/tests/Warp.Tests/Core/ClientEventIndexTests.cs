@@ -19,7 +19,7 @@ public class ClientEventIndexTests
             .EnableServiceProviderCaching(false)
             .Options;
 
-        Index(options, "ix_client_event_log_application_timestamp_type").ShouldEndWith("(application, timestamp, type) INCLUDE (session_id, release);");
+        Index(options, "ix_client_event_log_application_timestamp_type").ShouldEndWith("(application, timestamp, type) INCLUDE (session_id, release, fingerprint);");
     }
 
     [Fact]
@@ -30,7 +30,7 @@ public class ClientEventIndexTests
             .EnableServiceProviderCaching(false)
             .Options;
 
-        Index(options, "IX_ClientEventLog_Application_Timestamp_Type").ShouldEndWith("([Application], [Timestamp], [Type]) INCLUDE ([SessionId], [Release]);");
+        Index(options, "IX_ClientEventLog_Application_Timestamp_Type").ShouldEndWith("([Application], [Timestamp], [Type]) INCLUDE ([SessionId], [Release], [Fingerprint]);");
     }
 
     [Fact]
