@@ -57,6 +57,15 @@ Click an application to see its instances, and an instance to see its detail.
 
 <Screenshot light="/img/screenshots/27-application-detail.png" dark="/img/screenshots/27-application-detail-dark.png" alt="Application detail showing instances and job execution stats" />
 
+## Frontend apps
+
+**New frontend app** creates an application for a browser frontend, with an ingest key and the script tag for its
+pages. Apps that have nothing else on this page yet are listed under **Frontend apps set up here**. The app's page has a
+**Frontend setup** section: the script tag, its keys (add, disable, enable, delete), its allowed origins and the ingest URL.
+
+The action shows where the dashboard's process has `AddClientObservability`, where `ShowClient()` is set, and wherever
+an app already exists. See [Client observability](/docs/features/client-observability#managing-keys).
+
 ## Background tasks
 
 Each Warp **server** runs a set of background tasks for orchestration and maintenance. A service-only

@@ -1594,12 +1594,13 @@ When several applications share one Warp schema, set `opt.ApplicationName` (and 
 
 ## Client (Browser) Observability
 
-Opt-in. Collects errors, Core Web Vitals, logs and custom events from your frontend.
+Opt-in. Collects errors, Core Web Vitals, logs and custom events from your frontend. Register it once, then create each frontend app on the dashboard's Applications page: it generates a public ingest key and the script tag, and keys are disabled or replaced there without a deploy. Keys can also be set in code with `AddIngestKey`; the two work side by side.
 
 ```csharp
 opt.AddClientObservability(o =>
 {
-    o.AddIngestKey("shop-web", "pk_live_abc123");   // public write-only key -> trusted app name
+    o.PublicIngestUrl = "https://api.example.com/warp/ingest";   // optional: used in the dashboard's script tag
+    o.AddIngestKey("shop-web", "pk_live_abc123");   // optional, a key in code: public write-only key -> trusted app name
     o.AllowedOrigins.Add("https://shop.example.com");
     o.CaptureRemoteIp = false;                       // IP is personal data; opt in explicitly
 });
