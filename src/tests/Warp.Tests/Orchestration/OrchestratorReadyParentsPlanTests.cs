@@ -1,9 +1,12 @@
+using System.Globalization;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
 using Shouldly;
 using Warp.Core.Entities;
 using Warp.Core.Enums;
 using Warp.Tests.Fixtures;
-using Warp.Tests.Helpers;
 using Warp.Worker.Services;
 
 namespace Warp.Tests.Orchestration;
@@ -17,7 +20,7 @@ namespace Warp.Tests.Orchestration;
 //
 // The second test does the same for the queries that decide which AWAITING rows can move.
 [GenerateDatabaseTests(SkipSqlite = "pins PostgreSQL and SQL Server query plans (rule 6.11); SQLite's planner has no such guard")]
-public abstract class OrchestratorReadyParentsPlanTestsBase : IAsyncLifetime
+public abstract partial class OrchestratorReadyParentsPlanTestsBase : IAsyncLifetime
 {
     private const int RowsThatLeftProcessing = 3_000;
 
@@ -78,7 +81,7 @@ public abstract class OrchestratorReadyParentsPlanTestsBase : IAsyncLifetime
         await using var context = _fixture.CreateContext();
         var query = Orchestrator<TestContext>.ReadyParentsQuery(context, batchSize: 1000);
 
-        var (pages, detail) = await QueryPages.MeasureAsync(context, query, ct);
+        var (pages, detail) = await MeasurePagesReadAsync(context, query, ct);
 
         pages.ShouldBeLessThan(MaxPages, detail);
     }
@@ -130,19 +133,19 @@ public abstract class OrchestratorReadyParentsPlanTestsBase : IAsyncLifetime
             // 500 jobs wait on 5 continuation batches, which wait on 5 batches: ten parents, not 505.
             parentIds.Count.ShouldBe(10);
 
-            var (pages, detail) = await QueryPages.MeasureAsync(context, Orchestrator<TestContext>.AwaitedParentIdsQuery(context), ct);
+            var (pages, detail) = await MeasurePagesReadAsync(context, Orchestrator<TestContext>.AwaitedParentIdsQuery(context), ct);
             pages.ShouldBeLessThan(MaxPages, detail);
         }
 
         await using (var context = _fixture.CreateContext())
         {
-            var (pages, detail) = await QueryPages.MeasureAsync(context, Orchestrator<TestContext>.AwaitedParentStatesQuery(context, parentIds), ct);
+            var (pages, detail) = await MeasurePagesReadAsync(context, Orchestrator<TestContext>.AwaitedParentStatesQuery(context, parentIds), ct);
             pages.ShouldBeLessThan(MaxPages, detail);
         }
 
         await using (var context = _fixture.CreateContext())
         {
-            var (pages, detail) = await QueryPages.MeasureAsync(context, Orchestrator<TestContext>.AwaitingChildrenOfQuery(context, parentIds, 1000), ct);
+            var (pages, detail) = await MeasurePagesReadAsync(context, Orchestrator<TestContext>.AwaitingChildrenOfQuery(context, parentIds, 1000), ct);
             pages.ShouldBeLessThan(MaxPages, detail);
         }
     }
@@ -175,9 +178,9 @@ public abstract class OrchestratorReadyParentsPlanTestsBase : IAsyncLifetime
         var ready = Orchestrator<TestContext>.ParentsWithSettledChildren(await childStates.ToListAsync(ct));
 
         ready.ShouldBe([messages[0].Id], "one named parent is ready, the other still has a running child");
-        var (childPages, childDetail) = await QueryPages.MeasureAsync(context, childStates, ct);
+        var (childPages, childDetail) = await MeasurePagesReadAsync(context, childStates, ct);
         childPages.ShouldBeLessThan(MaxPages, childDetail);
-        var (parentPages, parentDetail) = await QueryPages.MeasureAsync(context, Orchestrator<TestContext>.ParentsByIdQuery(context, ready), ct);
+        var (parentPages, parentDetail) = await MeasurePagesReadAsync(context, Orchestrator<TestContext>.ParentsByIdQuery(context, ready), ct);
         parentPages.ShouldBeLessThan(MaxPages, parentDetail);
     }
 
@@ -254,9 +257,9 @@ public abstract class OrchestratorReadyParentsPlanTestsBase : IAsyncLifetime
             var ready = Orchestrator<TestContext>.ParentsWithSettledChildren(await childStates.ToListAsync(ct));
 
             ready.Order().ShouldBe(inFlight.Take(5).Select(x => x.Id).Order(), "five named parents have every child done, five still have one running");
-            var (childPages, childDetail) = await QueryPages.MeasureAsync(context, childStates, ct);
+            var (childPages, childDetail) = await MeasurePagesReadAsync(context, childStates, ct);
             childPages.ShouldBeLessThan(MaxPages, childDetail);
-            var (parentPages, parentDetail) = await QueryPages.MeasureAsync(context, Orchestrator<TestContext>.ParentsByIdQuery(context, ready), ct);
+            var (parentPages, parentDetail) = await MeasurePagesReadAsync(context, Orchestrator<TestContext>.ParentsByIdQuery(context, ready), ct);
             parentPages.ShouldBeLessThan(MaxPages, parentDetail);
         }
         finally
@@ -302,7 +305,7 @@ public abstract class OrchestratorReadyParentsPlanTestsBase : IAsyncLifetime
         var query = Orchestrator<TestContext>.AwaitedParentIdsAmongQuery(context, named);
 
         (await query.ToListAsync(ct)).ShouldBe([parents[0].Id]);
-        var (pages, detail) = await QueryPages.MeasureAsync(context, query, ct);
+        var (pages, detail) = await MeasurePagesReadAsync(context, query, ct);
         pages.ShouldBeLessThan(MaxPages, detail);
     }
 
@@ -341,7 +344,7 @@ public abstract class OrchestratorReadyParentsPlanTestsBase : IAsyncLifetime
         }
 
         await using var context = _fixture.CreateContext();
-        var (pages, detail) = await QueryPages.MeasureAsync(context, Orchestrator<TestContext>.AwaitedParentIdsQuery(context), ct);
+        var (pages, detail) = await MeasurePagesReadAsync(context, Orchestrator<TestContext>.AwaitedParentIdsQuery(context), ct);
 
         pages.ShouldBeLessThan(MaxPages, detail);
     }
@@ -357,4 +360,63 @@ public abstract class OrchestratorReadyParentsPlanTestsBase : IAsyncLifetime
             ScheduleTime = now,
             Queue = "default",
         };
+
+    private static async Task<(long Pages, string Detail)> MeasurePagesReadAsync(TestContext context, IQueryable query, CancellationToken ct)
+    {
+        await context.Database.OpenConnectionAsync(ct);
+        await using var command = query.CreateDbCommand();
+
+        if (context.Database.ProviderName?.Contains("Npgsql", StringComparison.Ordinal) == true)
+        {
+            // Shared blocks on the root node include every child node's.
+            command.CommandText = "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + command.CommandText;
+            var json = (string)(await command.ExecuteScalarAsync(ct))!;
+            using var document = JsonDocument.Parse(json);
+            var plan = document.RootElement[0].GetProperty("Plan");
+
+            return (plan.GetProperty("Shared Hit Blocks").GetInt64() + plan.GetProperty("Shared Read Blocks").GetInt64(), json);
+        }
+
+        // SQL Server reports logical reads per table as informational messages once the reader is done.
+        var connection = (SqlConnection)context.Database.GetDbConnection();
+        long logicalReads = 0;
+        var messages = new System.Text.StringBuilder();
+        void OnMessage(object sender, SqlInfoMessageEventArgs e)
+        {
+            messages.AppendLine(e.Message);
+            foreach (Match match in LogicalReads().Matches(e.Message))
+            {
+                logicalReads += long.Parse(match.Groups["reads"].Value, CultureInfo.InvariantCulture);
+            }
+        }
+
+        connection.InfoMessage += OnMessage;
+        try
+        {
+            // In the same batch as the query: the setting then applies to the statement whichever way
+            // the provider sends it (parameterised commands go through sp_executesql).
+            command.CommandText = "SET STATISTICS IO ON; " + command.CommandText;
+            await using var reader = await command.ExecuteReaderAsync(ct);
+            do
+            {
+                while (await reader.ReadAsync(ct))
+                {
+                    // Drain: the statistics message follows the result set.
+                }
+            }
+            while (await reader.NextResultAsync(ct));
+        }
+        finally
+        {
+            connection.InfoMessage -= OnMessage;
+        }
+
+        // No message at all means the measurement is broken, not that the query read nothing.
+        messages.Length.ShouldBeGreaterThan(0, "SQL Server sent no STATISTICS IO message");
+
+        return (logicalReads, messages.ToString());
+    }
+
+    [GeneratedRegex(@"logical reads (?<reads>\d+)", RegexOptions.CultureInvariant | RegexOptions.ExplicitCapture, matchTimeoutMilliseconds: 1000)]
+    private static partial Regex LogicalReads();
 }

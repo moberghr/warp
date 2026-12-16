@@ -69,11 +69,7 @@ public class WebhookDelivery
     /// </summary>
     public bool ExhaustedCallbackPending { get; set; }
 
-    /// <summary>
-    /// When the next attempt is due; retries ride the scheduler (§2.8), only <c>StaleJobRecovery</c> looks rows up by it.
-    /// On an <c>Exhausted</c> row it is set exactly while <see cref="ExhaustedCallbackPending"/> is (the flag alone has no
-    /// index), means no attempt, and is hidden on the read surfaces.
-    /// </summary>
+    /// <summary>Display metadata for the next scheduled attempt; never a scan target (§2.8 rides the scheduler).</summary>
     public DateTime? NextAttemptAt { get; set; }
 
     public DateTime CreatedAt { get; set; }

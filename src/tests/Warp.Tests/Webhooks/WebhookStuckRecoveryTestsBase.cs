@@ -221,64 +221,6 @@ public abstract class WebhookStuckRecoveryTestsBase : IntegrationTestBase
             ct: Ct);
     }
 
-    [TimedFact]
-    public async Task RecoverExhaustedCallbacks_OneOwed_StagesItsJobOnceAndLeavesTheRest()
-    {
-        await using var server = await StartIdleServerAsync();
-        var owed = await SeedDeliveryAsync(server, DateTime.UtcNow.AddMinutes(-1), WebhookDeliveryStatus.Exhausted, callbackPending: true);
-        await SeedDeliveryAsync(server, nextAttemptAt: null, WebhookDeliveryStatus.Exhausted);
-
-        using var scope = server.GetService<IServiceScopeFactory>().CreateScope();
-        var first = await CreateRecovery(scope).RecoverExhaustedCallbacksAsync(Ct);
-        var second = await CreateRecovery(scope).RecoverExhaustedCallbacksAsync(Ct);
-
-        first.ShouldBe(1);
-        second.ShouldBe(0);
-        var message = await server.CreateContext().Set<Job>()
-            .Where(x => x.Queue == IdleWebhookQueue)
-            .Select(x => x.Message)
-            .SingleAsync(Ct);
-        message.ShouldNotBeNull().ShouldContain(owed.ToString());
-
-        // Claimed for a grace, still owed until the staged job has run the callback.
-        var delivery = await GetDeliveryAsync(server, owed);
-        delivery.ExhaustedCallbackPending.ShouldBeTrue();
-        delivery.NextAttemptAt.ShouldNotBeNull().ShouldBeGreaterThan(DateTime.UtcNow);
-    }
-
-    [TimedFact]
-    public async Task RecoverStuck_ExhaustedRowOwingItsCallback_IsNotTakenForAStuckAttempt()
-    {
-        await using var server = await StartIdleServerAsync();
-        await SeedDeliveryAsync(server, DateTime.UtcNow.AddHours(-1), WebhookDeliveryStatus.Exhausted, callbackPending: true);
-
-        using var scope = server.GetService<IServiceScopeFactory>().CreateScope();
-        var recovered = await CreateRecovery(scope).RecoverStuckWebhookDeliveriesAsync(Ct);
-
-        recovered.ShouldBe(0);
-        (await WebhookJobCountAsync(server)).ShouldBe(0);
-    }
-
-    // More than one batch is owed: each pass takes the next rows, and a pass with nothing left returns null, which is
-    // what ends the scheduler's immediate reruns.
-    [TimedFact]
-    public async Task Execute_MoreCallbacksOwedThanABatch_RunsOnUntilNoneIsLeft()
-    {
-        await using var server = await StartIdleServerAsync();
-        var ctx = server.CreateContext();
-        ctx.Set<WebhookDelivery>().AddRange(Enumerable.Range(0, 101).Select(_ => NewDelivery(DateTime.UtcNow.AddMinutes(-1), WebhookDeliveryStatus.Exhausted, callbackPending: true)));
-        await ctx.SaveChangesAsync(Ct);
-
-        using var scope = server.GetService<IServiceScopeFactory>().CreateScope();
-        var recovery = CreateRecovery(scope);
-        recovery.RerunImmediately.ShouldBeTrue();
-        (await recovery.ExecuteAsync(Ct)).ShouldNotBeNull();
-        (await WebhookJobCountAsync(server)).ShouldBe(100);
-        (await recovery.ExecuteAsync(Ct)).ShouldNotBeNull();
-        (await WebhookJobCountAsync(server)).ShouldBe(101);
-        (await recovery.ExecuteAsync(Ct)).ShouldBeNull();
-    }
-
     private static CancellationToken Ct => Xunit.TestContext.Current.CancellationToken;
 
     private Task<WarpTestServer> StartIdleServerAsync()
@@ -308,21 +250,10 @@ public abstract class WebhookStuckRecoveryTestsBase : IntegrationTestBase
 
     private static async Task<Guid> SeedDeliveryAsync(
         WarpTestServer server,
-        DateTime? nextAttemptAt,
-        WebhookDeliveryStatus status = WebhookDeliveryStatus.Pending,
-        bool callbackPending = false)
+        DateTime nextAttemptAt,
+        WebhookDeliveryStatus status = WebhookDeliveryStatus.Pending)
     {
-        var delivery = NewDelivery(nextAttemptAt, status, callbackPending);
-
-        var ctx = server.CreateContext();
-        ctx.Set<WebhookDelivery>().Add(delivery);
-        await ctx.SaveChangesAsync(Ct);
-
-        return delivery.Id;
-    }
-
-    private static WebhookDelivery NewDelivery(DateTime? nextAttemptAt, WebhookDeliveryStatus status, bool callbackPending) =>
-        new()
+        var delivery = new WebhookDelivery
         {
             Id = Guid.NewGuid(),
             EventType = "order.created",
@@ -334,9 +265,15 @@ public abstract class WebhookStuckRecoveryTestsBase : IntegrationTestBase
             Status = status,
             AttemptCount = 1,
             NextAttemptAt = nextAttemptAt,
-            ExhaustedCallbackPending = callbackPending,
             CreatedAt = DateTime.UtcNow.AddHours(-2),
         };
+
+        var ctx = server.CreateContext();
+        ctx.Set<WebhookDelivery>().Add(delivery);
+        await ctx.SaveChangesAsync(Ct);
+
+        return delivery.Id;
+    }
 
     // The delivery's executor job as a crashed worker left it: Processing, with a keep-alive well past the
     // invisibility timeout so the stale-job sweep claims and requeues it.

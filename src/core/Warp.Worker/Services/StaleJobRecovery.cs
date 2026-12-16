@@ -82,28 +82,21 @@ public sealed class StaleJobRecovery<TContext> : IServerTask
 
     public TimeSpan? DefaultInterval => _configuration.StaleJobRecoveryInterval;
 
-    // The webhook sweeps take a bounded batch; a pass that recovered nothing returns null and ends the run.
-    public bool RerunImmediately => true;
+    public bool RerunImmediately => false;
 
     public async Task<string?> ExecuteAsync(CancellationToken ct)
     {
         var result = await RecoverStaleJobsAsync(ct);
         var stuckDeliveries = await RecoverStuckWebhookDeliveriesAsync(ct);
-        var owedCallbacks = await RecoverExhaustedCallbacksAsync(ct);
 
-        if (result.Total == 0 && stuckDeliveries == 0 && owedCallbacks == 0)
+        if (result.Total == 0 && stuckDeliveries == 0)
         {
             return null;
         }
 
         var message = $"Recovered {result.Total} stale jobs ({result.Requeued} requeued, {result.Failed} failed, {result.Deleted} deleted)";
 
-        if (stuckDeliveries > 0)
-        {
-            message += $"; re-enqueued {stuckDeliveries} stuck webhook deliveries";
-        }
-
-        return owedCallbacks == 0 ? message : $"{message}; re-enqueued {owedCallbacks} owed webhook exhausted callbacks";
+        return stuckDeliveries == 0 ? message : $"{message}; re-enqueued {stuckDeliveries} stuck webhook deliveries";
     }
 
     internal async Task<StaleJobRecoveryResult> RecoverStaleJobsAsync(CancellationToken ct)
@@ -284,50 +277,25 @@ public sealed class StaleJobRecovery<TContext> : IServerTask
     // and the live-job probe below would wait on the Job row locks RecoverStaleJobsAsync still holds on the
     // first one — under read-committed locking (SQL Server without RCSI) that is a wait on a transaction
     // which cannot commit until this method returns.
-    internal Task<int> RecoverStuckWebhookDeliveriesAsync(CancellationToken ct)
+    internal async Task<int> RecoverStuckWebhookDeliveriesAsync(CancellationToken ct)
     {
         var now = _time.GetUtcNow().UtcDateTime;
         var threshold = now - _configuration.WebhookStuckDeliveryGrace;
-        var stuck = _context.Set<WebhookDelivery>()
+
+        var stuck = await _context.Set<WebhookDelivery>()
             .Where(x => x.Status == WebhookDeliveryStatus.Pending)
-            .Where(x => x.NextAttemptAt < threshold);
-
-        return RestageAsync(stuck, WebhookDeliveryStatus.Pending, now, "crash recovery for stuck delivery", ct);
-    }
-
-    // An Exhausted delivery whose callback is still owed and whose executor job has ended: its host was stopping when the
-    // last attempt failed, so it left the callback for a live one (#446). The job staged here only runs the callback
-    // (an Exhausted row is never POSTed again). A redelivered row is Pending and carries its own executor job.
-    internal Task<int> RecoverExhaustedCallbacksAsync(CancellationToken ct)
-    {
-        var now = _time.GetUtcNow().UtcDateTime;
-
-        return RestageAsync(OwedCallbacks(_context, now), WebhookDeliveryStatus.Exhausted, now, "recovery of an owed exhausted callback", ct);
-    }
-
-    // NextAttemptAt, not the flag, is what keeps this off the retained Exhausted rows: it is set only while the callback
-    // is owed, and (Status, NextAttemptAt) is indexed. Without it every pass read the whole table.
-    internal static IQueryable<WebhookDelivery> OwedCallbacks(DbContext context, DateTime now) =>
-        context.Set<WebhookDelivery>()
-            .Where(x => x.Status == WebhookDeliveryStatus.Exhausted)
-            .Where(x => x.NextAttemptAt <= now)
-            .Where(x => x.ExhaustedCallbackPending);
-
-    internal static IQueryable<DueDelivery> NextBatch(IQueryable<WebhookDelivery> due) =>
-        due
+            .Where(x => x.NextAttemptAt != null)
+            .Where(x => x.NextAttemptAt < threshold)
             .OrderBy(x => x.NextAttemptAt)
             .Take(StuckDeliveryBatchSize)
             .Select(x =>
-                new DueDelivery
+                new
                 {
-                    Id = x.Id,
-                    NextAttemptAt = x.NextAttemptAt,
-                    Queue = x.Queue,
-                });
-
-    private async Task<int> RestageAsync(IQueryable<WebhookDelivery> due, WebhookDeliveryStatus status, DateTime now, string createdBy, CancellationToken ct)
-    {
-        var stuck = await NextBatch(due).ToListAsync(ct);
+                    x.Id,
+                    x.NextAttemptAt,
+                    x.Queue,
+                })
+            .ToListAsync(ct);
 
         if (stuck.Count == 0)
         {
@@ -341,6 +309,9 @@ public sealed class StaleJobRecovery<TContext> : IServerTask
             ? null
             : await _context.Database.BeginTransactionAsync(ct);
 
+        // Executor-job states that mean a stuck-looking delivery still has live work in flight.
+        State[] liveJobStates = [State.Enqueued, State.Scheduled, State.Awaiting, State.Processing];
+
         var recovered = 0;
         foreach (var row in stuck)
         {
@@ -349,8 +320,16 @@ public sealed class StaleJobRecovery<TContext> : IServerTask
             // would cost a duplicate (at-least-once) attempt. The payload-substring match is a heuristic
             // (the serialized job carries the delivery id); the executor's attempt claim remains the
             // correctness backstop should it ever miss.
+            var idText = row.Id.ToString();
             var queue = _webhookBehavior.ResolveQueue(row.Queue, _configuration);
-            if (await HasLiveExecutorJobAsync(row.Id, queue, ct))
+            var hasLiveJob = await _context.Set<Job>()
+                .Where(x => x.Queue == queue)
+                .Where(x => liveJobStates.Contains(x.CurrentState))
+                .Where(x => x.Message != null)
+                .Where(x => x.Message!.Contains(idText))
+                .AnyAsync(ct);
+
+            if (hasLiveJob)
             {
                 continue;
             }
@@ -359,7 +338,7 @@ public sealed class StaleJobRecovery<TContext> : IServerTask
             // sweep got there first, which is the signal to leave this delivery alone.
             var claimed = await _context.Set<WebhookDelivery>()
                 .Where(x => x.Id == row.Id)
-                .Where(x => x.Status == status)
+                .Where(x => x.Status == WebhookDeliveryStatus.Pending)
                 .Where(x => x.NextAttemptAt == row.NextAttemptAt)
                 .ExecuteUpdateAsync(
                     s => s.SetProperty(x => x.NextAttemptAt, now + _configuration.WebhookStuckDeliveryGrace),
@@ -370,7 +349,7 @@ public sealed class StaleJobRecovery<TContext> : IServerTask
                 continue;
             }
 
-            StageExecutorJob(row.Id, queue, now, createdBy);
+            StageExecutorJob(row.Id, queue, now);
             recovered++;
         }
 
@@ -395,19 +374,6 @@ public sealed class StaleJobRecovery<TContext> : IServerTask
         return recovered;
     }
 
-    private Task<bool> HasLiveExecutorJobAsync(Guid deliveryId, string queue, CancellationToken ct)
-    {
-        State[] liveJobStates = [State.Enqueued, State.Scheduled, State.Awaiting, State.Processing];
-        var idText = deliveryId.ToString();
-
-        return _context.Set<Job>()
-            .Where(x => x.Queue == queue)
-            .Where(x => liveJobStates.Contains(x.CurrentState))
-            .Where(x => x.Message != null)
-            .Where(x => x.Message!.Contains(idText))
-            .AnyAsync(ct);
-    }
-
     /// <summary>
     /// Writes a <c>stats:</c> lifetime row and its hourly bucket sibling, or nothing when the sweep flipped
     /// no rows for that key. Never one without the other — a lifetime row with no bucket makes the lifetime
@@ -425,8 +391,8 @@ public sealed class StaleJobRecovery<TContext> : IServerTask
     }
 
     // Immediate (not scheduled) so signal-driven pickup applies — mirrors the first attempt in SendAsync.
-    private void StageExecutorJob(Guid deliveryId, string queue, DateTime now, string createdBy)
-        => WebhookExecutorJobs.Stage(_context, deliveryId, queue, now, now, _configuration.ApplicationName, createdBy);
+    private void StageExecutorJob(Guid deliveryId, string queue, DateTime now)
+        => WebhookExecutorJobs.Stage(_context, deliveryId, queue, now, now, _configuration.ApplicationName, "crash recovery for stuck delivery");
 
     // A job recovery ends (deleted or failed) is settled work: it can be what completes its batch or
     // message, and a continuation may be waiting on it. The Orchestrator checks what a wake names and
@@ -461,14 +427,5 @@ public sealed class StaleJobRecovery<TContext> : IServerTask
         var meta = MetadataFactory.Create<ICanBeRestartedMetadata>(dict);
 
         return meta.CanBeRestarted;
-    }
-
-    internal sealed class DueDelivery
-    {
-        public required Guid Id { get; init; }
-
-        public required DateTime? NextAttemptAt { get; init; }
-
-        public required string? Queue { get; init; }
     }
 }
