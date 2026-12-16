@@ -1,3 +1,4 @@
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Time.Testing;
 using Shouldly;
 using Warp.Core;
@@ -120,6 +121,41 @@ public abstract class TopologyLanesTestsBase : IAsyncLifetime
         badges.CircuitOpen.ShouldBeTrue();
         badges.OpenIssues.ShouldBe(1);
         badges.Backlog.ShouldBe(14);
+    }
+
+    // On SQL Server the backlog sampler updates the stored gauge whatever case the job table returns the queue in, so
+    // the gauge can keep another spelling than the node's. PostgreSQL and SQLite compare exactly: two queues there.
+    [TimedFact]
+    public async Task GetTopology_BacklogGaugeStoredInAnotherCase_MatchesAsTheDatabaseCompares()
+    {
+        var ctx = _fixture.CreateContext();
+        ctx.Set<Job>().Add(NewJob(Invoice, Now.AddMinutes(-5)));
+        ctx.Set<Statistic>().Add(new Statistic { Key = QueueBacklogKeys.Total("Default", QueueBacklogKeys.DepthToken), Value = 14 });
+        await ctx.SaveChangesAsync(Ct);
+
+        var result = await Service().GetTopology(LastHour, Ct);
+
+        var badges = result.Nodes.Single(x => string.Equals(x.Id, $"job:{Invoice}", StringComparison.Ordinal)).Badges;
+        badges.ShouldNotBeNull();
+        badges!.Backlog.ShouldBe(_fixture.CreateContext().Database.IsSqlServer() ? 14 : 0);
+    }
+
+    // A job type that ran on two spellings of one queue lists both; on SQL Server they share the one stored gauge, and
+    // everywhere the gauge is stored under one of them, so the node counts it once.
+    [TimedFact]
+    public async Task GetTopology_NodeOnTwoSpellingsOfItsQueue_CountsTheGaugeOnce()
+    {
+        var ctx = _fixture.CreateContext();
+        var other = NewJob(Invoice, Now.AddMinutes(-4));
+        other.Queue = "Default";
+        ctx.Set<Job>().AddRange(NewJob(Invoice, Now.AddMinutes(-5)), other);
+        ctx.Set<Statistic>().Add(new Statistic { Key = QueueBacklogKeys.Total("Default", QueueBacklogKeys.DepthToken), Value = 14 });
+        await ctx.SaveChangesAsync(Ct);
+
+        var result = await Service().GetTopology(LastHour, Ct);
+
+        var badges = result.Nodes.Single(x => string.Equals(x.Id, $"job:{Invoice}", StringComparison.Ordinal)).Badges;
+        (badges?.Backlog).ShouldBe(14);
     }
 
     [TimedFact]

@@ -80,6 +80,23 @@ public abstract class SloEvaluatorTestsBase : IAsyncLifetime
         spy.Received.ShouldContain(e => e.Type == WarpEventType.BacklogBreached);
     }
 
+    // On SQL Server the backlog sampler keeps the stored key's spelling of a queue name (the database compares keys
+    // ignoring case), so an objective on "default" must still find "qbacklog:Default:depth" there. PostgreSQL and
+    // SQLite compare exactly: there the two are different queues.
+    [TimedFact]
+    public async Task Evaluate_BacklogKeyStoredInAnotherCase_MatchesAsTheDatabaseCompares()
+    {
+        var id = await SeedObjectiveAsync(SloKind.BacklogDepth, "default", 100);
+        await SeedStatisticAsync("qbacklog:Default:depth", 250);
+
+        await RunAsync(new SpyNotifier());
+
+        var eval = await EvalAsync(id);
+        eval.ShouldNotBeNull();
+        var sqlServer = _fixture.CreateContext().Database.IsSqlServer();
+        (eval.State == SloState.Breaching).ShouldBe(sqlServer);
+    }
+
     [TimedFact]
     public async Task Evaluate_AcknowledgedBreach_DoesNotFire()
     {
