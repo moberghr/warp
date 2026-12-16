@@ -204,6 +204,7 @@ public class WarpWorkerService<TContext> : IWarpWorkerService
         // False when the finalizing write found the row no longer this run's (#347): nothing to announce.
         var written = false;
         JobContext? jobContext = null;
+        JobExecutionInfo? execution = null;
         DateTime? totalDeadlineUtc = null;
         var incomingAttempts = 0L;
 
@@ -221,11 +222,12 @@ public class WarpWorkerService<TContext> : IWarpWorkerService
                 JobLogContext.Current = logCollector;
             }
 
-            JobExecutionContext.Current = new JobExecutionInfo
+            execution = new JobExecutionInfo
             {
                 JobId = job.Id,
                 TraceId = job.TraceId ?? job.Id,
             };
+            JobExecutionContext.Current = execution;
 
             // Handler scope — isolated DbContext for handler + pipeline behaviors.
             // Handler's change tracker is disposed with this scope, never leaking into worker saves.
@@ -350,6 +352,13 @@ public class WarpWorkerService<TContext> : IWarpWorkerService
 
             PerfTrace.Mark(PerfTrace.SaveCompleted);
             written = await CommitFinalizationAsync(workerContext, endTransaction, job, ifCancelled);
+        }
+        catch (ObjectDisposedException) when (!handlerReturned && cancellationToken.IsCancellationRequested && execution is { HandlerMayHaveRun: false })
+        {
+            // The host stopped and disposed its services while a behaviour before the handler still needed them
+            // (#446): the handler never ran, so this is not a failure. The row stays Processing, as the dispatcher
+            // leaves a job it could not start (lockstep, rule 8.33).
+            _logger.LogInformation("Not running job {id}: the host has stopped; stale job recovery requeues it", job.Id);
         }
         catch (Exception e) when (!handlerReturned && jobCts.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
         {

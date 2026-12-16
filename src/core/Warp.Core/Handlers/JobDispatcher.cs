@@ -110,6 +110,8 @@ internal static class JobDispatcher
         CancellationToken cancellationToken)
         where TRequest : IRequest<Unit>
     {
+        var entry = JobHandlerEntry.Begin();
+
         // Resolve handler via its interface to get the DI-registered instance
         var enumerableType = _handlerEnumerableCache.GetOrAdd(
             handlerInterfaceType,
@@ -139,6 +141,7 @@ internal static class JobDispatcher
 
         async Task<Unit> Innermost(TRequest req, CancellationToken ct)
         {
+            JobHandlerEntry.Enter(entry);
             await ((Task)handleMethod.Invoke(handler, [req, ct])!);
 
             return Unit.Value;

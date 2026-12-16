@@ -1033,6 +1033,9 @@ public sealed class WarpMediatorGenerator : IIncrementalGenerator
             sb.AppendLine("            try");
             sb.AppendLine("            {");
 
+            // Tells the worker whether the pipeline reached the handler (JobHandlerEntry).
+            sb.AppendLine("            var entry = global::Warp.Core.Handlers.JobHandlerEntry.Begin();");
+
             if (job.IsMessage)
             {
                 // IMessage: multiple handlers possible, resolve by handlerType
@@ -1059,6 +1062,7 @@ public sealed class WarpMediatorGenerator : IIncrementalGenerator
             sb.AppendLine("            {");
             sb.AppendLine("                try");
             sb.AppendLine("                {");
+            sb.AppendLine("                    global::Warp.Core.Handlers.JobHandlerEntry.Enter(entry);");
             sb.AppendLine("                    return AsUnit(handler.HandleAsync(req, ct));");
             sb.AppendLine("                }");
             sb.AppendLine("                catch (global::System.Exception thrown)");
