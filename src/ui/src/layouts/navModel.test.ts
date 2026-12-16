@@ -146,9 +146,61 @@ describe('badgesForItem', () => {
   it('is empty before stats have loaded', () => {
     expect(badgesForItem('/jobs/enqueued', null)).toEqual({ pending: 0, failed: 0, neutral: null });
   });
+
+  it('gives Issues the open-issue count as a failed badge', () => {
+    expect(badgesForItem('/issues', stats(), { openIssues: 7 }))
+      .toEqual({ pending: 0, failed: 7, neutral: null });
+  });
+
+  it('counts open issues without waiting for the job stats, which are a separate read', () => {
+    expect(badgesForItem('/issues', null, { openIssues: 7 }).failed).toBe(7);
+  });
+
+  it('shows no Issues badge while the count is unknown, rather than a zero that reads as "none"', () => {
+    expect(badgesForItem('/issues', stats({ failed: 9 }), { openIssues: null }))
+      .toEqual({ pending: 0, failed: 0, neutral: null });
+    expect(badgesForItem('/issues', stats({ failed: 9 }))).toEqual({ pending: 0, failed: 0, neutral: null });
+  });
+
+  it('keeps the open-issue count off every other item', () => {
+    expect(badgesForItem('/jobs/enqueued', stats({ failed: 2 }), { openIssues: 7 }).failed).toBe(2);
+    expect(badgesForItem('/counters/issues', stats(), { openIssues: 7 }).failed).toBe(0);
+  });
+});
+
+describe('Issues placement', () => {
+  it('sits on the bar beside Dashboard and Jobs', () => {
+    expect(TOP_LEVEL_NAV_ITEMS.map((x) => x.label)).toEqual(['Dashboard', 'Jobs', 'Issues']);
+    expect(TOP_LEVEL_NAV_ITEMS.find((x) => x.page === 'issues')?.to).toBe('/issues');
+  });
+
+  it('appears once: no group lists it as well', () => {
+    const everywhere = [...itemsOf(NAV_ENTRIES), ...groupsOf(NAV_ENTRIES).flatMap((x) => x.items)];
+
+    expect(everywhere.filter((x) => x.page === 'issues')).toHaveLength(1);
+    expect(NAV_GROUPS.flatMap((x) => x.items).map((x) => x.to)).not.toContain('/issues');
+  });
+
+  it('is never gated: error grouping is Core, so it shows with no addon and before the probe answers', () => {
+    expect(itemsOf(gateEntries(NAV_ENTRIES, null)).map((x) => x.label)).toContain('Issues');
+  });
+
+  it('resolves as a top-level page, so the heading reads "Issues" with no group prefix', () => {
+    const active = resolveActiveLocation('/issues/abc', TOP_LEVEL_NAV_ITEMS, NAV_GROUPS);
+
+    expect(active.group).toBeNull();
+    expect(active.item?.label).toBe('Issues');
+  });
 });
 
 describe('rollUpBadges', () => {
+  it('rolls the open-issue count into a group a host layout put Issues in', () => {
+    const ops: NavGroup = { label: 'Ops', items: [item('/issues', 'Issues'), batches] };
+
+    expect(rollUpBadges(ops, stats({ batchesFailed: 2 }), { openIssues: 5 }))
+      .toEqual({ pending: 0, failed: 7, neutral: null });
+  });
+
   it('sums both counts across the group', () => {
     const rolled = rollUpBadges(workloads, stats({
       messages: 7,
@@ -215,7 +267,7 @@ describe('gateEntries — group gating', () => {
   it('keeps only the Core pages in Health when SLOs are off', () => {
     const health = gatedGroups(addons).find((x) => x.label === 'Health');
 
-    expect(health?.items.map((x) => x.label)).toEqual(['Issues', 'Counters', 'Applications']);
+    expect(health?.items.map((x) => x.label)).toEqual(['Counters', 'Applications']);
   });
 
   it('shows the Metrics entry only when the metrics flag is true', () => {
@@ -224,13 +276,13 @@ describe('gateEntries — group gating', () => {
 
     expect(healthLabels(addons)).not.toContain('Metrics');
     expect(healthLabels(null)).not.toContain('Metrics');
-    expect(healthLabels({ ...addons, metrics: true })).toEqual(['Issues', 'Metrics', 'Counters', 'Applications']);
+    expect(healthLabels({ ...addons, metrics: true })).toEqual(['Metrics', 'Counters', 'Applications']);
   });
 
   it('gates Metrics independently of SLOs', () => {
     const health = gatedGroups({ ...addons, slo: true }).find((x) => x.label === 'Health');
 
-    expect(health?.items.map((x) => x.label)).toEqual(['Issues', 'SLOs', 'Counters', 'Applications']);
+    expect(health?.items.map((x) => x.label)).toEqual(['SLOs', 'Counters', 'Applications']);
   });
 
   it('renders a group as soon as one of its items is registered', () => {
@@ -342,7 +394,7 @@ describe('applyMenuLayout', () => {
     const entries = applyMenuLayout(TOP_LEVEL_NAV_ITEMS, NAV_GROUPS, null);
 
     expect(labels(entries)).toEqual([
-      'Dashboard', 'Jobs', '|', '[Workloads]', '[Traffic]', '[Runtime]', '[Health]',
+      'Dashboard', 'Jobs', 'Issues', '|', '[Workloads]', '[Traffic]', '[Runtime]', '[Health]',
     ]);
   });
 
@@ -525,7 +577,7 @@ describe('gateEntries', () => {
     } as WarpAddonsInfo;
 
     expect(labels(gateEntries(applyMenuLayout(TOP_LEVEL_NAV_ITEMS, NAV_GROUPS, null), addons))).toEqual([
-      'Dashboard', 'Jobs', '|', '[Workloads]', '[Traffic]', '[Runtime]', '[Health]',
+      'Dashboard', 'Jobs', 'Issues', '|', '[Workloads]', '[Traffic]', '[Runtime]', '[Health]',
     ]);
   });
 });

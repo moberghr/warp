@@ -258,6 +258,8 @@ export interface RecurringJobHistoryModel {
 export interface ServerModel {
   id: string;
   serverName: string;
+  /** The server's ApplicationName; null (or absent, from an older backend) when it names none. */
+  application?: string | null;
   startedTime: string;
   lastHeartbeatTime: string;
   serviceCount: number;

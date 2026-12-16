@@ -2,21 +2,14 @@ import { useState, useEffect, useRef, useCallback } from 'react';
 import { useLivePoll } from '@/hooks/useLivePoll';
 import { Chart, LineController, LineElement, PointElement, LinearScale, CategoryScale, Filler, Tooltip as ChartTooltip, Legend } from 'chart.js';
 import { useDashboardStore } from '@/stores/dashboard';
-import { MetricCard } from '@/components/MetricCard';
 import { RealtimeChart } from '@/components/RealtimeChart';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { getStatsHistory } from '@/api';
 import type { StatsHistoryPoint } from '@/types';
 import { DASHBOARD_LOCALE } from '@/utils/format';
-import {
-  Briefcase,
-  XCircle,
-  Clock,
-  Mail,
-  Loader,
-  Layers,
-  AlertTriangle,
-} from 'lucide-react';
+import { OpenIssuesCard } from './OpenIssuesCard';
+import { HealthCard } from './HealthCard';
+import { Loader } from 'lucide-react';
 
 function padHistory(data: StatsHistoryPoint[], hours: number) {
   const now = new Date();
@@ -76,40 +69,39 @@ export default function DashboardPage() {
   useEffect(() => { fetchHistory(); }, [fetchHistory]);
   useLivePoll(fetchHistory, true, 60_000);
 
-  if (!stats) {
-    return (
-      <div>
-        <h1 className="text-2xl font-bold mb-6">Dashboard</h1>
-        <div className="flex items-center gap-2 text-muted-foreground">
-          <Loader className="h-4 w-4 animate-spin" />
-          <span>Connecting to Warp...</span>
-        </div>
-      </div>
-    );
-  }
-
-  // Every lossy recording pipeline: adapter, endpoint and client records, and the bridge's send samples.
-  const dropped = stats.adapterRecordsDropped + stats.endpointRecordsDropped + stats.clientRecordsDropped + (stats.bridgeRecordsDropped ?? 0);
+  const showHistory = (hours: number) => {
+    setHistoryHours(hours);
+    getStatsHistory(hours).then(setHistory).catch(() => {});
+  };
 
   return (
     <div>
       <h1 className="text-2xl font-bold mb-6">Dashboard</h1>
-      {/* Live counts */}
-      <div className="grid grid-cols-3 lg:grid-cols-6 gap-4 mb-8">
-        <MetricCard label="Enqueued" value={stats.created} icon={<Briefcase className="h-5 w-5" />} href="/jobs/enqueued" />
-        <MetricCard label="Processing" value={stats.processing} icon={<Loader className="h-5 w-5" />} color={stats.processing > 0 ? "text-purple-600" : undefined} href="/jobs/processing" />
-        <MetricCard label="Scheduled" value={stats.scheduled} icon={<Clock className="h-5 w-5" />} href="/jobs/scheduled" />
-        <MetricCard label="Failed" value={stats.failed} icon={<XCircle className="h-5 w-5" />} color={stats.failed > 0 ? "text-red-600" : undefined} href="/jobs/failed" />
-        <MetricCard label="Messages" value={stats.messages} icon={<Mail className="h-5 w-5" />} href="/messages/enqueued" />
-        <MetricCard label="Batches" value={stats.batchesProcessing} icon={<Layers className="h-5 w-5" />} href="/batches/processing" />
-        <MetricCard
-          label="Dropped (24h)"
-          value={dropped}
-          icon={<AlertTriangle className="h-5 w-5" />}
-          color={dropped > 0 ? "text-red-600" : undefined}
-        />
+      {/* What is broken or unhealthy right now, ahead of the charts. Each card owns its own reads and
+          its own failure, so neither waits on the statistics feed below nor can take the charts down
+          with it. */}
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 mb-8">
+        <OpenIssuesCard className="lg:col-span-2" />
+        <HealthCard />
       </div>
 
+      {stats ? <Charts history={history} historyHours={historyHours} onHistoryHours={showHistory} /> : (
+        <div className="flex items-center gap-2 text-muted-foreground">
+          <Loader className="h-4 w-4 animate-spin" />
+          <span>Connecting to Warp...</span>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function Charts({ history, historyHours, onHistoryHours }: {
+  history: StatsHistoryPoint[];
+  historyHours: number;
+  onHistoryHours: (hours: number) => void;
+}) {
+  return (
+    <>
       {/* Realtime Graph */}
       <Card className="mb-8">
         <CardHeader className="pb-2"><CardTitle className="text-sm">Realtime — last 60 seconds</CardTitle></CardHeader>
@@ -130,7 +122,7 @@ export default function DashboardPage() {
               ].map(({ label, hours }) => (
                 <button
                   key={label}
-                  onClick={() => { setHistoryHours(hours); getStatsHistory(hours).then(setHistory).catch(() => {}); }}
+                  onClick={() => onHistoryHours(hours)}
                   className={`px-2 py-0.5 text-xs rounded-md transition-colors ${
                     historyHours === hours
                       ? 'bg-primary text-primary-foreground'
@@ -147,7 +139,7 @@ export default function DashboardPage() {
           <HistoryChart data={padHistory(history, historyHours)} />
         </CardContent>
       </Card>
-    </div>
+    </>
   );
 }
 

@@ -27,9 +27,12 @@ export default function IssuesPage() {
   const setSource = (next: ErrorSource | null) => set({ source: next });
   const setStatus = (next: ErrorGroupStatus) => set({ status: next });
 
+  // With 4xx hidden the server filters by kind, so the page's first page of rows is the same set the
+  // nav badge and the dashboard card count (openIssues.ts), not 50 groups of which some are dropped here.
+  const kind = show4xx ? undefined : ErrorGroupKind.Exception;
   const query = useQuery({
-    queryKey: ['issues', 'list', source, status, application] as const,
-    queryFn: () => api.getIssues({ source: source ?? undefined, status, application: application ?? undefined }),
+    queryKey: ['issues', 'list', source, status, application, kind ?? null] as const,
+    queryFn: () => api.getIssues({ source: source ?? undefined, status, application: application ?? undefined, kind }),
     refetchInterval: 30_000,
   });
 
@@ -45,8 +48,8 @@ export default function IssuesPage() {
     return application !== null && !names.includes(application) ? [...names, application] : names;
   }, [applicationsQuery.data, application]);
 
-  // The list requests exception kinds by default; StatusCode (4xx) groups are filtered out client-side
-  // unless the toggle is on. Keeps the volume knob on the client without a second query.
+  // The list requests exception kinds by default (above). The client-side filter stays as a guard for
+  // a response that carries more than was asked for.
   const items = useMemo(() => {
     const all = query.data?.items ?? [];
     if (show4xx) {

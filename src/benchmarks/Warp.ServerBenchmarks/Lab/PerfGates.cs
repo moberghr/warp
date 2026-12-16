@@ -42,13 +42,15 @@ internal static class PerfGates
     public const double BuffersBlowUpFactor = 5.0;
 
     /// <summary>
-    /// Two-server scenarios: the server that completed fewer jobs must have done at least this share, or the
-    /// case did not measure two servers.
+    /// Two-server scenarios, on both providers and in both worker modes: the server that completed fewer jobs
+    /// must have done at least this share, or the case did not measure two servers. Identical builds split
+    /// 46-50% on PostgreSQL and 43-50% on SQL Server (runs 49771090593, 49771217306 and 49771225898), so it
+    /// fails only when a server sat out most of the drain, not on a server that started somewhat late.
     /// </summary>
     public const double MinServerShare = 0.2;
 
     /// <summary>
-    /// A row whose lines are shown and fail nothing. Calibration found these too noisy to gate: every SQL Server
+    /// A row whose lines (<see cref="Breaches"/>) are shown and fail nothing. Calibration found these too noisy to gate: every SQL Server
     /// row (statements moved up to 37% and commands 17% between identical builds), an idle scenario measured per
     /// second (10-27% on everything), and a scenario not yet calibrated (<c>[CiScenario(Calibrated = false)]</c>).
     /// </summary>
@@ -108,7 +110,8 @@ internal static class PerfGates
 
     /// <summary>
     /// The sides ("base", "head") on which one server of a two-server case completed under
-    /// <see cref="MinServerShare"/> of the jobs.
+    /// <see cref="MinServerShare"/> of the jobs. A validity check: any side named fails the case, on a
+    /// report-only row (<see cref="IsReportOnly"/>) too.
     /// </summary>
     public static IReadOnlyList<string> LopsidedSides(double? baseShare, double? headShare) =>
         [
@@ -116,13 +119,6 @@ internal static class PerfGates
                 .Where(x => x.Share < MinServerShare)
                 .Select(x => x.Side),
         ];
-
-    /// <summary>
-    /// Whether a lopsided two-server case fails the build. On PostgreSQL the two servers always split 47-50%,
-    /// so a lopsided case did not measure two servers. On SQL Server one server did 12-40% across identical
-    /// builds (one run failed on it), so there it is a warning in the table.
-    /// </summary>
-    public static bool LopsidedFails(bool sqlServer) => !sqlServer;
 
     /// <summary>Head against base, in percent; null when either side is missing or the base is zero.</summary>
     public static double? PercentChange(double? baseValue, double? headValue) =>
