@@ -59,6 +59,7 @@ public abstract class CompletionAfterHostStopTestsBase : IntegrationTestBase
         WorkerWarnings(logs, loggedBefore).ShouldBeEmpty();
         (await StateOfAsync(jobId)).ShouldBe(State.Completed);
         transport.Finalized.ShouldContain(x => x != null && x.Contains(jobId.ToString("N"), StringComparison.OrdinalIgnoreCase));
+        (await CountedAsync("stats:succeeded")).ShouldBe(1);
     }
 
     [TimedFact]
@@ -96,6 +97,42 @@ public abstract class CompletionAfterHostStopTestsBase : IntegrationTestBase
         WorkerWarnings(logs, loggedBefore).ShouldBeEmpty();
         (await StateOfAsync(first)).ShouldBe(State.Completed);
         (await StateOfAsync(second)).ShouldBe(State.Completed);
+        (await CountedAsync("stats:succeeded")).ShouldBe(2);
+    }
+
+    [TimedTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task GivenTwoHandlers_WhenOnlyOneFinishesAfterTheHostIsGone_ThenItsCountersAreWritten(bool useDispatcher)
+    {
+        // A handler that never returns must not hold back what the other one counted.
+        var ct = Xunit.TestContext.Current.CancellationToken;
+        var barrier = new BarrierSignal();
+        using var release = new ReleaseAtEnd(barrier);
+        var server = await StartAsync(useDispatcher, workers: 2, prefetch: 0, barrier, new RecordingTransport(), new CapturingLoggerProvider());
+        try
+        {
+            var publisher = server.CreatePublisher();
+            await publisher.Enqueue(new IgnoresCancellationRequest());
+            await publisher.Enqueue(new IgnoresCancellationRequest());
+            await publisher.SaveChangesAsync(ct);
+            (await barrier.Running.WaitAsync(TimeSpan.FromSeconds(5), ct)).ShouldBeTrue("no handler started");
+            (await barrier.Running.WaitAsync(TimeSpan.FromSeconds(5), ct)).ShouldBeTrue("the second handler never started");
+        }
+        finally
+        {
+            await server.DisposeAsync();
+        }
+
+        // Act
+        barrier.CanFinish.Release();
+
+        // Assert
+        await WarpTestServer.WaitUntil(async () => await CountedAsync("stats:succeeded") == 1, TimeSpan.FromSeconds(4), ct);
+
+        barrier.CanFinish.Release();
+        (await server.WaitForWorkToEndAsync(TimeSpan.FromSeconds(5))).ShouldBeTrue("the orphaned workers did not finish");
+        (await CountedAsync("stats:succeeded")).ShouldBe(2);
     }
 
     [TimedFact]
@@ -182,6 +219,17 @@ public abstract class CompletionAfterHostStopTestsBase : IntegrationTestBase
         public ReleaseAtEnd(BarrierSignal barrier) => _barrier = barrier;
 
         public void Dispose() => _barrier.CanFinish.Release(2);
+    }
+
+    // Folded or not: the server tasks may have run before the stop.
+    private async Task<long> CountedAsync(string key)
+    {
+        var ct = Xunit.TestContext.Current.CancellationToken;
+        await using var context = Fixture.CreateContext();
+        var rows = await context.Set<Counter>().Where(x => x.Key == key).SumAsync(x => (long)x.Value, ct);
+        var folded = await context.Set<Statistic>().Where(x => x.Key == key).SumAsync(x => x.Value, ct);
+
+        return rows + folded;
     }
 
     private sealed class RecordingTransport : IWarpNotificationTransport

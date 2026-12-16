@@ -978,6 +978,8 @@ public class WarpTestServer : IAsyncDisposable
 
             var workers = (IEnumerable<BackgroundService>)PrivateField(service, "_workers")!;
             loops.AddRange(workers.Select((x, i) => new WorkLoop($"{LoopName(x)} #{i}", x.ExecuteTask ?? Task.CompletedTask, x)));
+            var lateWork = service is WarpDispatcherHost<TestContext> dispatcherHost ? dispatcherHost.LateWork : ((WarpSingleWorkerHost<TestContext>)service).LateWork;
+            loops.Add(new WorkLoop($"{LoopName(service)} late work", lateWork, service));
 
             if (definition == typeof(WarpDispatcherHost<>))
             {
