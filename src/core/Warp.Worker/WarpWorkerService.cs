@@ -353,13 +353,13 @@ public class WarpWorkerService<TContext> : IWarpWorkerService
             PerfTrace.Mark(PerfTrace.SaveCompleted);
             written = await CommitFinalizationAsync(workerContext, endTransaction, job, ifCancelled);
         }
-        catch (ObjectDisposedException) when (!handlerReturned && cancellationToken.IsCancellationRequested && execution is { HandlerMayHaveRun: false } && jobContext?.Outcome is null)
+        catch (ObjectDisposedException) when (!handlerReturned && cancellationToken.IsCancellationRequested && execution is { HandlerMayHaveRun: false } && jobContext is not { Outcome.State: State.Deleted })
         {
             // The host stopped and disposed its services while a behaviour before the handler still needed them
             // (#446): the handler never ran, so this is not a failure. The row stays Processing, as the dispatcher
             // leaves a job it could not start (lockstep, rule 8.33).
-            // Not when a behaviour had already decided the job (a skip set before an outer one threw): the failure arm
-            // finalizes that outcome, as on a running host.
+            // Not when a behaviour had already skipped the job (Deleted, set before an outer one threw): the failure arm
+            // finalizes that, as on a running host. Any other outcome here may be retry's own answer to this exception.
             _logger.LogInformation("Not running job {id}: the host has stopped; stale job recovery requeues it", job.Id);
         }
         catch (Exception e) when (!handlerReturned && jobCts.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
