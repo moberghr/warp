@@ -154,7 +154,21 @@ public static class ServiceConfiguration
             new RecurringJobPublisher<TContext>(x.GetRequiredService<TContext>(), x.GetRequiredService<TimeProvider>(), x.GetRequiredService<IWarpLockProvider>()));
         services.AddScoped<IJobQueryService>(x => new JobQueryService<TContext>(x.GetRequiredService<IWarpContext>().Context, x.GetRequiredService<TimeProvider>()));
         services.AddScoped<IJobLogQueryService>(x => new JobLogQueryService<TContext>(x.GetRequiredService<IWarpContext>().Context));
-        services.AddScoped<IJobCommandService>(x => new JobCommandService<TContext>(x.GetRequiredService<IWarpContext>().Context, x.GetRequiredService<TimeProvider>(), x.GetRequiredService<IOptions<WarpConfiguration>>(), x.GetRequiredService<IWarpNotificationTransport>(), x.GetRequiredService<IWarpSqlQueries<TContext>>(), x.GetRequiredService<ServerTaskSignals<TContext>>(), x.GetService<IDatabaseExceptionClassifier>()));
+        services.AddScoped<IJobCommandService>(x =>
+        {
+            var context = x.GetRequiredService<IWarpContext>();
+
+            // Only on Warp's own lease does a bulk call retry a deadlock: that clears the change tracker, which on
+            // the application's context can hold unsaved entities of the application.
+            return new JobCommandService<TContext>(
+                context.Context,
+                x.GetRequiredService<TimeProvider>(),
+                x.GetRequiredService<IOptions<WarpConfiguration>>(),
+                x.GetRequiredService<IWarpNotificationTransport>(),
+                x.GetRequiredService<IWarpSqlQueries<TContext>>(),
+                x.GetRequiredService<ServerTaskSignals<TContext>>(),
+                context.IsLeased ? x.GetService<IDatabaseExceptionClassifier>() : null);
+        });
         services.AddScoped<IJobGroupQueryService>(x => new JobGroupQueryService<TContext>(x.GetRequiredService<IWarpContext>().Context));
         services.AddScoped<IRecurringJobService>(x => new RecurringJobService<TContext>(x.GetRequiredService<IWarpContext>().Context, x.GetRequiredService<TimeProvider>(), x.GetRequiredService<IWarpNotificationTransport>(), x.GetRequiredService<ServerTaskSignals<TContext>>()));
         services.AddScoped<IDashboardStatsService>(x => new DashboardStatsService<TContext>(x.GetRequiredService<IWarpContext>().Context, x.GetRequiredService<TimeProvider>()));

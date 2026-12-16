@@ -58,17 +58,18 @@ public class JobCommandService<TContext> : IJobCommandService
     private readonly IWarpNotificationTransport _notificationTransport;
     private readonly IWarpSqlQueries<TContext> _sqlQueries;
     private readonly ServerTaskSignals<TContext> _signals;
-    private readonly IDatabaseExceptionClassifier? _exceptionClassifier;
+    private readonly IDatabaseExceptionClassifier? _leaseClassifier;
 
     public JobCommandService(TContext context, TimeProvider timeProvider, IOptions<WarpConfiguration> configuration, IWarpNotificationTransport notificationTransport, IWarpSqlQueries<TContext> sqlQueries, ServerTaskSignals<TContext> signals)
         : this((DbContext)context, timeProvider, configuration, notificationTransport, sqlQueries, signals)
     {
     }
 
-    // The Warp context (rule 2.14): AddWarp passes IWarpContext.Context, which is not a TContext.
-    internal JobCommandService(DbContext context, TimeProvider timeProvider, IOptions<WarpConfiguration> configuration, IWarpNotificationTransport notificationTransport, IWarpSqlQueries<TContext> sqlQueries, ServerTaskSignals<TContext> signals, IDatabaseExceptionClassifier? exceptionClassifier = null)
+    // The Warp context (rule 2.14): AddWarp passes IWarpContext.Context, which is not a TContext. The classifier comes
+    // with a lease of Warp's own context only, and turns on the bulk calls' deadlock retry (RetryOnDeadlockAsync).
+    internal JobCommandService(DbContext context, TimeProvider timeProvider, IOptions<WarpConfiguration> configuration, IWarpNotificationTransport notificationTransport, IWarpSqlQueries<TContext> sqlQueries, ServerTaskSignals<TContext> signals, IDatabaseExceptionClassifier? leaseClassifier = null)
     {
-        _exceptionClassifier = exceptionClassifier;
+        _leaseClassifier = leaseClassifier;
         _context = context;
         _timeProvider = timeProvider;
         _configuration = configuration.Value;
@@ -477,10 +478,8 @@ public class JobCommandService<TContext> : IJobCommandService
             result.Succeeded += TimesPassed(passed, ids);
         }
 
-        // Accepted only once committed: a commit that fails leaves every entity in the state it was saved from.
-        await _context.SaveChangesAsync(acceptAllChangesOnSuccess: false);
+        await _context.SaveChangesAsync();
         await transaction.CommitAsync();
-        _context.ChangeTracker.AcceptAllChanges();
 
         return (result, deletedIds, parentsOfDeleted);
     }
@@ -491,73 +490,22 @@ public class JobCommandService<TContext> : IJobCommandService
     // Lock order alone cannot rule a deadlock out: RequeueJob locks a child before its parent, a bulk call locks its
     // rows in id order, and a parent can start running again (a child requeued) between a bulk call's read and its
     // lock. When the attempts run out the error reaches the caller; every attempt was rolled back whole, chunks
-    // committed before it stay. Without a classifier (no provider registered one) nothing is retried.
+    // committed before it stay. Only on a lease of Warp's own context, where everything tracked is the failed attempt's
+    // own and can be cleared. On the application's context there is no classifier: the deadlock reaches the caller, and
+    // its change tracker is left alone.
     private async Task<T> RetryOnDeadlockAsync<T>(Func<Task<T>> attemptAsync)
     {
-        var before = SnapshotTracked();
         var attempt = 1;
         while (true)
         {
             try
             {
-                var result = await attemptAsync();
-                DetachAllBut(before);
-
-                return result;
+                return await attemptAsync();
             }
-            catch (Exception ex)
+            catch (Exception ex) when (attempt < MaxChunkAttempts && _leaseClassifier?.IsTransientDeadlock(ex) == true)
             {
-                // Never saved: the next attempt stages its own, and a caller that catches the error must not save it.
-                DetachAllBut(before);
-                RestoreValues(before);
-
-                if (attempt >= MaxChunkAttempts || _exceptionClassifier?.IsTransientDeadlock(ex) != true)
-                {
-                    throw;
-                }
-
+                _context.ChangeTracker.Clear();
                 attempt++;
-            }
-        }
-    }
-
-    // What the caller tracks in this context, with its values. Normally nothing (Warp's own context, rule 2.14), but
-    // the context can be the application's, with unsaved entities of its own.
-    private Dictionary<object, List<(string Name, object? Value, bool IsModified)>> SnapshotTracked() =>
-        _context.ChangeTracker.Entries()
-            .ToDictionary(
-                x => x.Entity,
-                x => x.Properties.Select(y => (y.Metadata.Name, y.CurrentValue, y.IsModified)).ToList(),
-                ReferenceEqualityComparer.Instance);
-
-    // A chunk leaves nothing of its own tracked, so the next one reads its parents fresh.
-    private void DetachAllBut(Dictionary<object, List<(string Name, object? Value, bool IsModified)>> before)
-    {
-        foreach (var entry in _context.ChangeTracker.Entries().Where(x => !before.ContainsKey(x.Entity)).ToList())
-        {
-            entry.State = EntityState.Detached;
-        }
-    }
-
-    // A requeue changes a tracked parent (JobCount, state). One the caller already tracked gets its values back, or
-    // the next attempt would count on top of the rolled-back one.
-    private void RestoreValues(Dictionary<object, List<(string Name, object? Value, bool IsModified)>> before)
-    {
-        foreach (var (entity, values) in before)
-        {
-            var entry = _context.Entry(entity);
-            foreach (var (name, value, isModified) in values)
-            {
-                var property = entry.Property(name);
-                if (!Equals(property.CurrentValue, value))
-                {
-                    property.CurrentValue = value;
-                }
-
-                if (property.IsModified != isModified)
-                {
-                    property.IsModified = isModified;
-                }
             }
         }
     }
@@ -834,10 +782,8 @@ public class JobCommandService<TContext> : IJobCommandService
             }
         }
 
-        // Accepted only once committed: a commit that fails leaves every entity in the state it was saved from.
-        await _context.SaveChangesAsync(acceptAllChangesOnSuccess: false);
+        await _context.SaveChangesAsync();
         await transaction.CommitAsync();
-        _context.ChangeTracker.AcceptAllChanges();
 
         return (result, queues, flippedForMeter);
     }
