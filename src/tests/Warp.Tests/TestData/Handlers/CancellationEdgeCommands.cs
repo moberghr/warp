@@ -117,13 +117,17 @@ public class CancelledThenPinnedCommand : IJobHandler<CancelledThenPinnedRequest
 
     public async Task HandleAsync(CancelledThenPinnedRequest message, CancellationToken cancellationToken)
     {
-        var cancelled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        await using var registration = cancellationToken.Register(cancelled.SetResult);
         _signal.Running.Release();
-        await cancelled.Task;
 
-        _signal.Running.Release();
-        await _signal.CanFinish.WaitAsync(CancellationToken.None);
-        cancellationToken.ThrowIfCancellationRequested();
+        try
+        {
+            await _signal.CanFinish.WaitAsync(cancellationToken);
+        }
+        catch (OperationCanceledException)
+        {
+            _signal.Running.Release();
+            await _signal.CanFinish.WaitAsync(CancellationToken.None);
+            throw;
+        }
     }
 }

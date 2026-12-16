@@ -147,11 +147,17 @@ public abstract class CancelJobIntegrationTestsBase : IntegrationTestBase
         var publisher = server.CreatePublisher();
         var jobId = await publisher.Enqueue(new FailsAfterReturningRequest());
         await publisher.SaveChangesAsync(ct);
-        (await barrier.Running.WaitAsync(TimeSpan.FromSeconds(5), ct)).ShouldBeTrue("the handler never started");
 
-        await server.CreateCommandService().CancelJob(jobId);
-
-        await WaitForStateAsync(server, jobId, State.Failed, barrier);
+        try
+        {
+            (await barrier.Running.WaitAsync(TimeSpan.FromSeconds(5), ct)).ShouldBeTrue("the handler never started");
+            await server.CreateCommandService().CancelJob(jobId);
+            await server.WaitForJobState(jobId, State.Failed);
+        }
+        finally
+        {
+            barrier.CanFinish.Release();
+        }
 
         (await server.GetJob(jobId)).CancellationMode.ShouldBe(CancellationMode.None);
         var failed = (await server.GetJobLogs(jobId)).Single(x => string.Equals(x.EventType, "Failed", StringComparison.Ordinal));
@@ -170,10 +176,10 @@ public abstract class CancelJobIntegrationTestsBase : IntegrationTestBase
         var publisher = server.CreatePublisher();
         var jobId = await publisher.Enqueue(new CancelledThenPinnedRequest());
         await publisher.SaveChangesAsync(ct);
-        (await barrier.Running.WaitAsync(TimeSpan.FromSeconds(5), ct)).ShouldBeTrue("the handler never started");
 
         try
         {
+            (await barrier.Running.WaitAsync(TimeSpan.FromSeconds(5), ct)).ShouldBeTrue("the handler never started");
             await server.CreateCommandService().CancelJob(jobId);
             (await barrier.Running.WaitAsync(TimeSpan.FromSeconds(5), ct)).ShouldBeTrue("the handler was never cancelled");
             await server.CreateCommandService().DeleteJob(jobId);
