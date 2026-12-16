@@ -1,6 +1,6 @@
 namespace Warp.Core.Models;
 
-public class CounterModel
+public sealed class CounterModel
 {
     public string Key { get; set; } = string.Empty;
 

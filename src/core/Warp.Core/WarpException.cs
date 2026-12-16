@@ -1,6 +1,6 @@
 namespace Warp.Core;
 
-public class WarpException : Exception
+public sealed class WarpException : Exception
 {
     public WarpException(string message)
         : base(message)

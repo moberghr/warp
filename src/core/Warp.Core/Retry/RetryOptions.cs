@@ -1,6 +1,6 @@
 namespace Warp.Core.Retry;
 
-public class RetryOptions
+public sealed class RetryOptions
 {
     public int MaxRetries { get; set; }
 

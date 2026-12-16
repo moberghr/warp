@@ -3,7 +3,7 @@ using Warp.Core.Handlers;
 
 namespace Warp.Core.NoRestart;
 
-public class NoRestartPublishBehavior<T> : IPublishPipelineBehavior<T>
+internal sealed class NoRestartPublishBehavior<T> : IPublishPipelineBehavior<T>
 {
     // Static on a generic type ⇒ one cached value per closed T. A normal (non-throwing)
     // classification is cached after the first successful call. PublicationOnly ensures

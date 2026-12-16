@@ -2,7 +2,7 @@ using Microsoft.EntityFrameworkCore;
 
 namespace Warp.Core;
 
-public static class PagedListExtensions
+internal static class PagedListExtensions
 {
     public static async Task<PagedList<T>> ToPagedListAsync<T>(this IQueryable<T> query, BaseListRequest request, CancellationToken ct = default)
         where T : class
@@ -64,7 +64,7 @@ public static class PagedListExtensions
 /// a worker's history) costs a scan of every row the page skips, on every refresh.
 /// <see cref="HasMore"/> is enough for previous/next paging.
 /// </remarks>
-public class PagedSlice<T>
+public sealed class PagedSlice<T>
 {
     /// <summary>
     /// The page's rows.
@@ -87,7 +87,7 @@ public class PagedSlice<T>
     public int PageSize { get; set; }
 }
 
-public class PagedList<T>
+public sealed class PagedList<T>
 {
     public PagedList(int totalCount, List<T> items, int pageCount)
     {
@@ -103,7 +103,7 @@ public class PagedList<T>
     public List<T> Items { get; set; }
 }
 
-public class BaseListRequest
+public sealed class BaseListRequest
 {
     public int Page { get; set; }
 

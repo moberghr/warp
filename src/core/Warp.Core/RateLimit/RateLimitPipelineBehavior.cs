@@ -7,7 +7,7 @@ using Warp.Core.Policies;
 
 namespace Warp.Core.RateLimit;
 
-public class RateLimitPipelineBehavior<TRequest, TResponse> : IPipelineBehavior<TRequest, TResponse>
+internal class RateLimitPipelineBehavior<TRequest, TResponse> : IPipelineBehavior<TRequest, TResponse>
     where TRequest : IRequest<TResponse>
 {
     private readonly IJobContext _jobContext;

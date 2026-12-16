@@ -231,7 +231,7 @@ public static class WarpTelemetry
         description: "Age (seconds) of the oldest Enqueued job per queue, sampled by the BacklogSampler. Tags: queue, application (when set).");
 
     /// <summary>Replaces the per-queue backlog snapshot the ObservableGauges report. Called each sample tick.</summary>
-    public static void SetBacklogSnapshot(IReadOnlyList<BacklogSample> snapshot) => _backlogSnapshot = snapshot;
+    internal static void SetBacklogSnapshot(IReadOnlyList<BacklogSample> snapshot) => _backlogSnapshot = snapshot;
 
     /// <summary>
     /// Starts the consumer activity for handler execution when an <see cref="ActivityListener"/>

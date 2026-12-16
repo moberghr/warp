@@ -28,7 +28,7 @@ public interface IDeployVerdictService
 }
 
 /// <summary><see cref="IDeployVerdictService"/> over the existing read services: it adds no query of its own.</summary>
-public sealed class DeployVerdictService : IDeployVerdictService
+internal sealed class DeployVerdictService : IDeployVerdictService
 {
     private readonly IApplicationDeployQueryService _applications;
     private readonly IMetricBoardQueryService _board;

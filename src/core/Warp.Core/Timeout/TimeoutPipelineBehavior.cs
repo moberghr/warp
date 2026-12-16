@@ -6,7 +6,7 @@ using Warp.Core.Policies;
 
 namespace Warp.Core.Timeout;
 
-public class TimeoutPipelineBehavior<TRequest, TResponse> : IPipelineBehavior<TRequest, TResponse>
+internal sealed class TimeoutPipelineBehavior<TRequest, TResponse> : IPipelineBehavior<TRequest, TResponse>
     where TRequest : IRequest<TResponse>
 {
     // Static on a generic type = one flag per request type per warning, which is the dedupe these warnings want.

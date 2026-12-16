@@ -6,7 +6,7 @@ using Warp.Core.Logging;
 
 namespace Warp.Core.Handlers;
 
-public static class MediatorDispatcher
+internal static class MediatorDispatcher
 {
     private static readonly ConcurrentDictionary<Type, MethodInfo> _typedPipelineMethodCache = new();
     private static readonly ConcurrentDictionary<Type, MethodInfo> _typedStreamPipelineMethodCache = new();

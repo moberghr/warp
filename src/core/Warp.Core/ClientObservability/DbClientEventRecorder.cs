@@ -10,7 +10,7 @@ namespace Warp.Core.ClientObservability;
 /// is full (drop-by-design; the ingest endpoint increments <c>warp.client.events.dropped</c>), so a browser
 /// beacon is never blocked or failed by a slow database.
 /// </summary>
-public sealed class DbClientEventRecorder : IClientEventRecorder
+internal sealed class DbClientEventRecorder : IClientEventRecorder
 {
     internal const int DefaultCapacity = 10_000;
 

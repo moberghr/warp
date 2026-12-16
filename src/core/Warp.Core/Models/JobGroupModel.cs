@@ -31,7 +31,7 @@ public class JobGroupModel
     public int FailedJobs { get; set; }
 }
 
-public class JobGroupDetailModel : JobGroupModel
+public sealed class JobGroupDetailModel : JobGroupModel
 {
     public Guid? ParentJobId { get; set; }
 
@@ -58,7 +58,7 @@ public class JobGroupDetailModel : JobGroupModel
     public List<JobLogModel> Logs { get; set; } = [];
 }
 
-public class ContinuationInfo
+public sealed class ContinuationInfo
 {
     public Guid Id { get; set; }
 

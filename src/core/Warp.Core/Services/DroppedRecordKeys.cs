@@ -9,7 +9,7 @@ namespace Warp.Core.Services;
 /// last N hours" (which returns to zero as buckets age out) rather than a sticky lifetime total, and it rolls up
 /// through the generic <see cref="MetricTiers"/> reader/rollup like every other tiered series.
 /// </summary>
-public static class DroppedRecordKeys
+internal static class DroppedRecordKeys
 {
     public const string Prefix = "warpsys:records-dropped";
 
