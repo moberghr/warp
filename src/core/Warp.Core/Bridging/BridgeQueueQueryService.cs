@@ -1,7 +1,6 @@
 using System.Globalization;
 using Microsoft.EntityFrameworkCore;
 using Warp.Core.BackgroundServices;
-using Warp.Core.Data;
 using Warp.Core.Data.Entities;
 using Warp.Core.Entities;
 using Warp.Core.Enums;
@@ -132,7 +131,7 @@ internal sealed class BridgeQueueQueryService : IBridgeQueueQueryService
             .ToList();
 
         var warpQueues = new List<BridgeWarpQueueWaitModel>();
-        foreach (var warpQueue in queue.Listeners.Select(x => x.Queue ?? _defaultQueue).Distinct(StoreKeyComparer.ForNames(_context)))
+        foreach (var warpQueue in queue.Listeners.Select(x => x.Queue ?? _defaultQueue).Distinct(StringComparer.Ordinal))
         {
             warpQueues.Add(await WarpQueueWaitAsync(warpQueue, from, to, ct));
         }
@@ -366,38 +365,20 @@ internal sealed class BridgeQueueQueryService : IBridgeQueueQueryService
             .Where(x => x.Key.StartsWith(BridgeListenerStats.IdentityPrefix) || x.Key.StartsWith(BridgeListenerStats.SendIdentityPrefix) || x.Key.StartsWith(BridgeListenerStats.GaugePrefix))
             .Select(x => new { x.Key, x.Value })
             .ToListAsync(ct);
+        var gauges = identities.ToDictionary(x => x.Key, x => x.Value, StringComparer.Ordinal);
 
-        // Gauge keys are matched as the database compares them: a row keeps the spelling it was first written with.
-        var keyComparer = StoreKeyComparer.For(_context);
-        var nameComparer = StoreKeyComparer.ForNames(_context);
-        var gauges = new Dictionary<string, long>(keyComparer);
-        foreach (var row in identities)
-        {
-            gauges.TryAdd(row.Key, row.Value);
-        }
-
-        // For the same reason two spellings of a name are one listener, but only on one queue: broker names can be case
-        // sensitive, and "sqs:Orders" and "sqs:orders" on two addresses are two listeners to show.
         var listeners = new Dictionary<string, (BridgeListenerRegistration Listener, DateTime? SeenAt)>(StringComparer.Ordinal);
-        string KeyOf(BridgeListenerRegistration listener) => listeners
-            .Where(x => nameComparer.Equals(x.Key, listener.Name))
-            .Where(x => string.Equals(x.Value.Listener.Kind, listener.Kind, StringComparison.Ordinal))
-            .Where(x => string.Equals(x.Value.Listener.Address, listener.Address, StringComparison.Ordinal))
-            .Select(x => x.Key)
-            .FirstOrDefault() ?? listener.Name;
-
         foreach (var row in identities.Where(x => x.Value >= since))
         {
             if (BridgeListenerStats.ParseIdentity(row.Key) is { } listener)
             {
-                listeners[KeyOf(listener)] = (listener, BridgeListenerStats.ToTime(row.Value));
+                listeners[listener.Name] = (listener, BridgeListenerStats.ToTime(row.Value));
             }
         }
 
         foreach (var listener in _listeners)
         {
-            var key = KeyOf(listener);
-            listeners[key] = (listener, listeners.TryGetValue(key, out var known) ? known.SeenAt : null);
+            listeners[listener.Name] = (listener, listeners.TryGetValue(listener.Name, out var known) ? known.SeenAt : null);
         }
 
         var sentTo = _sends
@@ -420,7 +401,7 @@ internal sealed class BridgeQueueQueryService : IBridgeQueueQueryService
             .Select(x =>
             {
                 var statuses = instances
-                    .Where(y => nameComparer.Equals(y.ServiceName, x.Listener.Name))
+                    .Where(y => string.Equals(y.ServiceName, x.Listener.Name, StringComparison.Ordinal))
                     .Select(y => y.Status)
                     .ToList();
                 var lastReceive = BridgeListenerStats.ToTime(gauges.TryGetValue(BridgeListenerStats.LastReceive(x.Listener.Name), out var r) ? r : null);
@@ -498,7 +479,6 @@ internal sealed class BridgeQueueQueryService : IBridgeQueueQueryService
     private async Task<BridgeWarpQueueWaitModel> WarpQueueWaitAsync(string queue, DateTime from, DateTime to, CancellationToken ct)
     {
         var prefix = $"{QueueWaitKeys.Prefix}:{QueueWaitKeys.Sanitize(queue)}:";
-        var keyComparer = StoreKeyComparer.For(_context);
         var patterns = BucketKeyFilters.ForWindow(from, to, MaxDayPatterns);
         var folded = await BucketKeyFilters.WhereKeyLikeAny(_context.Set<Statistic>().AsNoTracking(), x => x.Key, patterns)
             .Where(x => x.Key.StartsWith(prefix))
@@ -521,13 +501,11 @@ internal sealed class BridgeQueueQueryService : IBridgeQueueQueryService
                 continue;
             }
 
-            // Matched as the database compared them in the reads above: a row may hold another spelling of the queue.
-            var lastColon = baseKey.LastIndexOf(':');
-            if (keyComparer.Equals(baseKey, countKey))
+            if (string.Equals(baseKey, countKey, StringComparison.Ordinal))
             {
                 claimed += row.Value;
             }
-            else if (keyComparer.Equals(baseKey[..(lastColon + 1)], pctPrefix) && int.TryParse(baseKey[(lastColon + 1)..], System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var bound))
+            else if (baseKey.StartsWith(pctPrefix, StringComparison.Ordinal) && int.TryParse(baseKey[pctPrefix.Length..], System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var bound))
             {
                 histogram[bound] = histogram.GetValueOrDefault(bound) + row.Value;
             }

@@ -123,98 +123,39 @@ public abstract class TopologyLanesTestsBase : IAsyncLifetime
         badges.Backlog.ShouldBe(14);
     }
 
-    // The gauge and the objective name the queue "default"; the node's jobs ran on one or both spellings of it.
-    [TimedTheory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task GetTopology_QueueSpelledInAnotherCase_CountsItsGaugeOnce(bool both)
+    // On SQL Server the backlog sampler updates the stored gauge whatever case the job table returns the queue in, so
+    // the gauge can keep another spelling than the node's. PostgreSQL and SQLite compare exactly: two queues there.
+    [TimedFact]
+    public async Task GetTopology_BacklogGaugeStoredInAnotherCase_MatchesAsTheDatabaseCompares()
     {
         var ctx = _fixture.CreateContext();
-        var upper = NewJob(Invoice, Now.AddMinutes(-5));
-        upper.Queue = "Default";
-        ctx.Set<Job>().Add(upper);
-        if (both)
-        {
-            ctx.Set<Job>().Add(NewJob(Invoice, Now.AddMinutes(-4)));
-        }
-
-        var objective = new SloDefinition { Name = "queue", Kind = SloKind.QueueWaitLatency, Dimension = "default", TargetValue = 1000, Percentile = 95, WindowSeconds = 3600 };
-        ctx.Set<SloDefinition>().Add(objective);
-        ctx.Set<Statistic>().Add(new Statistic { Key = QueueBacklogKeys.Total("default", QueueBacklogKeys.DepthToken), Value = 14 });
-        await ctx.SaveChangesAsync(Ct);
-        ctx.Set<SloEvaluation>().Add(Evaluation(objective.Id, SloState.Breaching));
+        ctx.Set<Job>().Add(NewJob(Invoice, Now.AddMinutes(-5)));
+        ctx.Set<Statistic>().Add(new Statistic { Key = QueueBacklogKeys.Total("Default", QueueBacklogKeys.DepthToken), Value = 14 });
         await ctx.SaveChangesAsync(Ct);
 
         var result = await Service().GetTopology(LastHour, Ct);
 
-        var matches = both || _fixture.CreateContext().Database.IsSqlServer();
         var badges = result.Nodes.Single(x => string.Equals(x.Id, $"job:{Invoice}", StringComparison.Ordinal)).Badges;
         badges.ShouldNotBeNull();
-        badges.Backlog.ShouldBe(matches ? 14 : 0);
-        badges.Slo.ShouldBe(matches ? "Breaching" : null);
+        badges!.Backlog.ShouldBe(_fixture.CreateContext().Database.IsSqlServer() ? 14 : 0);
     }
 
-    // The sampler groups the jobs by the Queue column, where SQL Server takes "default " and "default" for one queue and
-    // may hand back either; inside the gauge's key the space makes another key.
+    // A job type that ran on two spellings of one queue lists both; on SQL Server they share the one stored gauge, and
+    // everywhere the gauge is stored under one of them, so the node counts it once.
     [TimedFact]
-    public async Task GetTopology_GaugeStoredWithATrailingSpace_IsTheQueuesWhereTheDatabaseSaysSo()
+    public async Task GetTopology_NodeOnTwoSpellingsOfItsQueue_CountsTheGaugeOnce()
     {
         var ctx = _fixture.CreateContext();
-        ctx.Set<Job>().Add(NewJob(Invoice, Now.AddMinutes(-5)));
-        ctx.Set<Statistic>().Add(new Statistic { Key = QueueBacklogKeys.Total("default ", QueueBacklogKeys.DepthToken), Value = 14 });
+        var other = NewJob(Invoice, Now.AddMinutes(-4));
+        other.Queue = "Default";
+        ctx.Set<Job>().AddRange(NewJob(Invoice, Now.AddMinutes(-5)), other);
+        ctx.Set<Statistic>().Add(new Statistic { Key = QueueBacklogKeys.Total("Default", QueueBacklogKeys.DepthToken), Value = 14 });
         await ctx.SaveChangesAsync(Ct);
 
         var result = await Service().GetTopology(LastHour, Ct);
 
-        var node = result.Nodes.Single(x => string.Equals(x.Id, $"job:{Invoice}", StringComparison.Ordinal));
-        node.Badges.ShouldNotBeNull().Backlog.ShouldBe(_fixture.CreateContext().Database.IsSqlServer() ? 14 : 0);
-    }
-
-    // A type-scoped objective names the job type and, optionally, the application that runs it.
-    [TimedTheory]
-    [InlineData("shop-worker", true)]
-    [InlineData("SHOP-WORKER", false)]
-    public async Task GetTopology_ObjectiveSpelledInAnotherCase_BadgesTheNodeWhereTheDatabaseSaysSo(string application, bool otherType)
-    {
-        var ctx = _fixture.CreateContext();
-        ctx.Set<Job>().Add(NewJob(Invoice, Now.AddMinutes(-5)));
-        ctx.Set<Statistic>().Add(Executions("shop-worker", Invoice, 3));
-        var type = JobStatsKeys.Sanitize(otherType ? Invoice.ToUpperInvariant() : Invoice);
-        var objective = new SloDefinition { Name = "invoices", Kind = SloKind.SuccessRate, Dimension = type, Application = application, TargetValue = 0.99, WindowSeconds = 3600 };
-        ctx.Set<SloDefinition>().Add(objective);
-        await ctx.SaveChangesAsync(Ct);
-        ctx.Set<SloEvaluation>().Add(Evaluation(objective.Id, SloState.Breaching));
-        await ctx.SaveChangesAsync(Ct);
-
-        var result = await Service().GetTopology(LastHour, Ct);
-
-        var node = result.Nodes.Single(x => string.Equals(x.Id, $"job:{Invoice}", StringComparison.Ordinal));
-        node.Application.ShouldBe("shop-worker");
-        node.Badges.ShouldNotBeNull().Slo.ShouldBe(_fixture.CreateContext().Database.IsSqlServer() ? "Breaching" : null);
-    }
-
-    [TimedFact]
-    public async Task GetTopology_ExecutorSpelledInTwoCases_IsOneLaneWhereTheDatabaseSaysSo()
-    {
-        var ctx = _fixture.CreateContext();
-        ctx.Set<Job>().Add(NewJob(Invoice, Now.AddMinutes(-20)));
-        ctx.Set<Statistic>().AddRange(Executions("Shop-Worker", Invoice, 3), Executions("shop-batch", Invoice.ToUpperInvariant(), 1));
-        var failed = Executions("shop-worker", Invoice, 1);
-        ctx.Set<Counter>().Add(new Counter { Key = failed.Key.Replace($":{JobStatsKeys.SucceededToken}:", $":{JobStatsKeys.FailedToken}:", StringComparison.Ordinal), Value = 1 });
-        await ctx.SaveChangesAsync(Ct);
-
-        var result = await Service().GetTopology(LastHour with { Application = "shop-worker" }, Ct);
-
-        if (!_fixture.CreateContext().Database.IsSqlServer())
-        {
-            result.Nodes.ShouldBeEmpty();
-
-            return;
-        }
-
-        var node = result.Nodes.Single(x => string.Equals(x.Id, $"job:{Invoice}", StringComparison.Ordinal));
-        node.Application.ShouldBe("Shop-Worker");
-        node.OtherApplications.ShouldBe(["shop-batch"]);
+        var badges = result.Nodes.Single(x => string.Equals(x.Id, $"job:{Invoice}", StringComparison.Ordinal)).Badges;
+        (badges?.Backlog).ShouldBe(14);
     }
 
     [TimedFact]
@@ -243,36 +184,6 @@ public abstract class TopologyLanesTestsBase : IAsyncLifetime
     public async Task GetTopology_ComparePreviousPastRetention_Throws()
     {
         await Should.ThrowAsync<TopologyQueryValidationException>(() => Service().GetTopology(new TopologyQuery { Range = "24h", Compare = "previous" }, Ct));
-    }
-
-    // The job types and the applications of the rows themselves are spelled in two cases: one node, and its lane is
-    // chosen from the executions of both spellings together.
-    [TimedFact]
-    public async Task GetTopology_JobTypeSpelledInTwoCases_IsOneNodeWhereTheDatabaseSaysSo()
-    {
-        var ctx = _fixture.CreateContext();
-        var parent = NewJob(Invoice.ToUpperInvariant(), Now.AddMinutes(-20));
-        var child = NewJob("Shop.Ship, Shop", Now.AddMinutes(-10));
-        child.SpawnedByJobId = parent.Id = Guid.NewGuid();
-        ctx.Set<Job>().AddRange(NewJob(Invoice, Now.AddMinutes(-5)), parent, child);
-        ctx.Set<Statistic>().AddRange(Executions("shop-worker", Invoice, 3), Executions("shop-batch", Invoice.ToUpperInvariant(), 5));
-        await ctx.SaveChangesAsync(Ct);
-
-        var result = await Service().GetTopology(LastHour, Ct);
-
-        var nodes = result.Nodes.Where(x => string.Equals(x.Id, $"job:{Invoice}", StringComparison.OrdinalIgnoreCase)).ToList();
-        if (!_fixture.CreateContext().Database.IsSqlServer())
-        {
-            nodes.Select(x => x.Application).ShouldBe(["shop-worker", "shop-batch"], ignoreOrder: true);
-
-            return;
-        }
-
-        var node = nodes.ShouldHaveSingleItem();
-        node.Count.ShouldBe(2);
-        node.Application.ShouldBe("shop-batch");
-        node.OtherApplications.ShouldBe(["shop-worker"]);
-        result.Edges.Single(x => string.Equals(x.Target, "job:Shop.Ship, Shop", StringComparison.Ordinal)).Source.ShouldBe(node.Id);
     }
 
     private static Job NewJob(string type, DateTime createTime, State state = State.Completed) => new()

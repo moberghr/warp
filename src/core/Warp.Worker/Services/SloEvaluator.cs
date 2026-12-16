@@ -206,7 +206,7 @@ public sealed class SloEvaluator<TContext> : IServerTask
         var shortStart = ShortWindowStart(def, now);
         long succW = 0, failW = 0, succS = 0, failS = 0;
 
-        foreach (var (token, bucket, value) in ReadJobstatHistory(def, await LoadMergedAsync(JobstatPrefix(def), cache, ct), StoreKeyComparer.ForNames(_context)))
+        foreach (var (token, bucket, value) in ReadJobstatHistory(def, await LoadMergedAsync(JobstatPrefix(def), cache, ct)))
         {
             var inW = bucket >= windowStart;
             var inS = bucket >= shortStart;
@@ -291,7 +291,6 @@ public sealed class SloEvaluator<TContext> : IServerTask
 
         var app = def.Application is null ? null : DeadlineKeys.Sanitize(def.Application);
         var prefix = app is null ? DeadlineKeys.Prefix + ":" : DeadlineKeys.AppPrefix + ":" + app + ":";
-        var keyComparer = StoreKeyComparer.ForNames(_context);
 
         foreach (var row in await LoadMergedAsync(prefix, cache, ct))
         {
@@ -299,14 +298,14 @@ public sealed class SloEvaluator<TContext> : IServerTask
             DateTime bucket;
             if (app is null)
             {
-                if (!DeadlineKeys.TryParseHistory(row.Key, out var type, out token, out _, out bucket) || !keyComparer.Equals(type, def.Dimension))
+                if (!DeadlineKeys.TryParseHistory(row.Key, out var type, out token, out _, out bucket) || !string.Equals(type, def.Dimension, StringComparison.Ordinal))
                 {
                     continue;
                 }
             }
             else
             {
-                if (!DeadlineKeys.TryParseAppHistory(row.Key, out _, out var type, out token, out _, out bucket) || !keyComparer.Equals(type, def.Dimension))
+                if (!DeadlineKeys.TryParseAppHistory(row.Key, out _, out var type, out token, out _, out bucket) || !string.Equals(type, def.Dimension, StringComparison.Ordinal))
                 {
                     continue;
                 }
@@ -340,12 +339,11 @@ public sealed class SloEvaluator<TContext> : IServerTask
         var recent = new Dictionary<int, long>();
 
         // Windowed percentile from the tiered pcth histogram (§8.30) — the recent (fine) buckets give fast-burn.
-        var keyComparer = StoreKeyComparer.ForNames(_context);
         foreach (var row in await LoadMergedAsync(JobStatsKeys.Prefix + ":", cache, ct))
         {
             if (JobStatsKeys.TryParsePctHistory(row.Key, out var dim, out var id, out var upperMs, out _, out var bucket)
                 && string.Equals(dim, JobStatsKeys.TypeMarker, StringComparison.Ordinal)
-                && keyComparer.Equals(id, def.Dimension))
+                && string.Equals(id, def.Dimension, StringComparison.Ordinal))
             {
                 if (bucket >= windowStart)
                 {
@@ -1106,7 +1104,7 @@ public sealed class SloEvaluator<TContext> : IServerTask
     // Returns each matching jobstat history bucket as (token, bucket-start, value). Bucket-start is the tier's
     // bucket start (fine 5-min / hourly / daily, §8.30) — the caller sums buckets whose start falls in the
     // window, and the recent (fine) buckets populate the short fast-burn window.
-    private static IEnumerable<(string Token, DateTime Bucket, long Value)> ReadJobstatHistory(SloDefinition def, IReadOnlyList<KeyVal> rows, IEqualityComparer<string> keyComparer)
+    private static IEnumerable<(string Token, DateTime Bucket, long Value)> ReadJobstatHistory(SloDefinition def, IReadOnlyList<KeyVal> rows)
     {
         foreach (var row in rows)
         {
@@ -1114,14 +1112,14 @@ public sealed class SloEvaluator<TContext> : IServerTask
             {
                 if (JobStatsKeys.TryParseHistory(row.Key, out var dim, out var id, out var token, out _, out var bucket)
                     && string.Equals(dim, JobStatsKeys.TypeMarker, StringComparison.Ordinal)
-                    && keyComparer.Equals(id, def.Dimension))
+                    && string.Equals(id, def.Dimension, StringComparison.Ordinal))
                 {
                     yield return (token, bucket, row.Value);
                 }
             }
             else if (JobStatsKeys.TryParseAppHistory(row.Key, out _, out var dim, out var id, out var token, out _, out var bucket)
                 && string.Equals(dim, JobStatsKeys.TypeMarker, StringComparison.Ordinal)
-                && keyComparer.Equals(id, def.Dimension))
+                && string.Equals(id, def.Dimension, StringComparison.Ordinal))
             {
                 yield return (token, bucket, row.Value);
             }

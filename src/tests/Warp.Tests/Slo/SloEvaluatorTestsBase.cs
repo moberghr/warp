@@ -97,25 +97,6 @@ public abstract class SloEvaluatorTestsBase : IAsyncLifetime
         (eval.State == SloState.Breaching).ShouldBe(sqlServer);
     }
 
-    // Type-scoped objectives read their rows by a prefix the database matches, then match the type again in memory.
-    [TimedTheory]
-    [InlineData(SloKind.SuccessRate)]
-    [InlineData(SloKind.ExecutionLatency)]
-    [InlineData(SloKind.DeadlineAttainment)]
-    public async Task Evaluate_JobTypeStoredInAnotherCase_MatchesAsTheDatabaseCompares(SloKind kind)
-    {
-        var id = await SeedObjectiveAsync(kind, "myjob", kind == SloKind.ExecutionLatency ? 30_000 : 0.99);
-        await SeedJobstatAsync("MyJob", succeeded: 50, failed: 50);
-        await SeedExecPctAsync("MyJob", upperMs: 60_000, count: 100);
-        await SeedDeadlineAsync("MyJob", count: 100, miss: 50);
-
-        await RunAsync(new SpyNotifier());
-
-        var eval = await EvalAsync(id);
-        eval.ShouldNotBeNull();
-        eval.State.ShouldBe(_fixture.CreateContext().Database.IsSqlServer() ? SloState.Breaching : SloState.NoData);
-    }
-
     [TimedFact]
     public async Task Evaluate_AcknowledgedBreach_DoesNotFire()
     {

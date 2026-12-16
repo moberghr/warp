@@ -2,7 +2,6 @@ using System.Globalization;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Warp.Core.Adapters;
-using Warp.Core.Data;
 using Warp.Core.Data.Entities;
 using Warp.Core.Endpoints;
 using Warp.Core.Entities;
@@ -126,7 +125,6 @@ public sealed partial class TopologyQueryService<TContext>
             .Select(x => x.Name)
             .ToListAsync(ct);
 
-        // The filter matches as the database compares names, so a call is given its definition's spelling, not its row's.
         var calls = new List<TopologyAdapterCall>();
         foreach (var name in names)
         {
@@ -138,7 +136,7 @@ public sealed partial class TopologyQueryService<TContext>
                 .OrderByDescending(x => x.Timestamp)
                 .Take(_maxAdapterRows + 1)
                 .Select(x =>
-                    new TopologyAdapterCall(x.Id, name, x.Operation, x.Application, x.Timestamp, x.Outcome, x.DurationMs, x.TraceId))
+                    new TopologyAdapterCall(x.Id, x.AdapterName, x.Operation, x.Application, x.Timestamp, x.Outcome, x.DurationMs, x.TraceId))
                 .ToListAsync(ct));
         }
 
@@ -154,17 +152,12 @@ public sealed partial class TopologyQueryService<TContext>
     // recorder. Counters are hourly, so the keep ratio compares counters and rows over the same WHOLE hours: from the hour
     // of the window's start to the end of the hour holding its end (rows past `to` in that hour are counted too, so a
     // window ending mid-hour is not read as sampled). One grouped row count for every adapter, not one per adapter.
-    private async Task<Dictionary<string, TopologySampling>> LoadAdapterSampling(DateTime spanStart, DateTime spanEnd, List<string> adapters, StoreKeySpellings spellings, CancellationToken ct)
+    private async Task<Dictionary<string, TopologySampling>> LoadAdapterSampling(DateTime spanStart, DateTime spanEnd, IEnumerable<string> adapters, CancellationToken ct)
     {
-        if (adapters.Count == 0)
+        var wanted = adapters.ToList();
+        if (wanted.Count == 0)
         {
             return new Dictionary<string, TopologySampling>(StringComparer.Ordinal);
-        }
-
-        // The definitions' spellings first, so they are the ones shown.
-        foreach (var adapter in adapters)
-        {
-            spellings.Of(StoreKeyDimension.Adapter, adapter);
         }
 
         var successToken = AdapterCounterKeys.OutcomeToken(AdapterCallOutcome.Success);
@@ -176,7 +169,7 @@ public sealed partial class TopologyQueryService<TContext>
             .Where(x => x.Hour >= spanStart)
             .Where(x => x.Hour < spanEnd)
             .Where(x => !string.Equals(x.Outcome, AdapterCounterKeys.DurationToken, StringComparison.Ordinal))
-            .GroupBy(x => spellings.Of(StoreKeyDimension.Adapter, x.Adapter), StringComparer.Ordinal)
+            .GroupBy(x => x.Adapter, StringComparer.Ordinal)
             .ToDictionary(
                 x => x.Key,
                 x => (Successes: x.Where(y => string.Equals(y.Outcome, successToken, StringComparison.Ordinal)).Sum(y => y.Value), Failures: x.Where(y => !string.Equals(y.Outcome, successToken, StringComparison.Ordinal)).Sum(y => y.Value)),
@@ -184,7 +177,7 @@ public sealed partial class TopologyQueryService<TContext>
 
         var rows = await _context.Set<AdapterCallLog>()
             .AsNoTracking()
-            .Where(x => EF.Parameter(adapters).Contains(x.AdapterName))
+            .Where(x => EF.Parameter(wanted).Contains(x.AdapterName))
             .Where(x => x.Timestamp >= spanStart)
             .Where(x => x.Timestamp < spanEnd)
             .GroupBy(x => new { x.AdapterName, Success = x.Outcome == AdapterCallOutcome.Success })
@@ -192,7 +185,16 @@ public sealed partial class TopologyQueryService<TContext>
                 new { x.Key.AdapterName, x.Key.Success, Count = x.LongCount() })
             .ToListAsync(ct);
 
-        return TopologySamplings.ByAdapter(adapters, spellings, counters, rows.ConvertAll(x => (x.AdapterName, x.Success, x.Count)));
+        return wanted.ToDictionary(
+            x => x,
+            x =>
+            {
+                var counted = counters.GetValueOrDefault(x);
+                var kept = rows.Where(y => string.Equals(y.AdapterName, x, StringComparison.Ordinal)).ToList();
+
+                return Sampling(counted.Successes, counted.Failures, kept.Where(y => y.Success).Sum(y => y.Count), kept.Where(y => !y.Success).Sum(y => y.Count));
+            },
+            StringComparer.Ordinal);
     }
 
     // Every route with rows in the covered window, with its window counts (by application) and the keep ratio from the
@@ -200,7 +202,7 @@ public sealed partial class TopologyQueryService<TContext>
     // grouped row read seeks the (Method, RouteTemplate, Timestamp) index with IN lists instead of scanning the table.
     // An endpoint node's numbers are its WINDOW rows scaled by that ratio, never the hour-snapped counters, so a
     // previous window does not borrow the current window's traffic from a shared hour.
-    private async Task<Dictionary<string, TopologyEndpointStats>> LoadEndpointStats(DateTime from, DateTime to, DateTime spanStart, DateTime spanEnd, StoreKeySpellings spellings, CancellationToken ct)
+    private async Task<Dictionary<string, TopologyEndpointStats>> LoadEndpointStats(DateTime from, DateTime to, DateTime spanStart, DateTime spanEnd, CancellationToken ct)
     {
         var successToken = EndpointCounterKeys.OutcomeToken(AdapterCallOutcome.Success);
         var counters = (await LoadHistory($"{EndpointCounterKeys.Prefix}:", spanStart, spanEnd, ct))
@@ -211,7 +213,7 @@ public sealed partial class TopologyQueryService<TContext>
             .Where(x => x.Hour >= spanStart)
             .Where(x => x.Hour < spanEnd)
             .Where(x => !string.Equals(x.Outcome, EndpointCounterKeys.DurationToken, StringComparison.Ordinal))
-            .GroupBy(x => spellings.Of(StoreKeyDimension.Route, x.Route), StringComparer.Ordinal)
+            .GroupBy(x => x.Route, StringComparer.Ordinal)
             .ToDictionary(
                 x => x.Key,
                 x => (Successes: x.Where(y => string.Equals(y.Outcome, successToken, StringComparison.Ordinal)).Sum(y => y.Value), Failures: x.Where(y => !string.Equals(y.Outcome, successToken, StringComparison.Ordinal)).Sum(y => y.Value)),
@@ -235,24 +237,37 @@ public sealed partial class TopologyQueryService<TContext>
             .ToListAsync(ct);
 
         return rows
-            .GroupBy(x => spellings.Of(StoreKeyDimension.Route, TopologyGraphBuilder.EndpointName(x.Method, x.RouteTemplate)), StringComparer.Ordinal)
+            .GroupBy(x => TopologyGraphBuilder.EndpointName(x.Method, x.RouteTemplate), StringComparer.Ordinal)
             .Where(x => x.Any(y => y.InWindow))
             .ToDictionary(
                 x => x.Key,
                 x =>
                 {
                     var counted = counters.GetValueOrDefault(x.Key);
-                    var sampling = TopologySamplings.Of(counted.Successes, counted.Failures, x.Where(y => y.Success).Sum(y => y.Count), x.Where(y => !y.Success).Sum(y => y.Count));
+                    var sampling = Sampling(counted.Successes, counted.Failures, x.Where(y => y.Success).Sum(y => y.Count), x.Where(y => !y.Success).Sum(y => y.Count));
                     var window = x.Where(y => y.InWindow).ToList();
                     var application = window
                         .Where(y => y.Application is not null)
-                        .GroupBy(y => spellings.Of(StoreKeyDimension.Application, y.Application!), StringComparer.Ordinal)
+                        .GroupBy(y => y.Application!, StringComparer.Ordinal)
                         .MaxBy(y => y.Sum(z => z.Count))
                         ?.Key;
 
                     return new TopologyEndpointStats(window.Where(y => y.Success).Sum(y => y.Count), window.Where(y => !y.Success).Sum(y => y.Count), application, sampling);
                 },
                 StringComparer.Ordinal);
+    }
+
+    // Failures are never sampled, so a counter/row gap in failures means rows were trimmed or dropped (lower bound), and
+    // the success ratio is the keep ratio (sampling, and any trimming of successes, scaled back up).
+    private static TopologySampling Sampling(long counterSuccesses, long counterFailures, long rowSuccesses, long rowFailures)
+    {
+        var lowerBound = counterFailures > rowFailures;
+        if (rowSuccesses == 0)
+        {
+            return new TopologySampling(1, SuccessesNotRecorded: counterSuccesses > 0, lowerBound);
+        }
+
+        return new TopologySampling(Math.Max(1, (double)counterSuccesses / rowSuccesses), SuccessesNotRecorded: false, lowerBound);
     }
 
     // Folded Statistic rows plus the Counter rows not yet folded, so the current hour is not missing (the same read

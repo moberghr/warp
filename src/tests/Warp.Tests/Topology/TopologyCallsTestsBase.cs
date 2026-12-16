@@ -1,5 +1,4 @@
 using System.Text.Json;
-using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Time.Testing;
 using Shouldly;
 using Warp.Core;
@@ -125,28 +124,6 @@ public abstract class TopologyCallsTestsBase : IAsyncLifetime
         edge.Source.ShouldBe(TopologyNodeKinds.External);
         edge.Count.ShouldBe(11);
         edge.Estimated.ShouldBeTrue();
-    }
-
-    // The counters hold the adapter and the route under another spelling than the rows do: where the database holds the
-    // two as one, the keep ratio still applies (10 counted, 1 kept).
-    [TimedFact]
-    public async Task GetTopology_CountersSpelledUnlikeTheRows_ScaleThemWhereTheDatabaseSaysSo()
-    {
-        var ctx = _fixture.CreateContext();
-        ctx.Set<AdapterDefinition>().Add(Definition("payments"));
-        ctx.Set<AdapterCallLog>().Add(Call("payments", "Charge", null, Now.AddMinutes(-30)));
-        ctx.Set<EndpointCallLog>().Add(Request(Guid.NewGuid(), Now.AddMinutes(-30)));
-        ctx.Set<Statistic>().AddRange(
-            new Statistic { Key = AdapterCounterKeys.History("Payments", "success", Hour11), Value = 10 },
-            new Statistic { Key = EndpointCounterKeys.History(EndpointCounterKeys.NormalizeRoute("POST", "API/Orders"), "success", Hour11), Value = 10 });
-        await ctx.SaveChangesAsync(Ct);
-
-        var result = await Service().GetTopology(LastHour, Ct);
-
-        var sqlServer = _fixture.CreateContext().Database.IsSqlServer();
-        result.Nodes.Single(x => string.Equals(x.Kind, TopologyNodeKinds.Adapter, StringComparison.Ordinal)).Count.ShouldBe(sqlServer ? 10 : 1);
-        var endpoints = result.Nodes.Where(x => string.Equals(x.Kind, TopologyNodeKinds.Endpoint, StringComparison.Ordinal)).ToList();
-        endpoints.Sum(x => x.Count).ShouldBe(sqlServer ? 10 : 0);
     }
 
     [TimedFact]
@@ -347,40 +324,6 @@ public abstract class TopologyCallsTestsBase : IAsyncLifetime
         webhook.Count.ShouldBe(2);
         webhook.Errors.ShouldBe(1);
         webhook.ErrorRate.ShouldBe(0.5);
-    }
-
-    // Four calls of "Shop" and four of "shop" outnumber five of "Batch" where the database holds the two as one name.
-    [TimedTheory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task GetTopology_ApplicationSpelledInTwoCases_IsCountedTogetherWhereTheDatabaseSaysSo(bool adapter)
-    {
-        var ctx = _fixture.CreateContext();
-        ctx.Set<AdapterDefinition>().Add(Definition("payments"));
-        var applications = Enumerable.Repeat("Batch", 5).Concat(Enumerable.Repeat("Shop", 4)).Concat(Enumerable.Repeat("shop", 4));
-        foreach (var application in applications)
-        {
-            if (adapter)
-            {
-                var call = Call("payments", "Charge", null, Now.AddMinutes(-20));
-                call.Application = application;
-                ctx.Set<AdapterCallLog>().Add(call);
-
-                continue;
-            }
-
-            var request = Request(null, Now.AddMinutes(-20));
-            request.Application = application;
-            ctx.Set<EndpointCallLog>().Add(request);
-        }
-
-        ctx.Set<Statistic>().Add(new Statistic { Key = EndpointCounterKeys.History(EndpointCounterKeys.NormalizeRoute("POST", "api/orders"), "success", Hour11), Value = 13 });
-        await ctx.SaveChangesAsync(Ct);
-
-        var result = await Service().GetTopology(LastHour, Ct);
-
-        var node = result.Nodes.Single(x => string.Equals(x.Kind, adapter ? TopologyNodeKinds.Adapter : TopologyNodeKinds.Endpoint, StringComparison.Ordinal));
-        node.Application.ShouldBe(_fixture.CreateContext().Database.IsSqlServer() ? "shop" : "Batch", StringCompareShould.IgnoreCase);
     }
 
     private static Job NewJob(string type, DateTime createTime, Guid? trace) => new()

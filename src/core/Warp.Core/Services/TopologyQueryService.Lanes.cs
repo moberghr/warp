@@ -14,7 +14,7 @@ public sealed partial class TopologyQueryService<TContext>
 {
     // Executions per (dimension, sanitized type/handler) per executing application, in [from, to). The tiered stamps
     // start with the date, so a Contains on each date the window touches keeps the read to those buckets.
-    private async Task<Dictionary<(string Dimension, string Id), IReadOnlyDictionary<string, long>>> LoadExecutors(DateTime from, DateTime to, StoreKeySpellings spellings, CancellationToken ct)
+    private async Task<Dictionary<(string Dimension, string Id), IReadOnlyDictionary<string, long>>> LoadExecutors(DateTime from, DateTime to, CancellationToken ct)
     {
         var prefix = $"{JobStatsKeys.AppPrefix}:";
         var histMarker = $":{JobStatsKeys.HistoryMarker}:";
@@ -55,8 +55,7 @@ public sealed partial class TopologyQueryService<TContext>
             }
 
             // The jobstat id is the stored type name with its assembly version; nodes are keyed without it.
-            var type = spellings.Of(TopologyPostProcess.ExecutorDimension(dimension), TopologyGraphBuilder.NormalizeTypeName(id));
-            application = spellings.Of(StoreKeyDimension.Application, application);
+            var type = TopologyGraphBuilder.NormalizeTypeName(id);
             if (!executors.TryGetValue((dimension, type), out var applications))
             {
                 applications = new Dictionary<string, long>(StringComparer.Ordinal);
@@ -103,26 +102,26 @@ public sealed partial class TopologyQueryService<TContext>
             .SelectMany(x => x.Queues)
             .Distinct(StringComparer.Ordinal)
             .ToList();
+        var backlogKeys = queues.ConvertAll(x => QueueBacklogKeys.Total(QueueBacklogKeys.Sanitize(x), QueueBacklogKeys.DepthToken));
+        var depthRows = await _context.Set<Statistic>()
+            .AsNoTracking()
+            .Where(x => EF.Parameter(backlogKeys).Contains(x.Key))
+            .Select(x =>
+                new { x.Key, x.Value })
+            .ToListAsync(ct);
 
-        // The sampler writes one depth row per queue the job table groups by, under a spelling that need not be the
-        // node's (on SQL Server in case or trailing spaces, which inside a key make another key), so the few rows are read
-        // by their prefix and the parsed name is matched as the Queue column compares it.
-        const string GaugePrefix = QueueBacklogKeys.Prefix + ":";
-        var gauges = queues.Count == 0
-            ? []
-            : await _context.Set<Statistic>()
-                .AsNoTracking()
-                .Where(x => x.Key.StartsWith(GaugePrefix))
-                .Select(x =>
-                    new { x.Key, x.Value })
-                .ToListAsync(ct);
-        var queueComparer = StoreKeyComparer.For(_context);
-        var depths = new Dictionary<string, long>(queueComparer);
-        foreach (var row in gauges)
+        // The IN above matches as the database compares keys, and on SQL Server the sampler keeps the stored key's
+        // spelling of a queue name, which need not be the node's. A gauge goes to the queue spelled as it is stored,
+        // else to one spelling the database equates with it: only one, so a node listing both is not counted twice.
+        var keyComparer = StoreKeyComparer.For(_context);
+        var backlog = new Dictionary<string, long>(StringComparer.Ordinal);
+        foreach (var row in depthRows)
         {
-            if (QueueBacklogKeys.TryParseTotal(row.Key, out var queue, out var token) && string.Equals(token, QueueBacklogKeys.DepthToken, StringComparison.Ordinal))
+            var at = backlogKeys.FindIndex(x => string.Equals(x, row.Key, StringComparison.Ordinal));
+            at = at >= 0 ? at : backlogKeys.FindIndex(x => keyComparer.Equals(x, row.Key));
+            if (at >= 0)
             {
-                depths[queue] = depths.GetValueOrDefault(queue) + row.Value;
+                backlog[queues[at]] = backlog.GetValueOrDefault(queues[at]) + row.Value;
             }
         }
 
@@ -134,16 +133,12 @@ public sealed partial class TopologyQueryService<TContext>
 
         return new TopologyBadgeData
         {
-            QueueComparer = queueComparer,
-            NameComparer = StoreKeyComparer.ForNames(_context),
             Slos = slos,
             OpenBreakers = breakers.ToHashSet(StringComparer.Ordinal),
             Issues = issues
                 .GroupBy(x => (x.Source, x.Culprit))
                 .ToDictionary(x => x.Key, x => x.Sum(y => y.Count)),
-            Backlog = queues
-                .Where(x => depths.ContainsKey(QueueBacklogKeys.Sanitize(x)))
-                .ToDictionary(x => x, x => depths[QueueBacklogKeys.Sanitize(x)], StringComparer.Ordinal),
+            Backlog = backlog,
         };
     }
 }

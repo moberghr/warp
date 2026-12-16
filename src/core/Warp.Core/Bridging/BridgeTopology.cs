@@ -13,8 +13,7 @@ internal static class BridgeTopology
         TopologyModel graph,
         IReadOnlyCollection<BridgeSendEndpoint> sends,
         IReadOnlyCollection<BridgeListenerRegistration> listeners,
-        IReadOnlyCollection<BridgeListenerJobType>? recorded = null,
-        IEqualityComparer<string>? keyComparer = null)
+        IReadOnlyCollection<BridgeListenerJobType>? recorded = null)
     {
         var received = listeners
             .SelectMany(BridgeListenerJobType.Of)
@@ -29,14 +28,6 @@ internal static class BridgeTopology
         var jobs = graph.Nodes
             .Where(x => string.Equals(x.Kind, TopologyNodeKinds.Job, StringComparison.Ordinal))
             .ToDictionary(x => x.Id, StringComparer.Ordinal);
-
-        // A recorded job type keeps the spelling its row was first written with, which need not be the node's.
-        var jobsByKey = new Dictionary<string, TopologyNodeModel>(keyComparer ?? StringComparer.Ordinal);
-        foreach (var node in jobs.Values)
-        {
-            jobsByKey.TryAdd(node.Id, node);
-        }
-
         var brokers = new Dictionary<string, TopologyNodeModel>(StringComparer.Ordinal);
         var edges = new List<TopologyEdgeModel>();
 
@@ -67,8 +58,7 @@ internal static class BridgeTopology
 
         foreach (var listener in received)
         {
-            var jobId = $"{TopologyNodeKinds.Job}:{listener.JobType}";
-            if (!jobs.TryGetValue(jobId, out var job) && !jobsByKey.TryGetValue(jobId, out job))
+            if (!jobs.TryGetValue($"{TopologyNodeKinds.Job}:{listener.JobType}", out var job))
             {
                 continue;
             }
