@@ -184,7 +184,7 @@ internal sealed class ExecuteWebhookDeliveryHandler<TContext> : IJobHandler<Exec
         // dashboard reads). A FINAL attempt stamps the claim time instead of null: if the outcome commit
         // below faults, the row is left Pending with no live executor job, and the stuck-delivery sweep
         // (StaleJobRecovery) finds it by its past NextAttemptAt — a null stamp would strand it forever.
-        // The outcome commit nulls it again on Delivered/Exhausted, so the marker is only ever visible
+        // The outcome commit nulls it again (on Exhausted, once the callback has run), so the marker is only ever visible
         // mid-attempt or on a stuck row.
         var hasRetry = attemptNumber <= delivery.RetrySchedule.Count;
         DateTime? nextAttemptAt = hasRetry ? now + delivery.RetrySchedule[attemptNumber - 1] : now;
@@ -292,11 +292,10 @@ internal sealed class ExecuteWebhookDeliveryHandler<TContext> : IJobHandler<Exec
                     ? EndpointOutcome.NotTracked
                     : await MarkEndpointFailedAsync(groupName, attemptedAt, cancellationToken);
 
-                delivery.NextAttemptAt = null;
-
                 if (outcome is EndpointOutcome.StartedFailing or EndpointOutcome.AlreadyFailing)
                 {
                     delivery.Status = WebhookDeliveryStatus.Parked;
+                    delivery.NextAttemptAt = null;
                     WarpTelemetry.WebhookDeliveries.Add(1, new KeyValuePair<string, object?>("outcome", "parked"));
 
                     if (outcome == EndpointOutcome.StartedFailing)
@@ -308,6 +307,8 @@ internal sealed class ExecuteWebhookDeliveryHandler<TContext> : IJobHandler<Exec
                 {
                     // Exhausted (covers the empty-schedule single-attempt case: attemptNumber 1 > count 0). The
                     // callback-pending flag commits WITH the transition so a crash before the callback is recovered.
+                    // NextAttemptAt keeps the claim's stamp for as long as the flag is set: on an Exhausted row it is
+                    // what StaleJobRecovery finds an owed callback by, through the (Status, NextAttemptAt) index.
                     delivery.Status = WebhookDeliveryStatus.Exhausted;
                     delivery.ExhaustedCallbackPending = true;
                     WarpTelemetry.WebhookDeliveries.Add(1, new KeyValuePair<string, object?>("outcome", "exhausted"));
@@ -751,8 +752,21 @@ internal sealed class ExecuteWebhookDeliveryHandler<TContext> : IJobHandler<Exec
             return false;
         }
 
-        delivery.ExhaustedCallbackPending = false;
+        // What a callback left on this scope's context is saved, as before; then the flag and its NextAttemptAt go in one
+        // statement. A redeliver during the callback has made NextAttemptAt the new attempt's, so it is kept then.
         await _publisher.SaveChangesAsync(cancellationToken);
+        await _context.Set<WebhookDelivery>()
+            .Where(x => x.Id == delivery.Id)
+            .ExecuteUpdateAsync(
+                s => s
+                    .SetProperty(x => x.ExhaustedCallbackPending, false)
+                    .SetProperty(x => x.NextAttemptAt, x => x.Status == WebhookDeliveryStatus.Exhausted ? null : x.NextAttemptAt),
+                cancellationToken);
+
+        // The tracked row follows, or a redelivered attempt that exhausts again would save no change to the flag.
+        var flag = _context.Entry(delivery).Property(x => x.ExhaustedCallbackPending);
+        flag.CurrentValue = false;
+        flag.OriginalValue = false;
 
         return true;
     }

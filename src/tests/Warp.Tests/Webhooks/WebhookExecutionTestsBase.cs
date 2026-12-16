@@ -434,6 +434,12 @@ public abstract class WebhookExecutionTestsBase : IntegrationTestBase
         // Only now that every entry is consumed does the (Count + 1)-th attempt exhaust the delivery.
         await WaitForDeliveryStatusAsync(server, deliveryId, WebhookDeliveryStatus.Exhausted);
 
+        // The callback runs after the Exhausted commit, and NextAttemptAt goes with the flag once it has.
+        await WarpTestServer.WaitUntil(
+            async () => !(await GetDeliveryAsync(server, deliveryId)).ExhaustedCallbackPending,
+            timeout: TimeSpan.FromSeconds(5),
+            ct: Ct);
+
         var final = await GetDeliveryAsync(server, deliveryId);
         final.AttemptCount.ShouldBe(schedule.Length + 1);
         final.NextAttemptAt.ShouldBeNull();
@@ -975,6 +981,36 @@ public abstract class WebhookExecutionTestsBase : IntegrationTestBase
     }
 
     [TimedFact]
+    public async Task Execute_RedeliveredWhileItsCallbackRuns_ClearsTheFlagAndKeepsTheNewAttemptsTime()
+    {
+        // Clearing the flag clears NextAttemptAt with it, but only of a row that is still Exhausted: on one redelivered
+        // meanwhile that time is the new attempt's, and without it the stuck-delivery sweep could never find the row.
+        await using var server = await WarpTestServer.StartAsync(
+            Fixture,
+            configure: cfg =>
+            {
+                cfg.Queues = ["default"];
+                cfg.AddWebhooks(w => w.OnDeliveryExhausted<RedeliveringExhaustedHandler>());
+            },
+            configureServices: services => services.AddHttpClient("warp-webhooks")
+                .ConfigurePrimaryHttpMessageHandler(() => new StubWebhookHandler(HttpStatusCode.InternalServerError)));
+
+        var deliveryId = await SendAsync(server, new WebhookSend
+        {
+            Url = "https://example.test/hook",
+            EventType = "order.created",
+            RetrySchedule = [],
+        });
+
+        await WarpTestServer.WaitUntil(
+            async () => await GetDeliveryAsync(server, deliveryId) is { Status: WebhookDeliveryStatus.Pending, AttemptCount: 0, ExhaustedCallbackPending: false, LastAttemptAt: not null },
+            timeout: TimeSpan.FromSeconds(5),
+            ct: Ct);
+
+        (await GetDeliveryAsync(server, deliveryId)).NextAttemptAt.ShouldNotBeNull();
+    }
+
+    [TimedFact]
     public async Task Send_ScheduleExhausted_CallbackObservesCommittedExhaustedRow()
     {
         // BUG-1 commit-ordering proof: the exhausted callback reads the delivery row from an INDEPENDENT
@@ -1369,6 +1405,30 @@ internal sealed class StatusObservingExhaustedHandler : IWebhookDeliveryExhauste
             .FirstOrDefaultAsync(cancellationToken);
 
         _recorder.Record(delivery.DeliveryId, status);
+    }
+}
+
+/// <summary>
+/// Exhausted handler during which an operator redelivers: writes what <c>Redeliver</c> writes to the row, without the
+/// executor job, so the row stays as the callback's end left it.
+/// </summary>
+internal sealed class RedeliveringExhaustedHandler : IWebhookDeliveryExhaustedHandler
+{
+    private readonly IServiceScopeFactory _scopeFactory;
+
+    public RedeliveringExhaustedHandler(IServiceScopeFactory scopeFactory) => _scopeFactory = scopeFactory;
+
+    public async Task OnDeliveryExhaustedAsync(WebhookDeliveryExhausted delivery, CancellationToken cancellationToken)
+    {
+        using var scope = _scopeFactory.CreateScope();
+        await scope.ServiceProvider.GetRequiredService<TestContext>().Set<WebhookDelivery>()
+            .Where(x => x.Id == delivery.DeliveryId)
+            .ExecuteUpdateAsync(
+                s => s
+                    .SetProperty(x => x.Status, WebhookDeliveryStatus.Pending)
+                    .SetProperty(x => x.AttemptCount, 0)
+                    .SetProperty(x => x.NextAttemptAt, DateTime.UtcNow),
+                cancellationToken);
     }
 }
 

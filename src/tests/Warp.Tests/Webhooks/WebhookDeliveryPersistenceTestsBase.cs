@@ -128,6 +128,35 @@ public abstract class WebhookDeliveryPersistenceTestsBase : IAsyncLifetime
         detail.HeadersJson.ShouldContain("***");
     }
 
+    // On an Exhausted row NextAttemptAt marks an owed callback, not an attempt: neither surface shows it as one.
+    [TimedFact]
+    public async Task Queries_ExhaustedRowOwingItsCallback_ShowNoNextAttempt()
+    {
+        var ct = Xunit.TestContext.Current.CancellationToken;
+        var id = Guid.NewGuid();
+        var ctx = _fixture.CreateContext();
+        ctx.Set<WebhookDelivery>().Add(new WebhookDelivery
+        {
+            Id = id,
+            EventType = "order.created",
+            EventId = "evt-owed",
+            Url = "https://example.test/hook",
+            PayloadJson = "{}",
+            SigningMode = WebhookSigning.None,
+            RetrySchedule = [],
+            Status = WebhookDeliveryStatus.Exhausted,
+            AttemptCount = 1,
+            NextAttemptAt = DateTime.UtcNow,
+            ExhaustedCallbackPending = true,
+            CreatedAt = DateTime.UtcNow,
+        });
+        await ctx.SaveChangesAsync(ct);
+        var queries = new WebhookQueryService<TestContext>(_fixture.CreateContext());
+
+        (await queries.GetDeliveryDetail(id, ct)).ShouldNotBeNull().NextAttemptAt.ShouldBeNull();
+        (await queries.GetDeliveries(new WebhookDeliveryFilter { Status = WebhookDeliveryStatus.Exhausted }, ct)).Items.ShouldHaveSingleItem().NextAttemptAt.ShouldBeNull();
+    }
+
     [TimedFact]
     public async Task GetDeliveries_FilterByStatus_ReturnsOnlyMatching()
     {

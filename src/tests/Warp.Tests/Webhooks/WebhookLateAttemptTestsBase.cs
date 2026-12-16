@@ -85,7 +85,10 @@ public abstract class WebhookLateAttemptTestsBase : IntegrationTestBase
 
         delivery.AttemptCount.ShouldBe(1);
         delivery.Status.ShouldBe(endpointRowExists ? WebhookDeliveryStatus.Parked : WebhookDeliveryStatus.Exhausted, warnings);
-        delivery.NextAttemptAt.ShouldBeNull();
+
+        // Set on the Exhausted row: its callback is owed (the pair StaleJobRecovery looks for).
+        delivery.ExhaustedCallbackPending.ShouldBe(!endpointRowExists);
+        delivery.NextAttemptAt.HasValue.ShouldBe(!endpointRowExists);
     }
 
     // The last attempt fails after the host had gone: its exhausted callback would resolve from the disposed services, so
@@ -106,6 +109,7 @@ public abstract class WebhookLateAttemptTestsBase : IntegrationTestBase
 
         delivery.Status.ShouldBe(WebhookDeliveryStatus.Exhausted, warnings);
         delivery.ExhaustedCallbackPending.ShouldBeTrue();
+        delivery.NextAttemptAt.ShouldNotBeNull();
         observed.For(delivery.Id).ShouldBeNull();
 
         // Act: a live server, whose own StaleJobRecovery does the rest.
@@ -138,6 +142,7 @@ public abstract class WebhookLateAttemptTestsBase : IntegrationTestBase
             .SingleAsync(Ct);
         settled.Status.ShouldBe(WebhookDeliveryStatus.Exhausted);
         settled.AttemptCount.ShouldBe(1);
+        settled.NextAttemptAt.ShouldBeNull();
     }
 
     // While the attempt outlives its host, the stuck-delivery sweep has started a later attempt (it claimed attempt 2).
