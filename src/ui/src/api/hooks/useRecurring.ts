@@ -1,4 +1,4 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import * as api from '@/api';
 import { COUNTDOWN_POLL_MS, queryKeys, queryScopes } from '@/lib/queryClient';
@@ -8,6 +8,8 @@ export function useRecurringList(page: number, pageSize: number) {
     queryKey: queryKeys.recurring(page, pageSize),
     queryFn: () => api.getRecurringJobs(page, pageSize),
     refetchInterval: COUNTDOWN_POLL_MS,
+    // One list, so the page and its size are all that can change: the previous page stays until the next arrives.
+    placeholderData: keepPreviousData,
   });
 }
 

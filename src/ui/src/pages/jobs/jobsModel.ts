@@ -58,3 +58,64 @@ export function writeMetricsDimension(params: URLSearchParams, dimension: JobMet
 
   return next;
 }
+
+/** The dashboard's per-state job counts, the ones the Jobs sidebar shows (a slice of DashboardStatistics). */
+export interface JobStateCounts {
+  created: number;
+  scheduled: number;
+  processing: number;
+  completed: number;
+  failed: number;
+  awaiting: number;
+  deleted: number;
+}
+
+/**
+ * How many jobs a list is expected to hold, before the list itself has answered: the type's count on the failed
+ * list's type filter, else the state's count from the dashboard statistics. Undefined when neither is loaded or the
+ * list has no count (Retrying is a filter with a count of its own, which this page does not ask for).
+ *
+ * An estimate, used only to size the skeleton rows of a list that is loading; the list's own total replaces it. The
+ * state counts are the job rows in that state now (`DashboardStatistics.Completed`, `.Deleted`, ...: the same rows the
+ * list pages through, expired ones gone from both), not the all-time outcome totals (`TotalSucceeded`, `TotalDeleted`),
+ * so they differ from the list's total only by how old the statistics are.
+ */
+export function expectedJobListTotal(
+  state: string,
+  type: string | null,
+  stateCounts: JobStateCounts | null | undefined,
+  failedTypeCounts: readonly { type: string; count: number }[] | undefined,
+): number | undefined {
+  if (state === 'failed' && type !== null) {
+    return failedTypeCounts?.find((x) => x.type === type)?.count;
+  }
+
+  if (!stateCounts) {
+    return undefined;
+  }
+
+  switch (state) {
+    case 'enqueued':
+      return stateCounts.created;
+    case 'scheduled':
+      return stateCounts.scheduled;
+    case 'processing':
+      return stateCounts.processing;
+    case 'completed':
+      return stateCounts.completed;
+    case 'failed':
+      return stateCounts.failed;
+    case 'awaiting':
+      return stateCounts.awaiting;
+    case 'deleted':
+      return stateCounts.deleted;
+    default:
+      return undefined;
+  }
+}
+
+// Deleting a job moves it to Deleted (a running one is cancelled first); it stays there, and can be requeued, until it
+// expires. The confirmations say so instead of promising a permanent removal.
+export const DELETED_CAN_BE_REQUEUED_ONE = 'It can be requeued from there until it expires.';
+export const DELETED_CAN_BE_REQUEUED_MANY = 'They can be requeued from there until they expire.';
+export const DELETE_ONE_DESCRIPTION = `The job will move to Deleted. ${DELETED_CAN_BE_REQUEUED_ONE}`;
