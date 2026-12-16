@@ -338,6 +338,41 @@ public abstract class CompletionAfterHostStopTestsBase : IntegrationTestBase
         WorkerWarnings(logs, loggedBefore).ShouldBeEmpty();
     }
 
+    // A behaviour decided the job without its handler (a skip) after the host had gone, and disposing the handler
+    // scope then throws ObjectDisposedException: the pipeline had returned, so this is not a job that never ran. Both
+    // modes keep the outcome the behaviour decided (rule 8.33), never leaving the job Processing for recovery.
+    [TimedTheory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task GivenABehaviourThatDecidedWithoutTheHandler_WhenItsScopeFailsToDisposeAfterTheHostIsGone_ThenTheJobIsFinalized(bool useDispatcher)
+    {
+        var ct = Xunit.TestContext.Current.CancellationToken;
+        var barrier = new BarrierSignal();
+        using var release = new ReleaseAtEnd(barrier);
+        var logs = new CapturingLoggerProvider();
+        var server = await StartAsync(useDispatcher, workers: 1, prefetch: 0, barrier, new RecordingTransport(), logs);
+
+        Guid jobId;
+        try
+        {
+            var publisher = server.CreatePublisher();
+            jobId = await publisher.Enqueue(new SkippedAfterStopRequest(), new JobParameters().WithRetry(0));
+            await publisher.SaveChangesAsync(ct);
+            (await barrier.Running.WaitAsync(TimeSpan.FromSeconds(5), ct)).ShouldBeTrue("the behaviour never started");
+        }
+        finally
+        {
+            await server.DisposeAsync();
+        }
+
+        // Act
+        barrier.CanFinish.Release();
+        (await server.WaitForWorkToEndAsync(TimeSpan.FromSeconds(5))).ShouldBeTrue("the orphaned worker did not finish");
+
+        // Assert
+        (await StateOfAsync(jobId)).ShouldBe(State.Deleted);
+    }
+
     // The circuit breaker writes its group's row after the handler: on a failure when the row does not exist yet
     // (an insert), on a success after earlier failures (a reset), and to settle a probe. Late, none of those writes
     // may take the place of what the handler did.
@@ -457,6 +492,7 @@ public abstract class CompletionAfterHostStopTestsBase : IntegrationTestBase
             {
                 services.AddSingleton(barrier);
                 services.AddSingleton<ILoggerProvider>(logs);
+                services.AddScoped<DisposesIntoTheStoppedHost>();
                 services.Configure<HostOptions>(x => x.ShutdownTimeout = TimeSpan.FromMilliseconds(500));
 
                 // What UseDatabasePush() registers on the sending side, over a transport every provider can run.
