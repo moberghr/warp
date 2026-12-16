@@ -58,20 +58,22 @@ internal sealed class CircuitBreakerStore : ICircuitBreakerStore
             return;
         }
 
-        await using var scope = _warp.CreateIsolatedScope(out var insertContext);
+        // On the context the job already holds, not a scope of its own: this runs after the handler, and for a handler
+        // that outlived its host no scope can be created then (#446). The row is let go of whatever the save did, so
+        // a lost race leaves nothing tracked to send again.
+        var trips = threshold <= 1;
+        var entry = _warp.Context.Set<CircuitBreakerState>().Add(
+            new CircuitBreakerState
+            {
+                GroupKey = groupKey,
+                FailureCount = 1,
+                LastFailureAt = now,
+                OpenUntil = trips ? openUntilIfThreshold : null,
+                State = trips ? CircuitState.Open : CircuitState.Closed,
+            });
         try
         {
-            var trips = threshold <= 1;
-            insertContext.Set<CircuitBreakerState>().Add(
-                new CircuitBreakerState
-                {
-                    GroupKey = groupKey,
-                    FailureCount = 1,
-                    LastFailureAt = now,
-                    OpenUntil = trips ? openUntilIfThreshold : null,
-                    State = trips ? CircuitState.Open : CircuitState.Closed,
-                });
-            await insertContext.SaveChangesAsync(cancellationToken);
+            await _warp.Context.SaveChangesAsync(cancellationToken);
         }
         catch (DbUpdateException ex) when (_exceptionClassifier.IsUniqueConstraintViolation(ex))
         {
@@ -87,6 +89,10 @@ internal sealed class CircuitBreakerStore : ICircuitBreakerStore
                         .SetProperty(x => x.OpenUntil, x => x.FailureCount + 1 >= threshold || x.State == CircuitState.HalfOpen ? openUntilIfThreshold : x.OpenUntil)
                         .SetProperty(x => x.State, x => x.FailureCount + 1 >= threshold || x.State == CircuitState.HalfOpen ? CircuitState.Open : x.State),
                     cancellationToken);
+        }
+        finally
+        {
+            entry.State = EntityState.Detached;
         }
     }
 

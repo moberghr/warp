@@ -162,7 +162,7 @@ public class CircuitBreakerPipelineBehavior<TRequest, TResponse> : IPipelineBeha
         //      is acceptable; a fresh failure on the next request will count again.
         if (_jobContext.Outcome is null && state?.FailureCount > 0)
         {
-            await _store.ResetAsync(groupKey, cancellationToken);
+            await ResetAsync(groupKey, cancellationToken);
         }
 
         return response;
@@ -188,7 +188,7 @@ public class CircuitBreakerPipelineBehavior<TRequest, TResponse> : IPipelineBeha
         switch (_jobContext.Outcome?.State)
         {
             case null or State.Completed:
-                await _store.ResetAsync(groupKey, CancellationToken.None);
+                await ResetAsync(groupKey, CancellationToken.None);
 
                 break;
 
@@ -205,14 +205,36 @@ public class CircuitBreakerPipelineBehavior<TRequest, TResponse> : IPipelineBeha
         }
     }
 
+    // Everything the breaker writes after next() goes through this and ResetAsync below, and neither throws: the
+    // handler's own exception or result is what the job records, never the breaker's bookkeeping about it. A write
+    // that fails (the database, or a handler that outlived its host, #446) is logged and that one count is lost.
+    //
     // Reads the clock itself: the attempt's start is as old as the handler was slow, and an open window counted
     // from there is already over when a handler takes longer than Duration to fail.
-    private Task RecordFailureAsync(string groupKey, CircuitBreakerAttribute? attr, CircuitBreakerOptions options, CancellationToken cancellationToken)
+    private async Task RecordFailureAsync(string groupKey, CircuitBreakerAttribute? attr, CircuitBreakerOptions options, CancellationToken cancellationToken)
     {
         var threshold = attr?.GetThreshold(options) ?? options.Threshold;
         var duration = attr?.GetDuration(options) ?? options.Duration;
+        try
+        {
+            await _store.RecordFailureAsync(groupKey, threshold, duration, _timeProvider.GetUtcNow().UtcDateTime, cancellationToken);
+        }
+        catch (Exception exception)
+        {
+            _logger.LogWarning(exception, "Could not count a failure for circuit breaker {GroupKey}; the job keeps its own outcome", groupKey);
+        }
+    }
 
-        return _store.RecordFailureAsync(groupKey, threshold, duration, _timeProvider.GetUtcNow().UtcDateTime, cancellationToken);
+    private async Task ResetAsync(string groupKey, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await _store.ResetAsync(groupKey, cancellationToken);
+        }
+        catch (Exception exception)
+        {
+            _logger.LogWarning(exception, "Could not reset circuit breaker {GroupKey}; the job keeps its own outcome", groupKey);
+        }
     }
 
     // Never throws: it runs while the job's own exception or outcome is on its way out, and replacing that

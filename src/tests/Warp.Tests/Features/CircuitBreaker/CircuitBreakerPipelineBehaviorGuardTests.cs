@@ -233,6 +233,51 @@ public class CircuitBreakerPipelineBehaviorGuardTests
             Times.Never);
     }
 
+    // What the breaker writes after the handler is bookkeeping: when it fails (here as it does for a handler that
+    // outlived its host, whose services are disposed, #446), the job still records what the handler did.
+    [TimedTheory]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    public async Task HandleAsync_BreakerWriteAfterTheHandlerFails_KeepsTheHandlersOwnResult(bool probe, bool handlerThrows)
+    {
+        var ctx = new JobContext { JobId = Guid.NewGuid(), HandlerType = typeof(PlainHandler) };
+        var store = new Mock<ICircuitBreakerStore>();
+        store
+            .Setup(x => x.GetAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(probe
+                ? new CircuitBreakerState { State = CircuitState.Open, OpenUntil = DateTime.UtcNow.AddMinutes(-5), FailureCount = 3 }
+                : new CircuitBreakerState { State = CircuitState.Closed, FailureCount = 2 });
+        store
+            .Setup(x => x.TryBeginProbeAsync(It.IsAny<string>(), It.IsAny<DateTime>(), It.IsAny<DateTime>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(true);
+        store
+            .Setup(x => x.RecordFailureAsync(It.IsAny<string>(), It.IsAny<int>(), It.IsAny<TimeSpan>(), It.IsAny<DateTime>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new ObjectDisposedException("IServiceProvider"));
+        store
+            .Setup(x => x.ResetAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new ObjectDisposedException("IServiceProvider"));
+        var thrown = new InvalidOperationException("the handler's own");
+        var behavior = Build<ExemptShapedMessage, Unit>(ctx, store.Object);
+
+        var handling = behavior.HandleAsync(
+            new ExemptShapedMessage(),
+            (_, _) => handlerThrows ? throw thrown : Task.FromResult(Unit.Value),
+            CancellationToken.None);
+
+        if (handlerThrows)
+        {
+            (await Should.ThrowAsync<InvalidOperationException>(handling)).ShouldBeSameAs(thrown);
+            store.Verify(x => x.RecordFailureAsync(nameof(PlainHandler), It.IsAny<int>(), It.IsAny<TimeSpan>(), It.IsAny<DateTime>(), It.IsAny<CancellationToken>()), Times.Once);
+        }
+        else
+        {
+            (await handling).ShouldBe(Unit.Value);
+            store.Verify(x => x.ResetAsync(nameof(PlainHandler), It.IsAny<CancellationToken>()), Times.Once);
+        }
+    }
+
     private static CircuitBreakerPipelineBehavior<TRequest, TResponse> Build<TRequest, TResponse>(JobContext ctx, ICircuitBreakerStore store)
         where TRequest : IRequest<TResponse>
     {

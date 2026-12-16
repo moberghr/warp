@@ -5,6 +5,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Shouldly;
+using Warp.Core.CircuitBreaker;
 using Warp.Core.Data.Entities;
 using Warp.Core.Entities;
 using Warp.Core.Enums;
@@ -25,6 +26,13 @@ public abstract class CompletionAfterHostStopTestsBase : IntegrationTestBase
     protected CompletionAfterHostStopTestsBase(IDatabaseFixture fixture)
         : base(fixture)
     {
+    }
+
+    public enum LateCircuit
+    {
+        NoRow = 1,
+        Failing = 2,
+        Probe = 3,
     }
 
     [TimedTheory]
@@ -232,8 +240,122 @@ public abstract class CompletionAfterHostStopTestsBase : IntegrationTestBase
             .AsNoTracking()
             .Where(x => x.JobId == jobId)
             .ToListAsync(ct);
-        rows.Count(x => x.Exception != null).ShouldBe(ending == PinnedEnding.Throw ? 1 : 0);
+        var exceptions = rows
+            .Where(x => x.Exception != null)
+            .Select(x => x.Exception!)
+            .ToList();
+        if (ending == PinnedEnding.Throw)
+        {
+            // The handler's own: the circuit breaker counts the failure after it, late too, without taking its place.
+            exceptions.ShouldHaveSingleItem().ShouldContain("Failed by itself");
+        }
+        else
+        {
+            exceptions.ShouldBeEmpty();
+        }
+
         (await CountedAsync(cancelled ? "stats:failed-cancelled" : "stats:deleted")).ShouldBe(1);
+    }
+
+    // The circuit breaker writes its group's row after the handler: on a failure when the row does not exist yet
+    // (an insert), on a success after earlier failures (a reset), and to settle a probe. Late, none of those writes
+    // may take the place of what the handler did.
+    [TimedTheory]
+    [InlineData(PinnedEnding.Throw, LateCircuit.NoRow, true)]
+    [InlineData(PinnedEnding.Throw, LateCircuit.NoRow, false)]
+    [InlineData(PinnedEnding.Throw, LateCircuit.Failing, true)]
+    [InlineData(PinnedEnding.Throw, LateCircuit.Failing, false)]
+    [InlineData(PinnedEnding.Throw, LateCircuit.Probe, true)]
+    [InlineData(PinnedEnding.Throw, LateCircuit.Probe, false)]
+    [InlineData(PinnedEnding.Complete, LateCircuit.Failing, true)]
+    [InlineData(PinnedEnding.Complete, LateCircuit.Failing, false)]
+    [InlineData(PinnedEnding.Complete, LateCircuit.Probe, true)]
+    [InlineData(PinnedEnding.Complete, LateCircuit.Probe, false)]
+    public async Task GivenACircuitBreaker_WhenTheHandlerEndsAfterTheHostIsGone_ThenItsOwnOutcomeIsRecordedAndCounted(PinnedEnding ending, LateCircuit circuit, bool useDispatcher)
+    {
+        var ct = Xunit.TestContext.Current.CancellationToken;
+        await SeedCircuitAsync(circuit);
+        var barrier = new BarrierSignal();
+        using var release = new ReleaseAtEnd(barrier);
+        var logs = new CapturingLoggerProvider();
+        var server = await StartAsync(useDispatcher, workers: 1, prefetch: 0, barrier, new RecordingTransport(), logs);
+
+        Guid jobId;
+        try
+        {
+            var publisher = server.CreatePublisher();
+
+            // No retry: the failure is the job's last, so it ends Failed (the test server's breaker is on, threshold 1,000).
+            jobId = await publisher.Enqueue(new PinnedEndingRequest { Ending = ending }, new JobParameters().WithRetry(0));
+            await publisher.SaveChangesAsync(ct);
+            (await barrier.Running.WaitAsync(TimeSpan.FromSeconds(5), ct)).ShouldBeTrue("the handler never started");
+        }
+        finally
+        {
+            await server.DisposeAsync();
+        }
+
+        // Act
+        var loggedBefore = logs.Logs.Count;
+        barrier.CanFinish.Release();
+        (await server.WaitForWorkToEndAsync(TimeSpan.FromSeconds(5))).ShouldBeTrue("the orphaned worker did not finish");
+
+        // Assert
+        await using var context = Fixture.CreateContext();
+        var failed = ending == PinnedEnding.Throw;
+        (await StateOfAsync(jobId)).ShouldBe(failed ? State.Failed : State.Completed);
+        var exceptions = await context.Set<JobLog>()
+            .AsNoTracking()
+            .Where(x => x.JobId == jobId)
+            .Where(x => x.Exception != null)
+            .Select(x => x.Exception!)
+            .ToListAsync(ct);
+        if (failed)
+        {
+            exceptions.ShouldHaveSingleItem().ShouldContain("Failed by itself");
+            var occurrence = await context.Set<ErrorOccurrence>()
+                .AsNoTracking()
+                .SingleAsync(ct);
+            occurrence.ExceptionType.ShouldBe(typeof(InvalidOperationException).FullName);
+        }
+        else
+        {
+            exceptions.ShouldBeEmpty();
+        }
+
+        (await CountedAsync(failed ? "stats:failed" : "stats:succeeded")).ShouldBe(1);
+
+        // The handler's own failure is logged as an error; nothing else may be.
+        WorkerWarnings(logs, loggedBefore)
+            .Where(x => !x.Contains("Failed by itself", StringComparison.Ordinal))
+            .ShouldBeEmpty();
+        logs.Logs
+            .Skip(loggedBefore)
+            .Where(x => x.Level >= LogLevel.Warning)
+            .Where(x => x.Category.StartsWith("Warp.Core.CircuitBreaker", StringComparison.Ordinal))
+            .Select(x => $"{x.Message}{Environment.NewLine}{x.Exception}")
+            .ShouldBeEmpty();
+
+        var row = await context.Set<CircuitBreakerState>()
+            .AsNoTracking()
+            .SingleAsync(ct);
+        if (failed)
+        {
+            // Counted: a probe that failed opens the circuit again, a closed one counts one more failure.
+            var seeded = circuit switch
+            {
+                LateCircuit.Failing => 1,
+                LateCircuit.Probe => 3,
+                _ => 0,
+            };
+            row.FailureCount.ShouldBe(seeded + 1);
+            row.State.ShouldBe(circuit == LateCircuit.Probe ? CircuitState.Open : CircuitState.Closed);
+        }
+        else
+        {
+            row.FailureCount.ShouldBe(0);
+            row.State.ShouldBe(CircuitState.Closed);
+        }
     }
 
     private Task<WarpTestServer> StartAsync(bool useDispatcher, int workers, int prefetch, BarrierSignal barrier, RecordingTransport transport, CapturingLoggerProvider logs, TimeSpan? checkInterval = null) =>
@@ -276,6 +398,27 @@ public abstract class CompletionAfterHostStopTestsBase : IntegrationTestBase
             .Where(x => x.Id == jobId)
             .Select(x => x.CurrentState)
             .SingleAsync(Xunit.TestContext.Current.CancellationToken);
+
+    // The group's row before the job runs: none, two failures below the threshold, or open past its window, so the
+    // job takes the probe.
+    private async Task SeedCircuitAsync(LateCircuit circuit)
+    {
+        if (circuit == LateCircuit.NoRow)
+        {
+            return;
+        }
+
+        await using var context = Fixture.CreateContext();
+        context.Set<CircuitBreakerState>().Add(new CircuitBreakerState
+        {
+            GroupKey = nameof(PinnedEndingRequest),
+            FailureCount = circuit == LateCircuit.Failing ? 1 : 3,
+            LastFailureAt = DateTime.UtcNow.AddMinutes(-5),
+            OpenUntil = circuit == LateCircuit.Probe ? DateTime.UtcNow.AddMinutes(-1) : null,
+            State = circuit == LateCircuit.Probe ? CircuitState.Open : CircuitState.Closed,
+        });
+        await context.SaveChangesAsync(Xunit.TestContext.Current.CancellationToken);
+    }
 
     // A test that fails before it lets its handlers go must not leave them pinned: the next reset waits for them.
     private sealed class ReleaseAtEnd : IDisposable
