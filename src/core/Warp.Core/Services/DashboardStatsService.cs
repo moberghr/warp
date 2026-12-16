@@ -472,9 +472,12 @@ public class DashboardStatsService<TContext> : IDashboardStatsService
             .Select(g => new { Key = g.Key, Value = (long)g.Sum(c => c.Value) })
             .ToListAsync();
 
+        // The page groups rows by the names in their keys, exactly: one queue's wait and backlog keys can be stored
+        // under different spellings of it, so each name gets one here.
+        var spellings = StoreKeySpellings.For(_context);
         var merged = aggregated.Concat(pending)
             .Where(x => !IsHourlyKey(x.Key))
-            .GroupBy(x => x.Key, StoreKeyComparer.For(_context))
+            .GroupBy(x => spellings.OfKey(x.Key), StoreKeyComparer.For(_context))
             .Select(g => new CounterModel { Key = g.Key, Value = g.Sum(x => x.Value) })
             .OrderBy(x => x.Key, StringComparer.Ordinal);
 
@@ -545,7 +548,7 @@ public class DashboardStatsService<TContext> : IDashboardStatsService
             }
 
             // Two buckets of one counter can be stored under different spellings of its name.
-            baseKey = spellings.Of(StoreKeyDimension.Counter, baseKey);
+            baseKey = spellings.OfKey(baseKey);
 
             // Fine (5-min) buckets in the same hour collapse to one hourly chart point per base-key (§8.30).
             buckets[(baseKey, hour)] = buckets.GetValueOrDefault((baseKey, hour)) + row.Value;

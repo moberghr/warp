@@ -132,7 +132,7 @@ internal sealed class BridgeQueueQueryService : IBridgeQueueQueryService
             .ToList();
 
         var warpQueues = new List<BridgeWarpQueueWaitModel>();
-        foreach (var warpQueue in queue.Listeners.Select(x => x.Queue ?? _defaultQueue).Distinct(StoreKeyComparer.For(_context)))
+        foreach (var warpQueue in queue.Listeners.Select(x => x.Queue ?? _defaultQueue).Distinct(StoreKeyComparer.ForNames(_context)))
         {
             warpQueues.Add(await WarpQueueWaitAsync(warpQueue, from, to, ct));
         }
@@ -369,6 +369,7 @@ internal sealed class BridgeQueueQueryService : IBridgeQueueQueryService
 
         // Gauge keys are matched as the database compares them: a row keeps the spelling it was first written with.
         var keyComparer = StoreKeyComparer.For(_context);
+        var nameComparer = StoreKeyComparer.ForNames(_context);
         var gauges = new Dictionary<string, long>(keyComparer);
         foreach (var row in identities)
         {
@@ -379,7 +380,7 @@ internal sealed class BridgeQueueQueryService : IBridgeQueueQueryService
         // sensitive, and "sqs:Orders" and "sqs:orders" on two addresses are two listeners to show.
         var listeners = new Dictionary<string, (BridgeListenerRegistration Listener, DateTime? SeenAt)>(StringComparer.Ordinal);
         string KeyOf(BridgeListenerRegistration listener) => listeners
-            .Where(x => keyComparer.Equals(x.Key, listener.Name))
+            .Where(x => nameComparer.Equals(x.Key, listener.Name))
             .Where(x => string.Equals(x.Value.Listener.Kind, listener.Kind, StringComparison.Ordinal))
             .Where(x => string.Equals(x.Value.Listener.Address, listener.Address, StringComparison.Ordinal))
             .Select(x => x.Key)
@@ -419,7 +420,7 @@ internal sealed class BridgeQueueQueryService : IBridgeQueueQueryService
             .Select(x =>
             {
                 var statuses = instances
-                    .Where(y => keyComparer.Equals(y.ServiceName, x.Listener.Name))
+                    .Where(y => nameComparer.Equals(y.ServiceName, x.Listener.Name))
                     .Select(y => y.Status)
                     .ToList();
                 var lastReceive = BridgeListenerStats.ToTime(gauges.TryGetValue(BridgeListenerStats.LastReceive(x.Listener.Name), out var r) ? r : null);

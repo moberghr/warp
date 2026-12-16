@@ -349,6 +349,40 @@ public abstract class TopologyCallsTestsBase : IAsyncLifetime
         webhook.ErrorRate.ShouldBe(0.5);
     }
 
+    // Four calls of "Shop" and four of "shop" outnumber five of "Batch" where the database holds the two as one name.
+    [TimedTheory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task GetTopology_ApplicationSpelledInTwoCases_IsCountedTogetherWhereTheDatabaseSaysSo(bool adapter)
+    {
+        var ctx = _fixture.CreateContext();
+        ctx.Set<AdapterDefinition>().Add(Definition("payments"));
+        var applications = Enumerable.Repeat("Batch", 5).Concat(Enumerable.Repeat("Shop", 4)).Concat(Enumerable.Repeat("shop", 4));
+        foreach (var application in applications)
+        {
+            if (adapter)
+            {
+                var call = Call("payments", "Charge", null, Now.AddMinutes(-20));
+                call.Application = application;
+                ctx.Set<AdapterCallLog>().Add(call);
+
+                continue;
+            }
+
+            var request = Request(null, Now.AddMinutes(-20));
+            request.Application = application;
+            ctx.Set<EndpointCallLog>().Add(request);
+        }
+
+        ctx.Set<Statistic>().Add(new Statistic { Key = EndpointCounterKeys.History(EndpointCounterKeys.NormalizeRoute("POST", "api/orders"), "success", Hour11), Value = 13 });
+        await ctx.SaveChangesAsync(Ct);
+
+        var result = await Service().GetTopology(LastHour, Ct);
+
+        var node = result.Nodes.Single(x => string.Equals(x.Kind, adapter ? TopologyNodeKinds.Adapter : TopologyNodeKinds.Endpoint, StringComparison.Ordinal));
+        node.Application.ShouldBe(_fixture.CreateContext().Database.IsSqlServer() ? "shop" : "Batch", StringCompareShould.IgnoreCase);
+    }
+
     private static Job NewJob(string type, DateTime createTime, Guid? trace) => new()
     {
         Kind = JobKind.Job,

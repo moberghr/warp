@@ -449,7 +449,7 @@ public class EndpointQueryService<TContext> : IEndpointQueryService
             .ToListAsync(ct);
 
         var buckets = new Dictionary<DateTime, HistoryBucket>();
-        var keyComparer = StoreKeyComparer.For(_context);
+        var keyComparer = StoreKeyComparer.ForNames(_context);
 
         foreach (var row in aggregated.Concat(pending))
         {

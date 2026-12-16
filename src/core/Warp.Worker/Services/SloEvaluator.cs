@@ -206,7 +206,7 @@ public sealed class SloEvaluator<TContext> : IServerTask
         var shortStart = ShortWindowStart(def, now);
         long succW = 0, failW = 0, succS = 0, failS = 0;
 
-        foreach (var (token, bucket, value) in ReadJobstatHistory(def, await LoadMergedAsync(JobstatPrefix(def), cache, ct), StoreKeyComparer.For(_context)))
+        foreach (var (token, bucket, value) in ReadJobstatHistory(def, await LoadMergedAsync(JobstatPrefix(def), cache, ct), StoreKeyComparer.ForNames(_context)))
         {
             var inW = bucket >= windowStart;
             var inS = bucket >= shortStart;
@@ -291,7 +291,7 @@ public sealed class SloEvaluator<TContext> : IServerTask
 
         var app = def.Application is null ? null : DeadlineKeys.Sanitize(def.Application);
         var prefix = app is null ? DeadlineKeys.Prefix + ":" : DeadlineKeys.AppPrefix + ":" + app + ":";
-        var keyComparer = StoreKeyComparer.For(_context);
+        var keyComparer = StoreKeyComparer.ForNames(_context);
 
         foreach (var row in await LoadMergedAsync(prefix, cache, ct))
         {
@@ -340,7 +340,7 @@ public sealed class SloEvaluator<TContext> : IServerTask
         var recent = new Dictionary<int, long>();
 
         // Windowed percentile from the tiered pcth histogram (§8.30) — the recent (fine) buckets give fast-burn.
-        var keyComparer = StoreKeyComparer.For(_context);
+        var keyComparer = StoreKeyComparer.ForNames(_context);
         foreach (var row in await LoadMergedAsync(JobStatsKeys.Prefix + ":", cache, ct))
         {
             if (JobStatsKeys.TryParsePctHistory(row.Key, out var dim, out var id, out var upperMs, out _, out var bucket)

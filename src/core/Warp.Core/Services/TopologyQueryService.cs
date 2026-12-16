@@ -70,9 +70,9 @@ public sealed partial class TopologyQueryService<TContext> : ITopologyQueryServi
             ? await _cache.GetOrCreate(new TopologyCacheKey(p.From, p.To), x => Read(p, x), ct)
             : null;
 
-        var keyComparer = StoreKeyComparer.For(_context);
+        var nameComparer = StoreKeyComparer.ForNames(_context);
 
-        return BridgeTopology.Add(TopologyPostProcess.View(graph, previous, query.Application, keyComparer: keyComparer), BridgeSends, BridgeListeners, await RecordedListenerJobTypes(ct), keyComparer);
+        return BridgeTopology.Add(TopologyPostProcess.View(graph, previous, query.Application, nameComparer: nameComparer), BridgeSends, BridgeListeners, await RecordedListenerJobTypes(ct), nameComparer);
     }
 
     private static List<List<T>> Chunks<T>(IEnumerable<T> source) => [.. source.Chunk(ChunkSize).Select(x => x.ToList())];
@@ -131,13 +131,20 @@ public sealed partial class TopologyQueryService<TContext> : ITopologyQueryServi
         var spanEnd = lastHour == window.To ? window.To : lastHour.AddHours(1);
 
         // Routes, adapters, job types and applications come from counter keys and from rows, and the database may hold two
-        // spellings of one as the same name: one mapping for the whole graph keeps each name one node and one lane.
+        // spellings of one as the same name: one mapping, applied before anything is counted, keeps each name one node and one lane.
         var spellings = StoreKeySpellings.For(_context);
+        jobs = jobs.ConvertAll(x => x with { Application = spellings.OfApplication(x.Application) });
         var endpointStats = await LoadEndpointStats(coveredFrom, window.To, spanStart, spanEnd, spellings, ct);
         endpoints = endpoints.ToDictionary(
             x => x.Key,
-            x => (IReadOnlyList<TopologyEndpointCall>)[.. x.Value.Select(y => y with { RouteTemplate = spellings.Of(StoreKeyDimension.Route, TopologyGraphBuilder.EndpointName(y.Method, y.RouteTemplate)).Split(' ', 2)[^1] })]);
-        var adapterSampling = await LoadAdapterSampling(spanStart, spanEnd, adapterCalls.Select(x => x.AdapterName).Distinct(StringComparer.Ordinal), spellings, ct);
+            x => (IReadOnlyList<TopologyEndpointCall>)[.. x.Value.Select(y => y with { Application = spellings.OfApplication(y.Application), RouteTemplate = spellings.Of(StoreKeyDimension.Route, TopologyGraphBuilder.EndpointName(y.Method, y.RouteTemplate)).Split(' ', 2)[^1] })]);
+        var adapterSampling = await LoadAdapterSampling(spanStart, spanEnd, [.. adapterCalls.Select(x => x.AdapterName).Distinct(StringComparer.Ordinal)], spellings, ct);
+        adapterCalls = adapterCalls.ConvertAll(x => x with
+        {
+            AdapterName = spellings.Of(StoreKeyDimension.Adapter, x.AdapterName),
+            Operation = spellings.Of(StoreKeyDimension.Operation, x.Operation),
+            Application = spellings.OfApplication(x.Application),
+        });
 
         var (nodes, edges) = TopologyGraphBuilder.Build(new TopologyGraphInput
         {
@@ -153,6 +160,7 @@ public sealed partial class TopologyQueryService<TContext> : ITopologyQueryServi
             AdapterSampling = adapterSampling,
             WebhookRuns = webhookRuns,
             WebhookStatuses = webhookStatuses,
+            Spellings = spellings,
         });
 
         var executors = await LoadExecutors(spanStart, window.To, spellings, ct);

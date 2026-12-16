@@ -23,12 +23,14 @@ namespace Warp.Tests.Observability;
 public abstract class DroppedRecordReporterTestsBase : IAsyncLifetime
 {
     private readonly IDatabaseFixture _fixture;
+    private IDisposable? _gate;
 
     protected DroppedRecordReporterTestsBase(IDatabaseFixture fixture) => _fixture = fixture;
 
     public async ValueTask InitializeAsync()
     {
         await _fixture.ResetAsync();
+        _gate = await DroppedRecordGate.EnterAsync(Ct);
 
         // Reset the process-global counters so a prior test can't leak into this one.
         foreach (var pipeline in Enum.GetValues<DropPipeline>())
@@ -37,7 +39,12 @@ public abstract class DroppedRecordReporterTestsBase : IAsyncLifetime
         }
     }
 
-    public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    public ValueTask DisposeAsync()
+    {
+        _gate?.Dispose();
+
+        return ValueTask.CompletedTask;
+    }
 
     private static CancellationToken Ct => Xunit.TestContext.Current.CancellationToken;
 

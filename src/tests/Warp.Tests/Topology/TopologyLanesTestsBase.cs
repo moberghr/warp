@@ -154,6 +154,22 @@ public abstract class TopologyLanesTestsBase : IAsyncLifetime
         badges.Slo.ShouldBe(matches ? "Breaching" : null);
     }
 
+    // The sampler groups the jobs by the Queue column, where SQL Server takes "default " and "default" for one queue and
+    // may hand back either; inside the gauge's key the space makes another key.
+    [TimedFact]
+    public async Task GetTopology_GaugeStoredWithATrailingSpace_IsTheQueuesWhereTheDatabaseSaysSo()
+    {
+        var ctx = _fixture.CreateContext();
+        ctx.Set<Job>().Add(NewJob(Invoice, Now.AddMinutes(-5)));
+        ctx.Set<Statistic>().Add(new Statistic { Key = QueueBacklogKeys.Total("default ", QueueBacklogKeys.DepthToken), Value = 14 });
+        await ctx.SaveChangesAsync(Ct);
+
+        var result = await Service().GetTopology(LastHour, Ct);
+
+        var node = result.Nodes.Single(x => string.Equals(x.Id, $"job:{Invoice}", StringComparison.Ordinal));
+        node.Badges.ShouldNotBeNull().Backlog.ShouldBe(_fixture.CreateContext().Database.IsSqlServer() ? 14 : 0);
+    }
+
     // A type-scoped objective names the job type and, optionally, the application that runs it.
     [TimedTheory]
     [InlineData("shop-worker", true)]
@@ -227,6 +243,36 @@ public abstract class TopologyLanesTestsBase : IAsyncLifetime
     public async Task GetTopology_ComparePreviousPastRetention_Throws()
     {
         await Should.ThrowAsync<TopologyQueryValidationException>(() => Service().GetTopology(new TopologyQuery { Range = "24h", Compare = "previous" }, Ct));
+    }
+
+    // The job types and the applications of the rows themselves are spelled in two cases: one node, and its lane is
+    // chosen from the executions of both spellings together.
+    [TimedFact]
+    public async Task GetTopology_JobTypeSpelledInTwoCases_IsOneNodeWhereTheDatabaseSaysSo()
+    {
+        var ctx = _fixture.CreateContext();
+        var parent = NewJob(Invoice.ToUpperInvariant(), Now.AddMinutes(-20));
+        var child = NewJob("Shop.Ship, Shop", Now.AddMinutes(-10));
+        child.SpawnedByJobId = parent.Id = Guid.NewGuid();
+        ctx.Set<Job>().AddRange(NewJob(Invoice, Now.AddMinutes(-5)), parent, child);
+        ctx.Set<Statistic>().AddRange(Executions("shop-worker", Invoice, 3), Executions("shop-batch", Invoice.ToUpperInvariant(), 5));
+        await ctx.SaveChangesAsync(Ct);
+
+        var result = await Service().GetTopology(LastHour, Ct);
+
+        var nodes = result.Nodes.Where(x => string.Equals(x.Id, $"job:{Invoice}", StringComparison.OrdinalIgnoreCase)).ToList();
+        if (!_fixture.CreateContext().Database.IsSqlServer())
+        {
+            nodes.Select(x => x.Application).ShouldBe(["shop-worker", "shop-batch"], ignoreOrder: true);
+
+            return;
+        }
+
+        var node = nodes.ShouldHaveSingleItem();
+        node.Count.ShouldBe(2);
+        node.Application.ShouldBe("shop-batch");
+        node.OtherApplications.ShouldBe(["shop-worker"]);
+        result.Edges.Single(x => string.Equals(x.Target, "job:Shop.Ship, Shop", StringComparison.Ordinal)).Source.ShouldBe(node.Id);
     }
 
     private static Job NewJob(string type, DateTime createTime, State state = State.Completed) => new()

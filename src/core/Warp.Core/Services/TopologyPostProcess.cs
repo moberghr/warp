@@ -9,7 +9,9 @@ namespace Warp.Core.Services;
 internal sealed class TopologyBadgeData
 {
     // How the database compares names: an objective or a gauge can hold another spelling than the node.
-    public IEqualityComparer<string> KeyComparer { get; init; } = StringComparer.Ordinal;
+    public IEqualityComparer<string> NameComparer { get; init; } = StringComparer.Ordinal;
+
+    public IEqualityComparer<string> QueueComparer { get; init; } = StringComparer.Ordinal;
 
     public IReadOnlyList<(SloKind Kind, string Dimension, string? Application, SloState State)> Slos { get; init; } = [];
 
@@ -43,7 +45,6 @@ internal static class TopologyPostProcess
     {
         var nodes = graph.Nodes
             .Select(x => WithExecutor(x, executors, spellings))
-            .Select(x => x.Application is null ? x : x with { Application = spellings.Of(StoreKeyDimension.Application, x.Application) })
             .ToList();
         var byId = nodes.ToDictionary(x => x.Id, StringComparer.Ordinal);
 
@@ -73,15 +74,15 @@ internal static class TopologyPostProcess
         };
     }
 
-    public static TopologyModel View(TopologyModel graph, TopologyModel? previous, string? application, int maxNodes = MaxNodes, IEqualityComparer<string>? keyComparer = null)
+    public static TopologyModel View(TopologyModel graph, TopologyModel? previous, string? application, int maxNodes = MaxNodes, IEqualityComparer<string>? nameComparer = null)
     {
-        var (nodes, edges) = Filter(graph.Nodes, graph.Edges, application, keyComparer);
+        var (nodes, edges) = Filter(graph.Nodes, graph.Edges, application, nameComparer);
         var plan = FoldPlan(nodes, edges, maxNodes);
         var (folded, foldedEdges) = ApplyFold(nodes, edges, plan);
 
         // The previous window is folded with the SAME plan, so a folded {other} node and its merged edges compare with
         // the sum of the same members rather than reading "new" every time.
-        var compare = previous is null ? null : Compare(WithEndpointIdsOf(graph, previous, keyComparer), application, plan, keyComparer);
+        var compare = previous is null ? null : Compare(WithIdsOf(graph, previous, nameComparer), application, plan, nameComparer);
 
         return graph with
         {
@@ -100,7 +101,7 @@ internal static class TopologyPostProcess
 
     // The application's lane plus every node one edge away, so a cross-application edge stays visible. Not a row
     // filter on `Job.Application`, which is the publisher (§8.23).
-    public static (List<TopologyNodeModel> Nodes, List<TopologyEdgeModel> Edges) Filter(IReadOnlyList<TopologyNodeModel> nodes, IReadOnlyList<TopologyEdgeModel> edges, string? application, IEqualityComparer<string>? keyComparer = null)
+    public static (List<TopologyNodeModel> Nodes, List<TopologyEdgeModel> Edges) Filter(IReadOnlyList<TopologyNodeModel> nodes, IReadOnlyList<TopologyEdgeModel> edges, string? application, IEqualityComparer<string>? nameComparer = null)
     {
         if (string.IsNullOrEmpty(application))
         {
@@ -108,7 +109,7 @@ internal static class TopologyPostProcess
         }
 
         var lane = nodes
-            .Where(x => (keyComparer ?? StringComparer.Ordinal).Equals(x.Application, application))
+            .Where(x => (nameComparer ?? StringComparer.Ordinal).Equals(x.Application, application))
             .Select(x => x.Id)
             .ToHashSet(StringComparer.Ordinal);
         var keptEdges = edges
@@ -210,14 +211,24 @@ internal static class TopologyPostProcess
         return ([.. keptNodes, .. others], mergedEdges);
     }
 
-    // Each window names an endpoint by the spelling it read first, so one route can have two ids. The previous window
-    // takes the current one's, or the comparison (keyed by exact id) reads the node as new.
-    private static TopologyModel WithEndpointIdsOf(TopologyModel current, TopologyModel previous, IEqualityComparer<string>? keyComparer)
+    // Each window names a node by the spelling it read first, so one name can have two ids. The previous window takes
+    // the current one's, or the comparison (keyed by exact id) reads the node as new. An id both windows have stays, and
+    // a current id is given away once: two nodes of the previous window never end up with one id.
+    private static TopologyModel WithIdsOf(TopologyModel current, TopologyModel previous, IEqualityComparer<string>? nameComparer)
     {
-        var ids = current.Nodes
-            .Where(x => string.Equals(x.Kind, TopologyNodeKinds.Endpoint, StringComparison.Ordinal))
-            .ToDictionary(x => x.Id, x => x.Id, keyComparer ?? StringComparer.Ordinal);
-        string IdOf(string id) => ids.GetValueOrDefault(id) ?? id;
+        var ids = current.Nodes.Select(x => x.Id).ToHashSet(nameComparer ?? StringComparer.Ordinal);
+        var exact = current.Nodes.Select(x => x.Id).ToHashSet(StringComparer.Ordinal);
+        var taken = previous.Nodes.Select(x => x.Id).ToHashSet(StringComparer.Ordinal);
+        var renamed = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var old in previous.Nodes.Select(x => x.Id).Where(x => !exact.Contains(x)))
+        {
+            if (ids.TryGetValue(old, out var id) && taken.Add(id))
+            {
+                renamed[old] = id;
+            }
+        }
+
+        string IdOf(string id) => renamed.GetValueOrDefault(id) ?? id;
 
         return previous with
         {
@@ -226,9 +237,9 @@ internal static class TopologyPostProcess
         };
     }
 
-    private static TopologyCompareModel Compare(TopologyModel previous, string? application, Dictionary<string, string> plan, IEqualityComparer<string>? keyComparer)
+    private static TopologyCompareModel Compare(TopologyModel previous, string? application, Dictionary<string, string> plan, IEqualityComparer<string>? nameComparer)
     {
-        var (previousNodes, previousEdges) = Filter(previous.Nodes, previous.Edges, application, keyComparer);
+        var (previousNodes, previousEdges) = Filter(previous.Nodes, previous.Edges, application, nameComparer);
         var (nodes, edges) = ApplyFold(previousNodes, previousEdges, plan);
 
         return new TopologyCompareModel
@@ -363,7 +374,7 @@ internal static class TopologyPostProcess
 
         // Two spellings of one queue resolve to one gauge, which counts once.
         var backlog = isJob && node.Queues.Count > 0
-            ? node.Queues.Distinct(data.KeyComparer).Sum(x => data.Backlog.GetValueOrDefault(x))
+            ? node.Queues.Distinct(data.QueueComparer).Sum(x => data.Backlog.GetValueOrDefault(x))
             : (long?)null;
 
         if (slo is null && !circuitOpen && issues == 0 && backlog is null)
@@ -380,9 +391,9 @@ internal static class TopologyPostProcess
         // The objective names the stored (versioned) type; nodes are keyed without the version.
         var type = node.FullName;
         var matching = data.Slos
-            .Where(x => x.Application is null || data.KeyComparer.Equals(x.Application, node.Application))
-            .Where(x => (typeScoped && TypeScopedSlos.Contains(x.Kind) && data.KeyComparer.Equals(TopologyGraphBuilder.NormalizeTypeName(x.Dimension), type))
-                || (QueueScopedSlos.Contains(x.Kind) && node.Queues.Contains(x.Dimension, data.KeyComparer)))
+            .Where(x => x.Application is null || data.NameComparer.Equals(x.Application, node.Application))
+            .Where(x => (typeScoped && TypeScopedSlos.Contains(x.Kind) && data.NameComparer.Equals(TopologyGraphBuilder.NormalizeTypeName(x.Dimension), type))
+                || (QueueScopedSlos.Contains(x.Kind) && node.Queues.Contains(x.Dimension, data.QueueComparer)))
             .Select(x => x.State)
             .ToList();
 

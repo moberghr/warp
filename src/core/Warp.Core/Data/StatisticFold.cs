@@ -111,6 +111,9 @@ internal static class StatisticFold
             + await InsertAsync(context, sums, keys[half..], isCollision, ct);
     }
 
+    // A collision does not prove the key is refused. The aggregator and the rollup hold different leases, so another
+    // writer can have stored it after the read: the second read finds that row and adds to it. Only a key the database
+    // refuses and still does not return is given up.
     private static async Task<int> InsertOneAsync(
         DbContext context,
         string key,
@@ -118,9 +121,30 @@ internal static class StatisticFold
         Func<DbUpdateException, bool> isCollision,
         CancellationToken ct)
     {
+        if (await TryFoldOneAsync(context, key, sum, insertMissing: true, isCollision, ct))
+        {
+            return 0;
+        }
+
+        return await TryFoldOneAsync(context, key, sum, insertMissing: false, isCollision, ct) ? 0 : 1;
+    }
+
+    private static async Task<bool> TryFoldOneAsync(
+        DbContext context,
+        string key,
+        long sum,
+        bool insertMissing,
+        Func<DbUpdateException, bool> isCollision,
+        CancellationToken ct)
+    {
         var stat = await context.Set<Statistic>()
             .Where(x => x.Key == key)
             .FirstOrDefaultAsync(ct);
+
+        if (stat is null && !insertMissing)
+        {
+            return false;
+        }
 
         if (stat is null)
         {
@@ -135,11 +159,11 @@ internal static class StatisticFold
         {
             await context.SaveChangesAsync(ct);
 
-            return 0;
+            return true;
         }
         catch (DbUpdateException ex) when (isCollision(ex))
         {
-            return 1;
+            return false;
         }
         finally
         {

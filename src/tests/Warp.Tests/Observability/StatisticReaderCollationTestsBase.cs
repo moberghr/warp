@@ -169,6 +169,43 @@ public abstract class StatisticReaderCollationTestsBase : IAsyncLifetime
         points.Count.ShouldBe(IsSqlServer() ? 1 : 2);
     }
 
+    // The page groups rows by the exact name in the key: one queue's keys of both families carry one spelling of it.
+    [TimedFact]
+    public async Task GetCounters_OneQueueSpelledDifferentlyAcrossFamilies_HasOneNameWhereTheDatabaseSaysSo()
+    {
+        await SeedAsync([("qwait:Default:count", 4), ("qbacklog:default:depth", 3)], [("qwait:default:dur", 2000)]);
+
+        var counters = await new DashboardStatsService<TestContext>(_fixture.CreateContext(), TimeProvider.System).GetCounters();
+
+        counters.Count.ShouldBe(3);
+        counters.Select(x => x.Key.Split(':')[1]).Distinct(StringComparer.Ordinal).Count().ShouldBe(IsSqlServer() ? 1 : 2);
+        counters.Select(x => x.Key.Split(':')[0]).ShouldBe(["qbacklog", "qwait", "qwait"], ignoreOrder: true);
+        counters.Sum(x => x.Value).ShouldBe(2007);
+    }
+
+    [TimedFact]
+    public async Task GetCountersHistory_OneQueueSpelledDifferentlyAcrossTokens_HasOneNameWhereTheDatabaseSaysSo()
+    {
+        var suffix = MetricTiers.Suffix(MetricTier.Fine, DateTime.UtcNow, 5);
+        await SeedAsync([("qwait:Default:hist:count" + suffix, 4)], [("qwait:default:hist:dur" + suffix, 2000)]);
+
+        var points = await new DashboardStatsService<TestContext>(_fixture.CreateContext(), TimeProvider.System).GetCountersHistory(hours: 3);
+
+        points.Count.ShouldBe(2);
+        points.Select(x => x.Key.Split(':')[1]).Distinct(StringComparer.Ordinal).Count().ShouldBe(IsSqlServer() ? 1 : 2);
+    }
+
+    // A space inside a key is significant on every database: two keys, two routes, in the list as in the detail.
+    [TimedFact]
+    public async Task GetEndpoints_RoutesDifferingInATrailingSpace_StayTwoRoutes()
+    {
+        await SeedAsync([("endpoint:GET /orders:success", 2), ("endpoint:GET /orders :success", 3)], []);
+
+        var endpoints = await Endpoints().GetEndpoints(Ct);
+
+        endpoints.Select(x => x.TotalCalls).ShouldBe([2, 3], ignoreOrder: true);
+    }
+
     [TimedFact]
     public async Task GetAdapterDetail_OperationNamedLikeTheAdapter_KeepsItsOwnSpelling()
     {

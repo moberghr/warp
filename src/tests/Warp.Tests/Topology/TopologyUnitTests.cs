@@ -354,9 +354,44 @@ public class TopologyUnitTests
         var graph = new TopologyModel { Nodes = [Node("endpoint:GET /Orders", TopologyNodeKinds.Endpoint, 5)] };
         var previous = new TopologyModel { Nodes = [Node("endpoint:GET /orders", TopologyNodeKinds.Endpoint, 4)] };
 
-        var view = TopologyPostProcess.View(graph, previous, application: null, keyComparer: StoreKeyComparer.IgnoreCaseAndTrailingSpaces);
+        var view = TopologyPostProcess.View(graph, previous, application: null, nameComparer: StringComparer.OrdinalIgnoreCase);
 
         view.Compare.ShouldNotBeNull().Nodes["endpoint:GET /Orders"].Count.ShouldBe(4);
+    }
+
+    // A database can keep apart ids the comparer holds as one (a case-sensitive collation, names that are not counter
+    // keys): the comparison must not fail on them.
+    [TimedFact]
+    public void View_IdsDifferingOnlyInCaseInEitherWindow_ComparesWithoutFailing()
+    {
+        var two = new TopologyModel { Nodes = [Node("batch:Nightly", TopologyNodeKinds.Batch, 1), Node("batch:nightly", TopologyNodeKinds.Batch, 2)] };
+        var one = new TopologyModel { Nodes = [Node("batch:NIGHTLY", TopologyNodeKinds.Batch, 5)] };
+
+        var same = TopologyPostProcess.View(two, two, application: null, nameComparer: StringComparer.OrdinalIgnoreCase);
+        var fewer = TopologyPostProcess.View(one, two, application: null, nameComparer: StringComparer.OrdinalIgnoreCase);
+
+        same.Compare.ShouldNotBeNull().Nodes.ToDictionary(x => x.Key, x => x.Value.Count, StringComparer.Ordinal).ShouldBe(new Dictionary<string, long>(StringComparer.Ordinal) { ["batch:Nightly"] = 1, ["batch:nightly"] = 2 }, ignoreOrder: true);
+        fewer.Compare.ShouldNotBeNull().Nodes.Count.ShouldBe(2);
+        fewer.Compare.Nodes["batch:NIGHTLY"].Count.ShouldBe(1);
+    }
+
+    // Two definitions a case-sensitive SQL Server database keeps apart are one name to the spellings: the ratio of both
+    // together, under each name, and no duplicate key.
+    [TimedFact]
+    public void SamplingByAdapter_TwoDefinitionsDifferingOnlyInCase_BothGetTheRatio()
+    {
+        var spellings = new StoreKeySpellings(StringComparer.OrdinalIgnoreCase, StringComparer.OrdinalIgnoreCase);
+        spellings.Of(StoreKeyDimension.Adapter, "Payments");
+
+        var sampling = TopologySamplings.ByAdapter(
+            ["Payments", "payments"],
+            spellings,
+            new Dictionary<string, (long, long)>(StringComparer.Ordinal) { ["Payments"] = (10, 0) },
+            [("Payments", true, 1), ("payments", true, 1)]);
+
+        sampling.Count.ShouldBe(2);
+        sampling["Payments"].Scale.ShouldBe(5);
+        sampling["payments"].Scale.ShouldBe(5);
     }
 
     [TimedFact]

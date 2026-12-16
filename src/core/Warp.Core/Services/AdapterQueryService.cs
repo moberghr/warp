@@ -389,7 +389,7 @@ public class AdapterQueryService<TContext> : IAdapterQueryService
             .ToListAsync(ct);
 
         var buckets = new Dictionary<DateTime, HistoryBucket>();
-        var keyComparer = StoreKeyComparer.For(_context);
+        var keyComparer = StoreKeyComparer.ForNames(_context);
 
         foreach (var row in aggregated.Concat(pending))
         {

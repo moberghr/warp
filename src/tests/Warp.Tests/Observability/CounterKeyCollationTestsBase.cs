@@ -466,8 +466,38 @@ public abstract class CounterKeyCollationTestsBase : IAsyncLifetime
 
         (await _fixture.CreateContext().Set<Counter>().CountAsync(Ct)).ShouldBe(0);
         stats.Select(x => (x.Key, x.Value)).OrderBy(x => x.Key, StringComparer.Ordinal).ShouldBe([("jobstat:A:succeeded", 1L), ("jobstat:B:succeeded", 2L)]);
+        using var gate = await DroppedRecordGate.EnterAsync(Ct);
         await aggregator.OnCommittedAsync(Ct);
         aggregator.UnpublishedDrops.ShouldBe(0);
+        DroppedRecordCounters.Drain(DropPipeline.Statistics).ShouldBe(1);
+    }
+
+    // Between the fold's read of a lone key and its insert another writer commits the same key: the sum goes onto that
+    // row. It is neither dropped nor lost with the deleted counters.
+    [TimedFact]
+    public async Task AggregateCounters_KeyStoredByAnotherWriterBeforeTheInsert_AddsToItsRow()
+    {
+        SqliteSkip.When(_fixture, "one writer at a time: no other connection can insert while the fold's transaction is open.");
+        await SeedCountersAsync(("jobstat:raced:succeeded", 4));
+        var options = (DbContextOptions<TestContext>)_fixture.CreateContext().GetService<IDbContextOptions>();
+        var race = new StoreKeyFirst("jobstat:raced:succeeded", 100, _fixture.CreateContext);
+        await using var context = new TestContext(new DbContextOptionsBuilder<TestContext>(options).AddInterceptors(race).Options);
+        var aggregator = new CounterAggregator<TestContext>(
+            new TestServerContext(context),
+            Options.Create(new WarpServerConfiguration()),
+            NullLogger<CounterAggregator<TestContext>>.Instance,
+            new RefusedKeyClassifier(TestTasks.ClassifierFor(context)));
+
+        await using (var transaction = await context.Database.BeginTransactionAsync(Ct))
+        {
+            await aggregator.AggregateCountersAsync(Ct);
+            await transaction.CommitAsync(Ct);
+        }
+
+        race.Stored.ShouldBeTrue();
+        aggregator.UnpublishedDrops.ShouldBe(0);
+        (await _fixture.CreateContext().Set<Counter>().CountAsync(Ct)).ShouldBe(0);
+        (await ReadStatisticsAsync()).ShouldHaveSingleItem().Value.ShouldBe(104);
     }
 
     // The rollup's singleton refusal: the refused hourly target's value is dropped, the other lands, every source goes.
@@ -486,8 +516,10 @@ public abstract class CounterKeyCollationTestsBase : IAsyncLifetime
         stats.ShouldHaveSingleItem();
         stats[0].Key.ShouldStartWith("jobstat:A:succeeded:h1:");
         stats[0].Value.ShouldBe(2);
+        using var gate = await DroppedRecordGate.EnterAsync(Ct);
         await rollup.OnCommittedAsync(Ct);
         rollup.UnpublishedDrops.ShouldBe(0);
+        DroppedRecordCounters.Drain(DropPipeline.Statistics).ShouldBe(1);
     }
 
     private async Task<StatisticRollup<TestContext>> RollupAsync(bool commit, IInterceptor? interceptor)
@@ -652,6 +684,38 @@ public abstract class CounterKeyCollationTestsBase : IAsyncLifetime
             }
 
             return ValueTask.FromResult(result);
+        }
+    }
+
+    // Refuses the batch that first inserts the key, so the fold goes on to insert it alone, and has another connection
+    // store the key just before that insert.
+    private sealed class StoreKeyFirst(string key, long value, Func<TestContext> other) : SaveChangesInterceptor
+    {
+        private bool _refused;
+
+        public bool Stored { get; private set; }
+
+        public override async ValueTask<InterceptionResult<int>> SavingChangesAsync(DbContextEventData eventData, InterceptionResult<int> result, CancellationToken cancellationToken = default)
+        {
+            var inserts = eventData.Context!.ChangeTracker.Entries<Statistic>()
+                .Any(x => x.State == EntityState.Added && string.Equals(x.Entity.Key, key, StringComparison.Ordinal));
+            if (!inserts || Stored)
+            {
+                return result;
+            }
+
+            if (!_refused)
+            {
+                _refused = true;
+                throw new DbUpdateException(RefuseKey.Refusal);
+            }
+
+            await using var context = other();
+            context.Set<Statistic>().Add(new Statistic { Key = key, Value = value });
+            await context.SaveChangesAsync(cancellationToken);
+            Stored = true;
+
+            return result;
         }
     }
 

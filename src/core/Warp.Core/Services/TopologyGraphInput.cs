@@ -1,3 +1,4 @@
+using Warp.Core.Data;
 using Warp.Core.Enums;
 
 namespace Warp.Core.Services;
@@ -87,4 +88,7 @@ internal sealed class TopologyGraphInput
 
     // Deliveries created in the window per event type, by status.
     public IReadOnlyDictionary<string, IReadOnlyDictionary<WebhookDeliveryStatus, long>> WebhookStatuses { get; init; } = new Dictionary<string, IReadOnlyDictionary<WebhookDeliveryStatus, long>>(StringComparer.Ordinal);
+
+    // One spelling per type name where the database holds two as one; null keeps every name as it is.
+    public StoreKeySpellings? Spellings { get; init; }
 }

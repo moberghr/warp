@@ -1,4 +1,5 @@
 using System.Text.RegularExpressions;
+using Warp.Core.Data;
 using Warp.Core.Enums;
 using Warp.Core.Models;
 
@@ -174,13 +175,19 @@ internal static partial class TopologyGraphBuilder
         {
             var (kind, fullName) = Identity(job.Kind, job.Type, job.HandlerType, job.ParentJobId, KindOf);
 
-            return Node(kind, fullName);
+            return Node(kind, Spelled(kind, fullName));
         }
+
+        // A batch's name is free text of the job table, not a name counter keys carry.
+        private string Spelled(string kind, string fullName)
+            => _input.Spellings is null || string.Equals(kind, TopologyNodeKinds.Batch, StringComparison.Ordinal)
+                ? fullName
+                : _input.Spellings.Of(StoreKeyDimension.JobType, fullName);
 
         private NodeAccumulator ParentNode(TopologyParentRow parent)
         {
             var (kind, fullName) = Identity(parent.Kind, parent.Type, parent.HandlerType, parent.ParentJobId, KindOf);
-            var node = Node(kind, fullName);
+            var node = Node(kind, Spelled(kind, fullName));
             node.SetIdentity(parent.Type, parent.HandlerType);
 
             return node;

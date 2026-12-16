@@ -29,7 +29,7 @@ public sealed class StatisticReaderGuardTests
         ["ErrorGroupQueryService.LoadTrendAsync"] = "One fingerprint (lowercase hex), matched in SQL and summed per hour.",
         ["JobQueryService.LoadMergedStatsAsync"] = "Only sums; its callers pass every parsed name through StoreKeySpellings.",
         ["SloEvaluator.LoadMergedAsync"] = "Only sums; its callers match the objective's name with StoreKeyComparer.",
-        ["StatisticFold.InsertOneAsync"] = "Matches the key in SQL only.",
+        ["StatisticFold.TryFoldOneAsync"] = "Matches the key in SQL only.",
         ["TopologyQueryService.LoadHistory"] = "Returns the rows; its callers pass every parsed name through StoreKeySpellings.",
         ["TopologyQueryService.RecordedListenerJobTypes"] = "Returns the parsed rows; BridgeTopology.Add matches them with the comparer it is given.",
     };

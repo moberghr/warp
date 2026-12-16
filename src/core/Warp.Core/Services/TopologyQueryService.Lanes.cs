@@ -103,20 +103,27 @@ public sealed partial class TopologyQueryService<TContext>
             .SelectMany(x => x.Queues)
             .Distinct(StringComparer.Ordinal)
             .ToList();
-        var backlogKeys = queues.ConvertAll(x => QueueBacklogKeys.Total(QueueBacklogKeys.Sanitize(x), QueueBacklogKeys.DepthToken));
-        var depthRows = await _context.Set<Statistic>()
-            .AsNoTracking()
-            .Where(x => EF.Parameter(backlogKeys).Contains(x.Key))
-            .Select(x =>
-                new { x.Key, x.Value })
-            .ToListAsync(ct);
 
-        // The IN above matches as the database compares keys, and on SQL Server the sampler keeps the stored key's
-        // spelling of a queue name, which need not be the node's. Look the rows up the same way.
-        var depths = new Dictionary<string, long>(StoreKeyComparer.For(_context));
-        foreach (var row in depthRows)
+        // The sampler writes one depth row per queue the job table groups by, under a spelling that need not be the
+        // node's (on SQL Server in case or trailing spaces, which inside a key make another key), so the few rows are read
+        // by their prefix and the parsed name is matched as the Queue column compares it.
+        const string GaugePrefix = QueueBacklogKeys.Prefix + ":";
+        var gauges = queues.Count == 0
+            ? []
+            : await _context.Set<Statistic>()
+                .AsNoTracking()
+                .Where(x => x.Key.StartsWith(GaugePrefix))
+                .Select(x =>
+                    new { x.Key, x.Value })
+                .ToListAsync(ct);
+        var queueComparer = StoreKeyComparer.For(_context);
+        var depths = new Dictionary<string, long>(queueComparer);
+        foreach (var row in gauges)
         {
-            depths[row.Key] = depths.GetValueOrDefault(row.Key) + row.Value;
+            if (QueueBacklogKeys.TryParseTotal(row.Key, out var queue, out var token) && string.Equals(token, QueueBacklogKeys.DepthToken, StringComparison.Ordinal))
+            {
+                depths[queue] = depths.GetValueOrDefault(queue) + row.Value;
+            }
         }
 
         // An objective not evaluated yet has no state to show.
@@ -127,15 +134,16 @@ public sealed partial class TopologyQueryService<TContext>
 
         return new TopologyBadgeData
         {
-            KeyComparer = StoreKeyComparer.For(_context),
+            QueueComparer = queueComparer,
+            NameComparer = StoreKeyComparer.ForNames(_context),
             Slos = slos,
             OpenBreakers = breakers.ToHashSet(StringComparer.Ordinal),
             Issues = issues
                 .GroupBy(x => (x.Source, x.Culprit))
                 .ToDictionary(x => x.Key, x => x.Sum(y => y.Count)),
             Backlog = queues
-                .Where(x => depths.ContainsKey(QueueBacklogKeys.Total(QueueBacklogKeys.Sanitize(x), QueueBacklogKeys.DepthToken)))
-                .ToDictionary(x => x, x => depths[QueueBacklogKeys.Total(QueueBacklogKeys.Sanitize(x), QueueBacklogKeys.DepthToken)], StringComparer.Ordinal),
+                .Where(x => depths.ContainsKey(QueueBacklogKeys.Sanitize(x)))
+                .ToDictionary(x => x, x => depths[QueueBacklogKeys.Sanitize(x)], StringComparer.Ordinal),
         };
     }
 }
