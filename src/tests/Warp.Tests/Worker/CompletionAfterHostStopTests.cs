@@ -298,6 +298,46 @@ public abstract class CompletionAfterHostStopTestsBase : IntegrationTestBase
         WorkerWarnings(logs, loggedBefore).ShouldBeEmpty();
     }
 
+    // The host disposes its services while the worker is still building the handler, before the dispatch began: the
+    // handler never ran, so the job is left for recovery, as when a behaviour before the handler failed.
+    [TimedTheory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task GivenAHandlerStillBeingBuilt_WhenTheHostIsGoneBeforeTheDispatch_ThenTheJobIsLeftForRecovery(bool useDispatcher)
+    {
+        var ct = Xunit.TestContext.Current.CancellationToken;
+        var barrier = new BarrierSignal();
+        using var release = new ReleaseAtEnd(barrier);
+        var logs = new CapturingLoggerProvider();
+        var server = await StartAsync(useDispatcher, workers: 1, prefetch: 0, barrier, new RecordingTransport(), logs);
+
+        Guid jobId;
+        try
+        {
+            var publisher = server.CreatePublisher();
+            jobId = await publisher.Enqueue(new BuiltAfterStopRequest());
+            await publisher.SaveChangesAsync(ct);
+            (await barrier.Running.WaitAsync(TimeSpan.FromSeconds(5), ct)).ShouldBeTrue("the handler was never built");
+        }
+        finally
+        {
+            await server.DisposeAsync();
+        }
+
+        // Act
+        var loggedBefore = logs.Logs.Count;
+        barrier.CanFinish.Release();
+        (await server.WaitForWorkToEndAsync(TimeSpan.FromSeconds(5))).ShouldBeTrue("the orphaned worker did not finish");
+
+        // Assert
+        (await StateOfAsync(jobId)).ShouldBe(State.Processing);
+        await using var context = Fixture.CreateContext();
+        (await context.Set<JobLog>().Where(x => x.JobId == jobId).Where(x => x.Exception != null).CountAsync(ct)).ShouldBe(0);
+        (await context.Set<ErrorOccurrence>().CountAsync(ct)).ShouldBe(0);
+        (await CountedAsync("stats:failed")).ShouldBe(0);
+        WorkerWarnings(logs, loggedBefore).ShouldBeEmpty();
+    }
+
     // The circuit breaker writes its group's row after the handler: on a failure when the row does not exist yet
     // (an insert), on a success after earlier failures (a reset), and to settle a probe. Late, none of those writes
     // may take the place of what the handler did.

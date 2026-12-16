@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Reflection;
 using Microsoft.Extensions.DependencyInjection;
+using Warp.Core.Logging;
 
 namespace Warp.Core.Handlers;
 
@@ -85,6 +86,9 @@ internal static class JobDispatcher
         IServiceProvider provider,
         CancellationToken cancellationToken)
     {
+        // From here the handler may run, whichever dispatch takes it: an old generated one reports nothing more.
+        JobExecutionContext.Current?.DispatchStarted = true;
+
         // The generator's typed dispatch when it saw this type (the common case); reflection for a type
         // registered by hand, or an assembly built without the generator.
         if (WarpGeneratedHandlerRegistry.TryGetJobDispatch(messageType, out var dispatch))

@@ -40,3 +40,27 @@ public sealed class ScopeBeforeHandlerBehaviour : IPipelineBehavior<ScopeBeforeH
         }
     }
 }
+
+/// <summary>A job whose handler is still being built by the worker, before the dispatch began, when the host goes.</summary>
+public class BuiltAfterStopRequest : IJob;
+
+/// <summary>
+/// Holds in its constructor (the worker finding the handler by type) on a <see cref="BarrierSignal"/>, then opens a
+/// scope: once the host has disposed its services that throws <see cref="ObjectDisposedException"/>, before the
+/// dispatch has begun.
+/// </summary>
+public class BuiltAfterStopCommand : IJobHandler<BuiltAfterStopRequest>
+{
+    public BuiltAfterStopCommand(BarrierSignal signal, IServiceScopeFactory scopes)
+    {
+        signal.Running.Release();
+        signal.CanFinish.Wait();
+
+        // Opened once, open for good: a later build must not park the host's stop.
+        signal.CanFinish.Release();
+
+        scopes.CreateScope().Dispose();
+    }
+
+    public Task HandleAsync(BuiltAfterStopRequest message, CancellationToken cancellationToken) => Task.CompletedTask;
+}
