@@ -80,7 +80,7 @@ public sealed class WarpClientObservabilityOptions
     /// kept. In free text a match runs to the next slash, whitespace or double quote, so it takes a stack frame's line
     /// and column with it. The query string and fragment of a matched URL are dropped. Constraints, optional parameters, default
     /// values and a parameter inside a segment are not supported, the first segment must be literal, and a pattern
-    /// has at most 256 characters.
+    /// has at most 256 characters and a parameter name at most 32.
     /// </para>
     /// </summary>
     /// <exception cref="ArgumentException">The pattern is not valid.</exception>

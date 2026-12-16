@@ -51,14 +51,20 @@ function openPage({ config = {}, attributes = {}, pathname = SECRET_PAGE, warp, 
   };
   const window: { warp?: object; fetch: typeof nativeFetch; addEventListener: typeof on } =
     { warp, fetch: nativeFetch, addEventListener: on };
-  const history = { pushState: (...args: unknown[]) => { void args; } };
+  const navigate = (_state: unknown, _title: string, url?: string) => {
+    if (url === undefined) { return; }
+    const { href, pathname: path } = new URL(url, baseURI ?? location.href);
+    location.href = href;
+    location.pathname = path;
+  };
+  const history = { pushState: navigate, replaceState: navigate };
 
   new Function(
     'window', 'document', 'location', 'history', 'sessionStorage', 'fetch', 'addEventListener', 'setTimeout', 'navigator',
     script.replace('/*warp-config*/{}', JSON.stringify(config)),
   )(
     window,
-    { currentScript: { getAttribute: (name: string) => attrs[name] ?? null, src: '' }, addEventListener: on, baseURI: baseURI ?? location.href },
+    { currentScript: { getAttribute: (name: string) => attrs[name] ?? null, src: '' }, addEventListener: on, get baseURI() { return baseURI ?? location.href; } },
     location,
     history,
     { getItem: (key: string) => storage.get(key) ?? null, setItem: (key: string, value: string) => storage.set(key, value) },
@@ -104,18 +110,18 @@ describe('URL patterns', () => {
   });
 
   it('remember the key of a page after the page has moved on', () => {
-    const page = openPage({ config: patterns });
+    const page = openPage({ config: patterns, pathname: '/success/SECRET1' });
     page.location.href = 'https://shop.example/orders';
     page.location.pathname = '/orders';
-    page.warp.track('late SECRET', { SECRET: { href: 'success/SECRET' } });
+    page.warp.track('late SECRET1', { SECRET1: { href: 'success/SECRET1' } });
     const [event] = page.send();
     expect(event).toMatchObject({ name: 'late {key}', url: '/orders', props: { '{key}': { href: 'success/{key}' } } });
   });
 
   it('keep the remembered keys in memory: not stored in the browser, and not sent', () => {
-    const page = openPage({ config: patterns });
-    page.history.pushState({}, '', '/files/OTHER-SECRET');
-    page.fail('SECRET and OTHER-SECRET');
+    const page = openPage({ config: patterns, pathname: '/success/SECRET1' });
+    page.history.pushState({}, '', '/files/OTHER-SECRET2');
+    page.fail('SECRET1 and OTHER-SECRET2');
     page.send();
     expect([...page.storage.keys()]).toEqual(['warp.session']);
     expect(JSON.stringify([...page.storage])).not.toContain('SECRET');
@@ -128,9 +134,89 @@ describe('URL patterns', () => {
 
   it('take the key of a request, also one the pattern sees only once the URL is resolved', async () => {
     const page = openPage({ config: patterns, pathname: '/orders', baseURI: 'https://shop.example/api/orders/' });
-    await page.fetch('public/SECRET?x=1');
-    page.fail('SECRET failed');
+    await page.fetch('public/SECRET1?x=1');
+    page.fail('SECRET1 failed');
     expect(page.send()[1].message).toBe('{key} failed');
+  });
+
+  it('leave the fields alone that the server reads as one of a few words, or measures with', async () => {
+    const traceId = '0123456789abcdef0123456789abcdef';
+    const page = openPage({
+      config: { urls: ['/orders/{id}'] }, pathname: '/orders/456789abcdef',
+      warp: { beforeSend: (event: SentEvent) => ({ ...event, traceId, value: 456789, level: 'information' }) },
+    });
+    for (const word of ['request', 'navigation', 'information', '456789']) { page.history.pushState(null, '', `/orders/${word}`); }
+    await page.fetch('/api/x');
+    page.fail('456789');
+    const events = page.send();
+    expect(events.map(x => x.type)).toEqual(['request', 'error']);
+    expect(events[1]).toMatchObject({ level: 'information', traceId, value: 456789, message: '{id}' });
+    expect(events[1].breadcrumbs!.map(x => x.type)).toEqual(['navigation', 'navigation', 'navigation', 'navigation', 'fetch']);
+  });
+
+  it('clean those fields when they hold something else', () => {
+    const page = openPage({ config: patterns, warp: { beforeSend: (event: SentEvent) => ({ ...event, type: SECRET_PAGE, level: SECRET_PAGE, traceId: SECRET_PAGE, value: SECRET_PAGE, breadcrumbs: [{ type: SECRET_PAGE }] }) } });
+    page.warp.log('info', 'x');
+    page.send();
+    expect(page.posts[0].body).not.toContain('SECRET');
+  });
+
+  it('replace a number that a URL holds, as a whole', () => {
+    const page = openPage({ config: { urls: ['/orders/{id}'] }, pathname: '/orders/12345678' });
+    page.warp.track('paid', { orderId: 12345678, arr: [12345678], other: 123456789, n: 5 });
+    expect(page.send()[0].props).toEqual({ orderId: '{id}', arr: ['{id}'], other: 123456789, n: 5 });
+  });
+
+  it('keep every value when property names become the same', () => {
+    const page = openPage({ config: { urls: ['/success/{key}'] }, pathname: '/success/SECRET1' });
+    page.warp.track('x', { SECRET1: 1, '{key}': 2, '{key} (2)': 3, '/success/a': 4, '/success/b': 5 });
+    expect(page.send()[0].props).toEqual({ '{key}': 1, '{key} (2)': 2, '{key} (2) (2)': 3, '/success/{key}': 4, '/success/{key} (2)': 5 });
+  });
+
+  describe.each([
+    ['on', {}],
+    ['off', { requests: false, breadcrumbs: false }],
+  ])('take the key of a page that had no event, with captures %s', (_, captures) => {
+    it.each(['pushState', 'replaceState'] as const)('%s', method => {
+      const page = openPage({ config: { ...patterns, ...captures }, pathname: '/cart' });
+      page.history[method](null, '', '/success/Zk3x9abc');
+      page.history[method](null, '', '/home');
+      page.fail('order Zk3x9abc failed');
+      expect(page.send()[0].message).toBe('order {key} failed');
+    });
+
+    it.each(['popstate', 'hashchange'])('%s', type => {
+      const page = openPage({ config: { ...patterns, ...captures }, pathname: '/cart' });
+      page.location.href = 'https://shop.example/#/success/Zk3x9abc';
+      page.handlers[type]({});
+      page.location.href = 'https://shop.example/home';
+      page.fail('order Zk3x9abc failed');
+      expect(page.send()[0].message).toBe('order {key} failed');
+    });
+  });
+
+  it('never throw into the page, and keep working, on a URL that is not valid text', () => {
+    const page = openPage({ config: patterns, warp: { beforeSend: (event: SentEvent) => ({ ...event, url: '/success/SECRET1\ud83d' }) } });
+    page.warp.log('info', 'first');
+    expect(page.send()).toHaveLength(1);
+    page.location.href = 'https://shop.example/success/SECRET2\ud83d';
+    page.warp.log('info', 'second');
+    page.history.pushState(null, '', '/success/SECRET3');
+    page.warp.log('info', 'third SECRET3');
+    expect(page.send().map(x => x.message)).toEqual(['second', 'third {key}']);
+    expect(() => page.warp.log('info', Object.create(null))).not.toThrow();
+    expect(() => page.warp.track(Object.create(null))).not.toThrow();
+  });
+
+  it('take one pass over a text, however many values are known', () => {
+    const page = openPage({ config: patterns, pathname: '/orders' });
+    for (let i = 0; i < 200; i++) { page.history.pushState(null, '', `/success/${i.toString(36)}-SECRET-${i}`); }
+    for (let i = 0; i < 100; i++) { page.warp.log('info', 'the quick brown fox 12 '.repeat(2800)); }
+    const started = performance.now();
+    page.send();
+    const took = performance.now() - started;
+    expect(page.posts).toHaveLength(1);
+    expect(took).toBeLessThan(1000);
   });
 
   it.each([
@@ -235,7 +321,7 @@ describe('without options', () => {
     const [request, error] = page.send();
 
     expect(request).toMatchObject({ type: 'request', name: 'GET', url: '/api/orders/5', props: { status: 200 } });
-    expect(error).toMatchObject({ url: SECRET_PAGE, message: 'GET /orders?x=1' });
+    expect(error).toMatchObject({ url: '/orders', message: 'GET /orders?x=1' });
     expect(error.breadcrumbs!.map(x => x.data)).toEqual(['GET /api/orders/5 -> 200', '/orders', undefined]);
     expect(page.pageCalls[0].headers.has('traceparent')).toBe(true);
     expect(page.storage.get('warp.session')).toBe(page.posts[0].batch.session);

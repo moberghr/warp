@@ -281,7 +281,7 @@ internal sealed class ClientUrlPath
                 end++;
             }
 
-            values.Add(new ClientUrlValue(_text[_segments[i].Start.._segments[end].End], marks.LabelOf(i) ?? marks.RestLabel, marks.IsRest(i)));
+            values.Add(new ClientUrlValue(_text[_segments[i].Start.._segments[end].End], marks.LabelOf(i) ?? marks.RestLabel));
         }
     }
 

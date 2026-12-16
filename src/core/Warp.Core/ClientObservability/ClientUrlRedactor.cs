@@ -81,9 +81,23 @@ public sealed class ClientUrlRedactor
     internal List<ClientUrlValue> ValuesOf(string? url)
     {
         var values = new List<ClientUrlValue>();
-        if (MayMatch(url))
+        if (!MayMatch(url))
         {
-            RedactToken(AsOneToken(url), isUrl: true, values);
+            return values;
+        }
+
+        // Every part, also after a match: /success/K1?next=/success/K2 holds two keys. In a query '&' ends a value.
+        var token = AsOneToken(url);
+        var text = token[0] is '/' or '\\' ? token : $"/{token}";
+        var delimiters = "?#";
+        var start = 0;
+        while (start < text.Length)
+        {
+            var length = text.AsSpan(start).IndexOfAny(delimiters);
+            var end = length < 0 ? text.Length : start + length;
+            RedactPath(text[start..end], values);
+            start = end + 1;
+            delimiters = "?#&";
         }
 
         return values;
@@ -112,7 +126,7 @@ public sealed class ClientUrlRedactor
             : value;
 
     // Null when no pattern matches, so the caller keeps the original.
-    private string? RedactToken(string token, bool isUrl, ICollection<ClientUrlValue>? values = null)
+    private string? RedactToken(string token, bool isUrl)
     {
         var isRelative = isUrl && token.Length > 0 && token[0] is not ('/' or '\\');
         var url = isRelative ? $"/{token}" : token;
@@ -124,7 +138,7 @@ public sealed class ClientUrlRedactor
         {
             var length = url.AsSpan(start).IndexOfAny('?', '#');
             var end = length < 0 ? url.Length : start + length;
-            if (RedactPath(url[start..end], values) is { } path)
+            if (RedactPath(url[start..end]) is { } path)
             {
                 if (ReferenceEquals(path, Placeholder))
                 {
@@ -142,7 +156,7 @@ public sealed class ClientUrlRedactor
         return null;
     }
 
-    private string? RedactPath(string text, ICollection<ClientUrlValue>? values)
+    private string? RedactPath(string text, ICollection<ClientUrlValue>? values = null)
     {
         if (!text.AsSpan().ContainsAny(PathMarks))
         {

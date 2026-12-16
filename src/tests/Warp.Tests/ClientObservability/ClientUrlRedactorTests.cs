@@ -76,18 +76,12 @@ public sealed class ClientUrlRedactorTests
     public void ForUrls_SharedCase_ReplacesTheValuesOfTheUrls(string name, string[] urls, string input, string expected)
         => Redactor(Cases.Patterns).ForUrls(urls).RedactText(input).ShouldBe(expected, name);
 
-    [Fact]
-    public void ForUrls_VeryManyValues_StopsCollecting()
-    {
-        var urls = Enumerable.Range(0, 5000).Select(x => $"/success/SECRET-{x:D5}");
-
-        // The cost of a batch is its text times its values, and both are the caller's choice.
-        var redaction = Redactor(Cases.Patterns).ForUrls(urls);
-
-        redaction.RedactText("SECRET-00000").ShouldBe("{key}");
-        redaction.RedactText("SECRET-04999").ShouldBe("SECRET-04999");
-        redaction.RedactText("/success/SECRET-04999").ShouldBe("/success/{key}");
-    }
+    [Theory]
+    [InlineData("12345678", "{key}")]
+    [InlineData("123456789", null)] // part of a number says nothing
+    [InlineData("42", null)]
+    public void LabelOf_Number_OnlyAsAWhole(string value, string? expected)
+        => Redactor(["/success/{key}"]).ForUrls(["/success/12345678", "/success/42"]).LabelOf(value).ShouldBe(expected);
 
     [Theory]
     [MemberData(nameof(LongTexts))]
@@ -125,6 +119,7 @@ public sealed class ClientUrlRedactorTests
     [InlineData("/success/{key}?x={x}")]
     [InlineData("/success page/{key}")]
     [InlineData("/success/../{key}")] // a URL has no dot segment left when it is compared
+    [InlineData("/success/{abcdefghijklmnopqrstuvwxyz1234567}")] // 33 characters: text would grow with it
     [InlineData("/a%2Fb/{key}")] // nor a separator inside a segment
     public void RedactUrl_InvalidPattern_ThrowsAtRegistration(string pattern)
     {

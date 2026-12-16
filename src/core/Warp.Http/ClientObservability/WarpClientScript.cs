@@ -149,7 +149,7 @@ public static class WarpClientScript
         if (!isRest && (swallowed(index) || !marks.parameters[index])) { return; }
         // A catch-all covers separate segments; a parameter with an encoded separator is one value.
         while (!isRest && end + 1 < path.segments.length && end + 1 < marks.rest && swallowed(end + 1)) { end++; }
-        values.push({ text: path.text.slice(segment.start, path.segments[end].end), label: marks.labels[index] || marks.labels[marks.rest], isRest: isRest });
+        values.push({ text: path.text.slice(segment.start, path.segments[end].end), label: marks.labels[index] || marks.labels[marks.rest] });
       });
     }
     var result = '';
@@ -160,7 +160,7 @@ public static class WarpClientScript
     var last = path.segments.length - 1;
     return (swallowed(last) || marks.parameters[last]) && path.trailing.indexOf('/') < 0 ? result : result + path.trailing;
   }
-  function redactToken(token, isUrl, values) {
+  function redactToken(token, isUrl) {
     var relative = isUrl && !/^[\/\\]/.test(token);
     var url = (relative ? '/' : '') + token;
     // Each path on its own: a URL's query can hold another URL. The query string of a matched URL goes too.
@@ -170,10 +170,10 @@ public static class WarpClientScript
       var text = url.slice(start, end);
       if (!/[\/%\\]/.test(text)) { continue; }
       var path = parsePath(text), resolved = withoutDots(path, true);
-      var redacted = applyRules(resolved, values);
+      var redacted = applyRules(resolved);
       if (redacted !== null) { return (url.slice(0, start) + redacted).slice(relative ? 1 : 0); }
       // Only the spelling before '..' is resolved matches. Which segment is the secret cannot be said: all of it goes.
-      if (resolved !== path && applyRules(withoutDots(path, false), values) !== null) { return '[redacted]'; }
+      if (resolved !== path && applyRules(withoutDots(path, false)) !== null) { return '[redacted]'; }
     }
     return token;
   }
@@ -189,36 +189,96 @@ public static class WarpClientScript
   // What the page's URLs hold where a pattern has a parameter. A message often repeats the key alone, or in a
   // spelling no pattern matches, so these values are replaced everywhere; the patterns are the second net. The
   // server does the same per batch (ClientUrlRedaction). Kept beyond a batch: an error can come after the page
-  // has moved on.
-  var known = [], spellings = [], lastSeen;
+  // has moved on. In memory only. By decoded value, the one seen last at the end.
+  var known = new Map(), spellings = {}, starts = new Uint8Array(4096), lastSeen;
   function remember(url) {
     if (!urlRules.length || typeof url !== 'string' || url === lastSeen) { return; }
     lastSeen = url;
-    var values = [], before = known.length;
-    redactToken(asOneToken(url), true, values);
-    values.forEach(function (value) {
-      if (isDistinctive(value) && !known.some(function (other) { return other.text === value.text; })) { known.push(value); }
-    });
-    if (known.length === before) { return; }
-    known = known.slice(-200);
-    spellings = [];
-    known.forEach(function (value) {
-      var decoded = unescapeText(value.text), encoded = encodeURIComponent(decoded);
-      var strict = encoded.replace(/[!'()*]/g, function (c) { return '%' + c.charCodeAt(0).toString(16).toUpperCase(); });
-      [value.text, decoded, encoded, strict, strict.replace(/%../g, function (c) { return c.toLowerCase(); })].forEach(function (text) {
-        spellings.push({ text: text, label: value.label });
+    try {
+      var added = 0, changed = false;
+      valuesOf(url).forEach(function (value) {
+        var text = unescapeText(value.text);
+        // A URL with hundreds of segments must not push out the key that another URL brought.
+        if (added >= 8 || !isIdentifier(text)) { return; }
+        added++;
+        var before = known.get(text);
+        // The label and spelling of the last one, as on the server.
+        if (!before || before.label !== value.label || before.raw !== value.text) {
+          try { before = { label: value.label, raw: value.text, spellings: spellingsOf(text, value.text) }; } catch (e) { return; }
+          changed = true;
+        }
+        known.delete(text);
+        known.set(text, before);
       });
-    });
-    spellings.sort(function (a, b) { return b.text.length - a.text.length; });
+      if (changed) { index(); }
+    } catch (e) { /* a URL nobody can read holds nothing to remember */ }
   }
-  function isDistinctive(value) {
-    var text = unescapeText(value.text), lower = text.toLowerCase();
-    if (text.length < 6 || text === value.label || (value.isRest && !/[0-9]/.test(text))) { return false; }
+  // Every part, also after a match: /success/K1?next=/success/K2 holds two keys. In a query '&' ends a value.
+  function valuesOf(url) {
+    var token = asOneToken(url), values = [], delimiters = /[?#]/g;
+    if (!/^[\/\\]/.test(token)) { token = '/' + token; }
+    for (var start = 0, end; start < token.length; start = end + 1) {
+      delimiters.lastIndex = start;
+      var found = delimiters.exec(token);
+      end = found ? found.index : token.length;
+      var text = token.slice(start, end);
+      if (/[\/%\\]/.test(text)) {
+        var path = parsePath(text), resolved = withoutDots(path, true);
+        if (applyRules(resolved, values) === null && resolved !== path) { applyRules(withoutDots(path, false), values); }
+      }
+      delimiters = /[?#&]/g;
+    }
+    return values;
+  }
+  // THE rule: it looks like an identifier or a key, not like a word ("request", "create"), which other text uses too.
+  function isIdentifier(text) {
+    if (text.length < 6 || (text.length < 20 && !/[0-9]/.test(text))) { return false; }
+    // Not a word of a pattern itself, or the URLs the pattern is there to find would be hidden from it.
+    var lower = text.toLowerCase();
     return !urlRules.some(function (rule) { return rule.some(function (part) { return part.literal.indexOf(lower) >= 0 || part.text.toLowerCase().indexOf(lower) >= 0; }); });
   }
+  // Throws on half a surrogate pair.
+  function spellingsOf(text, raw) {
+    var encoded = encodeURIComponent(text);
+    var strict = encoded.replace(/[!'()*]/g, function (c) { return '%' + c.charCodeAt(0).toString(16).toUpperCase(); });
+    return [text, raw, encoded, strict, strict.replace(/%../g, function (c) { return c.toLowerCase(); })];
+  }
+  function startAt(text, at) {
+    return (((text.charCodeAt(at) * 31 + text.charCodeAt(at + 1)) * 31 + text.charCodeAt(at + 2)) * 31 + text.charCodeAt(at + 3)) & 4095;
+  }
+  // The spellings by their first 6 characters, the longest first, and a table that rules most places out at once.
+  function index() {
+    known.forEach(function (value, text) { if (known.size > 200) { known.delete(text); } });
+    spellings = Object.create(null);
+    starts = new Uint8Array(4096);
+    known.forEach(function (value) {
+      value.spellings.forEach(function (text) {
+        var start = text.slice(0, 6);
+        (spellings[start] = spellings[start] || []).push({ text: text, label: value.label });
+        starts[startAt(text, 0)] = 1;
+      });
+    });
+    Object.keys(spellings).forEach(function (start) { spellings[start].sort(function (a, b) { return b.text.length - a.text.length; }); });
+  }
+  // One pass, however many values there are: a batch can be large, and this holds up the page.
   function replaceValues(text) {
-    spellings.forEach(function (value) { if (text.indexOf(value.text) >= 0) { text = text.split(value.text).join(value.label); } });
-    return text;
+    if (!known.size) { return text; }
+    var result = '', copied = 0, start = -1, end = 0, label = '';
+    function flushMatch() { if (start >= 0) { result += text.slice(copied, start) + label; copied = end; } }
+    for (var at = 0; at <= text.length - 6; at++) {
+      var list = starts[startAt(text, at)] && spellings[text.slice(at, at + 6)];
+      if (!list) { continue; }
+      for (var i = 0; i < list.length; i++) {
+        if (text.startsWith(list[i].text, at)) {
+          // Values that overlap go together, or the end of the second one would stay.
+          if (start < 0 || at >= end) { flushMatch(); start = at; end = at; label = list[i].label; }
+          end = Math.max(end, at + list[i].text.length);
+          break;
+        }
+      }
+    }
+    flushMatch();
+    return result + text.slice(copied);
   }
 
   function rand() { return Math.random().toString(36).slice(2) + Date.now().toString(36); }
@@ -262,6 +322,8 @@ public static class WarpClientScript
   remember(location.href);
   var queue = [];
   var timer = null;
+  // For what the page itself calls or listens behind: a fault of this script must not become one of the page.
+  function safely(action) { return function () { try { return action.apply(this, arguments); } catch (e) { } }; }
   function enqueue(evt) {
     if (!sampled) { return; }
     evt.ts = Date.now();
@@ -299,7 +361,20 @@ public static class WarpClientScript
       remember(evt.url);
       if (Array.isArray(evt.breadcrumbs)) { evt.breadcrumbs.forEach(function (c) { if (isUrlData(c, 'data')) { remember(splitUrlData(c)[1]); } }); }
     });
-    return cleanValue(copy);
+    var cleaned = cleanValue(copy);
+    copy.events.forEach(function (evt, i) {
+      var target = cleaned.events[i];
+      // The fields the server reads as one of a few known words, and numbers it measures with: never a secret, and
+      // a changed one costs the event. Anything else in them is cleaned like other text.
+      keep(evt, target, ['type', 'level'], /^[a-z]+$/i);
+      keep(evt, target, ['traceId'], /^[0-9a-f]{32}$/);
+      ['ts', 'value'].forEach(function (name) { if (typeof evt[name] === 'number') { target[name] = evt[name]; } });
+      if (Array.isArray(evt.breadcrumbs)) { evt.breadcrumbs.forEach(function (c, n) { if (c && typeof c === 'object') { keep(c, target.breadcrumbs[n], ['type'], /^[a-z]+$/i); } }); }
+    });
+    return cleaned;
+  }
+  function keep(from, to, names, shape) {
+    names.forEach(function (name) { if (name in to && shape.test(from[name])) { to[name] = from[name]; } });
   }
   // The data of a navigation or fetch breadcrumb is a URL: "/orders", or "GET /orders -> 200".
   function isUrlData(owner, name) { return !!owner && name === 'data' && typeof owner.data === 'string' && (owner.type === 'navigation' || owner.type === 'fetch'); }
@@ -315,11 +390,18 @@ public static class WarpClientScript
       if (isUrlData(owner, name)) { var parts = splitUrlData(owner); return parts[0] + redactUrl(replaceValues(parts[1])) + parts[2]; }
       return name === 'url' ? redactUrl(replaceValues(value)) : redactText(replaceValues(value), name === 'data');
     }
+    // An order number in a URL is often a number in a property. Only as a whole: part of one says nothing.
+    if (typeof value === 'number') { var number = known.get(String(value)); return number ? number.label : value; }
     if (!value || typeof value !== 'object') { return value; }
     if (Array.isArray(value)) { return value.map(function (item) { return cleanValue(item, name); }); }
     // No prototype, so a property named __proto__ is an ordinary one.
-    var result = Object.create(null);
-    Object.keys(value).forEach(function (property) { result[redactText(replaceValues(property))] = cleanValue(value[property], property, value); });
+    var result = Object.create(null), numbers = Object.create(null);
+    Object.keys(value).forEach(function (property) {
+      var redacted = redactText(replaceValues(property)), target = redacted;
+      // Two names can become the same one; the later gets a number, so neither value is lost.
+      while (target in result) { numbers[redacted] = (numbers[redacted] || 1) + 1; target = redacted + ' (' + numbers[redacted] + ')'; }
+      result[target] = cleanValue(value[property], property, value);
+    });
     return result;
   }
 
@@ -332,23 +414,39 @@ public static class WarpClientScript
 
   var warp = {
     beforeSend: window.warp && window.warp.beforeSend,
-    log: function (level, message, props) { enqueue({ type: 'log', level: level || 'info', message: String(message), props: props }); },
-    track: function (name, props) { enqueue({ type: 'event', name: String(name), props: props }); }
+    log: safely(function (level, message, props) { enqueue({ type: 'log', level: level || 'info', message: String(message), props: props }); }),
+    track: safely(function (name, props) { enqueue({ type: 'event', name: String(name), props: props }); })
   };
   window.warp = warp;
 
   window.addEventListener('error', function (e) {
     enqueue({ type: 'error', name: (e.error && e.error.name) || 'Error', message: (e.message || (e.error && e.error.message)), stack: e.error && e.error.stack, breadcrumbs: trail() });
   });
-  window.addEventListener('unhandledrejection', function (e) {
+  window.addEventListener('unhandledrejection', safely(function (e) {
     var r = e.reason || {};
     enqueue({ type: 'error', name: r.name || 'UnhandledRejection', message: String(r.message || r), stack: r.stack, breadcrumbs: trail() });
-  });
+  }));
 
   if (captureBreadcrumbs) {
     document.addEventListener('click', function (e) { var t = e.target; crumb('click', t && t.tagName ? (t.tagName + (t.id ? '#' + t.id : '')) : 'node'); }, true);
-    var pushState = history.pushState;
-    history.pushState = function () { crumb('navigation', crumbUrl(arguments[2])); return pushState.apply(this, arguments); };
+  }
+  // Every URL the page shows is read for keys, whatever is captured: a page can come and go without an event, and
+  // an error after it still name its key.
+  var crumbNavigation = safely(function (url) { crumb('navigation', crumbUrl(url)); });
+  var rememberPage = safely(function () { remember(location.href); });
+  ['pushState', 'replaceState'].forEach(function (name) {
+    var native = history[name], isCrumb = captureBreadcrumbs && name === 'pushState';
+    if (!isCrumb && !urlRules.length) { return; }
+    history[name] = function () {
+      if (isCrumb) { crumbNavigation(arguments[2]); }
+      var result = native.apply(this, arguments);
+      rememberPage();
+      return result;
+    };
+  });
+  if (urlRules.length) {
+    addEventListener('popstate', rememberPage);
+    addEventListener('hashchange', rememberPage);
   }
 
   // Distributed tracing: on same-origin API calls, inject a W3C traceparent and emit a 'request' event carrying
@@ -375,7 +473,7 @@ public static class WarpClientScript
         } catch (e) { traceId = null; }
       }
       var start = (window.performance && performance.now) ? performance.now() : Date.now();
-      function done(status) {
+      var done = safely(function (status) {
         var dur = ((window.performance && performance.now) ? performance.now() : Date.now()) - start;
         crumb('fetch', method + ' ' + crumbUrl(reqUrl) + ' -> ' + status);
         // Never record posts to the ingest endpoint itself (feedback loop).
@@ -383,7 +481,7 @@ public static class WarpClientScript
           var pathOnly = reqUrl; try { pathOnly = new URL(reqUrl, baseUrl()).pathname; } catch (e) { }
           enqueue({ type: 'request', name: method, value: Math.round(dur), url: pathOnly, traceId: traceId || undefined, props: { status: status } });
         }
-      }
+      });
       return nativeFetch.call(this, input, init).then(function (resp) { done(resp.status); return resp; }, function (err) { done(0); throw err; });
     };
   }

@@ -89,19 +89,20 @@ At ingest it covers every text the browser sends: the URL, the message and stack
 
 ### The value is removed, not only the URL
 
-When a URL of an event matches, Warp also takes the secret out of it and replaces that exact value everywhere else: `order Zk3x9abc not found` is stored as `order {key} not found`. The URLs it reads are the page's address, the event's `url`, and the URL in a navigation or fetch breadcrumb. The value is found as written, decoded and percent-encoded. The browser remembers the last 200 such values of the page view; the server looks at the events of one request.
+When a URL of an event matches, Warp also takes the secret out of it and replaces that exact value everywhere else: `order Zk3x9abc not found` is stored as `order {key} not found`. The URLs it reads are the page's address, the event's `url`, and the URL in a navigation or fetch breadcrumb. The value is found as written, decoded and percent-encoded, and a number in a property is replaced when it is the whole value.
 
-The remembered values stay in the page's memory. They are not written to browser storage, and not sent.
+The browser reads every URL the page shows, also one that had no event, and remembers the values for the page view. They stay in the page's memory: they are not written to browser storage, and not sent. The server looks at the events of one request. Both take at most 8 values from one URL and keep the 200 they saw last.
 
-So that ordinary text survives, some values are replaced in their URL only. Know what each rule leaves uncovered:
+**A value is replaced outside its URL only if it looks like a key and not like a word: at least 6 characters, with a digit in it or at least 20 characters long.** Otherwise a visit to `/orders/request` would turn `request failed` into `{id} failed`. This is what the rule leaves visible in other text:
 
-| Not replaced outside its URL | Why | What stays visible |
-|---|---|---|
-| A value shorter than 6 characters | `12` or `eur` is in too many texts. | A 4-digit code from `/verify/{code}` in a message such as `code 4711 is wrong`. |
-| A segment covered by `{**rest}` that has no digit | Those are mostly plain words, such as `download`. | A secret of letters only under `{**rest}`. Give it its own `{parameter}`, which has no such rule. |
-| A value that is part of a pattern's own text | `public` in `/api/orders/public/{key}` would hide the URLs the pattern is there to find. | That word. |
+| Stays visible | Example |
+|---|---|
+| A value shorter than 6 characters | `4711` from `/verify/{code}`, in the message `code 4711 is wrong`. |
+| A value of 6 to 19 characters without a digit | `QwErTyUiOp` from `/success/{key}`, in the message `order QwErTyUiOp not found`. |
+| A value in another case | `ZK3X9ABC` when the URL has `Zk3x9abc`. |
+| A value that is also part of a pattern's own text | `oauth2` from `/oauth2/{token}`. |
 
-For what stays visible, use [`beforeSend`](#change-or-drop-an-event) or keep the value out of the message.
+In the URL itself the value is always replaced. For the rest, use [`beforeSend`](#change-or-drop-an-event) or keep the value out of the message. If you make the keys yourself, make them long or put a digit in them.
 
 The patterns are matched against other text as a second net, which is **best effort**. It finds the usual ways to write a URL in a message or stack, not every deliberate disguise of one.
 
@@ -126,7 +127,7 @@ How they match:
 - **Every match of every pattern applies**, also where two overlap: `/success/success/Zk3x9` becomes `/success/{key}/{key}`. The order you register them in does not matter.
 - When in doubt more is removed, not less: `/blog/success/stories` also becomes `/blog/success/{key}`.
 
-A pattern is checked when you register it, and an invalid one throws at startup. It must start with `/` and a literal segment, and have at least one parameter, in at most 256 characters. Not supported: `/{key}` (it would match every path), constraints (`{id:guid}`), optional parameters (`{key?}`), default values, a single-star `{*rest}`, a parameter inside a segment (`order-{key}`), and a scheme, host or query string.
+A pattern is checked when you register it, and an invalid one throws at startup. It must start with `/` and a literal segment, and have at least one parameter, in at most 256 characters. A parameter name has at most 32 letters, digits, `_` or `-`. Not supported: `/{key}` (it would match every path), constraints (`{id:guid}`), optional parameters (`{key?}`), default values, a single-star `{*rest}`, a parameter inside a segment (`order-{key}`), and a scheme, host or query string.
 
 The patterns are part of the public script, so write the parameter's name, never a real value.
 

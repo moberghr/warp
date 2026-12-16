@@ -159,11 +159,11 @@ public sealed class ClientIngestRedactionTests
         await using var host = await ClientIngestTestHost.StartAsync(x => x.RedactUrl("/success/{key}"));
 
         await host.PostAsync("""
-            {"session":"s-SECRET","release":"r-SECRET","events":[
-              {"type":"error","name":"E-SECRET","message":"order SECRET not found","stack":"at f (SECRET)","url":"/receipts/SECRET",
-               "props":{"id-SECRET":{"href":"success/SECRET","x":["SECRET"]}},
-               "breadcrumbs":[{"type":"click","data":"A#SECRET"},{"type":"navigation","data":"/receipts/SECRET"},{"type":"x","SECRET":"SECRET"}]},
-              {"type":"log","level":"SECRET","message":"x","url":"/success/SECRET"}]}
+            {"session":"s-SECRET1","release":"r-SECRET1","events":[
+              {"type":"error","name":"E-SECRET1","message":"order SECRET1 not found","stack":"at f (SECRET1)","url":"/receipts/SECRET1",
+               "props":{"id-SECRET1":{"href":"success/SECRET1","x":["SECRET1"]}},
+               "breadcrumbs":[{"type":"click","data":"A#SECRET1"},{"type":"navigation","data":"/receipts/SECRET1"},{"type":"x","SECRET1":"SECRET1"}]},
+              {"type":"log","level":"SECRET1","message":"x","url":"/success/SECRET1"}]}
             """);
 
         host.Records.Count.ShouldBe(2);
@@ -173,15 +173,60 @@ public sealed class ClientIngestRedactionTests
     }
 
     [Theory]
-    [InlineData("fetch", "GET /success/SECRET?x=1 -> 200")]
-    [InlineData("navigation", "/success/SECRET")]
+    [InlineData("fetch", "GET /success/SECRET1?x=1 -> 200")]
+    [InlineData("navigation", "/success/SECRET1")]
     public async Task Post_OnlyABreadcrumbHoldsTheKey_IsReplacedInTheMessage(string type, string data)
     {
         await using var host = await ClientIngestTestHost.StartAsync(x => x.RedactUrl("/success/{key}"));
 
-        await host.PostAsync($$"""{"events":[{"type":"error","message":"order SECRET","breadcrumbs":[{"type":"{{type}}","data":"{{data}}"}]}]}""");
+        await host.PostAsync($$"""{"events":[{"type":"error","message":"order SECRET1","breadcrumbs":[{"type":"{{type}}","data":"{{data}}"}]}]}""");
 
         host.Records.ShouldHaveSingleItem().Message.ShouldBe("order {key}");
+    }
+
+    [Fact]
+    public async Task Post_NumberOfTheUrlInAProperty_IsReplacedAsAWhole()
+    {
+        await using var host = await ClientIngestTestHost.StartAsync(x => x.RedactUrl("/orders/{id}"));
+
+        await host.PostAsync("""
+            {"events":[{"type":"event","name":"paid","url":"/orders/12345678","value":12345678,
+              "props":{"orderId":12345678,"arr":[12345678,1.2345678E7,12345678.0],"other":123456789,"n":5},
+              "breadcrumbs":[{"t":1,"type":"click","data":"A","order":12345678}]}]}
+            """);
+
+        var record = host.Records.ShouldHaveSingleItem();
+        record.Properties.ShouldBe("""{"orderId":"{id}","arr":["{id}","{id}","{id}"],"other":123456789,"n":5}""");
+        record.Breadcrumbs.ShouldBe("""[{"t":1,"type":"click","data":"A","order":"{id}"}]""");
+        record.Value.ShouldBe(12345678);
+    }
+
+    [Fact]
+    public async Task Post_PropertyNamesBecomeTheSame_KeepsEveryValue()
+    {
+        await using var host = await ClientIngestTestHost.StartAsync(x => x.RedactUrl("/success/{key}"));
+
+        await host.PostAsync("""
+            {"events":[{"type":"event","name":"x","url":"/success/SECRET1",
+              "props":{"SECRET1":1,"{key}":2,"{key} (2)":3,"/success/a":4,"/success/b":5},
+              "breadcrumbs":[{"type":"x","SECRET1":1,"{key}":2}]}]}
+            """);
+
+        var record = host.Records.ShouldHaveSingleItem();
+        record.Properties.ShouldBe("""{"{key}":1,"{key} (2)":2,"{key} (2) (2)":3,"/success/{key}":4,"/success/{key} (2)":5}""");
+        record.Breadcrumbs.ShouldBe("""[{"type":"x","{key}":1,"{key} (2)":2}]""");
+    }
+
+    [Fact]
+    public async Task Post_WordInTheUrl_IsLeftAloneElsewhere()
+    {
+        await using var host = await ClientIngestTestHost.StartAsync(x => x.RedactUrl("/orders/{id}"));
+
+        await host.PostAsync("""{"events":[{"type":"request","name":"GET","url":"/orders/request"},{"type":"error","message":"request failed"}]}""");
+
+        host.Records.Select(x => x.Type).ShouldBe([ClientEventType.Request, ClientEventType.Error]);
+        host.Records[0].Url.ShouldBe("/orders/{id}");
+        host.Records[1].Message.ShouldBe("request failed");
     }
 
     [Theory]

@@ -7,6 +7,9 @@ public sealed class ClientUrlRule
 {
     private const int MaxLength = 256;
 
+    // The name replaces values as short as six characters, so a long one would make the text of a batch grow.
+    private const int MaxNameLength = 32;
+
     private ClientUrlRule(string template, ClientUrlRuleSegment[] segments)
     {
         Template = template;
@@ -67,7 +70,7 @@ public sealed class ClientUrlRule
 
         if (!IsParameterName(isCatchAll ? name[2..] : name))
         {
-            throw Invalid(pattern, $"'{text}' is not a parameter; use {{name}} or a last {{**name}}, without constraint, default value or '?'");
+            throw Invalid(pattern, $"'{text}' is not a parameter of at most 32 letters, digits, '_' or '-'; use {{name}} or a last {{**name}}, without constraint, default value or '?'");
         }
 
         return new ClientUrlRuleSegment(isCatchAll ? ClientUrlRuleSegmentKind.CatchAll : ClientUrlRuleSegmentKind.Parameter, text, string.Empty);
@@ -97,7 +100,7 @@ public sealed class ClientUrlRule
     }
 
     private static bool IsParameterName(string name)
-        => name.Length > 0 && name.All(x => char.IsAsciiLetterOrDigit(x) || x is '_' or '-');
+        => name.Length is > 0 and <= MaxNameLength && name.All(x => char.IsAsciiLetterOrDigit(x) || x is '_' or '-');
 
     private static ArgumentException Invalid(string pattern, string reason)
         => new($"The URL pattern '{pattern}' is not valid: {reason}.", nameof(pattern));

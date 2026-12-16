@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Encodings.Web;
@@ -162,7 +163,17 @@ public static class WarpClientObservabilityEndpoints
         // All events first: a secret in the URL of one can be in the message of another.
         var read = events.Take(accepted).Select(ReadEvent).ToList();
         var urls = options.UrlRedactor.ForUrls(read.SelectMany(UrlsOf));
-        var batch = new BatchContext(application, session, release, remoteIp, userAgent, urls, options, now);
+
+        // The same for every event, so redacted once.
+        var batch = new BatchContext(
+            application,
+            Truncate(urls.RedactText(session), 128),
+            Truncate(urls.RedactText(release), 128),
+            remoteIp,
+            Truncate(urls.RedactText(userAgent), 1024),
+            urls,
+            options,
+            now);
         if (events.Count > accepted)
         {
             // Batch-cap truncation is a drop too — count it so it isn't silent (mirrors the buffer-full and
@@ -284,9 +295,9 @@ public static class WarpClientObservabilityEndpoints
             Value = evt.Value,
             Url = Truncate(urls.RedactUrl(evt.Url), 2048),
             TraceId = ParseTraceId(evt.TraceId),
-            SessionId = Truncate(urls.RedactText(batch.Session), 128),
-            Release = Truncate(urls.RedactText(batch.Release), 128),
-            UserAgent = Truncate(urls.RedactText(batch.UserAgent), 1024),
+            SessionId = batch.Session,
+            Release = batch.Release,
+            UserAgent = batch.UserAgent,
             RemoteIp = batch.RemoteIp,
             Properties = RedactAndSerialize(evt.Props, batch, max),
             Breadcrumbs = options.CaptureBreadcrumbs ? Truncate(SerializeBreadcrumbs(evt.Breadcrumbs, batch), max) : null,
@@ -365,14 +376,14 @@ public static class WarpClientObservabilityEndpoints
     {
         if (element.ValueKind == JsonValueKind.Object)
         {
-            var map = new Dictionary<string, object?>(StringComparer.Ordinal);
+            var properties = new RedactedProperties();
             foreach (var property in element.EnumerateObject())
             {
                 var name = ReadText(() => property.Name);
-                map[batch.Urls.RedactText(name)!] = batch.Options.RedactedKeys.Contains(name) ? "[redacted]" : Redact(property.Value, batch);
+                properties.Add(batch.Urls.RedactText(name)!, batch.Options.RedactedKeys.Contains(name) ? "[redacted]" : Redact(property.Value, batch));
             }
 
-            return map;
+            return properties.Values;
         }
 
         if (element.ValueKind == JsonValueKind.Array)
@@ -385,7 +396,7 @@ public static class WarpClientObservabilityEndpoints
             return batch.Urls.RedactText(ReadText(element.GetString));
         }
 
-        return element;
+        return RedactNumber(element, batch);
     }
 
     private static string? SerializeBreadcrumbs(JsonElement? element, BatchContext batch)
@@ -400,15 +411,16 @@ public static class WarpClientObservabilityEndpoints
         {
             // A click crumb is TAG#id: its '#' is not a URL fragment.
             var isClickCrumb = IsBreadcrumbOfType(element, "click");
-            var map = new Dictionary<string, object?>(StringComparer.Ordinal);
+            var properties = new RedactedProperties();
             foreach (var property in element.EnumerateObject())
             {
-                map[batch.Urls.RedactText(ReadText(() => property.Name))!] = IsUrlData(element, property)
+                var value = IsUrlData(element, property)
                     ? CleanUrlData(ReadText(property.Value.GetString), IsBreadcrumbOfType(element, "fetch"), batch)
                     : CleanBreadcrumb(property.Value, batch, isClickCrumb);
+                properties.Add(batch.Urls.RedactText(ReadText(() => property.Name))!, value);
             }
 
-            return map;
+            return properties.Values;
         }
 
         if (element.ValueKind == JsonValueKind.Array)
@@ -427,7 +439,22 @@ public static class WarpClientObservabilityEndpoints
             return batch.Urls.RedactText(isClick ? text : WithoutQuery(text), hasRelativeUrls: true);
         }
 
-        return element;
+        return RedactNumber(element, batch);
+    }
+
+    // An order number in a URL is often a number in a property. Only as a whole: part of one says nothing.
+    private static object RedactNumber(JsonElement element, BatchContext batch)
+    {
+        if (element.ValueKind != JsonValueKind.Number)
+        {
+            return element;
+        }
+
+        // 12345678.0 and 1.2345678E7 are the same number.
+        var label = batch.Urls.LabelOf(element.GetRawText())
+            ?? (element.TryGetDecimal(out var number) ? batch.Urls.LabelOf(number.ToString("G29", CultureInfo.InvariantCulture)) : null);
+
+        return label is null ? element : label;
     }
 
     private static string CleanUrlData(string data, bool isFetch, BatchContext batch)

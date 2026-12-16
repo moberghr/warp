@@ -7,7 +7,8 @@
     "/files/{id}",
     "/files/archive/{token}",
     "/café%20menu/{key}",
-    "/links/{accesskey}"
+    "/links/{accesskey2}",
+    "/oauth2/{token}"
   ],
   "urlInputs": [
     {
@@ -484,41 +485,41 @@
     {
       "name": "the key alone",
       "urls": [
-        "/success/SECRET"
+        "/success/SECRET1"
       ],
-      "input": "order SECRET not found",
+      "input": "order SECRET1 not found",
       "expected": "order {key} not found"
     },
     {
       "name": "the key inside a word",
       "urls": [
-        "/success/SECRET"
+        "/success/SECRET1"
       ],
-      "input": "id=SECRET; idSECRETx",
+      "input": "id=SECRET1; idSECRET1x",
       "expected": "id={key}; id{key}x"
     },
     {
       "name": "a relative path",
       "urls": [
-        "/success/SECRET"
+        "/success/SECRET1"
       ],
-      "input": "success/SECRET",
+      "input": "success/SECRET1",
       "expected": "success/{key}"
     },
     {
       "name": "a spelling no pattern matches",
       "urls": [
-        "/success/SECRET"
+        "/success/SECRET1"
       ],
-      "input": "at /succe-ss/SECRET",
+      "input": "at /succe-ss/SECRET1",
       "expected": "at /succe-ss/{key}"
     },
     {
       "name": "another URL with the same key",
       "urls": [
-        "/success/SECRET"
+        "/success/SECRET1"
       ],
-      "input": "GET /receipts/SECRET/pdf",
+      "input": "GET /receipts/SECRET1/pdf",
       "expected": "GET /receipts/{key}/pdf"
     },
     {
@@ -532,50 +533,50 @@
     {
       "name": "encoded",
       "urls": [
-        "/success/SEC RET"
+        "/success/SEC RET1"
       ],
-      "input": "next=/x/SEC%20RET&y",
+      "input": "next=/x/SEC%20RET1&y",
       "expected": "next=/x/{key}&y"
     },
     {
       "name": "encoded in lower case",
       "urls": [
-        "/success/SEC%2FRET"
+        "/success/SEC%2FRET1"
       ],
-      "input": "x=SEC%2fRET",
+      "input": "x=SEC%2fRET1",
       "expected": "x={key}"
     },
     {
       "name": "two parameters",
       "urls": [
-        "/invites/SECRET-A/join/SECRET-B"
+        "/invites/SECRET1-A/join/SECRET1-B"
       ],
-      "input": "SECRET-B of SECRET-A",
+      "input": "SECRET1-B of SECRET1-A",
       "expected": "{code} of {team}"
     },
     {
       "name": "the longest first",
       "urls": [
-        "/success/SECRET",
-        "/files/SECRET-LONG"
+        "/success/SECRET1",
+        "/files/SECRET1-LONG"
       ],
-      "input": "SECRET-LONG and SECRET",
+      "input": "SECRET1-LONG and SECRET1",
       "expected": "{id} and {key}"
     },
     {
       "name": "from a spelling with dot segments",
       "urls": [
-        "/success/x/../SECRET"
+        "/success/x/../SECRET1"
       ],
-      "input": "order SECRET",
+      "input": "order SECRET1",
       "expected": "order {key}"
     },
     {
       "name": "from a URL in a query",
       "urls": [
-        "/login?next=%2Fsuccess%2FSECRET"
+        "/login?next=%2Fsuccess%2FSECRET1"
       ],
-      "input": "order SECRET",
+      "input": "order SECRET1",
       "expected": "order {key}"
     },
     {
@@ -595,27 +596,19 @@
       "expected": "ab %61%62"
     },
     {
-      "name": "the words of a pattern are left alone",
-      "urls": [
-        "/invites/public/join/archive"
-      ],
-      "input": "the public archive",
-      "expected": "the public archive"
-    },
-    {
       "name": "a word under a catch-all is left alone",
       "urls": [
-        "/api/orders/public/SECRET/download"
+        "/api/orders/public/SECRET1/download"
       ],
-      "input": "download of SECRET",
+      "input": "download of SECRET1",
       "expected": "download of {key}"
     },
     {
       "name": "a key under a catch-all",
       "urls": [
-        "/share/folder/SECRET-1"
+        "/share/folder/SECRET1-1"
       ],
-      "input": "folder SECRET-1",
+      "input": "folder SECRET1-1",
       "expected": "folder {**path}"
     },
     {
@@ -635,12 +628,532 @@
       "expected": "the {key} of"
     },
     {
+      "name": "a word is left alone",
+      "urls": [
+        "/success/request",
+        "/success/create"
+      ],
+      "input": "request failed on create",
+      "expected": "request failed on create"
+    },
+    {
+      "name": "19 letters are left alone",
+      "urls": [
+        "/success/abcdefghijklmnopqrs"
+      ],
+      "input": "abcdefghijklmnopqrs",
+      "expected": "abcdefghijklmnopqrs"
+    },
+    {
+      "name": "20 letters are a key",
+      "urls": [
+        "/success/abcdefghijklmnopqrst"
+      ],
+      "input": "abcdefghijklmnopqrst",
+      "expected": "{key}"
+    },
+    {
+      "name": "20 letters under a catch-all",
+      "urls": [
+        "/share/abcdefghijklmnopqrst"
+      ],
+      "input": "abcdefghijklmnopqrst",
+      "expected": "{**path}"
+    },
+    {
+      "name": "a word that the pattern covers goes with its URL",
+      "urls": [
+        "/success/request"
+      ],
+      "input": "request /success/request",
+      "expected": "request /success/{key}"
+    },
+    {
+      "name": "another case is left alone",
+      "urls": [
+        "/success/Zk3x9abc"
+      ],
+      "input": "ZK3X9ABC Zk3x9abc",
+      "expected": "ZK3X9ABC {key}"
+    },
+    {
+      "name": "the words of a pattern do not hide its URLs",
+      "urls": [
+        "/oauth2/oauth2"
+      ],
+      "input": "see /oauth2/Zk3",
+      "expected": "see /oauth2/{token}"
+    },
+    {
       "name": "a word of the parameter name is left alone",
       "urls": [
-        "/links/accessKey"
+        "/links/accessKey2"
       ],
-      "input": "no accessKey given",
-      "expected": "no accessKey given"
+      "input": "no accessKey2 given",
+      "expected": "no accessKey2 given"
+    },
+    {
+      "name": "overlapping values",
+      "urls": [
+        "/success/abc123",
+        "/files/123xyz"
+      ],
+      "input": "x abc123xyz!",
+      "expected": "x {key}!"
+    },
+    {
+      "name": "as the URL spells it",
+      "urls": [
+        "/success/%5Ak3x9abc"
+      ],
+      "input": "at %5Ak3x9abc",
+      "expected": "at {key}"
+    },
+    {
+      "name": "as encodeURIComponent writes it",
+      "urls": [
+        "/success/SEC%201%21"
+      ],
+      "input": "x=SEC%201!",
+      "expected": "x={key}"
+    },
+    {
+      "name": "a second key in the query of a match",
+      "urls": [
+        "/success/SECRET1?next=/success/SECRET2&x=1"
+      ],
+      "input": "SECRET2 of SECRET1",
+      "expected": "{key} of {key}"
+    },
+    {
+      "name": "one URL adds 8 values at most",
+      "urls": [
+        "/success/SECRET1",
+        "/share/k00001/k00002/k00003/k00004/k00005/k00006/k00007/k00008/k00009/k00010/k00011/k00012/k00013/k00014/k00015/k00016/k00017/k00018/k00019/k00020/k00021/k00022/k00023/k00024/k00025/k00026/k00027/k00028/k00029/k00030/k00031/k00032/k00033/k00034/k00035/k00036/k00037/k00038/k00039/k00040/k00041/k00042/k00043/k00044/k00045/k00046/k00047/k00048/k00049/k00050/k00051/k00052/k00053/k00054/k00055/k00056/k00057/k00058/k00059/k00060/k00061/k00062/k00063/k00064/k00065/k00066/k00067/k00068/k00069/k00070/k00071/k00072/k00073/k00074/k00075/k00076/k00077/k00078/k00079/k00080/k00081/k00082/k00083/k00084/k00085/k00086/k00087/k00088/k00089/k00090/k00091/k00092/k00093/k00094/k00095/k00096/k00097/k00098/k00099/k00100/k00101/k00102/k00103/k00104/k00105/k00106/k00107/k00108/k00109/k00110/k00111/k00112/k00113/k00114/k00115/k00116/k00117/k00118/k00119/k00120/k00121/k00122/k00123/k00124/k00125/k00126/k00127/k00128/k00129/k00130/k00131/k00132/k00133/k00134/k00135/k00136/k00137/k00138/k00139/k00140/k00141/k00142/k00143/k00144/k00145/k00146/k00147/k00148/k00149/k00150/k00151/k00152/k00153/k00154/k00155/k00156/k00157/k00158/k00159/k00160/k00161/k00162/k00163/k00164/k00165/k00166/k00167/k00168/k00169/k00170/k00171/k00172/k00173/k00174/k00175/k00176/k00177/k00178/k00179/k00180/k00181/k00182/k00183/k00184/k00185/k00186/k00187/k00188/k00189/k00190/k00191/k00192/k00193/k00194/k00195/k00196/k00197/k00198/k00199/k00200/k00201/k00202/k00203/k00204/k00205/k00206/k00207/k00208/k00209/k00210/k00211/k00212/k00213/k00214/k00215/k00216/k00217/k00218/k00219/k00220/k00221/k00222/k00223/k00224/k00225/k00226/k00227/k00228/k00229/k00230/k00231/k00232/k00233/k00234/k00235/k00236/k00237/k00238/k00239/k00240/k00241/k00242/k00243/k00244/k00245/k00246/k00247/k00248/k00249/k00250"
+      ],
+      "input": "SECRET1 k00001 k00008 k00009",
+      "expected": "{key} {**path} {**path} k00009"
+    },
+    {
+      "name": "the 200 values seen last are kept",
+      "urls": [
+        "/success/SECRET-001",
+        "/success/SECRET-002",
+        "/success/SECRET-003",
+        "/success/SECRET-004",
+        "/success/SECRET-005",
+        "/success/SECRET-006",
+        "/success/SECRET-007",
+        "/success/SECRET-008",
+        "/success/SECRET-009",
+        "/success/SECRET-010",
+        "/success/SECRET-011",
+        "/success/SECRET-012",
+        "/success/SECRET-013",
+        "/success/SECRET-014",
+        "/success/SECRET-015",
+        "/success/SECRET-016",
+        "/success/SECRET-017",
+        "/success/SECRET-018",
+        "/success/SECRET-019",
+        "/success/SECRET-020",
+        "/success/SECRET-021",
+        "/success/SECRET-022",
+        "/success/SECRET-023",
+        "/success/SECRET-024",
+        "/success/SECRET-025",
+        "/success/SECRET-026",
+        "/success/SECRET-027",
+        "/success/SECRET-028",
+        "/success/SECRET-029",
+        "/success/SECRET-030",
+        "/success/SECRET-031",
+        "/success/SECRET-032",
+        "/success/SECRET-033",
+        "/success/SECRET-034",
+        "/success/SECRET-035",
+        "/success/SECRET-036",
+        "/success/SECRET-037",
+        "/success/SECRET-038",
+        "/success/SECRET-039",
+        "/success/SECRET-040",
+        "/success/SECRET-041",
+        "/success/SECRET-042",
+        "/success/SECRET-043",
+        "/success/SECRET-044",
+        "/success/SECRET-045",
+        "/success/SECRET-046",
+        "/success/SECRET-047",
+        "/success/SECRET-048",
+        "/success/SECRET-049",
+        "/success/SECRET-050",
+        "/success/SECRET-051",
+        "/success/SECRET-052",
+        "/success/SECRET-053",
+        "/success/SECRET-054",
+        "/success/SECRET-055",
+        "/success/SECRET-056",
+        "/success/SECRET-057",
+        "/success/SECRET-058",
+        "/success/SECRET-059",
+        "/success/SECRET-060",
+        "/success/SECRET-061",
+        "/success/SECRET-062",
+        "/success/SECRET-063",
+        "/success/SECRET-064",
+        "/success/SECRET-065",
+        "/success/SECRET-066",
+        "/success/SECRET-067",
+        "/success/SECRET-068",
+        "/success/SECRET-069",
+        "/success/SECRET-070",
+        "/success/SECRET-071",
+        "/success/SECRET-072",
+        "/success/SECRET-073",
+        "/success/SECRET-074",
+        "/success/SECRET-075",
+        "/success/SECRET-076",
+        "/success/SECRET-077",
+        "/success/SECRET-078",
+        "/success/SECRET-079",
+        "/success/SECRET-080",
+        "/success/SECRET-081",
+        "/success/SECRET-082",
+        "/success/SECRET-083",
+        "/success/SECRET-084",
+        "/success/SECRET-085",
+        "/success/SECRET-086",
+        "/success/SECRET-087",
+        "/success/SECRET-088",
+        "/success/SECRET-089",
+        "/success/SECRET-090",
+        "/success/SECRET-091",
+        "/success/SECRET-092",
+        "/success/SECRET-093",
+        "/success/SECRET-094",
+        "/success/SECRET-095",
+        "/success/SECRET-096",
+        "/success/SECRET-097",
+        "/success/SECRET-098",
+        "/success/SECRET-099",
+        "/success/SECRET-100",
+        "/success/SECRET-101",
+        "/success/SECRET-102",
+        "/success/SECRET-103",
+        "/success/SECRET-104",
+        "/success/SECRET-105",
+        "/success/SECRET-106",
+        "/success/SECRET-107",
+        "/success/SECRET-108",
+        "/success/SECRET-109",
+        "/success/SECRET-110",
+        "/success/SECRET-111",
+        "/success/SECRET-112",
+        "/success/SECRET-113",
+        "/success/SECRET-114",
+        "/success/SECRET-115",
+        "/success/SECRET-116",
+        "/success/SECRET-117",
+        "/success/SECRET-118",
+        "/success/SECRET-119",
+        "/success/SECRET-120",
+        "/success/SECRET-121",
+        "/success/SECRET-122",
+        "/success/SECRET-123",
+        "/success/SECRET-124",
+        "/success/SECRET-125",
+        "/success/SECRET-126",
+        "/success/SECRET-127",
+        "/success/SECRET-128",
+        "/success/SECRET-129",
+        "/success/SECRET-130",
+        "/success/SECRET-131",
+        "/success/SECRET-132",
+        "/success/SECRET-133",
+        "/success/SECRET-134",
+        "/success/SECRET-135",
+        "/success/SECRET-136",
+        "/success/SECRET-137",
+        "/success/SECRET-138",
+        "/success/SECRET-139",
+        "/success/SECRET-140",
+        "/success/SECRET-141",
+        "/success/SECRET-142",
+        "/success/SECRET-143",
+        "/success/SECRET-144",
+        "/success/SECRET-145",
+        "/success/SECRET-146",
+        "/success/SECRET-147",
+        "/success/SECRET-148",
+        "/success/SECRET-149",
+        "/success/SECRET-150",
+        "/success/SECRET-151",
+        "/success/SECRET-152",
+        "/success/SECRET-153",
+        "/success/SECRET-154",
+        "/success/SECRET-155",
+        "/success/SECRET-156",
+        "/success/SECRET-157",
+        "/success/SECRET-158",
+        "/success/SECRET-159",
+        "/success/SECRET-160",
+        "/success/SECRET-161",
+        "/success/SECRET-162",
+        "/success/SECRET-163",
+        "/success/SECRET-164",
+        "/success/SECRET-165",
+        "/success/SECRET-166",
+        "/success/SECRET-167",
+        "/success/SECRET-168",
+        "/success/SECRET-169",
+        "/success/SECRET-170",
+        "/success/SECRET-171",
+        "/success/SECRET-172",
+        "/success/SECRET-173",
+        "/success/SECRET-174",
+        "/success/SECRET-175",
+        "/success/SECRET-176",
+        "/success/SECRET-177",
+        "/success/SECRET-178",
+        "/success/SECRET-179",
+        "/success/SECRET-180",
+        "/success/SECRET-181",
+        "/success/SECRET-182",
+        "/success/SECRET-183",
+        "/success/SECRET-184",
+        "/success/SECRET-185",
+        "/success/SECRET-186",
+        "/success/SECRET-187",
+        "/success/SECRET-188",
+        "/success/SECRET-189",
+        "/success/SECRET-190",
+        "/success/SECRET-191",
+        "/success/SECRET-192",
+        "/success/SECRET-193",
+        "/success/SECRET-194",
+        "/success/SECRET-195",
+        "/success/SECRET-196",
+        "/success/SECRET-197",
+        "/success/SECRET-198",
+        "/success/SECRET-199",
+        "/success/SECRET-200",
+        "/success/SECRET-201",
+        "/success/SECRET-202",
+        "/success/SECRET-203",
+        "/success/SECRET-204",
+        "/success/SECRET-205"
+      ],
+      "input": "SECRET-005 SECRET-006 SECRET-205",
+      "expected": "SECRET-005 {key} {key}"
+    },
+    {
+      "name": "a value seen again counts as new",
+      "urls": [
+        "/success/SECRET-000",
+        "/success/SECRET-001",
+        "/success/SECRET-002",
+        "/success/SECRET-003",
+        "/success/SECRET-004",
+        "/success/SECRET-005",
+        "/success/SECRET-006",
+        "/success/SECRET-007",
+        "/success/SECRET-008",
+        "/success/SECRET-009",
+        "/success/SECRET-010",
+        "/success/SECRET-011",
+        "/success/SECRET-012",
+        "/success/SECRET-013",
+        "/success/SECRET-014",
+        "/success/SECRET-015",
+        "/success/SECRET-016",
+        "/success/SECRET-017",
+        "/success/SECRET-018",
+        "/success/SECRET-019",
+        "/success/SECRET-020",
+        "/success/SECRET-021",
+        "/success/SECRET-022",
+        "/success/SECRET-023",
+        "/success/SECRET-024",
+        "/success/SECRET-025",
+        "/success/SECRET-026",
+        "/success/SECRET-027",
+        "/success/SECRET-028",
+        "/success/SECRET-029",
+        "/success/SECRET-030",
+        "/success/SECRET-031",
+        "/success/SECRET-032",
+        "/success/SECRET-033",
+        "/success/SECRET-034",
+        "/success/SECRET-035",
+        "/success/SECRET-036",
+        "/success/SECRET-037",
+        "/success/SECRET-038",
+        "/success/SECRET-039",
+        "/success/SECRET-040",
+        "/success/SECRET-041",
+        "/success/SECRET-042",
+        "/success/SECRET-043",
+        "/success/SECRET-044",
+        "/success/SECRET-045",
+        "/success/SECRET-046",
+        "/success/SECRET-047",
+        "/success/SECRET-048",
+        "/success/SECRET-049",
+        "/success/SECRET-050",
+        "/success/SECRET-051",
+        "/success/SECRET-052",
+        "/success/SECRET-053",
+        "/success/SECRET-054",
+        "/success/SECRET-055",
+        "/success/SECRET-056",
+        "/success/SECRET-057",
+        "/success/SECRET-058",
+        "/success/SECRET-059",
+        "/success/SECRET-060",
+        "/success/SECRET-061",
+        "/success/SECRET-062",
+        "/success/SECRET-063",
+        "/success/SECRET-064",
+        "/success/SECRET-065",
+        "/success/SECRET-066",
+        "/success/SECRET-067",
+        "/success/SECRET-068",
+        "/success/SECRET-069",
+        "/success/SECRET-070",
+        "/success/SECRET-071",
+        "/success/SECRET-072",
+        "/success/SECRET-073",
+        "/success/SECRET-074",
+        "/success/SECRET-075",
+        "/success/SECRET-076",
+        "/success/SECRET-077",
+        "/success/SECRET-078",
+        "/success/SECRET-079",
+        "/success/SECRET-080",
+        "/success/SECRET-081",
+        "/success/SECRET-082",
+        "/success/SECRET-083",
+        "/success/SECRET-084",
+        "/success/SECRET-085",
+        "/success/SECRET-086",
+        "/success/SECRET-087",
+        "/success/SECRET-088",
+        "/success/SECRET-089",
+        "/success/SECRET-090",
+        "/success/SECRET-091",
+        "/success/SECRET-092",
+        "/success/SECRET-093",
+        "/success/SECRET-094",
+        "/success/SECRET-095",
+        "/success/SECRET-096",
+        "/success/SECRET-097",
+        "/success/SECRET-098",
+        "/success/SECRET-099",
+        "/success/SECRET-100",
+        "/success/SECRET-101",
+        "/success/SECRET-102",
+        "/success/SECRET-103",
+        "/success/SECRET-104",
+        "/success/SECRET-105",
+        "/success/SECRET-106",
+        "/success/SECRET-107",
+        "/success/SECRET-108",
+        "/success/SECRET-109",
+        "/success/SECRET-110",
+        "/success/SECRET-111",
+        "/success/SECRET-112",
+        "/success/SECRET-113",
+        "/success/SECRET-114",
+        "/success/SECRET-115",
+        "/success/SECRET-116",
+        "/success/SECRET-117",
+        "/success/SECRET-118",
+        "/success/SECRET-119",
+        "/success/SECRET-120",
+        "/success/SECRET-121",
+        "/success/SECRET-122",
+        "/success/SECRET-123",
+        "/success/SECRET-124",
+        "/success/SECRET-125",
+        "/success/SECRET-126",
+        "/success/SECRET-127",
+        "/success/SECRET-128",
+        "/success/SECRET-129",
+        "/success/SECRET-130",
+        "/success/SECRET-131",
+        "/success/SECRET-132",
+        "/success/SECRET-133",
+        "/success/SECRET-134",
+        "/success/SECRET-135",
+        "/success/SECRET-136",
+        "/success/SECRET-137",
+        "/success/SECRET-138",
+        "/success/SECRET-139",
+        "/success/SECRET-140",
+        "/success/SECRET-141",
+        "/success/SECRET-142",
+        "/success/SECRET-143",
+        "/success/SECRET-144",
+        "/success/SECRET-145",
+        "/success/SECRET-146",
+        "/success/SECRET-147",
+        "/success/SECRET-148",
+        "/success/SECRET-149",
+        "/success/SECRET-150",
+        "/success/SECRET-151",
+        "/success/SECRET-152",
+        "/success/SECRET-153",
+        "/success/SECRET-154",
+        "/success/SECRET-155",
+        "/success/SECRET-156",
+        "/success/SECRET-157",
+        "/success/SECRET-158",
+        "/success/SECRET-159",
+        "/success/SECRET-160",
+        "/success/SECRET-161",
+        "/success/SECRET-162",
+        "/success/SECRET-163",
+        "/success/SECRET-164",
+        "/success/SECRET-165",
+        "/success/SECRET-166",
+        "/success/SECRET-167",
+        "/success/SECRET-168",
+        "/success/SECRET-169",
+        "/success/SECRET-170",
+        "/success/SECRET-171",
+        "/success/SECRET-172",
+        "/success/SECRET-173",
+        "/success/SECRET-174",
+        "/success/SECRET-175",
+        "/success/SECRET-176",
+        "/success/SECRET-177",
+        "/success/SECRET-178",
+        "/success/SECRET-179",
+        "/success/SECRET-180",
+        "/success/SECRET-181",
+        "/success/SECRET-182",
+        "/success/SECRET-183",
+        "/success/SECRET-184",
+        "/success/SECRET-185",
+        "/success/SECRET-186",
+        "/success/SECRET-187",
+        "/success/SECRET-188",
+        "/success/SECRET-189",
+        "/success/SECRET-190",
+        "/success/SECRET-191",
+        "/success/SECRET-192",
+        "/success/SECRET-193",
+        "/success/SECRET-194",
+        "/success/SECRET-195",
+        "/success/SECRET-196",
+        "/success/SECRET-197",
+        "/success/SECRET-198",
+        "/success/SECRET-199",
+        "/success/SECRET-000",
+        "/success/SECRET-201"
+      ],
+      "input": "SECRET-000 SECRET-001 SECRET-002",
+      "expected": "{key} SECRET-001 {key}"
     }
   ]
 }
