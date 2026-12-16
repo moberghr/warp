@@ -257,6 +257,51 @@ public abstract class CompletionAfterHostStopTestsBase : IntegrationTestBase
         (await CountedAsync(cancelled ? "stats:failed-cancelled" : "stats:deleted")).ShouldBe(1);
     }
 
+    // The handler was entered and then threw ObjectDisposedException at the stopped host: it ran, so this is an ordinary
+    // failure (retried or failed), never a job left Processing for recovery to run a second time.
+    [TimedTheory]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    public async Task GivenAnEnteredHandler_WhenItThrowsObjectDisposedAfterTheHostIsGone_ThenItFailsOrRetriesNormally(bool withRetry, bool useDispatcher)
+    {
+        var ct = Xunit.TestContext.Current.CancellationToken;
+        var barrier = new BarrierSignal();
+        using var release = new ReleaseAtEnd(barrier);
+        var logs = new CapturingLoggerProvider();
+        var server = await StartAsync(useDispatcher, workers: 1, prefetch: 0, barrier, new RecordingTransport(), logs);
+
+        Guid jobId;
+        try
+        {
+            var publisher = server.CreatePublisher();
+            var parameters = withRetry ? new JobParameters().WithRetry(3, [3600]) : new JobParameters().WithRetry(0);
+            jobId = await publisher.Enqueue(new PinnedEndingRequest { Ending = PinnedEnding.ThrowDisposed }, parameters);
+            await publisher.SaveChangesAsync(ct);
+            (await barrier.Running.WaitAsync(TimeSpan.FromSeconds(5), ct)).ShouldBeTrue("the handler never started");
+        }
+        finally
+        {
+            await server.DisposeAsync();
+        }
+
+        // Act
+        barrier.CanFinish.Release();
+        (await server.WaitForWorkToEndAsync(TimeSpan.FromSeconds(5))).ShouldBeTrue("the orphaned worker did not finish");
+
+        // Assert
+        (await StateOfAsync(jobId)).ShouldBe(withRetry ? State.Scheduled : State.Failed);
+        await using var context = Fixture.CreateContext();
+        var exceptions = await context.Set<JobLog>()
+            .AsNoTracking()
+            .Where(x => x.JobId == jobId)
+            .Where(x => x.Exception != null)
+            .Select(x => x.Exception!)
+            .ToListAsync(ct);
+        exceptions.ShouldHaveSingleItem().ShouldContain("Failed by the stopped host");
+    }
+
     // The host disposes its services while a behaviour before the handler still needs them (a policy store's read):
     // the handler never ran, so the job is left for recovery as one that never started, not failed or retried.
     [TimedTheory]
