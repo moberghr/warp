@@ -4,7 +4,9 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 using Shouldly;
+using Warp.Core;
 using Warp.Core.Data.Entities;
 using Warp.Core.Entities;
 using Warp.Core.Enums;
@@ -110,6 +112,67 @@ public abstract class WebhookLateAttemptTestsBase : IntegrationTestBase
         delivery.Status.ShouldBe(WebhookDeliveryStatus.Pending);
         delivery.AttemptCount.ShouldBe(2);
         delivery.LastStatusCode.ShouldBeNull();
+    }
+
+    // Cancelled and redelivered while the first attempt is still out: the redelivered attempt has number 1 again. The old
+    // attempt's late failure must not settle it.
+    [TimedTheory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task LateAttempt_RedeliveredAttemptHasTheSameNumber_DoesNotSettleTheDelivery(bool useDispatcher)
+    {
+        var (delivery, _) = await RunLateAttemptAsync(
+            useDispatcher,
+            HttpStatusCode.InternalServerError,
+            [],
+            trackEndpointHealth: false,
+            endpointRowExists: false,
+            whilePinnedAfterTheStop: async deliveryId =>
+            {
+                var commands = new WebhookCommandService<TestContext>(
+                    Fixture.CreateContext(),
+                    TimeProvider.System,
+                    Options.Create(new WarpConfiguration()),
+                    [new NoOpRedeliveryEnqueuer()]);
+                (await commands.Cancel(deliveryId, Ct)).ShouldBe(WebhookCancelResult.Cancelled);
+                (await commands.Redeliver(deliveryId, Ct)).ShouldBe(WebhookRedeliveryResult.Enqueued);
+
+                await using var context = Fixture.CreateContext();
+                var redelivered = await context.Set<WebhookDelivery>()
+                    .AsNoTracking()
+                    .Where(x => x.Id == deliveryId)
+                    .SingleAsync(Ct);
+                (await ExecuteWebhookDeliveryHandler<TestContext>.TryClaimAttemptAsync(
+                    context, deliveryId, redelivered.AttemptCount, redelivered.ExpireAt, DateTime.UtcNow, Ct)).ShouldBeTrue();
+            });
+
+        delivery.Status.ShouldBe(WebhookDeliveryStatus.Pending);
+        delivery.AttemptCount.ShouldBe(1);
+        delivery.LastStatusCode.ShouldBeNull();
+    }
+
+    // The stuck-delivery sweep has queued a new attempt (it moves NextAttemptAt) but none has started: the late 2xx is
+    // still this attempt's to record, or the queued one would send a delivered event again.
+    [TimedTheory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task LateAttempt_SweepQueuedAnAttemptThatHasNotStarted_IsStillRecorded(bool useDispatcher)
+    {
+        var (delivery, warnings) = await RunLateAttemptAsync(
+            useDispatcher,
+            HttpStatusCode.OK,
+            [],
+            trackEndpointHealth: false,
+            endpointRowExists: false,
+            whilePinnedAfterTheStop: async deliveryId =>
+            {
+                await using var context = Fixture.CreateContext();
+                await context.Set<WebhookDelivery>()
+                    .Where(x => x.Id == deliveryId)
+                    .ExecuteUpdateAsync(x => x.SetProperty(p => p.NextAttemptAt, DateTime.UtcNow.AddMinutes(10)), Ct);
+            });
+
+        delivery.Status.ShouldBe(WebhookDeliveryStatus.Delivered, warnings);
     }
 
     private async Task<(WebhookDelivery Delivery, string Warnings)> RunLateAttemptAsync(
