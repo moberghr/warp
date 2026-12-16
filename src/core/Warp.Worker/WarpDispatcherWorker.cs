@@ -345,11 +345,13 @@ public class WarpDispatcherWorker<TContext> : BackgroundService
             var logs = CollectLogs(finalLogs, logCollector, progressCollector, processingLog).ToArray();
             await AddCompletionAsync(new PendingCompletion(job, owner, counters, logs, Stats: stats, IfCancelled: ifCancelled), cancellationToken);
         }
-        catch (ObjectDisposedException) when (handlerStopwatch is null || (!handlerReturned && cancellationToken.IsCancellationRequested && execution is { HandlerMayHaveRun: false }))
+        catch (ObjectDisposedException) when (handlerStopwatch is null || (!handlerReturned && cancellationToken.IsCancellationRequested && execution is { HandlerMayHaveRun: false } && jobContext?.Outcome is null))
         {
             // The host stopped, gave up on the handler before this job and disposed its services, so this one's
             // handler cannot be built (#446), or a behaviour before the handler could not read its store any more.
             // It never ran: not a failure. The row stays Processing.
+            // Not when a behaviour had already decided the job (a skip set before an outer one threw): the failure arm
+            // finalizes that outcome, as on a running host.
             _logger.LogInformation("Not running job {id}: the host has stopped; stale job recovery requeues it", job.Id);
         }
         catch (Exception e) when (!handlerReturned && jobCts.IsCancellationRequested && !cancellationToken.IsCancellationRequested)

@@ -50,3 +50,41 @@ public sealed class SkipWithoutHandlerBehaviour : IPipelineBehavior<SkippedAfter
         return Unit.Value;
     }
 }
+
+/// <summary>A job whose skip is decided inside the pipeline, which then throws before it returns.</summary>
+public class SkippedThenThrowsAfterStopRequest : IJob;
+
+public class SkippedThenThrowsAfterStopCommand : IJobHandler<SkippedThenThrowsAfterStopRequest>
+{
+    public Task HandleAsync(SkippedThenThrowsAfterStopRequest message, CancellationToken cancellationToken) =>
+        throw new InvalidOperationException("The behaviour decides this job; its handler never runs.");
+}
+
+/// <summary>
+/// Holds on a <see cref="BarrierSignal"/>, decides the job as a skip (Deleted) without calling the handler, then
+/// throws <see cref="ObjectDisposedException"/> before the pipeline returns, as an outer behaviour reaching into
+/// the stopped host after an inner one skipped would.
+/// </summary>
+public sealed class SkipThenThrowBehaviour : IPipelineBehavior<SkippedThenThrowsAfterStopRequest, Unit>
+{
+    private readonly BarrierSignal _signal;
+    private readonly JobContext _jobContext;
+
+    public SkipThenThrowBehaviour(BarrierSignal signal, JobContext jobContext)
+    {
+        _signal = signal;
+        _jobContext = jobContext;
+    }
+
+    public async Task<Unit> HandleAsync(SkippedThenThrowsAfterStopRequest request, RequestHandlerDelegate<SkippedThenThrowsAfterStopRequest, Unit> next, CancellationToken cancellationToken)
+    {
+        _signal.Running.Release();
+        await _signal.CanFinish.WaitAsync(CancellationToken.None);
+        _signal.CanFinish.Release();
+
+        _jobContext.Outcome = new JobOutcome { State = State.Deleted, LogMessage = "Skipped by the behaviour" };
+        ObjectDisposedException.ThrowIf(true, typeof(IServiceProvider));
+
+        return Unit.Value;
+    }
+}

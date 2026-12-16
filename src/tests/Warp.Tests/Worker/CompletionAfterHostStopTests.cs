@@ -373,6 +373,40 @@ public abstract class CompletionAfterHostStopTestsBase : IntegrationTestBase
         (await StateOfAsync(jobId)).ShouldBe(State.Deleted);
     }
 
+    // An inner behaviour decided a skip without the handler, then an outer one threw ObjectDisposedException before the
+    // pipeline returned (the host gone). The decision stands: not left Processing for recovery to run the job anyway.
+    [TimedTheory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task GivenASkipDecidedInsideThePipeline_WhenThePipelineThenThrowsAfterTheHostIsGone_ThenTheSkipStands(bool useDispatcher)
+    {
+        var ct = Xunit.TestContext.Current.CancellationToken;
+        var barrier = new BarrierSignal();
+        using var release = new ReleaseAtEnd(barrier);
+        var logs = new CapturingLoggerProvider();
+        var server = await StartAsync(useDispatcher, workers: 1, prefetch: 0, barrier, new RecordingTransport(), logs);
+
+        Guid jobId;
+        try
+        {
+            var publisher = server.CreatePublisher();
+            jobId = await publisher.Enqueue(new SkippedThenThrowsAfterStopRequest(), new JobParameters().WithRetry(0));
+            await publisher.SaveChangesAsync(ct);
+            (await barrier.Running.WaitAsync(TimeSpan.FromSeconds(5), ct)).ShouldBeTrue("the behaviour never started");
+        }
+        finally
+        {
+            await server.DisposeAsync();
+        }
+
+        // Act
+        barrier.CanFinish.Release();
+        (await server.WaitForWorkToEndAsync(TimeSpan.FromSeconds(5))).ShouldBeTrue("the orphaned worker did not finish");
+
+        // Assert
+        (await StateOfAsync(jobId)).ShouldBe(State.Deleted);
+    }
+
     // The circuit breaker writes its group's row after the handler: on a failure when the row does not exist yet
     // (an insert), on a success after earlier failures (a reset), and to settle a probe. Late, none of those writes
     // may take the place of what the handler did.
