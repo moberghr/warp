@@ -6,6 +6,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 using Shouldly;
 using Warp.Core;
+using Warp.Core.Data;
 using Warp.Core.Data.Entities;
 using Warp.Core.Entities;
 using Warp.Core.Enums;
@@ -1084,11 +1085,7 @@ public abstract class JobCommandServiceTestsBase : IAsyncLifetime
         var (parentId, childIds) = await SeedBatchWithTwoFailedChildrenAsync();
         var missing = Enumerable.Range(0, 499).Select(_ => Guid.NewGuid());
         var otherCaller = new AfterTheFirstCommit(() => AddToJobCountAsync(parentId, 5));
-        await using var baseContext = _fixture.CreateContext();
-        var options = new DbContextOptionsBuilder<TestContext>((DbContextOptions<TestContext>)baseContext.GetService<IDbContextOptions>())
-            .AddInterceptors(otherCaller)
-            .Options;
-        await using var context = new TestContext(options);
+        await using var context = CreateContextWith([otherCaller]);
 
         var result = await TestTasks.CreateJobCommandService(context).BulkRequeueJobs([childIds[0], .. missing, childIds[1]]);
 
@@ -1149,6 +1146,73 @@ public abstract class JobCommandServiceTestsBase : IAsyncLifetime
         job.CancellationMode.ShouldBe(CancellationMode.GracefulFail);
     }
 
+    // A cancel of a completed message does nothing but read it; another scope then requeues its child, which sets the
+    // message running again. The delete sees that under the lock and leaves the running message to the Orchestrator.
+    [TimedFact]
+    public async Task DeleteJob_MessageRunningAgainSinceTheScopeFirstReadIt_LeavesItRunning()
+    {
+        var ct = Xunit.TestContext.Current.CancellationToken;
+        var messageId = Guid.NewGuid();
+        var childId = Guid.NewGuid();
+        await using var ctx = _fixture.CreateContext();
+        ctx.Set<Job>().AddRange(
+            Job(messageId, JobKind.Message, State.Completed, parent: null),
+            Job(childId, JobKind.Job, State.Failed, messageId));
+        await ctx.SaveChangesAsync(ct);
+        await using var host = AddWarpOnlyTestHost.Build(_fixture);
+
+        await InScopeAsync(host, async x =>
+        {
+            await x.CancelJob(messageId);
+            await InScopeAsync(host, y => y.RequeueJob(childId));
+            await x.DeleteJob(messageId);
+        });
+
+        var readCtx = _fixture.CreateContext();
+        var message = await readCtx.Set<Job>().AsNoTracking().SingleAsync(x => x.Id == messageId, ct);
+        message.CurrentState.ShouldBe(State.Processing);
+        (await readCtx.Set<JobLog>().AsNoTracking().CountAsync(x => x.JobId == messageId, ct)).ShouldBe(0);
+    }
+
+    // The database can also end a deadlock once the chunk has staged its logs, counters and the requeue's parent: in
+    // the save, which leaves them all pending, or at the commit, after they were saved. The retry starts clean.
+    [TimedTheory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task BulkCall_RolledBackAfterStagingItsChanges_WritesEachOnce(bool requeue, bool atCommit)
+    {
+        var ct = Xunit.TestContext.Current.CancellationToken;
+        var (parentId, childIds) = await SeedBatchWithTwoFailedChildrenAsync();
+        var deadlock = new DeadlockOnce(atCommit);
+        await using var context = CreateContextWith([deadlock.Save, deadlock.Commit]);
+
+        // Built as AddWarp builds it on its own lease: with the classifier, which turns the retry on.
+        var svc = new JobCommandService<TestContext>(
+            context,
+            TimeProvider.System,
+            Options.Create(new WarpConfiguration()),
+            TestTasks.NullTransport,
+            TestTasks.QueriesFor(context),
+            new ServerTaskSignals<TestContext>(),
+            deadlock);
+
+        var result = await (requeue ? svc.BulkRequeueJobs(childIds) : svc.BulkDeleteJobs(childIds));
+
+        deadlock.Thrown.ShouldBeTrue();
+        result.Succeeded.ShouldBe(2);
+        result.Skipped.ShouldBe(0);
+        var (state, statKey) = requeue ? (State.Enqueued, "stats:requeued") : (State.Deleted, "stats:deleted");
+        var readCtx = _fixture.CreateContext();
+        var jobs = await readCtx.Set<Job>().AsNoTracking().ToDictionaryAsync(x => x.Id, ct);
+        childIds.ShouldAllBe(x => jobs[x].CurrentState == state);
+        jobs[parentId].JobCount.ShouldBe(requeue ? 2 : 0);
+        var logged = await readCtx.Set<JobLog>().AsNoTracking().Select(x => x.JobId).ToListAsync(ct);
+        logged.ShouldBe(childIds, ignoreOrder: true);
+        (await readCtx.Set<Counter>().AsNoTracking().Where(x => x.Key == statKey).SumAsync(x => (long)x.Value, ct)).ShouldBe(2);
+    }
+
     /// <summary>
     /// The append-only rule (RSC4) is "no negative <see cref="Counter"/> row is ever written". That is
     /// strictly stronger than a key summing to 0, which a compensating <c>+1 / -1</c> pair also satisfies —
@@ -1168,6 +1232,16 @@ public abstract class JobCommandServiceTestsBase : IAsyncLifetime
             ScheduleTime = DateTime.UtcNow,
             Queue = "default",
         };
+
+    private TestContext CreateContextWith(IInterceptor[] interceptors)
+    {
+        using var baseContext = _fixture.CreateContext();
+        var options = new DbContextOptionsBuilder<TestContext>((DbContextOptions<TestContext>)baseContext.GetService<IDbContextOptions>())
+            .AddInterceptors(interceptors)
+            .Options;
+
+        return new TestContext(options);
+    }
 
     private async Task<(Guid ParentId, Guid[] ChildIds)> SeedBatchWithTwoFailedChildrenAsync()
     {
@@ -1212,6 +1286,58 @@ public abstract class JobCommandServiceTestsBase : IAsyncLifetime
             if (++Commits == 1)
             {
                 await act();
+            }
+        }
+    }
+
+    // Fails the first save, or the first commit, with an error that it classifies as a deadlock itself.
+    private sealed class DeadlockOnce : IDatabaseExceptionClassifier
+    {
+        private readonly InvalidOperationException _deadlock = new("deadlock");
+
+        public DeadlockOnce(bool atCommit)
+        {
+            Save = new SaveInterceptor(() => ThrowOnce(!atCommit));
+            Commit = new CommitInterceptor(() => ThrowOnce(atCommit));
+        }
+
+        public IInterceptor Save { get; }
+
+        public IInterceptor Commit { get; }
+
+        public bool Thrown { get; private set; }
+
+        public bool IsUniqueConstraintViolation(DbUpdateException ex) => false;
+
+        public bool IsTransientDeadlock(Exception ex) => ReferenceEquals(ex, _deadlock);
+
+        private void ThrowOnce(bool here)
+        {
+            if (here && !Thrown)
+            {
+                Thrown = true;
+
+                throw _deadlock;
+            }
+        }
+
+        private sealed class SaveInterceptor(Action act) : SaveChangesInterceptor
+        {
+            public override ValueTask<InterceptionResult<int>> SavingChangesAsync(DbContextEventData eventData, InterceptionResult<int> result, CancellationToken cancellationToken = default)
+            {
+                act();
+
+                return ValueTask.FromResult(result);
+            }
+        }
+
+        private sealed class CommitInterceptor(Action act) : DbTransactionInterceptor
+        {
+            public override ValueTask<InterceptionResult> TransactionCommittingAsync(DbTransaction transaction, TransactionEventData eventData, InterceptionResult result, CancellationToken cancellationToken = default)
+            {
+                act();
+
+                return ValueTask.FromResult(result);
             }
         }
     }
