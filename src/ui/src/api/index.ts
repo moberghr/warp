@@ -532,6 +532,10 @@ export const upsertAnnotation = (body: import('@/types/annotations').MetricAnnot
 
 export const deleteAnnotation = (id: number) => api.delete(`/annotations/${id}`);
 
+// Setup of browser frontends (§8.27): refused requests, and the path for the script tag.
+export const getClientSetup = () =>
+  api.get<import('@/types/clientFrontends').ClientFrontendSetup>('/client/setup').then(r => r.data);
+
 // Extensions
 export const getExtensions = () =>
   api.get<ExtensionManifest[]>('/extensions').then(r => r.data);

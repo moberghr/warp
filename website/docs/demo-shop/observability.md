@@ -188,11 +188,6 @@ the server logs. The team wants JavaScript errors and Core Web Vitals in the sam
 builder.Services.AddWarp<ShopDbContext>(opt =>
 {
     opt.UsePostgreSql();
-    opt.AddClientObservability(o =>
-    {
-        o.AddIngestKey("shop-web", "pk_live_northwind_web");   // public, write-only
-        o.AllowedOrigins.Add("https://shop.northwind.example");
-    });
 });
 
 var app = builder.Build();
@@ -202,7 +197,7 @@ app.MapWarpClientObservability();   // POST /warp/ingest + GET /warp/ingest/clie
 
 ```html
 <script src="https://shop.northwind.example/warp/ingest/client.js"
-        data-key="pk_live_northwind_web"
+        data-app="shop-web"
         data-release="1.4.2"></script>
 ```
 
