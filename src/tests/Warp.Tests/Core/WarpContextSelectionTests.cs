@@ -1,5 +1,6 @@
 using System.Reflection;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -11,6 +12,7 @@ using Warp.Core;
 using Warp.Core.Adapters;
 using Warp.Core.BackgroundServices;
 using Warp.Core.Concurrency;
+using Warp.Core.Data;
 using Warp.Core.Data.Entities;
 using Warp.Core.Data.Queries;
 using Warp.Core.Endpoints;
@@ -124,6 +126,48 @@ public sealed class WarpContextSelectionTests
         {
             ContextOf(scope.ServiceProvider.GetRequiredService(serviceType)).ShouldBeSameAs(applicationContext, serviceType.Name);
         }
+    }
+
+    // Until the fallback to the application's context goes, a command there neither clears the change tracker nor
+    // retries a deadlock: the error reaches the caller after one attempt, and what the application tracks is as it was.
+    [TimedTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task BulkCall_DeadlockOnTheApplicationContext_IsNotRetriedAndLeavesItsEntitiesTracked(bool requeue)
+    {
+        // Arrange
+        var database = $"selection-{Guid.NewGuid():N}";
+        var services = AddWarpOnly(
+            x => x.UseInMemoryDatabase(database).ConfigureWarnings(y => y.Ignore(InMemoryEventId.TransactionIgnoredWarning)),
+            x => x.UsePostgreSql());
+        var deadlock = new InvalidOperationException("deadlock");
+        var queries = new Mock<IWarpSqlQueries<TestContext>>();
+        queries
+            .Setup(x => x.LockJobsByIdWaitAsync(It.IsAny<DbContext>(), It.IsAny<IReadOnlyList<Guid>>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(deadlock);
+        var classifier = new Mock<IDatabaseExceptionClassifier>();
+        classifier.Setup(x => x.IsTransientDeadlock(deadlock)).Returns(true);
+        services.Replace(ServiceDescriptor.Singleton(queries.Object));
+        services.Replace(ServiceDescriptor.Singleton(classifier.Object));
+        services.Replace(ServiceDescriptor.Singleton(Mock.Of<IWarpLockProvider>()));
+        await using var sp = services.BuildServiceProvider();
+        await using var scope = sp.CreateAsyncScope();
+        var context = scope.ServiceProvider.GetRequiredService<TestContext>();
+        var failed = new Job { Id = Guid.NewGuid(), Kind = JobKind.Job, CurrentState = State.Failed, Queue = "default" };
+        context.Set<Job>().Add(failed);
+        await context.SaveChangesAsync(Ct);
+        var pending = new Job { Id = Guid.NewGuid(), Kind = JobKind.Job, CurrentState = State.Enqueued, Queue = "default" };
+        context.Set<Job>().Add(pending);
+        var commands = scope.ServiceProvider.GetRequiredService<IJobCommandService>();
+
+        // Act
+        var thrown = await Should.ThrowAsync<InvalidOperationException>(() => requeue ? commands.BulkRequeueJobs([failed.Id]) : commands.BulkDeleteJobs([failed.Id]));
+
+        // Assert
+        thrown.ShouldBeSameAs(deadlock);
+        queries.Verify(x => x.LockJobsByIdWaitAsync(It.IsAny<DbContext>(), It.IsAny<IReadOnlyList<Guid>>(), It.IsAny<CancellationToken>()), Times.Once);
+        context.Entry(pending).State.ShouldBe(EntityState.Added);
+        context.Entry(failed).State.ShouldBe(EntityState.Unchanged);
     }
 
     [TimedFact]

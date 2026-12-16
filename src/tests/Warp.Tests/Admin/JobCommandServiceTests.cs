@@ -1,8 +1,12 @@
+using System.Data.Common;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
+using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 using Shouldly;
 using Warp.Core;
+using Warp.Core.Data;
 using Warp.Core.Data.Entities;
 using Warp.Core.Entities;
 using Warp.Core.Enums;
@@ -1071,6 +1075,143 @@ public abstract class JobCommandServiceTestsBase : IAsyncLifetime
         jobs[terminalGrandchild].CurrentState.ShouldBe(State.Completed);
     }
 
+    // Two children of one batch, in two chunks of one call (500 ids each, the rest missing). Another caller adds to the batch's JobCount right after the first chunk committed: the second chunk
+    // counts on top of that, not on top of the batch the first chunk left tracked.
+    [TimedFact]
+    public async Task BulkRequeueJobs_ParentChangedBetweenTwoChunks_KeepsTheOtherCallersCount()
+    {
+        var ct = Xunit.TestContext.Current.CancellationToken;
+        var (parentId, childIds) = await SeedBatchWithTwoFailedChildrenAsync();
+        var missing = Enumerable.Range(0, 499).Select(_ => Guid.NewGuid());
+        var otherCaller = new AfterTheFirstCommit(() => AddToJobCountAsync(parentId, 5));
+        await using var context = CreateContextWith([otherCaller]);
+
+        var result = await TestTasks.CreateJobCommandService(context).BulkRequeueJobs([childIds[0], .. missing, childIds[1]]);
+
+        result.Succeeded.ShouldBe(2);
+        otherCaller.Commits.ShouldBe(2);
+        var parent = await _fixture.CreateContext().Set<Job>().AsNoTracking().SingleAsync(x => x.Id == parentId, ct);
+        parent.JobCount.ShouldBe(7);
+        parent.CurrentState.ShouldBe(State.Awaiting);
+    }
+
+    // The same across two calls in one scope, on Warp's own context. The batch also completed in between, so the second
+    // call has to see that and reopen it.
+    [TimedTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Requeue_ParentChangedBetweenTwoCallsInOneScope_KeepsTheOtherCallersChange(bool bulk)
+    {
+        var ct = Xunit.TestContext.Current.CancellationToken;
+        var (parentId, childIds) = await SeedBatchWithTwoFailedChildrenAsync();
+        await using var host = AddWarpOnlyTestHost.Build(_fixture);
+
+        await InScopeAsync(host, async x =>
+        {
+            await (bulk ? x.BulkRequeueJobs([childIds[0]]) : x.RequeueJob(childIds[0]));
+            await AddToJobCountAsync(parentId, 5);
+            await _fixture.CreateContext().Set<Job>()
+                .Where(y => y.Id == parentId)
+                .ExecuteUpdateAsync(y => y.SetProperty(z => z.CurrentState, State.Completed), ct);
+            await (bulk ? x.BulkRequeueJobs([childIds[1]]) : x.RequeueJob(childIds[1]));
+        });
+
+        var parent = await _fixture.CreateContext().Set<Job>().AsNoTracking().SingleAsync(x => x.Id == parentId, ct);
+        parent.JobCount.ShouldBe(7);
+        parent.CurrentState.ShouldBe(State.Awaiting);
+    }
+
+    // The job itself is read fresh under its lock too: it started after the scope first read it, so it is cancelled.
+    [TimedFact]
+    public async Task CancelJob_JobStartedSinceTheScopeFirstReadIt_RequestsCancellation()
+    {
+        var ct = Xunit.TestContext.Current.CancellationToken;
+        var jobId = Guid.NewGuid();
+        await using var ctx = _fixture.CreateContext();
+        ctx.Set<Job>().Add(Job(jobId, JobKind.Job, State.Enqueued, parent: null));
+        await ctx.SaveChangesAsync(ct);
+        await using var host = AddWarpOnlyTestHost.Build(_fixture);
+
+        await InScopeAsync(host, async x =>
+        {
+            await x.CancelJob(jobId);
+            await _fixture.CreateContext().Set<Job>()
+                .Where(y => y.Id == jobId)
+                .ExecuteUpdateAsync(y => y.SetProperty(z => z.CurrentState, State.Processing), ct);
+            await x.CancelJob(jobId);
+        });
+
+        var job = await _fixture.CreateContext().Set<Job>().AsNoTracking().SingleAsync(x => x.Id == jobId, ct);
+        job.CancellationMode.ShouldBe(CancellationMode.GracefulFail);
+    }
+
+    // A cancel of a completed message does nothing but read it; another scope then requeues its child, which sets the
+    // message running again. The delete sees that under the lock and leaves the running message to the Orchestrator.
+    [TimedFact]
+    public async Task DeleteJob_MessageRunningAgainSinceTheScopeFirstReadIt_LeavesItRunning()
+    {
+        var ct = Xunit.TestContext.Current.CancellationToken;
+        var messageId = Guid.NewGuid();
+        var childId = Guid.NewGuid();
+        await using var ctx = _fixture.CreateContext();
+        ctx.Set<Job>().AddRange(
+            Job(messageId, JobKind.Message, State.Completed, parent: null),
+            Job(childId, JobKind.Job, State.Failed, messageId));
+        await ctx.SaveChangesAsync(ct);
+        await using var host = AddWarpOnlyTestHost.Build(_fixture);
+
+        await InScopeAsync(host, async x =>
+        {
+            await x.CancelJob(messageId);
+            await InScopeAsync(host, y => y.RequeueJob(childId));
+            await x.DeleteJob(messageId);
+        });
+
+        var readCtx = _fixture.CreateContext();
+        var message = await readCtx.Set<Job>().AsNoTracking().SingleAsync(x => x.Id == messageId, ct);
+        message.CurrentState.ShouldBe(State.Processing);
+        (await readCtx.Set<JobLog>().AsNoTracking().CountAsync(x => x.JobId == messageId, ct)).ShouldBe(0);
+    }
+
+    // The database can also end a deadlock once the chunk has updated its rows and staged its logs and counters: in
+    // the save, which leaves them all pending, or at the commit, after they were saved. The retry starts clean.
+    [TimedTheory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task BulkCall_RolledBackAfterStagingItsChanges_WritesEachOnce(bool requeue, bool atCommit)
+    {
+        var ct = Xunit.TestContext.Current.CancellationToken;
+        var (parentId, childIds) = await SeedBatchWithTwoFailedChildrenAsync();
+        var deadlock = new DeadlockOnce(atCommit);
+        await using var context = CreateContextWith([deadlock.Save, deadlock.Commit]);
+
+        // Built as AddWarp builds it on its own lease: with the classifier, which turns the retry on.
+        var svc = new JobCommandService<TestContext>(
+            context,
+            TimeProvider.System,
+            Options.Create(new WarpConfiguration()),
+            TestTasks.NullTransport,
+            TestTasks.QueriesFor(context),
+            new ServerTaskSignals<TestContext>(),
+            deadlock);
+
+        var result = await (requeue ? svc.BulkRequeueJobs(childIds) : svc.BulkDeleteJobs(childIds));
+
+        deadlock.Thrown.ShouldBeTrue();
+        result.Succeeded.ShouldBe(2);
+        result.Skipped.ShouldBe(0);
+        var (state, statKey) = requeue ? (State.Enqueued, "stats:requeued") : (State.Deleted, "stats:deleted");
+        var readCtx = _fixture.CreateContext();
+        var jobs = await readCtx.Set<Job>().AsNoTracking().ToDictionaryAsync(x => x.Id, ct);
+        childIds.ShouldAllBe(x => jobs[x].CurrentState == state);
+        jobs[parentId].JobCount.ShouldBe(requeue ? 2 : 0);
+        var logged = await readCtx.Set<JobLog>().AsNoTracking().Select(x => x.JobId).ToListAsync(ct);
+        logged.ShouldBe(childIds, ignoreOrder: true);
+        (await readCtx.Set<Counter>().AsNoTracking().Where(x => x.Key == statKey).SumAsync(x => (long)x.Value, ct)).ShouldBe(2);
+    }
+
     /// <summary>
     /// The append-only rule (RSC4) is "no negative <see cref="Counter"/> row is ever written". That is
     /// strictly stronger than a key summing to 0, which a compensating <c>+1 / -1</c> pair also satisfies —
@@ -1091,6 +1232,36 @@ public abstract class JobCommandServiceTestsBase : IAsyncLifetime
             Queue = "default",
         };
 
+    private TestContext CreateContextWith(IInterceptor[] interceptors)
+    {
+        using var baseContext = _fixture.CreateContext();
+        var options = new DbContextOptionsBuilder<TestContext>((DbContextOptions<TestContext>)baseContext.GetService<IDbContextOptions>())
+            .AddInterceptors(interceptors)
+            .Options;
+
+        return new TestContext(options);
+    }
+
+    private async Task<(Guid ParentId, Guid[] ChildIds)> SeedBatchWithTwoFailedChildrenAsync()
+    {
+        var parentId = Guid.NewGuid();
+        Guid[] childIds = [Guid.NewGuid(), Guid.NewGuid()];
+        await using var ctx = _fixture.CreateContext();
+        ctx.Set<Job>().Add(Job(parentId, JobKind.Batch, State.Completed, parent: null));
+        ctx.Set<Job>().AddRange(childIds.Select(x => Job(x, JobKind.Job, State.Failed, parentId)));
+        await ctx.SaveChangesAsync(Xunit.TestContext.Current.CancellationToken);
+
+        return (parentId, childIds);
+    }
+
+    private async Task AddToJobCountAsync(Guid jobId, int count)
+    {
+        await using var ctx = _fixture.CreateContext();
+        await ctx.Set<Job>()
+            .Where(x => x.Id == jobId)
+            .ExecuteUpdateAsync(x => x.SetProperty(y => y.JobCount, y => y.JobCount + count), Xunit.TestContext.Current.CancellationToken);
+    }
+
     // The dashboard's job command service in a scope of its own, on a lease of Warp's context.
     private static async Task InScopeAsync(AddWarpOnlyTestHost host, Func<IJobCommandService, Task> act)
     {
@@ -1103,5 +1274,70 @@ public abstract class JobCommandServiceTestsBase : IAsyncLifetime
         await using var scope = host.Services.CreateAsyncScope();
 
         return await act(scope.ServiceProvider.GetRequiredService<IJobCommandService>());
+    }
+
+    private sealed class AfterTheFirstCommit(Func<Task> act) : DbTransactionInterceptor
+    {
+        public int Commits { get; private set; }
+
+        public override async Task TransactionCommittedAsync(DbTransaction transaction, TransactionEndEventData eventData, CancellationToken cancellationToken = default)
+        {
+            if (++Commits == 1)
+            {
+                await act();
+            }
+        }
+    }
+
+    // Fails the first save, or the first commit, with an error that it classifies as a deadlock itself.
+    private sealed class DeadlockOnce : IDatabaseExceptionClassifier
+    {
+        private readonly InvalidOperationException _deadlock = new("deadlock");
+
+        public DeadlockOnce(bool atCommit)
+        {
+            Save = new SaveInterceptor(() => ThrowOnce(!atCommit));
+            Commit = new CommitInterceptor(() => ThrowOnce(atCommit));
+        }
+
+        public IInterceptor Save { get; }
+
+        public IInterceptor Commit { get; }
+
+        public bool Thrown { get; private set; }
+
+        public bool IsUniqueConstraintViolation(DbUpdateException ex) => false;
+
+        public bool IsTransientDeadlock(Exception ex) => ReferenceEquals(ex, _deadlock);
+
+        private void ThrowOnce(bool here)
+        {
+            if (here && !Thrown)
+            {
+                Thrown = true;
+
+                throw _deadlock;
+            }
+        }
+
+        private sealed class SaveInterceptor(Action act) : SaveChangesInterceptor
+        {
+            public override ValueTask<InterceptionResult<int>> SavingChangesAsync(DbContextEventData eventData, InterceptionResult<int> result, CancellationToken cancellationToken = default)
+            {
+                act();
+
+                return ValueTask.FromResult(result);
+            }
+        }
+
+        private sealed class CommitInterceptor(Action act) : DbTransactionInterceptor
+        {
+            public override ValueTask<InterceptionResult> TransactionCommittingAsync(DbTransaction transaction, TransactionEventData eventData, InterceptionResult result, CancellationToken cancellationToken = default)
+            {
+                act();
+
+                return ValueTask.FromResult(result);
+            }
+        }
     }
 }
