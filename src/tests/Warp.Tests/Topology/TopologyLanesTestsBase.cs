@@ -1,3 +1,4 @@
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Time.Testing;
 using Shouldly;
 using Warp.Core;
@@ -120,6 +121,61 @@ public abstract class TopologyLanesTestsBase : IAsyncLifetime
         badges.CircuitOpen.ShouldBeTrue();
         badges.OpenIssues.ShouldBe(1);
         badges.Backlog.ShouldBe(14);
+    }
+
+    // The gauge and the objective name the queue "default"; the node's jobs ran on one or both spellings of it.
+    [TimedTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task GetTopology_QueueSpelledInAnotherCase_CountsItsGaugeOnce(bool both)
+    {
+        var ctx = _fixture.CreateContext();
+        var upper = NewJob(Invoice, Now.AddMinutes(-5));
+        upper.Queue = "Default";
+        ctx.Set<Job>().Add(upper);
+        if (both)
+        {
+            ctx.Set<Job>().Add(NewJob(Invoice, Now.AddMinutes(-4)));
+        }
+
+        var objective = new SloDefinition { Name = "queue", Kind = SloKind.QueueWaitLatency, Dimension = "default", TargetValue = 1000, Percentile = 95, WindowSeconds = 3600 };
+        ctx.Set<SloDefinition>().Add(objective);
+        ctx.Set<Statistic>().Add(new Statistic { Key = QueueBacklogKeys.Total("default", QueueBacklogKeys.DepthToken), Value = 14 });
+        await ctx.SaveChangesAsync(Ct);
+        ctx.Set<SloEvaluation>().Add(Evaluation(objective.Id, SloState.Breaching));
+        await ctx.SaveChangesAsync(Ct);
+
+        var result = await Service().GetTopology(LastHour, Ct);
+
+        var matches = both || _fixture.CreateContext().Database.IsSqlServer();
+        var badges = result.Nodes.Single(x => string.Equals(x.Id, $"job:{Invoice}", StringComparison.Ordinal)).Badges;
+        badges.ShouldNotBeNull();
+        badges.Backlog.ShouldBe(matches ? 14 : 0);
+        badges.Slo.ShouldBe(matches ? "Breaching" : null);
+    }
+
+    [TimedFact]
+    public async Task GetTopology_ExecutorSpelledInTwoCases_IsOneLaneWhereTheDatabaseSaysSo()
+    {
+        var ctx = _fixture.CreateContext();
+        ctx.Set<Job>().Add(NewJob(Invoice, Now.AddMinutes(-20)));
+        ctx.Set<Statistic>().AddRange(Executions("Shop-Worker", Invoice, 3), Executions("shop-batch", Invoice.ToUpperInvariant(), 1));
+        var failed = Executions("shop-worker", Invoice, 1);
+        ctx.Set<Counter>().Add(new Counter { Key = failed.Key.Replace($":{JobStatsKeys.SucceededToken}:", $":{JobStatsKeys.FailedToken}:", StringComparison.Ordinal), Value = 1 });
+        await ctx.SaveChangesAsync(Ct);
+
+        var result = await Service().GetTopology(LastHour with { Application = "shop-worker" }, Ct);
+
+        if (!_fixture.CreateContext().Database.IsSqlServer())
+        {
+            result.Nodes.ShouldBeEmpty();
+
+            return;
+        }
+
+        var node = result.Nodes.Single(x => string.Equals(x.Id, $"job:{Invoice}", StringComparison.Ordinal));
+        node.Application.ShouldBe("Shop-Worker");
+        node.OtherApplications.ShouldBe(["shop-batch"]);
     }
 
     [TimedFact]

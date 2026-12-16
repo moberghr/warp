@@ -14,7 +14,7 @@ public sealed partial class TopologyQueryService<TContext>
 {
     // Executions per (dimension, sanitized type/handler) per executing application, in [from, to). The tiered stamps
     // start with the date, so a Contains on each date the window touches keeps the read to those buckets.
-    private async Task<Dictionary<(string Dimension, string Id), IReadOnlyDictionary<string, long>>> LoadExecutors(DateTime from, DateTime to, CancellationToken ct)
+    private async Task<Dictionary<(string Dimension, string Id), IReadOnlyDictionary<string, long>>> LoadExecutors(DateTime from, DateTime to, StoreKeySpellings spellings, CancellationToken ct)
     {
         var prefix = $"{JobStatsKeys.AppPrefix}:";
         var histMarker = $":{JobStatsKeys.HistoryMarker}:";
@@ -55,7 +55,8 @@ public sealed partial class TopologyQueryService<TContext>
             }
 
             // The jobstat id is the stored type name with its assembly version; nodes are keyed without it.
-            var type = TopologyGraphBuilder.NormalizeTypeName(id);
+            var type = spellings.Of(TopologyGraphBuilder.NormalizeTypeName(id));
+            application = spellings.Of(application);
             if (!executors.TryGetValue((dimension, type), out var applications))
             {
                 applications = new Dictionary<string, long>(StringComparer.Ordinal);
@@ -126,6 +127,7 @@ public sealed partial class TopologyQueryService<TContext>
 
         return new TopologyBadgeData
         {
+            KeyComparer = StoreKeyComparer.For(_context),
             Slos = slos,
             OpenBreakers = breakers.ToHashSet(StringComparer.Ordinal),
             Issues = issues

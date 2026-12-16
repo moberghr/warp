@@ -1,5 +1,6 @@
 using Microsoft.Extensions.Time.Testing;
 using Shouldly;
+using Warp.Core.Data;
 using Warp.Core.Enums;
 using Warp.Core.Models;
 using Warp.Core.Services;
@@ -344,6 +345,18 @@ public class TopologyUnitTests
 
         view.Compare.ShouldNotBeNull();
         view.Compare!.Nodes["job:{other}:app"].Count.ShouldBe(9);
+    }
+
+    // Each window names a route by the spelling it read first; the comparison is keyed by the current graph's ids.
+    [TimedFact]
+    public void View_PreviousWindowSpelledTheRouteDifferently_ComparesUnderTheCurrentId()
+    {
+        var graph = new TopologyModel { Nodes = [Node("endpoint:GET /Orders", TopologyNodeKinds.Endpoint, 5)] };
+        var previous = new TopologyModel { Nodes = [Node("endpoint:GET /orders", TopologyNodeKinds.Endpoint, 4)] };
+
+        var view = TopologyPostProcess.View(graph, previous, application: null, keyComparer: StoreKeyComparer.IgnoreCaseAndTrailingSpaces);
+
+        view.Compare.ShouldNotBeNull().Nodes["endpoint:GET /Orders"].Count.ShouldBe(4);
     }
 
     [TimedFact]

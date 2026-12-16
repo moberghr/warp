@@ -8,6 +8,7 @@ using Microsoft.Extensions.Options;
 using Shouldly;
 using Warp.Core;
 using Warp.Core.Adapters;
+using Warp.Core.Data;
 using Warp.Core.Data.Entities;
 using Warp.Core.Entities;
 using Warp.Core.Enums;
@@ -232,13 +233,44 @@ public abstract class CounterKeyCollationTestsBase : IAsyncLifetime
 
             // Readers look an adapter's counters up by its definition's name, so both calls count under it.
             counterKeys.ShouldAllBe(x => x.Contains(":Payments:", StringComparison.Ordinal) || x.EndsWith(":Payments", StringComparison.Ordinal));
-            (await context.Set<AdapterCallLog>().Select(x => x.AdapterName).Distinct().ToListAsync(Ct)).ShouldBe(["Payments"]);
+
+            // Read back and compared in memory, ordinally: a DISTINCT in SQL would use the collation under test.
+            var logged = await context.Set<AdapterCallLog>()
+                .Select(x => x.AdapterName)
+                .ToListAsync(Ct);
+            logged.ShouldAllBe(x => string.Equals(x, "Payments", StringComparison.Ordinal));
 
             return;
         }
 
         definitions.Count.ShouldBe(2);
         counterKeys.ShouldContain(x => x.Contains(":payments:", StringComparison.Ordinal));
+    }
+
+    // Only one spelling is registered, and it arrives second: the database holds both as one definition, which must
+    // take the registered spelling's options (here its per-adapter retention cap and summary), not the defaults.
+    [TimedFact]
+    public async Task PersistAdapterCalls_OnlyTheSecondSpellingRegistered_TakesItsOptions()
+    {
+        var registry = new AdapterRegistry();
+        registry.Register("Payments", new WarpAdapterOptions { CallLogRetentionCount = 7 }, "registered");
+
+        await AdapterCallFlusher<TestContext>.PersistBatchAsync(
+            _fixture.CreateContext(),
+            [AdapterCall("payments"), AdapterCall("Payments")],
+            registry,
+            new WarpConfiguration(),
+            TimeProvider.System,
+            Ct);
+
+        var definitions = await _fixture.CreateContext().Set<AdapterDefinition>()
+            .Select(x =>
+                new { x.Name, x.CallLogRetentionCount, x.ConfigSummary })
+            .ToListAsync(Ct);
+        var registered = definitions.Single(x => string.Equals(x.Name, "Payments", StringComparison.Ordinal));
+        registered.CallLogRetentionCount.ShouldBe(7);
+        registered.ConfigSummary.ShouldBe("registered");
+        definitions.Count.ShouldBe(IsSqlServer() ? 1 : 2);
     }
 
     private static AdapterCallRecord AdapterCall(string adapter)
@@ -335,8 +367,153 @@ public abstract class CounterKeyCollationTestsBase : IAsyncLifetime
 
         (await _fixture.CreateContext().Set<Counter>().CountAsync(Ct)).ShouldBe(2);
         (await ReadStatisticsAsync()).ShouldBeEmpty();
+        aggregator.UnpublishedDrops.ShouldBe(0);
+    }
+
+    // Called directly, outside a transaction, the refold's saves would each commit on their own, before the counters
+    // are deleted: a later failure would leave sums folded whose counters fold again next time. Without an enclosing
+    // transaction the pass must fail and change nothing.
+    [TimedFact]
+    public async Task AggregateCounters_CollisionOutsideATransaction_FailsAndKeepsTheCounters()
+    {
+        await SeedCountersAsync(("clientevent:Error:TypeError", 2), ("clientevent:Error:ＴypeError", 3));
+        var context = _fixture.CreateContext();
+        var aggregator = new CounterAggregator<TestContext>(
+            new TestServerContext(context),
+            Options.Create(new WarpServerConfiguration()),
+            NullLogger<CounterAggregator<TestContext>>.Instance,
+            TestTasks.ClassifierFor(context));
+
+        if (!IsSqlServer())
+        {
+            // Nothing collides where keys compare exactly.
+            await aggregator.AggregateCountersAsync(Ct);
+            (await _fixture.CreateContext().Set<Counter>().CountAsync(Ct)).ShouldBe(0);
+
+            return;
+        }
+
+        await Should.ThrowAsync<DbUpdateException>(() => aggregator.AggregateCountersAsync(Ct));
+
+        (await _fixture.CreateContext().Set<Counter>().CountAsync(Ct)).ShouldBe(2);
+        (await ReadStatisticsAsync()).ShouldBeEmpty();
+    }
+
+    // The rollup's own fallback: two fine buckets whose hourly targets only SQL Server's collation equates. Committed,
+    // the values land once and the sources are gone; rolled back, the sources stay for the next pass.
+    [TimedTheory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task RollupStatistics_TargetsOnlyTheDatabaseEquates_LandOnceOnCommitAndStayOnRollback(bool commit)
+    {
+        var hour = DateTime.UtcNow.AddDays(-3);
+        hour = new DateTime(hour.Year, hour.Month, hour.Day, hour.Hour, 0, 0, DateTimeKind.Utc);
+        await SeedStatisticAsync("jobstat:Orders.Sync:succeeded" + MetricTiers.Suffix(MetricTier.Fine, hour, 5), 2);
+        await SeedStatisticAsync("jobstat:Ｏrders.Sync:succeeded" + MetricTiers.Suffix(MetricTier.Fine, hour.AddMinutes(5), 5), 3);
+
+        var rollup = await RollupAsync(commit, interceptor: null);
+
+        rollup.UnpublishedDrops.ShouldBe(0);
+        var stats = await ReadStatisticsAsync();
+        if (!commit)
+        {
+            stats.Count.ShouldBe(2);
+            stats.ShouldAllBe(x => x.Key.Contains(":m5:", StringComparison.Ordinal));
+
+            return;
+        }
+
+        stats.ShouldNotContain(x => x.Key.Contains(":m5:", StringComparison.Ordinal));
+        stats.Count.ShouldBe(IsSqlServer() ? 1 : 2);
+        stats.Sum(x => x.Value).ShouldBe(5);
+    }
+
+    // A key the database refuses even on its own (here an interceptor refuses it as a key collision would) is dropped,
+    // the rest of the batch lands once, and the drop is published only once the pass has committed: a pass that rolls
+    // back keeps every counter and publishes nothing.
+    [TimedTheory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AggregateCounters_KeyRefusedEvenAlone_IsDroppedAndPublishedOnlyAfterCommit(bool commit)
+    {
+        await SeedCountersAsync(("jobstat:A:succeeded", 1), ("jobstat:B:succeeded", 2), ("jobstat:refused:succeeded", 4));
+        var options = (DbContextOptions<TestContext>)_fixture.CreateContext().GetService<IDbContextOptions>();
+        await using var context = new TestContext(new DbContextOptionsBuilder<TestContext>(options).AddInterceptors(new RefuseKey("refused")).Options);
+        var aggregator = new CounterAggregator<TestContext>(
+            new TestServerContext(context),
+            Options.Create(new WarpServerConfiguration()),
+            NullLogger<CounterAggregator<TestContext>>.Instance,
+            new RefusedKeyClassifier(TestTasks.ClassifierFor(context)));
+
+        await using (var transaction = await context.Database.BeginTransactionAsync(Ct))
+        {
+            await aggregator.AggregateCountersAsync(Ct);
+            aggregator.UnpublishedDrops.ShouldBe(1);
+            if (commit)
+            {
+                await transaction.CommitAsync(Ct);
+            }
+        }
+
+        var stats = await ReadStatisticsAsync();
+        if (!commit)
+        {
+            (await _fixture.CreateContext().Set<Counter>().CountAsync(Ct)).ShouldBe(3);
+            stats.ShouldBeEmpty();
+
+            return;
+        }
+
+        (await _fixture.CreateContext().Set<Counter>().CountAsync(Ct)).ShouldBe(0);
+        stats.Select(x => (x.Key, x.Value)).OrderBy(x => x.Key, StringComparer.Ordinal).ShouldBe([("jobstat:A:succeeded", 1L), ("jobstat:B:succeeded", 2L)]);
         await aggregator.OnCommittedAsync(Ct);
-        DroppedRecordCounters.Drain(DropPipeline.Statistics).ShouldBe(0);
+        aggregator.UnpublishedDrops.ShouldBe(0);
+    }
+
+    // The rollup's singleton refusal: the refused hourly target's value is dropped, the other lands, every source goes.
+    [TimedFact]
+    public async Task RollupStatistics_TargetRefusedEvenAlone_IsDroppedAndTheRestLands()
+    {
+        var hour = DateTime.UtcNow.AddDays(-3);
+        hour = new DateTime(hour.Year, hour.Month, hour.Day, hour.Hour, 0, 0, DateTimeKind.Utc);
+        await SeedStatisticAsync("jobstat:A:succeeded" + MetricTiers.Suffix(MetricTier.Fine, hour, 5), 2);
+        await SeedStatisticAsync("jobstat:refused:succeeded" + MetricTiers.Suffix(MetricTier.Fine, hour, 5), 3);
+
+        var rollup = await RollupAsync(commit: true, interceptor: new RefuseKey("refused"));
+
+        rollup.UnpublishedDrops.ShouldBe(1);
+        var stats = await ReadStatisticsAsync();
+        stats.ShouldHaveSingleItem();
+        stats[0].Key.ShouldStartWith("jobstat:A:succeeded:h1:");
+        stats[0].Value.ShouldBe(2);
+        await rollup.OnCommittedAsync(Ct);
+        rollup.UnpublishedDrops.ShouldBe(0);
+    }
+
+    private async Task<StatisticRollup<TestContext>> RollupAsync(bool commit, IInterceptor? interceptor)
+    {
+        var options = (DbContextOptions<TestContext>)_fixture.CreateContext().GetService<IDbContextOptions>();
+        var builder = new DbContextOptionsBuilder<TestContext>(options);
+        if (interceptor is not null)
+        {
+            builder.AddInterceptors(interceptor);
+        }
+
+        await using var context = new TestContext(builder.Options);
+        var rollup = new StatisticRollup<TestContext>(
+            new TestServerContext(context),
+            Options.Create(new WarpServerConfiguration { FineResolutionMinutes = 5 }),
+            TimeProvider.System,
+            NullLogger<StatisticRollup<TestContext>>.Instance,
+            new RefusedKeyClassifier(TestTasks.ClassifierFor(context)));
+        await using var transaction = await context.Database.BeginTransactionAsync(Ct);
+        await rollup.ExecuteAsync(Ct);
+        if (commit)
+        {
+            await transaction.CommitAsync(Ct);
+        }
+
+        return rollup;
     }
 
     private async Task<int> TickAsync(CapturingLoggerProvider? logs = null, bool savepoints = true, IInterceptor? interceptor = null)
@@ -457,5 +634,32 @@ public abstract class CounterKeyCollationTestsBase : IAsyncLifetime
 
             throw new DbUpdateException("Simulated command timeout.", new TimeoutException());
         }
+    }
+
+    // Refuses every save that inserts a Statistic whose key contains the marker, as a key collision the comparer
+    // cannot see would; the same Statistic saved without the marker passes.
+    private sealed class RefuseKey(string marker) : SaveChangesInterceptor
+    {
+        public const string Refusal = "Simulated key collision.";
+
+        public override ValueTask<InterceptionResult<int>> SavingChangesAsync(DbContextEventData eventData, InterceptionResult<int> result, CancellationToken cancellationToken = default)
+        {
+            var refused = eventData.Context!.ChangeTracker.Entries<Statistic>()
+                .Any(x => x.State == EntityState.Added && x.Entity.Key.Contains(marker, StringComparison.Ordinal));
+            if (refused)
+            {
+                throw new DbUpdateException(Refusal);
+            }
+
+            return ValueTask.FromResult(result);
+        }
+    }
+
+    // The provider's classifier, which also reads RefuseKey's refusal as a key collision.
+    private sealed class RefusedKeyClassifier(IDatabaseExceptionClassifier inner) : IDatabaseExceptionClassifier
+    {
+        public bool IsUniqueConstraintViolation(DbUpdateException ex) => string.Equals(ex.Message, RefuseKey.Refusal, StringComparison.Ordinal) || inner.IsUniqueConstraintViolation(ex);
+
+        public bool IsTransientDeadlock(Exception ex) => inner.IsTransientDeadlock(ex);
     }
 }

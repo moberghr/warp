@@ -1,6 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 using Warp.Core.Bridging;
+using Warp.Core.Data;
 using Warp.Core.Data.Entities;
 using Warp.Core.Entities;
 using Warp.Core.Enums;
@@ -69,7 +70,9 @@ public sealed partial class TopologyQueryService<TContext> : ITopologyQueryServi
             ? await _cache.GetOrCreate(new TopologyCacheKey(p.From, p.To), x => Read(p, x), ct)
             : null;
 
-        return BridgeTopology.Add(TopologyPostProcess.View(graph, previous, query.Application), BridgeSends, BridgeListeners, await RecordedListenerJobTypes(ct));
+        var keyComparer = StoreKeyComparer.For(_context);
+
+        return BridgeTopology.Add(TopologyPostProcess.View(graph, previous, query.Application, keyComparer: keyComparer), BridgeSends, BridgeListeners, await RecordedListenerJobTypes(ct), keyComparer);
     }
 
     private static List<List<T>> Chunks<T>(IEnumerable<T> source) => [.. source.Chunk(ChunkSize).Select(x => x.ToList())];
@@ -126,8 +129,15 @@ public sealed partial class TopologyQueryService<TContext> : ITopologyQueryServi
         var spanStart = new DateTime(coveredFrom.Year, coveredFrom.Month, coveredFrom.Day, coveredFrom.Hour, 0, 0, DateTimeKind.Utc);
         var lastHour = new DateTime(window.To.Year, window.To.Month, window.To.Day, window.To.Hour, 0, 0, DateTimeKind.Utc);
         var spanEnd = lastHour == window.To ? window.To : lastHour.AddHours(1);
-        var endpointStats = await LoadEndpointStats(coveredFrom, window.To, spanStart, spanEnd, ct);
-        var adapterSampling = await LoadAdapterSampling(spanStart, spanEnd, adapterCalls.Select(x => x.AdapterName).Distinct(StringComparer.Ordinal), ct);
+
+        // Routes, adapters, job types and applications come from counter keys and from rows, and the database may hold two
+        // spellings of one as the same name: one mapping for the whole graph keeps each name one node and one lane.
+        var spellings = StoreKeySpellings.For(_context);
+        var endpointStats = await LoadEndpointStats(coveredFrom, window.To, spanStart, spanEnd, spellings, ct);
+        endpoints = endpoints.ToDictionary(
+            x => x.Key,
+            x => (IReadOnlyList<TopologyEndpointCall>)[.. x.Value.Select(y => y with { RouteTemplate = spellings.Of(TopologyGraphBuilder.EndpointName(y.Method, y.RouteTemplate)).Split(' ', 2)[^1] })]);
+        var adapterSampling = await LoadAdapterSampling(spanStart, spanEnd, adapterCalls.Select(x => x.AdapterName).Distinct(StringComparer.Ordinal), spellings, ct);
 
         var (nodes, edges) = TopologyGraphBuilder.Build(new TopologyGraphInput
         {
@@ -145,7 +155,7 @@ public sealed partial class TopologyQueryService<TContext> : ITopologyQueryServi
             WebhookStatuses = webhookStatuses,
         });
 
-        var executors = await LoadExecutors(spanStart, window.To, ct);
+        var executors = await LoadExecutors(spanStart, window.To, spellings, ct);
         var badges = await LoadBadges(nodes, ct);
 
         return TopologyPostProcess.Enrich(
@@ -163,7 +173,8 @@ public sealed partial class TopologyQueryService<TContext> : ITopologyQueryServi
                 Edges = edges,
             },
             executors,
-            badges);
+            badges,
+            spellings);
     }
 
     // One query per (kind, state): each is an ordered range on (Kind, CurrentState, CreateTime) that stops after

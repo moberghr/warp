@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using Warp.Core.Adapters;
+using Warp.Core.Data;
 using Warp.Core.Data.Entities;
 using Warp.Core.Enums;
 
@@ -53,7 +54,14 @@ public class AdapterQueryService<TContext> : IAdapterQueryService
             return [];
         }
 
-        var stats = await LoadStatsAsync(ct);
+        // Counts are looked up by the definition's name, so its spelling is the one every key's is mapped to.
+        var spellings = StoreKeySpellings.For(_context);
+        foreach (var definition in definitions)
+        {
+            spellings.Of(definition.Name);
+        }
+
+        var stats = await LoadStatsAsync(spellings, ct);
 
         var result = new List<AdapterListItemModel>(definitions.Count);
 
@@ -100,11 +108,13 @@ public class AdapterQueryService<TContext> : IAdapterQueryService
             return null;
         }
 
-        var stats = await LoadStatsAsync(ct, name);
+        var spellings = StoreKeySpellings.For(_context);
+        var adapter = spellings.Of(definition.Name);
+        var stats = await LoadStatsAsync(spellings, ct, definition.Name);
 
-        var totals = stats.Totals.GetValueOrDefault(name);
+        var totals = stats.Totals.GetValueOrDefault(adapter);
 
-        var (p90, p95, p99) = Percentiles(stats.DurationBuckets.GetValueOrDefault(name));
+        var (p90, p95, p99) = Percentiles(stats.DurationBuckets.GetValueOrDefault(adapter));
 
         // Average latency comes from the duration-sum ÷ count aggregates (survives AdapterCallLog deletion),
         // not the raw rows. Last-failure timestamps and the recent-calls list below still read raw rows —
@@ -123,7 +133,9 @@ public class AdapterQueryService<TContext> : IAdapterQueryService
                 })
             .ToListAsync(ct);
 
-        var groupFailureByKey = groupFailures.ToDictionary(x => x.Group, x => x.LastFailureAt, StringComparer.Ordinal);
+        var groupFailureByKey = groupFailures
+            .GroupBy(x => spellings.Of(x.Group), StringComparer.Ordinal)
+            .ToDictionary(x => x.Key, x => x.Max(y => y.LastFailureAt), StringComparer.Ordinal);
 
         var recentCalls = await _context.Set<AdapterCallLog>()
             .AsNoTracking()
@@ -148,7 +160,7 @@ public class AdapterQueryService<TContext> : IAdapterQueryService
             .ToListAsync(ct);
 
         var operations = stats.Operations
-            .Where(x => string.Equals(x.Key.Adapter, name, StringComparison.Ordinal))
+            .Where(x => string.Equals(x.Key.Adapter, adapter, StringComparison.Ordinal))
             .OrderBy(x => x.Key.Value, StringComparer.Ordinal)
             .Select(x =>
                 new AdapterOperationStatModel
@@ -162,7 +174,7 @@ public class AdapterQueryService<TContext> : IAdapterQueryService
             .ToList();
 
         var groups = stats.Groups
-            .Where(x => string.Equals(x.Key.Adapter, name, StringComparison.Ordinal))
+            .Where(x => string.Equals(x.Key.Adapter, adapter, StringComparison.Ordinal))
             .OrderBy(x => x.Key.Value, StringComparer.Ordinal)
             .Select(x =>
                 new AdapterGroupStatModel
@@ -240,7 +252,7 @@ public class AdapterQueryService<TContext> : IAdapterQueryService
 
     public async Task<IReadOnlyList<string>> GetApplications(CancellationToken ct = default)
     {
-        var stats = await LoadAppStatsAsync(application: null, ct);
+        var stats = await LoadAppStatsAsync(StoreKeySpellings.For(_context), application: null, ct);
 
         return
         [
@@ -258,7 +270,9 @@ public class AdapterQueryService<TContext> : IAdapterQueryService
         // never matches (the keys store the sanitized form) and silently return empty.
         var sanitized = AdapterCounterKeys.SanitizeApplication(application);
 
-        var stats = await LoadAppStatsAsync(sanitized, ct);
+        var spellings = StoreKeySpellings.For(_context);
+        sanitized = spellings.Of(sanitized);
+        var stats = await LoadAppStatsAsync(spellings, sanitized, ct);
 
         return
         [
@@ -284,7 +298,7 @@ public class AdapterQueryService<TContext> : IAdapterQueryService
     // colon-free (config identity), so the prefix is exact. Per-app history keys ride the same prefix but
     // are length-6 and are simply skipped by TryParseApp (they power charts read elsewhere, not these
     // lifetime aggregates).
-    private async Task<Dictionary<AppAdapterKey, OutcomeCounts>> LoadAppStatsAsync(string? application, CancellationToken ct)
+    private async Task<Dictionary<AppAdapterKey, OutcomeCounts>> LoadAppStatsAsync(StoreKeySpellings spellings, string? application, CancellationToken ct)
     {
         var prefix = application is null
             ? AdapterCounterKeys.AppPrefix + ":"
@@ -322,7 +336,7 @@ public class AdapterQueryService<TContext> : IAdapterQueryService
                 continue;
             }
 
-            Bucket(map, new AppAdapterKey(app, adapter)).Add(outcome, row.Value);
+            Bucket(map, new AppAdapterKey(spellings.Of(app), spellings.Of(adapter))).Add(outcome, row.Value);
         }
 
         return map;
@@ -375,6 +389,7 @@ public class AdapterQueryService<TContext> : IAdapterQueryService
             .ToListAsync(ct);
 
         var buckets = new Dictionary<DateTime, HistoryBucket>();
+        var keyComparer = StoreKeyComparer.For(_context);
 
         foreach (var row in aggregated.Concat(pending))
         {
@@ -383,7 +398,7 @@ public class AdapterQueryService<TContext> : IAdapterQueryService
                 continue;
             }
 
-            if (name is not null && !string.Equals(keyName, name, StringComparison.Ordinal))
+            if (name is not null && !keyComparer.Equals(keyName, name))
             {
                 continue;
             }
@@ -423,7 +438,7 @@ public class AdapterQueryService<TContext> : IAdapterQueryService
     // adapter / operation / group outcome bucket. When <paramref name="name"/> is given the load is
     // scoped to that adapter's keys ("adapter:{name}:") so a detail page never materialises every
     // adapter's stat rows — adapter names are colon-free (the key delimiter), so the prefix is exact.
-    private async Task<StatSet> LoadStatsAsync(CancellationToken ct, string? name = null)
+    private async Task<StatSet> LoadStatsAsync(StoreKeySpellings spellings, CancellationToken ct, string? name = null)
     {
         var prefix = name is null
             ? AdapterCounterKeys.Prefix + ":"
@@ -470,6 +485,7 @@ public class AdapterQueryService<TContext> : IAdapterQueryService
             // accumulate them into the per-adapter bucket map for the percentile walk, never the StatSet.
             if (AdapterCounterKeys.TryParsePct(row.Key, out var pctAdapter, out var upperMs))
             {
+                pctAdapter = spellings.Of(pctAdapter);
                 if (!set.DurationBuckets.TryGetValue(pctAdapter, out var buckets))
                 {
                     buckets = [];
@@ -486,11 +502,12 @@ public class AdapterQueryService<TContext> : IAdapterQueryService
                 continue;
             }
 
+            var adapter = spellings.Of(parsed.Adapter);
             var bucket = parsed.Dimension switch
             {
-                AdapterStatDimension.Total => Bucket(set.Totals, parsed.Adapter),
-                AdapterStatDimension.Operation => Bucket(set.Operations, new DimensionKey(parsed.Adapter, parsed.Value)),
-                AdapterStatDimension.Group => Bucket(set.Groups, new DimensionKey(parsed.Adapter, parsed.Value)),
+                AdapterStatDimension.Total => Bucket(set.Totals, adapter),
+                AdapterStatDimension.Operation => Bucket(set.Operations, new DimensionKey(adapter, spellings.Of(parsed.Value))),
+                AdapterStatDimension.Group => Bucket(set.Groups, new DimensionKey(adapter, spellings.Of(parsed.Value))),
                 _ => null,
             };
 

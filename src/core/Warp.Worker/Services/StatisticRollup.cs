@@ -95,8 +95,13 @@ public sealed class StatisticRollup<TContext> : IServerTask
 
     public bool LogOnSuccess => false;
 
+    // Targets refused by this pass and not yet published, which happens only once the pass has committed.
+    internal long UnpublishedDrops => Interlocked.Read(ref _refused);
+
     public async Task<string?> ExecuteAsync(CancellationToken ct)
     {
+        // A pass that failed published nothing; its count must not ride along with a later one.
+        Interlocked.Exchange(ref _refused, 0);
         var now = _timeProvider.GetUtcNow().UtcDateTime;
         var fineCutoff = now - _configuration.FineResolutionRetention;
         var hourlyCutoff = now - _configuration.HourlyStatisticsRetention;

@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Time.Testing;
 using Shouldly;
 using Warp.Core;
@@ -124,6 +125,28 @@ public abstract class TopologyCallsTestsBase : IAsyncLifetime
         edge.Source.ShouldBe(TopologyNodeKinds.External);
         edge.Count.ShouldBe(11);
         edge.Estimated.ShouldBeTrue();
+    }
+
+    // The counters hold the adapter and the route under another spelling than the rows do: where the database holds the
+    // two as one, the keep ratio still applies (10 counted, 1 kept).
+    [TimedFact]
+    public async Task GetTopology_CountersSpelledUnlikeTheRows_ScaleThemWhereTheDatabaseSaysSo()
+    {
+        var ctx = _fixture.CreateContext();
+        ctx.Set<AdapterDefinition>().Add(Definition("payments"));
+        ctx.Set<AdapterCallLog>().Add(Call("payments", "Charge", null, Now.AddMinutes(-30)));
+        ctx.Set<EndpointCallLog>().Add(Request(Guid.NewGuid(), Now.AddMinutes(-30)));
+        ctx.Set<Statistic>().AddRange(
+            new Statistic { Key = AdapterCounterKeys.History("Payments", "success", Hour11), Value = 10 },
+            new Statistic { Key = EndpointCounterKeys.History(EndpointCounterKeys.NormalizeRoute("POST", "API/Orders"), "success", Hour11), Value = 10 });
+        await ctx.SaveChangesAsync(Ct);
+
+        var result = await Service().GetTopology(LastHour, Ct);
+
+        var sqlServer = _fixture.CreateContext().Database.IsSqlServer();
+        result.Nodes.Single(x => string.Equals(x.Kind, TopologyNodeKinds.Adapter, StringComparison.Ordinal)).Count.ShouldBe(sqlServer ? 10 : 1);
+        var endpoints = result.Nodes.Where(x => string.Equals(x.Kind, TopologyNodeKinds.Endpoint, StringComparison.Ordinal)).ToList();
+        endpoints.Sum(x => x.Count).ShouldBe(sqlServer ? 10 : 0);
     }
 
     [TimedFact]

@@ -110,8 +110,13 @@ public sealed class CounterAggregator<TContext> : IServerTask
     // simply drains over consecutive ticks via RerunImmediately. Do NOT remove this cap to "drain faster".
     private const int MaxBatchesPerTick = 20;
 
+    // Keys refused by this pass and not yet published, which happens only once the pass has committed.
+    internal long UnpublishedDrops => Interlocked.Read(ref _refused);
+
     internal async Task<int> AggregateCountersAsync(CancellationToken ct)
     {
+        // A pass that failed published nothing; its count must not ride along with a later one.
+        Interlocked.Exchange(ref _refused, 0);
         var total = 0;
 
         // Drain in id-ordered batches instead of materialising the ENTIRE Counter table at once: under a

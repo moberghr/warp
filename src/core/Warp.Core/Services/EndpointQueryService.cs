@@ -1,5 +1,6 @@
 using System.Text;
 using Microsoft.EntityFrameworkCore;
+using Warp.Core.Data;
 using Warp.Core.Data.Entities;
 using Warp.Core.Endpoints;
 using Warp.Core.Entities;
@@ -37,7 +38,7 @@ public class EndpointQueryService<TContext> : IEndpointQueryService
 
     public async Task<IReadOnlyList<EndpointListItemModel>> GetEndpoints(CancellationToken ct = default)
     {
-        var stats = await LoadStatsAsync(ct);
+        var stats = await LoadStatsAsync(StoreKeySpellings.For(_context), ct);
 
         return
         [
@@ -80,7 +81,7 @@ public class EndpointQueryService<TContext> : IEndpointQueryService
 
     public async Task<IReadOnlyList<string>> GetApplications(CancellationToken ct = default)
     {
-        var stats = await LoadAppStatsAsync(application: null, ct);
+        var stats = await LoadAppStatsAsync(StoreKeySpellings.For(_context), application: null, ct);
 
         return
         [
@@ -98,7 +99,9 @@ public class EndpointQueryService<TContext> : IEndpointQueryService
         // never matches (the keys store the sanitized form) and silently return empty.
         var sanitized = EndpointCounterKeys.SanitizeApplication(application);
 
-        var stats = await LoadAppStatsAsync(sanitized, ct);
+        var spellings = StoreKeySpellings.For(_context);
+        sanitized = spellings.Of(sanitized);
+        var stats = await LoadAppStatsAsync(spellings, sanitized, ct);
 
         return
         [
@@ -127,7 +130,7 @@ public class EndpointQueryService<TContext> : IEndpointQueryService
     // are length-6 and are simply skipped by TryParseApp (they power charts read elsewhere, not these
     // lifetime aggregates). Application is part of the endpoint identity, so the same route under two apps
     // yields two distinct (application, route) buckets.
-    private async Task<Dictionary<AppRouteKey, OutcomeCounts>> LoadAppStatsAsync(string? application, CancellationToken ct)
+    private async Task<Dictionary<AppRouteKey, OutcomeCounts>> LoadAppStatsAsync(StoreKeySpellings spellings, string? application, CancellationToken ct)
     {
         var prefix = application is null
             ? EndpointCounterKeys.AppPrefix + ":"
@@ -165,7 +168,7 @@ public class EndpointQueryService<TContext> : IEndpointQueryService
                 continue;
             }
 
-            Bucket(map, new AppRouteKey(app, route)).Add(outcome, row.Value);
+            Bucket(map, new AppRouteKey(spellings.Of(app), spellings.Of(route))).Add(outcome, row.Value);
         }
 
         return map;
@@ -179,7 +182,10 @@ public class EndpointQueryService<TContext> : IEndpointQueryService
             return null;
         }
 
-        var stats = await LoadStatsAsync(ct, route);
+        // The requested route is mapped first, so every key's spelling of it maps to this one.
+        var spellings = StoreKeySpellings.For(_context);
+        spellings.Of(route);
+        var stats = await LoadStatsAsync(spellings, ct, route);
 
         var totals = stats.Totals.GetValueOrDefault(route);
         if (totals is null)
@@ -207,7 +213,9 @@ public class EndpointQueryService<TContext> : IEndpointQueryService
                 })
             .ToListAsync(ct);
 
-        var groupFailureByKey = groupFailures.ToDictionary(x => x.Group, x => x.LastFailureAt, StringComparer.Ordinal);
+        var groupFailureByKey = groupFailures
+            .GroupBy(x => spellings.Of(x.Group), StringComparer.Ordinal)
+            .ToDictionary(x => x.Key, x => x.Max(y => y.LastFailureAt), StringComparer.Ordinal);
 
         var recentCalls = await _context.Set<EndpointCallLog>()
             .AsNoTracking()
@@ -441,6 +449,7 @@ public class EndpointQueryService<TContext> : IEndpointQueryService
             .ToListAsync(ct);
 
         var buckets = new Dictionary<DateTime, HistoryBucket>();
+        var keyComparer = StoreKeyComparer.For(_context);
 
         foreach (var row in aggregated.Concat(pending))
         {
@@ -449,7 +458,7 @@ public class EndpointQueryService<TContext> : IEndpointQueryService
                 continue;
             }
 
-            if (route is not null && !string.Equals(keyRoute, route, StringComparison.Ordinal))
+            if (route is not null && !keyComparer.Equals(keyRoute, route))
             {
                 continue;
             }
@@ -469,7 +478,7 @@ public class EndpointQueryService<TContext> : IEndpointQueryService
     // When <paramref name="route"/> is given the load is scoped to that endpoint's keys
     // ("endpoint:{route}:") so a detail page never materialises every endpoint's stat rows — the route
     // ("{METHOD} {template}") is colon-free (NormalizeTemplate guarantees it), so the prefix is exact.
-    private async Task<StatSet> LoadStatsAsync(CancellationToken ct, string? route = null)
+    private async Task<StatSet> LoadStatsAsync(StoreKeySpellings spellings, CancellationToken ct, string? route = null)
     {
         var prefix = route is null
             ? EndpointCounterKeys.Prefix + ":"
@@ -516,6 +525,7 @@ public class EndpointQueryService<TContext> : IEndpointQueryService
             // accumulate them into the per-route bucket map for the percentile walk, never the StatSet.
             if (EndpointCounterKeys.TryParsePct(row.Key, out var pctRoute, out var upperMs))
             {
+                pctRoute = spellings.Of(pctRoute);
                 if (!set.DurationBuckets.TryGetValue(pctRoute, out var buckets))
                 {
                     buckets = [];
@@ -532,10 +542,11 @@ public class EndpointQueryService<TContext> : IEndpointQueryService
                 continue;
             }
 
+            var keyRoute = spellings.Of(parsed.Route);
             var bucket = parsed.Dimension switch
             {
-                EndpointStatDimension.Total => Bucket(set.Totals, parsed.Route),
-                EndpointStatDimension.Group => Bucket(set.Groups, new GroupKey(parsed.Route, parsed.Group)),
+                EndpointStatDimension.Total => Bucket(set.Totals, keyRoute),
+                EndpointStatDimension.Group => Bucket(set.Groups, new GroupKey(keyRoute, spellings.Of(parsed.Group))),
                 _ => null,
             };
 

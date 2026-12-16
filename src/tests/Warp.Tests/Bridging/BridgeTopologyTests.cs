@@ -1,5 +1,6 @@
 using Shouldly;
 using Warp.Core.Bridging;
+using Warp.Core.Data;
 using Warp.Core.Models;
 using Warp.Core.Services;
 
@@ -43,6 +44,17 @@ public class BridgeTopologyTests
         edge.Kind.ShouldBe(TopologyEdgeKinds.Received);
         edge.Exact.ShouldBeFalse();
         result.Nodes.Count.ShouldBe(2);
+    }
+
+    [TimedFact]
+    public void Add_RecordedJobTypeSpelledDifferently_DrawsTheEdgeWhereTheDatabaseEquatesThem()
+    {
+        var job = JobNode<BridgePurchaseEvent>(count: 3, errors: 0);
+        var graph = new TopologyModel { Nodes = [job] };
+        var recorded = new BridgeListenerJobType("sqs:orders", "sqs", Queue, BridgeListenerJobType.NameOf(typeof(BridgePurchaseEvent)).ToUpperInvariant());
+
+        BridgeTopology.Add(graph, [], [], [recorded], StoreKeyComparer.IgnoreCaseAndTrailingSpaces).Edges.ShouldHaveSingleItem().Target.ShouldBe(job.Id);
+        BridgeTopology.Add(graph, [], [], [recorded], StringComparer.Ordinal).Edges.ShouldBeEmpty();
     }
 
     [TimedFact]

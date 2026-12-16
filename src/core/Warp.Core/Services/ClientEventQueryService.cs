@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using Warp.Core.ClientObservability;
+using Warp.Core.Data;
 using Warp.Core.Data.Entities;
 using Warp.Core.Enums;
 
@@ -36,6 +37,7 @@ public sealed class ClientEventQueryService<TContext> : IClientEventQueryService
         var vitalDur = new Dictionary<string, long>(StringComparer.Ordinal);
         var vitalBuckets = new Dictionary<string, Dictionary<int, long>>(StringComparer.Ordinal);
         var history = new Dictionary<string, ClientHistoryAccumulator>(StringComparer.Ordinal);
+        var spellings = StoreKeySpellings.For(_context);
 
         foreach (var (key, value) in global)
         {
@@ -49,13 +51,14 @@ public sealed class ClientEventQueryService<TContext> : IClientEventQueryService
             }
             else if (ClientEventKeys.TryParseNameTotal(key, out var nameType, out var name))
             {
+                name = spellings.Of(name);
                 if (string.Equals(nameType, ClientEventKeys.TypeToken(ClientEventType.Error), StringComparison.Ordinal))
                 {
-                    topErrors[name] = value;
+                    topErrors[name] = topErrors.GetValueOrDefault(name) + value;
                 }
                 else if (string.Equals(nameType, ClientEventKeys.TypeToken(ClientEventType.Event), StringComparison.Ordinal))
                 {
-                    topEvents[name] = value;
+                    topEvents[name] = topEvents.GetValueOrDefault(name) + value;
                 }
             }
             else if (ClientEventKeys.TryParseVitalPct(key, out var pctVital, out var upperMs))
@@ -84,7 +87,7 @@ public sealed class ClientEventQueryService<TContext> : IClientEventQueryService
             {
                 if (ClientEventKeys.TryParseAppTypeTotal(key, out _, out var appType))
                 {
-                    typeCounts[appType] = value;
+                    typeCounts[appType] = typeCounts.GetValueOrDefault(appType) + value;
                 }
             }
         }
@@ -204,11 +207,12 @@ public sealed class ClientEventQueryService<TContext> : IClientEventQueryService
     public async Task<IReadOnlyList<string>> GetApplications(CancellationToken ct)
     {
         var apps = new SortedSet<string>(StringComparer.Ordinal);
+        var spellings = StoreKeySpellings.For(_context);
         foreach (var (key, _) in await LoadMergedAsync(ClientEventKeys.AppPrefix + ":", ct))
         {
             if (ClientEventKeys.TryParseAppTypeTotal(key, out var app, out _))
             {
-                apps.Add(app);
+                apps.Add(spellings.Of(app));
             }
         }
 
@@ -290,7 +294,8 @@ public sealed class ClientEventQueryService<TContext> : IClientEventQueryService
 
     private async Task<IReadOnlyList<KeyValuePair<string, long>>> LoadMergedAsync(string prefix, CancellationToken ct)
     {
-        var merged = new Dictionary<string, long>(StringComparer.Ordinal);
+        // Keys are matched as the database compares them; the Statistic rows come first, so their spelling is kept.
+        var merged = new Dictionary<string, long>(StoreKeyComparer.For(_context));
 
         var stats = await _context.Set<Statistic>()
             .AsNoTracking()

@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using Warp.Core.Bridging;
+using Warp.Core.Data;
 using Warp.Core.Data.Entities;
 using Warp.Core.Entities;
 using Warp.Core.Enums;
@@ -473,7 +474,7 @@ public class DashboardStatsService<TContext> : IDashboardStatsService
 
         var merged = aggregated.Concat(pending)
             .Where(x => !IsHourlyKey(x.Key))
-            .GroupBy(x => x.Key, StringComparer.Ordinal)
+            .GroupBy(x => x.Key, StoreKeyComparer.For(_context))
             .Select(g => new CounterModel { Key = g.Key, Value = g.Sum(x => x.Value) })
             .OrderBy(x => x.Key, StringComparer.Ordinal);
 
@@ -527,8 +528,9 @@ public class DashboardStatsService<TContext> : IDashboardStatsService
             .Select(g => new { Key = g.Key, Value = (long)g.Sum(c => c.Value) })
             .ToListAsync();
 
+        var spellings = StoreKeySpellings.For(_context);
         var merged = aggregated.Concat(pending)
-            .GroupBy(x => x.Key, StringComparer.Ordinal)
+            .GroupBy(x => x.Key, StoreKeyComparer.For(_context))
             .Select(g => new { Key = g.Key, Value = g.Sum(x => x.Value) });
 
         var buckets = new Dictionary<(string Key, DateTime Hour), long>();
@@ -541,6 +543,9 @@ public class DashboardStatsService<TContext> : IDashboardStatsService
                 // pcth latency-histogram buckets are internal (like lifetime pct) — kept out of the counter chart.
                 continue;
             }
+
+            // Two buckets of one counter can be stored under different spellings of its name.
+            baseKey = spellings.Of(baseKey);
 
             // Fine (5-min) buckets in the same hour collapse to one hourly chart point per base-key (§8.30).
             buckets[(baseKey, hour)] = buckets.GetValueOrDefault((baseKey, hour)) + row.Value;

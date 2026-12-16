@@ -34,16 +34,19 @@ internal static class StatisticFold
         => StageAsync(context, sums, insertMissing: true, ct);
 
     /// <summary>
-    /// Whether a staged save that failed left <paramref name="context"/> where it was before the save, so its sums can
-    /// be folded again: no transaction (the save's own rolled back whole), or one in which EF rolled the save back to
-    /// its automatic savepoint. Without savepoints (SQL Server with <c>MultipleActiveResultSets</c>, or a caller that
-    /// turned them off) the statements before the failing one stay applied, and folding again would count them twice.
+    /// Whether the sums of a staged save that failed can be folded again: only inside a transaction in which EF rolled
+    /// the failed save back to its automatic savepoint. The refold takes several saves and the caller deletes the
+    /// sources after them, so all of it must commit or roll back together: without a transaction each save commits on
+    /// its own, and a later failure would leave sums folded whose sources are folded again next time. Without
+    /// savepoints (SQL Server with <c>MultipleActiveResultSets</c>, or a caller that turned them off) the statements
+    /// before the failing one stay applied, and folding again would count them twice. The server task host always runs
+    /// these passes in a transaction (<c>LocksWithTransaction</c>).
     /// </summary>
     public static bool CanRefold(DbContext context)
     {
         var transaction = context.Database.CurrentTransaction;
 
-        return transaction is null || (context.Database.AutoSavepointsEnabled && transaction.SupportsSavepoints);
+        return transaction is not null && context.Database.AutoSavepointsEnabled && transaction.SupportsSavepoints;
     }
 
     /// <summary>

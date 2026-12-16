@@ -1,3 +1,4 @@
+using Warp.Core.Data;
 using Warp.Core.Enums;
 using Warp.Core.Logging;
 using Warp.Core.Models;
@@ -7,6 +8,9 @@ namespace Warp.Core.Services;
 // The badge inputs, each one cheap read (§8.35).
 internal sealed class TopologyBadgeData
 {
+    // How the database compares names: an objective or a gauge can hold another spelling than the node.
+    public IEqualityComparer<string> KeyComparer { get; init; } = StringComparer.Ordinal;
+
     public IReadOnlyList<(SloKind Kind, string Dimension, string? Application, SloState State)> Slos { get; init; } = [];
 
     // Circuit-breaker group keys that are not closed.
@@ -34,10 +38,12 @@ internal static class TopologyPostProcess
     public static TopologyModel Enrich(
         TopologyModel graph,
         IReadOnlyDictionary<(string Dimension, string Id), IReadOnlyDictionary<string, long>> executors,
-        TopologyBadgeData badges)
+        TopologyBadgeData badges,
+        StoreKeySpellings spellings)
     {
         var nodes = graph.Nodes
-            .Select(x => WithExecutor(x, executors))
+            .Select(x => WithExecutor(x, executors, spellings))
+            .Select(x => x.Application is null ? x : x with { Application = spellings.Of(x.Application) })
             .ToList();
         var byId = nodes.ToDictionary(x => x.Id, StringComparer.Ordinal);
 
@@ -67,15 +73,15 @@ internal static class TopologyPostProcess
         };
     }
 
-    public static TopologyModel View(TopologyModel graph, TopologyModel? previous, string? application, int maxNodes = MaxNodes)
+    public static TopologyModel View(TopologyModel graph, TopologyModel? previous, string? application, int maxNodes = MaxNodes, IEqualityComparer<string>? keyComparer = null)
     {
-        var (nodes, edges) = Filter(graph.Nodes, graph.Edges, application);
+        var (nodes, edges) = Filter(graph.Nodes, graph.Edges, application, keyComparer);
         var plan = FoldPlan(nodes, edges, maxNodes);
         var (folded, foldedEdges) = ApplyFold(nodes, edges, plan);
 
         // The previous window is folded with the SAME plan, so a folded {other} node and its merged edges compare with
         // the sum of the same members rather than reading "new" every time.
-        var compare = previous is null ? null : Compare(previous, application, plan);
+        var compare = previous is null ? null : Compare(WithEndpointIdsOf(graph, previous, keyComparer), application, plan, keyComparer);
 
         return graph with
         {
@@ -91,7 +97,7 @@ internal static class TopologyPostProcess
 
     // The application's lane plus every node one edge away, so a cross-application edge stays visible. Not a row
     // filter on `Job.Application`, which is the publisher (§8.23).
-    public static (List<TopologyNodeModel> Nodes, List<TopologyEdgeModel> Edges) Filter(IReadOnlyList<TopologyNodeModel> nodes, IReadOnlyList<TopologyEdgeModel> edges, string? application)
+    public static (List<TopologyNodeModel> Nodes, List<TopologyEdgeModel> Edges) Filter(IReadOnlyList<TopologyNodeModel> nodes, IReadOnlyList<TopologyEdgeModel> edges, string? application, IEqualityComparer<string>? keyComparer = null)
     {
         if (string.IsNullOrEmpty(application))
         {
@@ -99,7 +105,7 @@ internal static class TopologyPostProcess
         }
 
         var lane = nodes
-            .Where(x => string.Equals(x.Application, application, StringComparison.Ordinal))
+            .Where(x => (keyComparer ?? StringComparer.Ordinal).Equals(x.Application, application))
             .Select(x => x.Id)
             .ToHashSet(StringComparer.Ordinal);
         var keptEdges = edges
@@ -201,9 +207,25 @@ internal static class TopologyPostProcess
         return ([.. keptNodes, .. others], mergedEdges);
     }
 
-    private static TopologyCompareModel Compare(TopologyModel previous, string? application, Dictionary<string, string> plan)
+    // Each window names an endpoint by the spelling it read first, so one route can have two ids. The previous window
+    // takes the current one's, or the comparison (keyed by exact id) reads the node as new.
+    private static TopologyModel WithEndpointIdsOf(TopologyModel current, TopologyModel previous, IEqualityComparer<string>? keyComparer)
     {
-        var (previousNodes, previousEdges) = Filter(previous.Nodes, previous.Edges, application);
+        var ids = current.Nodes
+            .Where(x => string.Equals(x.Kind, TopologyNodeKinds.Endpoint, StringComparison.Ordinal))
+            .ToDictionary(x => x.Id, x => x.Id, keyComparer ?? StringComparer.Ordinal);
+        string IdOf(string id) => ids.GetValueOrDefault(id) ?? id;
+
+        return previous with
+        {
+            Nodes = [.. previous.Nodes.Select(x => x with { Id = IdOf(x.Id) })],
+            Edges = [.. previous.Edges.Select(x => x with { Source = IdOf(x.Source), Target = IdOf(x.Target) })],
+        };
+    }
+
+    private static TopologyCompareModel Compare(TopologyModel previous, string? application, Dictionary<string, string> plan, IEqualityComparer<string>? keyComparer)
+    {
+        var (previousNodes, previousEdges) = Filter(previous.Nodes, previous.Edges, application, keyComparer);
         var (nodes, edges) = ApplyFold(previousNodes, previousEdges, plan);
 
         return new TopologyCompareModel
@@ -245,7 +267,7 @@ internal static class TopologyPostProcess
     // A job/handler node sits in the lane of the application that executes it (jobstat-app, which survives job
     // cleanup); the others that also run it are listed. Messages, batches, endpoints, adapters keep their row's
     // application (publisher, owner, caller).
-    private static TopologyNodeModel WithExecutor(TopologyNodeModel node, IReadOnlyDictionary<(string Dimension, string Id), IReadOnlyDictionary<string, long>> executors)
+    private static TopologyNodeModel WithExecutor(TopologyNodeModel node, IReadOnlyDictionary<(string Dimension, string Id), IReadOnlyDictionary<string, long>> executors, StoreKeySpellings spellings)
     {
         if (!string.Equals(node.Kind, TopologyNodeKinds.Job, StringComparison.Ordinal))
         {
@@ -253,7 +275,7 @@ internal static class TopologyPostProcess
         }
 
         var dimension = string.Equals(node.IdentifiedBy, "handler", StringComparison.Ordinal) ? JobStatsKeys.HandlerMarker : JobStatsKeys.TypeMarker;
-        if (!executors.TryGetValue((dimension, JobStatsKeys.Sanitize(node.FullName)), out var applications) || applications.Count == 0)
+        if (!executors.TryGetValue((dimension, spellings.Of(JobStatsKeys.Sanitize(node.FullName))), out var applications) || applications.Count == 0)
         {
             return node;
         }
@@ -335,8 +357,10 @@ internal static class TopologyPostProcess
             TopologyNodeKinds.Adapter => data.Issues.GetValueOrDefault((ErrorSource.Adapter, node.FullName)),
             _ => 0,
         };
+
+        // Two spellings of one queue resolve to one gauge, which counts once.
         var backlog = isJob && node.Queues.Count > 0
-            ? node.Queues.Sum(x => data.Backlog.GetValueOrDefault(x))
+            ? node.Queues.Distinct(data.KeyComparer).Sum(x => data.Backlog.GetValueOrDefault(x))
             : (long?)null;
 
         if (slo is null && !circuitOpen && issues == 0 && backlog is null)
@@ -353,9 +377,9 @@ internal static class TopologyPostProcess
         // The objective names the stored (versioned) type; nodes are keyed without the version.
         var type = node.FullName;
         var matching = data.Slos
-            .Where(x => x.Application is null || string.Equals(x.Application, node.Application, StringComparison.Ordinal))
-            .Where(x => (typeScoped && TypeScopedSlos.Contains(x.Kind) && string.Equals(TopologyGraphBuilder.NormalizeTypeName(x.Dimension), type, StringComparison.Ordinal))
-                || (QueueScopedSlos.Contains(x.Kind) && node.Queues.Contains(x.Dimension, StringComparer.Ordinal)))
+            .Where(x => x.Application is null || data.KeyComparer.Equals(x.Application, node.Application))
+            .Where(x => (typeScoped && TypeScopedSlos.Contains(x.Kind) && data.KeyComparer.Equals(TopologyGraphBuilder.NormalizeTypeName(x.Dimension), type))
+                || (QueueScopedSlos.Contains(x.Kind) && node.Queues.Contains(x.Dimension, data.KeyComparer)))
             .Select(x => x.State)
             .ToList();
 
