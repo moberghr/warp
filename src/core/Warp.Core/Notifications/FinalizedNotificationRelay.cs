@@ -4,7 +4,7 @@ using Warp.Core.Buffering;
 namespace Warp.Core.Notifications;
 
 /// <summary>
-/// Publishes the cross-process <c>JobFinalized</c> notifications, at most one batch per
+/// Publishes the cross-process <c>JobFinalized</c> notifications, at most one flush per
 /// <see cref="MinSpacing"/>. In single-worker mode every finished job announces one, and the receiver only
 /// uses them to wake its Orchestrator (with the ids to look at) and its dashboard, so many in a short time
 /// mean no more than one that names them all. Published back to back they buried the listeners, and the
@@ -14,6 +14,12 @@ namespace Warp.Core.Notifications;
 /// <see cref="MinSpacing"/> after the last publish stays in the queue until then and goes out with
 /// everything announced meanwhile, so a job that finished after the last publish always causes another.
 /// Enqueue notifications have their own relay (<see cref="EnqueueNotificationRelay"/>) and never wait here.
+/// </para>
+/// <para>
+/// The spacing bounds flushes, not notifications. A flush is one notification unless its ids do not fit one
+/// payload (<see cref="FinalizedParentsPayload.MaxIds"/>); the rest are sent with it, not held back, since a
+/// receiver waits for them. Only a full queue skips the wait: it drains at once rather than drop announcements.
+/// The sends are not spaced themselves: the receiver folds the wakes anyway.
 /// </para>
 /// </summary>
 internal sealed class FinalizedNotificationRelay : DrainService<Notification>

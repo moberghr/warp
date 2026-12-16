@@ -107,7 +107,8 @@ public abstract class DrainService<TItem> : BackgroundService
 
             try
             {
-                await flush(batch, budget);
+                // Bounded here too: a flush that ignores its cancellation is left running, as the loop's is.
+                await flush(batch, budget).WaitAsync(budget);
             }
             catch (OperationCanceledException) when (budget.IsCancellationRequested)
             {

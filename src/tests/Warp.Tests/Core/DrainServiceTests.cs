@@ -193,6 +193,23 @@ public class DrainServiceTests
     }
 
     [TimedFact]
+    public async Task Stop_DrainFlushIgnoresItsToken_ReturnsWhenTheBudgetRunsOut()
+    {
+        // Never started, so the flush is the shutdown drain's, not the loop's.
+        await using var drain = new PinnedDrain(TimeSpan.FromMilliseconds(250), ignoresToken: true);
+        drain.Queue.TryAdd(1).ShouldBeTrue();
+
+        try
+        {
+            await drain.StopAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(3), CancellationToken.None);
+        }
+        finally
+        {
+            drain.CanFinish.Release();
+        }
+    }
+
+    [TimedFact]
     public async Task Dispose_DuringTheShutdownDrain_CancelsItsFlush()
     {
         // Never started, so the flush is the drain's and not the loop's. The budget is far beyond the wait.
