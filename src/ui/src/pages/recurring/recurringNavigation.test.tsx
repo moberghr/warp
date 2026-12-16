@@ -1,9 +1,11 @@
 import { describe, it, expect, beforeAll, beforeEach } from 'vitest';
-import { render, screen, within, fireEvent } from '@testing-library/react';
+import { act, render, screen, within, fireEvent, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter, Routes, Route } from 'react-router-dom';
+import type { AxiosResponse } from 'axios';
 import api from '@/api/client';
 import { createDemoAdapter } from '@/demo/adapter';
+import * as data from '@/demo/data';
 import RecurringPage from './RecurringPage';
 import RecurringDetailPage from './RecurringDetailPage';
 
@@ -84,6 +86,63 @@ describe('recurring list', () => {
 
     expect(skeletonRows()).toHaveLength(0);
     expect(screen.getByRole('table').hasAttribute('aria-busy')).toBe(false);
+  });
+
+  it('keeps the previous page, dimmed and inert, until the next page arrives', async () => {
+    const demo = createDemoAdapter(false);
+    // Twelve definitions, so a page of ten has a second page.
+    const many = Array.from({ length: 12 }, (_, i) => ({
+      ...data.recurringJobs[i % data.recurringJobs.length],
+      id: i + 1,
+      name: `Recurring ${i + 1}`,
+    }));
+    let held: (() => void)[] = [];
+    let holding = false;
+    localStorage.setItem('warp:pageSize', '10');
+    api.defaults.adapter = (config) => {
+      if (!/\/recurring$/.test(config.url ?? '')) {
+        return demo(config);
+      }
+
+      const { page = 0, pageSize = 20 } = (config.params ?? {}) as { page?: number; pageSize?: number };
+      const answer = (): AxiosResponse => ({ data: data.paginate(many, page, pageSize), status: 200, statusText: 'OK', headers: {}, config });
+
+      return holding
+        ? new Promise<AxiosResponse>((resolve) => held.push(() => resolve(answer())))
+        : Promise.resolve(answer());
+    };
+
+    try {
+      const { container } = renderAt('/recurring');
+      const tbody = () => container.querySelector('tbody') as HTMLElement;
+      const names = () => [...tbody().querySelectorAll('tr')].map((x) => x.querySelector('a')?.textContent);
+      await screen.findByText('Recurring 1');
+
+      holding = true;
+      fireEvent.click(screen.getByRole('button', { name: 'Next page' }));
+
+      await waitFor(() => expect(tbody().hasAttribute('inert')).toBe(true));
+      expect(names()).toContain('Recurring 10');
+      expect(names()).not.toContain('Recurring 11');
+      expect(container.querySelectorAll('[data-slot="table-skeleton-row"]')).toHaveLength(0);
+      expect(tbody().className).toContain('opacity-50');
+      expect(screen.getByRole('table').getAttribute('aria-busy')).toBe('true');
+
+      holding = false;
+      await act(async () => {
+        held.forEach((x) => x());
+        held = [];
+        await Promise.resolve();
+      });
+
+      await screen.findByText('Recurring 11');
+      expect(names()).not.toContain('Recurring 1');
+      expect(tbody().hasAttribute('inert')).toBe(false);
+      expect(screen.getByRole('table').hasAttribute('aria-busy')).toBe(false);
+    } finally {
+      api.defaults.adapter = demo;
+      localStorage.removeItem('warp:pageSize');
+    }
   });
 
   it('shows next/last execution as relative text, with the exact instant on hover', async () => {
