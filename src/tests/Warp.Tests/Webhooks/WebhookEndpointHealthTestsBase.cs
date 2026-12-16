@@ -317,7 +317,7 @@ public abstract class WebhookEndpointHealthTestsBase : IntegrationTestBase
             NullLogger<WebhookEndpointMonitor<TestContext>>.Instance);
 
     private WebhookCommandService<TestContext> CreateCommandService()
-        => new(Fixture.CreateContext(), TimeProvider.System, Options.Create(new WarpConfiguration()), [new NoOpRedeliveryEnqueuer()]);
+        => new(Fixture.CreateContext(), TimeProvider.System, Options.Create(new WarpConfiguration()), [new NoOpRedeliveryEnqueuer()], signals: null, notificationTransport: null, behavior: null);
 
     private Task<WarpTestServer> StartServerAsync(
         SwitchableReceiver receiver,

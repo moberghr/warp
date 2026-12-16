@@ -12,7 +12,7 @@ namespace Warp.Core.Services;
 
 // The outside world (§8.35): outbound calls, webhooks, and the counters that say how much of the call-log rows
 // sampling and retention kept. Call rows are read for the covered window only, so every edge describes one span.
-public sealed partial class TopologyQueryService<TContext>
+internal sealed partial class TopologyQueryService<TContext>
 {
     public const int DefaultMaxAdapterRows = 20_000;
 

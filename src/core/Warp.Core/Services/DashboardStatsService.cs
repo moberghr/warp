@@ -33,7 +33,7 @@ public interface IDashboardStatsService
     Task<WorkerDetailModel?> GetWorkerById(Guid workerId);
 }
 
-public class DashboardStatsService<TContext> : IDashboardStatsService
+internal sealed class DashboardStatsService<TContext> : IDashboardStatsService
     where TContext : DbContext
 {
     /// <summary>
@@ -50,11 +50,6 @@ public class DashboardStatsService<TContext> : IDashboardStatsService
 
     private readonly DbContext _context;
     private readonly TimeProvider _timeProvider;
-
-    public DashboardStatsService(TContext context, TimeProvider timeProvider)
-        : this((DbContext)context, timeProvider)
-    {
-    }
 
     // The Warp context (rule 2.14): AddWarp passes IWarpContext.Context, which is not a TContext.
     internal DashboardStatsService(DbContext context, TimeProvider timeProvider)

@@ -39,7 +39,7 @@ internal static class SagaStoreJsonOptions
 /// the worker's later <c>CapturePending</c> would see nothing — saga-published children would
 /// fall back to polling.
 /// </remarks>
-public sealed class SagaStore<TContext> : ISagaStore
+internal sealed class SagaStore<TContext> : ISagaStore
     where TContext : DbContext
 {
     private readonly TContext _context;

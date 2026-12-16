@@ -26,7 +26,7 @@ file static class RecurringJobPublisherConstants
     public static readonly TimeSpan LockTimeout = TimeSpan.FromSeconds(15);
 }
 
-public class RecurringJobPublisher<TContext> : IRecurringJobPublisher
+internal sealed class RecurringJobPublisher<TContext> : IRecurringJobPublisher
     where TContext : DbContext
 {
     private readonly TContext _context;

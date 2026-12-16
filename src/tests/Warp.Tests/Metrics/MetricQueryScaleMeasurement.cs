@@ -236,7 +236,7 @@ public sealed class MetricQueryScaleMeasurement : IClassFixture<PostgreSqlClassF
     }
 
     private MetricQueryService<TestContext> CreateService(CommandRecorder? recorder)
-        => new(CreateContext(recorder), Options.Create(new WarpConfiguration()));
+        => new(CreateContext(recorder), Options.Create(new WarpConfiguration()), TimeProvider.System);
 
     private sealed class CommandRecorder : DbCommandInterceptor
     {

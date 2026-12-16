@@ -44,7 +44,7 @@ public class WebhookDeliveryHistoryTimeZoneTests : IAsyncLifetime, IClassFixture
             .ToQueryString();
         sql.ShouldContain("AT TIME ZONE 'UTC'");
 
-        var history = await new WebhookQueryService<TestContext>(_fixture.CreateContext())
+        var history = await new WebhookQueryService<TestContext>(_fixture.CreateContext(), TimeProvider.System)
             .GetDeliveryHistory(new WebhookDeliveryFilter(), ct);
 
         history.Count.ShouldBe(2);

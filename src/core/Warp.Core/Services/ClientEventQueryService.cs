@@ -10,17 +10,12 @@ namespace Warp.Core.Services;
 /// Counter/Statistic keys (survives <see cref="ClientEventLog"/> cleanup, §8.22); the event stream + detail
 /// read raw rows. CLS vital values are unscaled (÷1000) back to their unitless form on the way out.
 /// </summary>
-public sealed class ClientEventQueryService<TContext> : IClientEventQueryService
+internal sealed class ClientEventQueryService<TContext> : IClientEventQueryService
     where TContext : DbContext
 {
     private const int TopNames = 10;
 
     private readonly DbContext _context;
-
-    public ClientEventQueryService(TContext context)
-        : this((DbContext)context)
-    {
-    }
 
     // The Warp context (rule 2.14): AddWarp passes IWarpContext.Context, which is not a TContext.
     internal ClientEventQueryService(DbContext context) => _context = context;

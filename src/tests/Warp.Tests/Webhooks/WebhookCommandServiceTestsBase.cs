@@ -114,7 +114,10 @@ public abstract class WebhookCommandServiceTestsBase : IntegrationTestBase
             Fixture.CreateContext(),
             TimeProvider.System,
             Options.Create(new WarpConfiguration()),
-            []);
+            [],
+            signals: null,
+            notificationTransport: null,
+            behavior: null);
 
         var result = await command.Redeliver(deliveryId, Ct);
 
@@ -184,7 +187,10 @@ public abstract class WebhookCommandServiceTestsBase : IntegrationTestBase
             Fixture.CreateContext(),
             TimeProvider.System,
             Options.Create(new WarpConfiguration()),
-            [new NoOpRedeliveryEnqueuer()]);
+            [new NoOpRedeliveryEnqueuer()],
+            signals: null,
+            notificationTransport: null,
+            behavior: null);
 
         var result = await command.Redeliver(deliveryId, Ct);
         result.ShouldBe(WebhookRedeliveryResult.Enqueued);

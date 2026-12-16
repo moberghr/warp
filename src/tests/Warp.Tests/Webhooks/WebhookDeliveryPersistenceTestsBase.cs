@@ -104,7 +104,7 @@ public abstract class WebhookDeliveryPersistenceTestsBase : IAsyncLifetime
     {
         var id = await InsertAsync(secret: "whsec_supersecret", headersJson: null, reference: null, groupName: null);
 
-        var detail = await new WebhookQueryService<TestContext>(_fixture.CreateContext())
+        var detail = await new WebhookQueryService<TestContext>(_fixture.CreateContext(), TimeProvider.System)
             .GetDeliveryDetail(id, Xunit.TestContext.Current.CancellationToken);
 
         detail.ShouldNotBeNull();
@@ -117,7 +117,7 @@ public abstract class WebhookDeliveryPersistenceTestsBase : IAsyncLifetime
         var headers = "{\"Authorization\":\"Bearer super-secret\",\"X-Api-Key\":\"key-123\",\"Content-Type\":\"application/json\"}";
         var id = await InsertAsync(secret: null, headersJson: headers, reference: null, groupName: null);
 
-        var detail = await new WebhookQueryService<TestContext>(_fixture.CreateContext())
+        var detail = await new WebhookQueryService<TestContext>(_fixture.CreateContext(), TimeProvider.System)
             .GetDeliveryDetail(id, Xunit.TestContext.Current.CancellationToken);
 
         detail.ShouldNotBeNull();
@@ -134,7 +134,7 @@ public abstract class WebhookDeliveryPersistenceTestsBase : IAsyncLifetime
         await InsertAsync(secret: null, headersJson: null, reference: null, groupName: null, status: WebhookDeliveryStatus.Pending);
         await InsertAsync(secret: null, headersJson: null, reference: null, groupName: null, status: WebhookDeliveryStatus.Delivered);
 
-        var results = await new WebhookQueryService<TestContext>(_fixture.CreateContext())
+        var results = await new WebhookQueryService<TestContext>(_fixture.CreateContext(), TimeProvider.System)
             .GetDeliveries(new WebhookDeliveryFilter { Status = WebhookDeliveryStatus.Delivered }, Xunit.TestContext.Current.CancellationToken);
 
         results.Items.ShouldHaveSingleItem().Status.ShouldBe(WebhookDeliveryStatus.Delivered);
@@ -146,7 +146,7 @@ public abstract class WebhookDeliveryPersistenceTestsBase : IAsyncLifetime
         await InsertFilterRowAsync(eventType: "order.created");
         await InsertFilterRowAsync(eventType: "order.shipped");
 
-        var results = await new WebhookQueryService<TestContext>(_fixture.CreateContext())
+        var results = await new WebhookQueryService<TestContext>(_fixture.CreateContext(), TimeProvider.System)
             .GetDeliveries(new WebhookDeliveryFilter { EventType = "order.created" }, Xunit.TestContext.Current.CancellationToken);
 
         results.Items.ShouldHaveSingleItem().EventType.ShouldBe("order.created");
@@ -158,7 +158,7 @@ public abstract class WebhookDeliveryPersistenceTestsBase : IAsyncLifetime
         await InsertFilterRowAsync(reference: "sub-1");
         await InsertFilterRowAsync(reference: "sub-2");
 
-        var results = await new WebhookQueryService<TestContext>(_fixture.CreateContext())
+        var results = await new WebhookQueryService<TestContext>(_fixture.CreateContext(), TimeProvider.System)
             .GetDeliveries(new WebhookDeliveryFilter { Reference = "sub-1" }, Xunit.TestContext.Current.CancellationToken);
 
         results.Items.ShouldHaveSingleItem().Reference.ShouldBe("sub-1");
@@ -170,7 +170,7 @@ public abstract class WebhookDeliveryPersistenceTestsBase : IAsyncLifetime
         await InsertFilterRowAsync(groupName: "endpoint-eu");
         await InsertFilterRowAsync(groupName: "endpoint-us");
 
-        var results = await new WebhookQueryService<TestContext>(_fixture.CreateContext())
+        var results = await new WebhookQueryService<TestContext>(_fixture.CreateContext(), TimeProvider.System)
             .GetDeliveries(new WebhookDeliveryFilter { GroupName = "endpoint-eu" }, Xunit.TestContext.Current.CancellationToken);
 
         results.Items.ShouldHaveSingleItem().GroupName.ShouldBe("endpoint-eu");
@@ -184,7 +184,7 @@ public abstract class WebhookDeliveryPersistenceTestsBase : IAsyncLifetime
         await InsertFilterRowAsync(reference: "inside", createdAt: inside);
         await InsertFilterRowAsync(reference: "after", createdAt: inside.AddHours(2));
 
-        var results = await new WebhookQueryService<TestContext>(_fixture.CreateContext())
+        var results = await new WebhookQueryService<TestContext>(_fixture.CreateContext(), TimeProvider.System)
             .GetDeliveries(
                 new WebhookDeliveryFilter { Since = inside.AddHours(-1), Until = inside.AddHours(1) },
                 Xunit.TestContext.Current.CancellationToken);
@@ -229,7 +229,7 @@ public abstract class WebhookDeliveryPersistenceTestsBase : IAsyncLifetime
             await InsertWithCreatedAtAsync(Guid.NewGuid(), createdAt);
         }
 
-        var page = await new WebhookQueryService<TestContext>(_fixture.CreateContext())
+        var page = await new WebhookQueryService<TestContext>(_fixture.CreateContext(), TimeProvider.System)
             .GetDeliveries(new WebhookDeliveryFilter { PageSize = 3 }, Xunit.TestContext.Current.CancellationToken);
 
         // The same total order the service applies (CreatedAt desc, then Id desc) — the deterministic prefix.
@@ -268,7 +268,7 @@ public abstract class WebhookDeliveryPersistenceTestsBase : IAsyncLifetime
 
         await ctx.SaveChangesAsync(Xunit.TestContext.Current.CancellationToken);
 
-        var page = await new WebhookQueryService<TestContext>(_fixture.CreateContext())
+        var page = await new WebhookQueryService<TestContext>(_fixture.CreateContext(), TimeProvider.System)
             .GetDeliveries(new WebhookDeliveryFilter { PageSize = 100_000 }, Xunit.TestContext.Current.CancellationToken);
 
         page.Items.Count.ShouldBe(200);
@@ -281,7 +281,7 @@ public abstract class WebhookDeliveryPersistenceTestsBase : IAsyncLifetime
         // "return nothing" — the dashboard omits the field for an unset page size.
         await InsertWithCreatedAtAsync(Guid.NewGuid(), DateTime.UtcNow);
 
-        var page = await new WebhookQueryService<TestContext>(_fixture.CreateContext())
+        var page = await new WebhookQueryService<TestContext>(_fixture.CreateContext(), TimeProvider.System)
             .GetDeliveries(new WebhookDeliveryFilter { PageSize = 0 }, Xunit.TestContext.Current.CancellationToken);
 
         page.Items.Count.ShouldBe(1);
@@ -297,7 +297,7 @@ public abstract class WebhookDeliveryPersistenceTestsBase : IAsyncLifetime
             await InsertWithCreatedAtAsync(Guid.NewGuid(), baseAt.AddMinutes(i));
         }
 
-        var page = await new WebhookQueryService<TestContext>(_fixture.CreateContext())
+        var page = await new WebhookQueryService<TestContext>(_fixture.CreateContext(), TimeProvider.System)
             .GetDeliveries(new WebhookDeliveryFilter { Page = 1, PageSize = 2 }, Xunit.TestContext.Current.CancellationToken);
 
         page.TotalCount.ShouldBe(5);
@@ -322,7 +322,7 @@ public abstract class WebhookDeliveryPersistenceTestsBase : IAsyncLifetime
         await InsertGroupedAsync("order.created", groupName: "ep-eu", status: WebhookDeliveryStatus.Pending);
         await InsertGroupedAsync("order.shipped", groupName: "ep-eu", status: WebhookDeliveryStatus.Exhausted);
 
-        var groups = await new WebhookQueryService<TestContext>(_fixture.CreateContext())
+        var groups = await new WebhookQueryService<TestContext>(_fixture.CreateContext(), TimeProvider.System)
             .GetGroups(WebhookGroupBy.EventType, Xunit.TestContext.Current.CancellationToken);
 
         groups.Count.ShouldBe(2);
@@ -345,7 +345,7 @@ public abstract class WebhookDeliveryPersistenceTestsBase : IAsyncLifetime
         await InsertGroupedAsync("order.created", groupName: "ep-eu", status: WebhookDeliveryStatus.Delivered);
         await InsertGroupedAsync("order.created", groupName: null, url: "https://raw.test/hook", status: WebhookDeliveryStatus.Pending);
 
-        var groups = await new WebhookQueryService<TestContext>(_fixture.CreateContext())
+        var groups = await new WebhookQueryService<TestContext>(_fixture.CreateContext(), TimeProvider.System)
             .GetGroups(WebhookGroupBy.Endpoint, Xunit.TestContext.Current.CancellationToken);
 
         groups.Count.ShouldBe(2);
@@ -369,7 +369,7 @@ public abstract class WebhookDeliveryPersistenceTestsBase : IAsyncLifetime
         // Hour 2: order.created → 1 delivered.
         await InsertGroupedAsync("order.created", "ep-eu", WebhookDeliveryStatus.Delivered, createdAt: h2.AddMinutes(15));
 
-        var svc = new WebhookQueryService<TestContext>(_fixture.CreateContext());
+        var svc = new WebhookQueryService<TestContext>(_fixture.CreateContext(), TimeProvider.System);
 
         // Global: hour 1 has 3 total (1 delivered, 1 exhausted, 1 pending); hour 2 has 1 delivered.
         var global = await svc.GetDeliveryHistory(new WebhookDeliveryFilter(), Xunit.TestContext.Current.CancellationToken);

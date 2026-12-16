@@ -9,7 +9,7 @@ namespace Warp.Core.Services;
 
 // Lanes and badges (§8.35): who executes each job type (jobstat-app execution counters, which survive job cleanup)
 // and the cheap per-node badges. Read once per window and cached with it.
-public sealed partial class TopologyQueryService<TContext>
+internal sealed partial class TopologyQueryService<TContext>
 {
     // Executions per (dimension, sanitized type/handler) per executing application, in [from, to). The tiered stamps
     // start with the date, so a Contains on each date the window touches keeps the read to those buckets.

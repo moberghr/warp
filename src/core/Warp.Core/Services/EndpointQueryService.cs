@@ -15,7 +15,7 @@ namespace Warp.Core.Services;
 /// is no endpoint-definition table. Counter keys follow the <see cref="EndpointCounterKeys"/> layout, whose
 /// route segment is the normalized "{METHOD} {template}" identity the flusher also stamps onto each row.
 /// </summary>
-public class EndpointQueryService<TContext> : IEndpointQueryService
+internal sealed class EndpointQueryService<TContext> : IEndpointQueryService
     where TContext : DbContext
 {
     private const int RecentCallsLimit = 100;
@@ -23,11 +23,6 @@ public class EndpointQueryService<TContext> : IEndpointQueryService
     private const int RelatedJobsLimit = 100;
 
     private readonly DbContext _context;
-
-    public EndpointQueryService(TContext context)
-        : this((DbContext)context)
-    {
-    }
 
     // The Warp context (rule 2.14): AddWarp passes IWarpContext.Context, which is not a TContext.
     internal EndpointQueryService(DbContext context)

@@ -9,15 +9,10 @@ namespace Warp.Core.BackgroundServices;
 /// All methods use <c>AsNoTracking()</c> and <c>.Select()</c> projections (§5.3, §6.4).
 /// No <c>_context.Set&lt;&gt;()</c> subqueries inside <c>.Select()</c> (§5.2).
 /// </summary>
-public class BackgroundServiceQueryService<TContext> : IBackgroundServiceQueryService
+internal sealed class BackgroundServiceQueryService<TContext> : IBackgroundServiceQueryService
     where TContext : DbContext
 {
     private readonly DbContext _context;
-
-    public BackgroundServiceQueryService(TContext context)
-        : this((DbContext)context)
-    {
-    }
 
     // The Warp context (rule 2.14): AddWarp passes IWarpContext.Context, which is not a TContext.
     internal BackgroundServiceQueryService(DbContext context)
