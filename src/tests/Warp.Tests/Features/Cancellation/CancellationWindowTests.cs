@@ -99,7 +99,60 @@ public abstract class CancellationWindowTestsBase : IntegrationTestBase
         totals["stats:deleted-timeout"].ShouldBe(1);
     }
 
-    private async Task<(Job Job, List<JobLog> Logs, Dictionary<string, long> Totals)> DeleteWhileRunningAsync(PinnedEnding ending, int maxRetries, bool useDispatcher)
+    // A refused write is sent again as a deletion, but not when the row was refused because stale recovery had
+    // taken the job back and another claim holds it: that run's row, deleted or not, is not this attempt's to end.
+    [TimedTheory]
+    [InlineData(PinnedEnding.Throw, false, true)]
+    [InlineData(PinnedEnding.Throw, false, false)]
+    [InlineData(PinnedEnding.Throw, true, true)]
+    [InlineData(PinnedEnding.Throw, true, false)]
+    [InlineData(PinnedEnding.RequeueNow, false, true)]
+    [InlineData(PinnedEnding.RequeueNow, false, false)]
+    [InlineData(PinnedEnding.RequeueNow, true, true)]
+    [InlineData(PinnedEnding.RequeueNow, true, false)]
+    public async Task GivenJobClaimedAgainWhileRunning_WhenTheOldAttemptFailsOrAsksToRunAgain_ThenItsWriteIsDiscarded(PinnedEnding ending, bool newRunDeleted, bool useDispatcher)
+    {
+        var newRun = Guid.NewGuid();
+        var mode = newRunDeleted ? CancellationMode.Graceful : CancellationMode.None;
+        var (job, logs, totals) = await RunPinnedAsync(
+            ending,
+            maxRetries: 3,
+            useDispatcher,
+            async (_, jobId) =>
+            {
+                await using var context = Fixture.CreateContext();
+                await context.Set<Job>()
+                    .Where(x => x.Id == jobId)
+                    .ExecuteUpdateAsync(x => x
+                        .SetProperty(p => p.RunId, newRun)
+                        .SetProperty(p => p.CancellationMode, mode));
+            },
+            rowMoves: false);
+
+        job.CurrentState.ShouldBe(State.Processing);
+        job.RunId.ShouldBe(newRun);
+        job.CancellationMode.ShouldBe(mode);
+
+        string[] endings = ["Failed", "Cancelled", "Deleted", "Scheduled", "Enqueued"];
+        logs.ShouldNotContain(x => endings.Contains(x.EventType));
+
+        // Only the job that ran after it was counted.
+        totals["stats:succeeded"].ShouldBe(1);
+        totals.Keys.ShouldNotContain(x => x.StartsWith("stats:deleted", StringComparison.Ordinal));
+        totals.Keys.ShouldNotContain(x => x.StartsWith("stats:failed", StringComparison.Ordinal));
+        totals.Keys.ShouldNotContain(x => x.StartsWith("stats:requeued", StringComparison.Ordinal));
+        totals.Keys.ShouldNotContain(x => x.StartsWith("stats:retried-jobs", StringComparison.Ordinal));
+    }
+
+    private Task<(Job Job, List<JobLog> Logs, Dictionary<string, long> Totals)> DeleteWhileRunningAsync(PinnedEnding ending, int maxRetries, bool useDispatcher) =>
+        RunPinnedAsync(ending, maxRetries, useDispatcher, (server, jobId) => server.CreateCommandService().DeleteJob(jobId), rowMoves: true);
+
+    private async Task<(Job Job, List<JobLog> Logs, Dictionary<string, long> Totals)> RunPinnedAsync(
+        PinnedEnding ending,
+        int maxRetries,
+        bool useDispatcher,
+        Func<WarpTestServer, Guid, Task> whileRunning,
+        bool rowMoves)
     {
         var ct = Xunit.TestContext.Current.CancellationToken;
         var barrier = new BarrierSignal();
@@ -124,14 +177,25 @@ public abstract class CancellationWindowTestsBase : IntegrationTestBase
             await publisher.SaveChangesAsync(ct);
             (await barrier.Running.WaitAsync(TimeSpan.FromSeconds(5), ct)).ShouldBeTrue();
 
-            await server.CreateCommandService().DeleteJob(jobId);
+            await whileRunning(server, jobId);
             barrier.CanFinish.Release();
 
-            await WarpTestServer.WaitUntil(
-                "The attempt's finalization",
-                async () => (await server.GetJob(jobId)).CurrentState != State.Processing,
-                TimeSpan.FromSeconds(5),
-                ct);
+            if (rowMoves)
+            {
+                await WarpTestServer.WaitUntil(
+                    "The attempt's finalization",
+                    async () => (await server.GetJob(jobId)).CurrentState != State.Processing,
+                    TimeSpan.FromSeconds(5),
+                    ct);
+            }
+            else
+            {
+                // One worker: the next job completes only after the attempt's write was made, or handed to the
+                // flusher, which the host's stop waits for.
+                var next = await publisher.Enqueue(new UnitRequest());
+                await publisher.SaveChangesAsync(ct);
+                await server.WaitForJobState(next, State.Completed);
+            }
         }
 
         await using var context = Fixture.CreateContext();

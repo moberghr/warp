@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.ChangeTracking;
 using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -367,7 +368,7 @@ public class WarpWorkerService<TContext> : IWarpWorkerService
             ClearCancellationMode(workerContext, job);
 
             // The monitor read the mark off the row, so this write expects it there.
-            workerContext.Entry(job).Property(x => x.CancellationMode).OriginalValue = CancellationMode.Graceful;
+            CancellationModeOf(workerContext, job).OriginalValue = CancellationMode.Graceful;
             job.CurrentWorkerId = null;
             job.LastKeepAlive = null;
             job.RunId = null;
@@ -557,8 +558,7 @@ public class WarpWorkerService<TContext> : IWarpWorkerService
     /// </summary>
     private async Task<bool> CommitFinalizationAsync(DbContext workerContext, IDbContextTransaction transaction, Job job, PendingCancellation? ifCancelled)
     {
-        var mode = workerContext.Entry(job).Property(x => x.CancellationMode);
-        if (ifCancelled != null && mode.OriginalValue != CancellationMode.None)
+        if (ifCancelled != null && CancellationModeOf(workerContext, job).OriginalValue != CancellationMode.None)
         {
             FinalizeAsCancelled(workerContext, job, ifCancelled);
         }
@@ -569,6 +569,7 @@ public class WarpWorkerService<TContext> : IWarpWorkerService
         }
         catch (DbUpdateConcurrencyException ex) when (ConcurrencyConflicts.IsRowConflict(ex))
         {
+            var mode = CancellationModeOf(workerContext, job);
             if (mode.OriginalValue == CancellationMode.None)
             {
                 // The log rows may have gone out in the same command as the refused update, so this
@@ -645,8 +646,12 @@ public class WarpWorkerService<TContext> : IWarpWorkerService
     private static void ClearCancellationMode(DbContext context, Job job)
     {
         job.CancellationMode = CancellationMode.None;
-        context.Entry(job).Property(x => x.CancellationMode).IsModified = true;
+        CancellationModeOf(context, job).IsModified = true;
     }
+
+    // By name: the lambda form builds an expression tree on every call, and this runs for every job.
+    private static PropertyEntry<Job, CancellationMode> CancellationModeOf(DbContext context, Job job) =>
+        context.Entry(job).Property<CancellationMode>(nameof(Job.CancellationMode));
 
     /// <summary>
     /// Finalizes job state: clears worker fields, adds counters and log entry.

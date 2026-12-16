@@ -47,8 +47,8 @@ internal sealed class WarpContext<TContext> : DbContext, IWarpServerContext
 
         // The cancellation mode guards the same save (#490): a job deleted while it ran is marked on its row only,
         // and a failed or requeued attempt that did not see the mark must not be written over it. The tracked saves
-        // named above hold the row lock here too. The Orchestrator's parent save does not: a message or batch
-        // deleted between its read and its save fails that pass, which then runs again and reads the mark.
+        // named above hold the row lock here too. The Orchestrator's parent save does not: it leaves a message
+        // deleted between its read and its save for its next pass (Orchestrator.SaveUnchangedParentsAsync).
         modelBuilder.Entity<Job>().Property(x => x.CancellationMode).IsConcurrencyToken();
     }
 }
