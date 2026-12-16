@@ -73,10 +73,10 @@ Click the card to see what is wrong with that frontend, in this order:
 - **Releases**: errors and sessions with errors in the last 48 hours, and new issues, for each `data-release`. The current release is the one most of the latest events carry.
 - **Core Web Vitals**: p75 of this frontend only, read against Google's good and poor thresholds.
 - **API requests**: the paths with the most failures, then the slowest. A request failed when it got no response or a 5xx.
-- **Server failures behind its requests**: endpoints and jobs that failed on a trace one of its requests started, the latest failure first, linked to the trace.
+- **Server failures behind its requests**: endpoints and jobs that failed on a trace one of its requests started, the latest failure first, linked to the trace. A job that failed an attempt is listed as **retrying** until it finishes; one that then succeeds is no longer listed.
 - **Recent sessions with errors**, each linked to its timeline.
 
-Issue counts and trends come from the error groups, so they outlive the events. Everything else is read from the stored events and reaches back as far as `ClientEventLogRetention` and `ClientEventLogRetentionCount` keep them. To stay cheap, one read takes at most the newest 10,000 errors, and takes vitals, requests and the traces of server failures from the newest 3,000 events. Of errors stored before the upgrade that records each error's issue, only the newest 1,000 are matched to their issue. The page says so when any of them is cut.
+Issue counts and trends come from the error groups, so they outlive the events. Everything else is read from the stored events and reaches back as far as `ClientEventLogRetention` and `ClientEventLogRetentionCount` keep them. To stay cheap, one read takes at most the newest 10,000 errors, and takes vitals, requests and the traces of server failures from the newest 3,000 events. Of errors stored before the upgrade that records each error's issue, only the newest 1,000 are matched to their issue. The page says so when any of them is cut. Sessions are always counted in full.
 
 An issue belongs to every application that has the error, but its total count is for all of them together; the hourly trend is this frontend's own.
 

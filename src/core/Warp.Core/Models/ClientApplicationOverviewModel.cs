@@ -40,7 +40,7 @@ public sealed class ClientApplicationOverviewModel
     public IReadOnlyList<ClientRequestStatModel> Requests { get; init; } = [];
 
     /// <summary>
-    /// Failed endpoint calls and jobs on the traces of this frontend's requests in the last 24 hours, among the newest 3,000
+    /// Failed endpoint calls, failed jobs and jobs retrying after a failed attempt, on the traces of this frontend's requests in the last 24 hours, among the newest 3,000
     /// events: latest failure first, at most ten.
     /// </summary>
     public IReadOnlyList<ClientServerFailureModel> ServerFailures { get; init; } = [];
@@ -51,7 +51,7 @@ public sealed class ClientApplicationOverviewModel
     /// <summary>True when more errors are stored than one read takes (10,000, or 1,000 of those stored without a fingerprint): the per-issue and per-session numbers cover the newest ones.</summary>
     public bool ErrorsAreCapped { get; init; }
 
-    /// <summary>True when the 48 hours hold more errors than one read counts: the error counts are then lower bounds.</summary>
+    /// <summary>True when the 48 hours hold more errors than one read counts: the error counts, and a release's sessions with errors, are then lower bounds.</summary>
     public bool ErrorCountsAreCapped { get; init; }
 
     /// <summary>True when the last 24 hours hold more than the 3,000 events one read takes: vitals, requests and server failures cover the newest ones.</summary>
@@ -71,6 +71,7 @@ public sealed class ClientPeriodModel
     /// <summary>Browser sessions (one per tab) with an event in the period.</summary>
     public int SessionCount { get; init; }
 
+    /// <summary>Those of them with an error. Exact also when the error counts are lower bounds.</summary>
     public int SessionsWithErrors { get; init; }
 }
 
@@ -183,6 +184,9 @@ public sealed class ClientServerFailureModel
     public Guid TraceId { get; init; }
 
     public Guid? JobId { get; init; }
+
+    /// <summary>True for a job whose attempt failed and that is not finished: it may still succeed, and is then no longer listed.</summary>
+    public bool IsRetrying { get; init; }
 
     /// <summary>The server-side issue of a failed endpoint call, when there is one.</summary>
     public string? IssueFingerprint { get; init; }

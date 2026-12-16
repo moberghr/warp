@@ -166,6 +166,8 @@ export interface ClientServerFailure {
   timestamp: string;
   traceId: string;
   jobId: string | null;
+  /** The job's attempt failed and it is not finished. */
+  isRetrying: boolean;
   issueFingerprint: string | null;
   sessionId: string | null;
 }

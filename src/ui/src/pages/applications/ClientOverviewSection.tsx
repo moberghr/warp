@@ -38,12 +38,13 @@ export function ClientOverviewSection({ application }: { application: string }) 
       <Health data={data} />
       <Issues data={data} />
       <Releases data={data} />
-      {data.vitals.length > 0 && (
+      {(data.vitals.length > 0 || data.latestEventsAreCapped) && (
         <section>
           <h2 className="text-sm font-semibold text-muted-foreground uppercase mb-2">Core Web Vitals (p75), last 24 h</h2>
           <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
             {data.vitals.map((x) => <VitalTile key={x.name} vital={x} />)}
           </div>
+          {data.vitals.length === 0 && <Empty>None among the latest events.</Empty>}
           {data.latestEventsAreCapped && <p className="mt-2 text-xs text-muted-foreground">From the latest stored events only.</p>}
         </section>
       )}
@@ -58,7 +59,7 @@ function Health({ data }: { data: ClientApplicationOverview }) {
   const { current } = data;
   const previous = data.previous ?? undefined;
   const errorFree = errorFreeSessions(current);
-  // A capped read counted the newest errors only: there are at least this many, and at most this share without one.
+  // A capped read counted the newest errors only: there are at least this many. Sessions are counted in full.
   const plus = data.errorCountsAreCapped ? '+' : '';
 
   return (
@@ -68,20 +69,20 @@ function Health({ data }: { data: ClientApplicationOverview }) {
         <HealthTile label="Errors" value={`${number(current.errorCount)}${plus}`} change={countChange(current.errorCount, previous?.errorCount)} />
         <HealthTile
           label="Error rate"
-          value={`${(current.errorRate * 100).toFixed(1)}%${plus}`}
+          value={plus ? `${floorPercent(current.errorRate)}+` : `${(current.errorRate * 100).toFixed(1)}%`}
           change={shareChange(current.errorRate, previous?.errorRate, true)}
         />
         <HealthTile
           label="Error-free sessions"
-          value={errorFree === null ? '—' : `${plus && '≤ '}${floorPercent(errorFree)}`}
+          value={errorFree === null ? '—' : floorPercent(errorFree)}
           change={shareChange(errorFree, previous && errorFreeSessions(previous), false)}
         />
-        <HealthTile label="Sessions with errors" value={`${number(current.sessionsWithErrors)}${plus} of ${number(current.sessionCount)}`} change={null} />
+        <HealthTile label="Sessions with errors" value={`${number(current.sessionsWithErrors)} of ${number(current.sessionCount)}`} change={null} />
       </div>
       {!data.previous && (
         <p className="text-xs text-muted-foreground mb-3">
           {data.errorCountsAreCapped
-            ? 'Counted from the latest errors only, so there is no comparison with the 24 hours before.'
+            ? 'Errors are counted from the latest ones only, so there is no comparison with the 24 hours before.'
             : 'No comparison: the stored events do not reach back to the 24 hours before.'}
         </p>
       )}
@@ -272,11 +273,12 @@ function Releases({ data }: { data: ClientApplicationOverview }) {
 }
 
 function Requests({ data }: { data: ClientApplicationOverview }) {
-  if (data.requests.length === 0) return null;
+  if (data.requests.length === 0 && !data.latestEventsAreCapped) return null;
 
   return (
     <Section title="API requests, last 24 h" note="Most failures first, then slowest. Failed: no response, or a 5xx.">
-      <Table>
+      {data.requests.length === 0 && <Empty>None among the latest events.</Empty>}
+      {data.requests.length > 0 && <Table>
         <TableHeader>
           <TableRow>
             <TableHead>Request</TableHead>
@@ -298,7 +300,7 @@ function Requests({ data }: { data: ClientApplicationOverview }) {
             </TableRow>
           ))}
         </TableBody>
-      </Table>
+      </Table>}
       {data.latestEventsAreCapped && <Note>From the latest stored events only.</Note>}
     </Section>
   );
@@ -308,13 +310,14 @@ function ServerFailures({ data }: { data: ClientApplicationOverview }) {
   if (data.serverFailures.length === 0 && !data.latestEventsAreCapped) return null;
 
   return (
-    <Section title="Server failures behind its requests" note="Endpoints and jobs that failed on a trace this frontend started.">
+    <Section title="Server failures behind its requests" note="Endpoints and jobs that failed on a trace this frontend started. A job that succeeded on a retry is left out.">
       {data.serverFailures.length === 0 && <Empty>None behind the latest requests.</Empty>}
       <div className="divide-y">
         {data.serverFailures.map((x) => (
           <div key={`${x.source}-${x.jobId ?? `${x.traceId}-${x.timestamp}`}`} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2 text-sm">
             <SourceBadge source={x.source as ErrorSource} />
             <span className="font-mono text-xs break-all min-w-48 flex-1">{x.name}</span>
+            {x.isRetrying && <span className="text-xs text-muted-foreground">retrying</span>}
             {x.application && <span className="text-xs text-muted-foreground">{x.application}</span>}
             <span className="text-xs text-muted-foreground"><RelativeTime date={x.timestamp} display="relative" /></span>
             {x.issueFingerprint && <Link to={`/issues/${encodeURIComponent(x.issueFingerprint)}`} className="text-xs text-primary hover:underline">issue</Link>}
@@ -330,10 +333,11 @@ function ServerFailures({ data }: { data: ClientApplicationOverview }) {
 }
 
 function ErrorSessions({ data }: { data: ClientApplicationOverview }) {
-  if (data.errorSessions.length === 0) return null;
+  if (data.errorSessions.length === 0 && !data.errorsAreCapped) return null;
 
   return (
     <Section title="Recent sessions with errors">
+      {data.errorSessions.length === 0 && <Empty>None among the latest errors.</Empty>}
       <div className="divide-y">
         {data.errorSessions.map((x) => (
           <Link

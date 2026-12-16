@@ -2057,7 +2057,7 @@ export function getClientOverviewDemo(application: string): ClientApplicationOve
       { method: 'GET', path: '/api/cart', count: 3904, failedCount: 0, p75Ms: 96, lastFailedTraceId: null },
     ],
     serverFailures: [
-      { source: 2, name: 'POST /api/checkout', application: 'orders-api', timestamp: ago(120), traceId: trace, jobId: null, issueFingerprint: null, sessionId: session },
+      { source: 2, name: 'POST /api/checkout', application: 'orders-api', timestamp: ago(120), traceId: trace, jobId: null, isRetrying: false, issueFingerprint: null, sessionId: session },
     ],
     errorSessions: [
       { sessionId: session, errorCount: 2, lastErrorAt: ago(120), lastError: 'TypeError', release: '1.4.2' },

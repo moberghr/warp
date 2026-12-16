@@ -168,12 +168,75 @@ public abstract class ClientApplicationQueryTestsBase : IAsyncLifetime
         var capped = (await CreateService(maxCountedErrors: 1).GetOverview(App, Ct)).ShouldNotBeNull();
         capped.ErrorCountsAreCapped.ShouldBeTrue();
         capped.Current.ErrorCount.ShouldBe(1);
+        capped.Current.SessionsWithErrors.ShouldBe(2); // counted in full
         capped.Previous.ShouldBeNull();
 
         var exact = (await CreateService(maxCountedErrors: 3).GetOverview(App, Ct)).ShouldNotBeNull();
         exact.ErrorCountsAreCapped.ShouldBeFalse();
         exact.Current.ErrorCount.ShouldBe(2);
         exact.Previous.ShouldNotBeNull().ErrorCount.ShouldBe(1);
+    }
+
+    [TimedFact]
+    public async Task GetOverview_SessionIdsDifferOnlyInCase_AreTheSameSessionsInBothCounts()
+    {
+        // One session or two, as the database compares them: never more sessions with errors than sessions.
+        var now = DateTime.UtcNow;
+        await InsertAsync(
+            Event(App, ClientEventType.Error, now.AddHours(-1), session: "Tab-A"),
+            Event(App, ClientEventType.Error, now.AddHours(-1), session: "tab-a"),
+            Event(App, ClientEventType.Error, now.AddHours(-30), session: "Tab-B"),
+            Event(App, ClientEventType.Error, now.AddHours(-30), session: "tab-b"),
+            Event(App, ClientEventType.Log, now.AddHours(-60), session: "old"));
+
+        var overview = (await CreateService().GetOverview(App, Ct)).ShouldNotBeNull();
+
+        overview.Current.SessionsWithErrors.ShouldBe(overview.Current.SessionCount);
+        var previous = overview.Previous.ShouldNotBeNull();
+        previous.SessionsWithErrors.ShouldBe(previous.SessionCount);
+    }
+
+    [TimedFact]
+    public async Task GetOverview_JobFailedAnAttempt_IsListedWhileItRetriesAndNotOnceItSucceeded()
+    {
+        var now = DateTime.UtcNow;
+        var trace = Guid.NewGuid();
+        Job JobIn(State state)
+        {
+            var job = FailedJob(Guid.NewGuid(), trace, now.AddHours(-2));
+            job.CurrentState = state;
+
+            return job;
+        }
+
+        var failed = JobIn(State.Failed);
+        var scheduled = JobIn(State.Scheduled);
+        var processing = JobIn(State.Processing);
+        var succeeded = JobIn(State.Completed);
+        var deleted = JobIn(State.Deleted);
+        var neverFailed = JobIn(State.Enqueued);
+        await InsertAsync(
+            Request("/api/orders", 100, """{"status":202}""", now.AddHours(-2), trace),
+            failed,
+            scheduled,
+            processing,
+            succeeded,
+            deleted,
+            neverFailed,
+            new JobLog { JobId = scheduled.Id, EventType = "Failed", Timestamp = now.AddMinutes(-9) },
+            new JobLog { JobId = scheduled.Id, EventType = "Failed", Timestamp = now.AddMinutes(-1) },
+            new JobLog { JobId = scheduled.Id, EventType = "Scheduled", Timestamp = now },
+            new JobLog { JobId = processing.Id, EventType = "Failed", Timestamp = now.AddMinutes(-2) },
+            new JobLog { JobId = failed.Id, EventType = "Failed", Timestamp = now.AddMinutes(-3) },
+            new JobLog { JobId = succeeded.Id, EventType = "Failed", Timestamp = now.AddMinutes(-4) },
+            new JobLog { JobId = deleted.Id, EventType = "Failed", Timestamp = now.AddMinutes(-5) },
+            new JobLog { JobId = neverFailed.Id, EventType = "Enqueued", Timestamp = now.AddMinutes(-6) });
+
+        var overview = (await CreateService().GetOverview(App, Ct)).ShouldNotBeNull();
+
+        overview.ServerFailures.Select(x => (x.JobId, x.IsRetrying))
+            .ShouldBe([(scheduled.Id, true), (processing.Id, true), (failed.Id, false)]);
+        overview.ServerFailures[0].Timestamp.ShouldBe(now.AddMinutes(-1), TimeSpan.FromMilliseconds(1));
     }
 
     [TimedFact]

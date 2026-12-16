@@ -108,11 +108,19 @@ describe("a frontend's page", () => {
   });
 
   it('links a failed job to the job, not to a job state', async () => {
-    serve({ serverFailures: [{ source: 1, name: 'ShipOrder', application: null, timestamp: new Date().toISOString(), traceId: 't1', jobId: 'j1', issueFingerprint: 'f1', sessionId: 's1' }] });
+    serve({ serverFailures: [{ source: 1, name: 'ShipOrder', application: null, timestamp: new Date().toISOString(), traceId: 't1', jobId: 'j1', isRetrying: false, issueFingerprint: 'f1', sessionId: 's1' }] });
     renderAt(detail);
     await screen.findByText('ShipOrder');
+    expect(screen.queryByText('retrying')).toBeNull();
 
     expect(hrefs()).toEqual(expect.arrayContaining(['/jobs/detail/j1', '/trace/t1', '/issues/f1', '/client/sessions/s1']));
+  });
+
+  it('marks a job that is retrying', async () => {
+    serve({ serverFailures: [{ source: 1, name: 'ShipOrder', application: null, timestamp: new Date().toISOString(), traceId: 't1', jobId: 'j1', isRetrying: true, issueFingerprint: null, sessionId: null }] });
+    renderAt(detail);
+
+    expect(await screen.findByText('retrying')).toBeTruthy();
   });
 
   it('says the overview is the last read when a refresh fails', async () => {
@@ -158,6 +166,42 @@ describe('a capped read', () => {
     expect(within(failures).getByText('From the latest stored events only.')).toBeTruthy();
   });
 
+  it.each([
+    ['API requests, last 24 h', { requests: [] }, 'None among the latest events.', 'From the latest stored events only.'],
+    ['Core Web Vitals (p75), last 24 h', { vitals: [] }, 'None among the latest events.', 'From the latest stored events only.'],
+    ['Recent sessions with errors', { errorSessions: [] }, 'None among the latest errors.', 'Sessions cover the latest stored errors only.'],
+  ])('keeps an empty section and its note: %s', async (title, empty, none, note) => {
+    serve({ latestEventsAreCapped: true, errorsAreCapped: true, ...empty });
+    renderAt(detail);
+
+    const section = (await screen.findByText(title)).closest<HTMLElement>('section, [data-slot="card"]')!;
+    expect(within(section).getByText(none)).toBeTruthy();
+    expect(within(section).getByText(note)).toBeTruthy();
+  });
+
+  it('leaves the empty sections out when the reads were exact', async () => {
+    serve({ requests: [], vitals: [], errorSessions: [] });
+    renderAt(detail);
+    await screen.findByText('Error-free sessions');
+
+    expect(screen.queryByText(/API requests|Core Web Vitals|Recent sessions with errors/)).toBeNull();
+  });
+
+  it('rounds a capped error rate down, so it stays a lower bound', async () => {
+    const current = { errorCount: 10_000, eventCount: 40_000, errorRate: 0.02096, sessionCount: 10_000, sessionsWithErrors: 4 };
+    serve({ errorCountsAreCapped: true, previous: null, current });
+    renderAt(detail);
+    expect(await screen.findByText('2.0%+')).toBeTruthy();
+    expect(screen.getByText('99.9%')).toBeTruthy();
+  });
+
+  it('rounds an exact error rate to the nearest', async () => {
+    serve({ current: { errorCount: 1, eventCount: 40_000, errorRate: 0.02096, sessionCount: 10, sessionsWithErrors: 4 } });
+    renderAt(detail);
+
+    expect(await screen.findByText('2.1%')).toBeTruthy();
+  });
+
   it('leaves the server failures out when an exact read found none', async () => {
     serve({ serverFailures: [] });
     renderAt(detail);
@@ -178,9 +222,11 @@ describe('a capped read', () => {
     renderAt(detail);
 
     expect(await screen.findByText('10,000+')).toBeTruthy();
-    expect(screen.getByText('≤ 90.0%')).toBeTruthy();
-    expect(screen.getByText('10+ of 100')).toBeTruthy();
-    expect(screen.getByText(/Counted from the latest errors only/)).toBeTruthy();
+    expect(screen.getByText('25.0%+')).toBeTruthy();
+    // Sessions are counted in full, not from the capped read.
+    expect(screen.getByText('90.0%')).toBeTruthy();
+    expect(screen.getByText('10 of 100')).toBeTruthy();
+    expect(screen.getByText(/Errors are counted from the latest ones only/)).toBeTruthy();
   });
 
   it('shows capped release error and session counts as bounds, a zero included', async () => {

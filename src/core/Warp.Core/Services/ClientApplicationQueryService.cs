@@ -389,11 +389,11 @@ internal sealed class ClientApplicationQueryService : IClientApplicationQuerySer
             .Where(x => x.Timestamp >= from)
             .Where(x => x.Timestamp < to);
         var events = eventCount ?? await period.CountAsync(ct);
-        var sessions = await period
-            .Where(x => x.SessionId != null)
-            .Select(x => x.SessionId)
-            .Distinct()
-            .CountAsync(ct);
+        var sessions = await CountSessionsAsync(period, ct);
+
+        // By the database too, not from the errors read: the two counts are compared, and whether two session ids are the
+        // same depends on its collation. It also makes this one exact when that read is capped.
+        var sessionsWithErrors = await CountSessionsAsync(period.Where(x => x.Type == ClientEventType.Error), ct);
         var errors = recent.FindAll(x => x.Timestamp >= from && x.Timestamp < to);
 
         return new ClientPeriodModel
@@ -402,9 +402,16 @@ internal sealed class ClientApplicationQueryService : IClientApplicationQuerySer
             EventCount = events,
             ErrorRate = events > 0 ? (double)errors.Count / events : 0,
             SessionCount = sessions,
-            SessionsWithErrors = CountSessions(errors),
+            SessionsWithErrors = sessionsWithErrors,
         };
     }
+
+    private static Task<int> CountSessionsAsync(IQueryable<ClientEventLog> events, CancellationToken ct)
+        => events
+            .Where(x => x.SessionId != null)
+            .Select(x => x.SessionId)
+            .Distinct()
+            .CountAsync(ct);
 
     private async Task<(List<StoredError> Errors, bool AreCapped)> ResolveIssuesAsync(string application, List<RecentError> recent, CancellationToken ct)
     {
@@ -643,6 +650,7 @@ internal sealed class ClientApplicationQueryService : IClientApplicationQuerySer
                 Timestamp = x.FailedAt,
                 TraceId = x.TraceId,
                 JobId = x.Id,
+                IsRetrying = x.IsRetrying,
                 SessionId = sessionByTrace[x.TraceId],
             });
 
@@ -655,8 +663,10 @@ internal sealed class ClientApplicationQueryService : IClientApplicationQuerySer
         ];
     }
 
-    // By the time of its latest failure: a scheduled, retried or requeued job was created long before. Its log may be gone,
-    // and then its creation is all that is known.
+    // The jobs that failed, and those that failed an attempt and are not finished: one that succeeded in the end is no failure
+    // to look into. By the time of the latest failure: a scheduled, retried or requeued job was created long before. The log
+    // of a failed job may be gone, and then its creation is all that is known. Finished jobs are left out before the join, so
+    // the log is read, by its (JobId, EventType, Timestamp) index, for few jobs.
     private async Task<List<FailedJob>> LoadFailedJobsAsync(List<Guid?> traceIds, CancellationToken ct)
     {
         var failures = _context.Set<JobLog>()
@@ -667,10 +677,12 @@ internal sealed class ClientApplicationQueryService : IClientApplicationQuerySer
             .AsNoTracking()
             .Where(x => EF.Parameter(traceIds).Contains(x.TraceId))
             .Where(x => x.Kind == JobKind.Job)
-            .Where(x => x.CurrentState == State.Failed)
-            .LeftJoin(failures, x => x.Id, x => x.JobId, (x, y) => new { x.Id, x.CreateTime, FailedAt = (DateTime?)y!.Timestamp })
-            .GroupBy(x => new { x.Id, x.CreateTime })
-            .Select(x => new { x.Key.Id, FailedAt = x.Max(y => y.FailedAt) ?? x.Key.CreateTime })
+            .Where(x => x.CurrentState != State.Completed)
+            .Where(x => x.CurrentState != State.Deleted)
+            .LeftJoin(failures, x => x.Id, x => x.JobId, (x, y) => new { x.Id, x.CreateTime, x.CurrentState, FailedAt = (DateTime?)y!.Timestamp })
+            .Where(x => x.CurrentState == State.Failed || x.FailedAt != null)
+            .GroupBy(x => new { x.Id, x.CreateTime, x.CurrentState })
+            .Select(x => new { x.Key.Id, x.Key.CurrentState, FailedAt = x.Max(y => y.FailedAt) ?? x.Key.CreateTime })
             .OrderByDescending(x => x.FailedAt)
             .Take(MaxRows)
             .ToListAsync(ct);
@@ -687,11 +699,11 @@ internal sealed class ClientApplicationQueryService : IClientApplicationQuerySer
         [
             .. latest
                 .Where(x => jobs.ContainsKey(x.Id))
-                .Select(x => new FailedJob(x.Id, jobs[x.Id].Type, jobs[x.Id].Application, jobs[x.Id].TraceId!.Value, x.FailedAt)),
+                .Select(x => new FailedJob(x.Id, jobs[x.Id].Type, jobs[x.Id].Application, jobs[x.Id].TraceId!.Value, x.FailedAt, x.CurrentState != State.Failed)),
         ];
     }
 
-    private sealed record FailedJob(Guid Id, string? Type, string? Application, Guid TraceId, DateTime FailedAt);
+    private sealed record FailedJob(Guid Id, string? Type, string? Application, Guid TraceId, DateTime FailedAt, bool IsRetrying);
 
     private sealed record HourCount(int Day, int Hour, int Count);
 

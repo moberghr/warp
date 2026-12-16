@@ -12,6 +12,7 @@ using Shouldly;
 using Warp.Core;
 using Warp.Core.ClientObservability;
 using Warp.Core.Data.Entities;
+using Warp.Core.Entities;
 using Warp.Core.Enums;
 using Warp.Core.ErrorGrouping;
 using Warp.Core.Services;
@@ -336,6 +337,7 @@ public abstract partial class ClientApplicationMeasurementTestsBase : IAsyncLife
                         Timestamp = request.Timestamp,
                         TraceId = request.TraceId,
                     });
+                    AddJob(ctx, i, request);
                 }
             }
 
@@ -357,6 +359,31 @@ public abstract partial class ClientApplicationMeasurementTestsBase : IAsyncLife
             await ctx.SaveChangesAsync(Ct);
             await ctx.Database.ExecuteSqlRawAsync(IsPostgres(ctx) ? "VACUUM ANALYZE" : "EXEC sp_updatestats", Ct);
         }
+    }
+
+    // Every request starts a job: of 60, one failed for good, one is retrying, and one succeeded on its second attempt.
+    private static void AddJob(TestContext ctx, int i, ClientEventLog request)
+    {
+        var outcome = (i / 10) % 60;
+        var id = Guid.NewGuid();
+        ctx.Add(new Job
+        {
+            Id = id,
+            Kind = JobKind.Job,
+            Type = "Shop.ShipOrder",
+            CurrentState = outcome switch { 0 => State.Failed, 1 => State.Scheduled, _ => State.Completed },
+            CreateTime = request.Timestamp,
+            ScheduleTime = request.Timestamp,
+            TraceId = request.TraceId,
+        });
+        string[] log = outcome switch
+        {
+            0 => ["Enqueued", "Processing", "Failed"],
+            1 => ["Enqueued", "Processing", "Failed", "Scheduled"],
+            2 => ["Enqueued", "Processing", "Failed", "Scheduled", "Processing", "Completed"],
+            _ => ["Enqueued", "Processing", "Completed"],
+        };
+        ctx.AddRange(log.Select((x, n) => new JobLog { JobId = id, EventType = x, Timestamp = request.Timestamp.AddSeconds(n), Level = "Information", Message = x }));
     }
 
     private sealed record Captured(string Text, List<DbParameter> Parameters, double Milliseconds);
