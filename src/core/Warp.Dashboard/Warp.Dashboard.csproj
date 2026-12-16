@@ -9,7 +9,7 @@
 	</PropertyGroup>
 
 	<!-- Rebuild the React UI (src/ui) into dist/ before embedding it. dist/ is build output and is not committed,
-	     so a fresh clone needs Node.js 22 to build this project. node_modules is bootstrapped on first build so
+	     so a fresh clone needs Node.js 26 to build this project. node_modules is bootstrapped on first build so
 	     checking out the repo + building doesn't need a separate npm install step. Inside Visual Studio the UI
 	     build is skipped once dist/index.html exists (it is slow and VS rebuilds often); run `npm run build` in
 	     src/ui to refresh it there. -->
@@ -37,7 +37,7 @@
 	<!-- Never produce (or pack) a Warp.Dashboard without the SPA: an assembly with no embedded index.html serves an
 	     empty dashboard. -->
 	<Target Name="VerifyUI" AfterTargets="BuildUI" BeforeTargets="AddUIResources">
-		<Error Condition="!Exists('$(WarpUIDistIndex)')" Text="The dashboard SPA was not built: $(WarpUIDistIndex) is missing. Install Node.js 22 and run `npm ci` then `npm run build` in src/ui, or build outside Visual Studio so the build runs it." />
+		<Error Condition="!Exists('$(WarpUIDistIndex)')" Text="The dashboard SPA was not built: $(WarpUIDistIndex) is missing. Install Node.js 26 and run `npm ci` then `npm run build` in src/ui, or build outside Visual Studio so the build runs it." />
 	</Target>
 
 	<!-- Populate the embedded SPA resources AFTER BuildUI has rebuilt dist/ but BEFORE the

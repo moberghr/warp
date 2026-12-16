@@ -35,7 +35,6 @@ public sealed class PostgresWarpSqlQueries<TContext> : IWarpSqlQueries<TContext>
     private readonly string _lockJobsByIdWaitSql;
     private readonly string _lockAllServersSql;
     private readonly string _heartbeatSql;
-    private readonly string _heartbeatLocalTimeSql;
     private readonly string _activateScheduledJobsSql;
     private readonly string _lockLeaseByServiceNameSql;
     private readonly string _lockDefinitionByServiceNameSql;
@@ -171,7 +170,8 @@ public sealed class PostgresWarpSqlQueries<TContext> : IWarpSqlQueries<TContext>
         // Processing and still this run's (JobRunOwner): the run's own run id (#347), and renewed by its
         // worker or as its claim left it. The run id is cleared on the way out of Processing.
         // A run whose job StaleJobRecovery took back and another claim took is skipped the same way,
-        // instead of finishing the new run's row.
+        // instead of finishing the new run's row. A job deleted while it ran is written only as Completed or
+        // Deleted (#490): any other completion is refused, and the caller sends it again as a deletion.
         var log = _n.JobLog ?? throw new InvalidOperationException("The JobLog table names were not resolved from the model.");
         var logTable = string.IsNullOrEmpty(log.Schema) ? $"\"{log.Table}\"" : $"\"{log.Schema}\".\"{log.Table}\"";
         _completeJobsSql = $@"
@@ -195,6 +195,8 @@ public sealed class PostgresWarpSqlQueries<TContext> : IWarpSqlQueries<TContext>
                   AND t.""{_n.RunId}"" IS NOT DISTINCT FROM c.run
                   AND (t.""{_n.CurrentWorkerId}"" = c.owner
                        OR (t.""{_n.CurrentWorkerId}"" = c.claimer AND t.""{_n.LastKeepAlive}"" = c.claimed_keepalive))
+                  AND (t.""{_n.CancellationMode}"" = {(int)CancellationMode.None}
+                       OR c.state IN ({(int)State.Completed}, {(int)State.Deleted}))
                 RETURNING t.""{_n.Id}"" AS id
             ),
             logged AS (
@@ -275,13 +277,13 @@ public sealed class PostgresWarpSqlQueries<TContext> : IWarpSqlQueries<TContext>
 
         // Every time written is the database's own (statement_timestamp(), one value for the whole
         // statement): a server whose clock is wrong cannot make itself or its leases look alive or dead to
-        // the others (#350). {{1}} is the server's own clock, used only to store how far it is off — except
-        // in the variant for a cluster with a server from before 8.0 alive (rule 2.20), which writes and
-        // compares {{1}} as 7.7 did. REMOVE that variant in the release after 8.x.
-        string HeartbeatSql(string written) => $@"
+        // the others (#350). {{1}} is the server's own clock, used only to store how far it is off.
+        // Parameter names are substituted once here, not on every beat (the statement is long and the heartbeat
+        // runs every few seconds on every server).
+        _heartbeatSql = HeartbeatParameterNames($@"
             WITH heartbeat AS (
                 UPDATE {serverTable}
-                SET ""{_n.ServerLastHeartbeatTime}"" = {written},
+                SET ""{_n.ServerLastHeartbeatTime}"" = statement_timestamp(),
                     ""{_n.ServerClockOffsetMs}"" = EXTRACT(EPOCH FROM (statement_timestamp() - {{1}})) * 1000,
                     ""{_n.ServerMemoryWorkingSetBytes}"" = COALESCE({{2}}, ""{_n.ServerMemoryWorkingSetBytes}""),
                     ""{_n.ServerCpuUsagePercent}"" = COALESCE({{3}}, ""{_n.ServerCpuUsagePercent}"")
@@ -290,14 +292,14 @@ public sealed class PostgresWarpSqlQueries<TContext> : IWarpSqlQueries<TContext>
             ),
             instance_bump AS (
                 UPDATE {instanceTable}
-                SET ""{_n.BackgroundServiceInstanceLastHeartbeatAt}"" = {written}
+                SET ""{_n.BackgroundServiceInstanceLastHeartbeatAt}"" = statement_timestamp()
                 WHERE ""{_n.BackgroundServiceInstanceServerId}"" = {{0}}
             ),
             lease_renewed AS (
                 UPDATE {leaseTable}
-                SET ""{_n.BackgroundServiceLeaseExpiresAt}"" = {written} + interval '{ttlSeconds} seconds'
+                SET ""{_n.BackgroundServiceLeaseExpiresAt}"" = statement_timestamp() + interval '{ttlSeconds} seconds'
                 WHERE ""{_n.BackgroundServiceLeaseHolderServerId}"" = {{0}}
-                  AND ""{_n.BackgroundServiceLeaseExpiresAt}"" > {written}
+                  AND ""{_n.BackgroundServiceLeaseExpiresAt}"" > statement_timestamp()
                 RETURNING ""{_n.BackgroundServiceLeaseServiceName}"" AS service_name
             )
             SELECT h.paused_at AS server_paused_at,
@@ -306,12 +308,7 @@ public sealed class PostgresWarpSqlQueries<TContext> : IWarpSqlQueries<TContext>
                    (SELECT array_agg(service_name) FROM lease_renewed) AS renewed_leases,
                    statement_timestamp() AS database_now
             FROM heartbeat h
-            LEFT JOIN {QualifiedWorkerGroupTable()} w ON w.""{_n.WorkerGroupServerId}"" = h.id";
-
-        // Parameter names substituted once here, not on every beat (the statement is long and the heartbeat
-        // runs every few seconds on every server).
-        _heartbeatSql = HeartbeatParameterNames(HeartbeatSql("statement_timestamp()"));
-        _heartbeatLocalTimeSql = HeartbeatParameterNames(HeartbeatSql("{1}"));
+            LEFT JOIN {QualifiedWorkerGroupTable()} w ON w.""{_n.WorkerGroupServerId}"" = h.id");
 
         // Atomic activation: UPDATE ... RETURNING queue flips due rows AND streams back the
         // queue names so the caller can fire one JobEnqueued notification per distinct queue.
@@ -450,7 +447,6 @@ public sealed class PostgresWarpSqlQueries<TContext> : IWarpSqlQueries<TContext>
         DateTime now,
         long? memoryBytes,
         double? cpuPercent,
-        bool writeLocalTime,
         CancellationToken ct)
     {
         // Raw ADO.NET: the CTE+JOIN returns a flat (server_paused_at, group_id, group_paused_at
@@ -471,7 +467,7 @@ public sealed class PostgresWarpSqlQueries<TContext> : IWarpSqlQueries<TContext>
             await using var cmd = conn.CreateCommand();
 
             cmd.Transaction = context.Database.CurrentTransaction?.GetDbTransaction();
-            cmd.CommandText = writeLocalTime ? _heartbeatLocalTimeSql : _heartbeatSql;
+            cmd.CommandText = _heartbeatSql;
             AddParameter(cmd, serverId);
             AddParameter(cmd, now);
             AddParameter(cmd, (object?)memoryBytes ?? DBNull.Value);
@@ -691,11 +687,10 @@ public sealed class PostgresWarpSqlQueries<TContext> : IWarpSqlQueries<TContext>
     {
         if (names.Count == 0)
         {
-            return new ClusterTaskClaims([], LegacyServersAlive: false);
+            return new ClusterTaskClaims([]);
         }
 
         var tasks = new List<ClusterTaskState>(names.Count);
-        var legacy = false;
         var others = false;
         await ReadAsync(
             context,
@@ -707,13 +702,12 @@ public sealed class PostgresWarpSqlQueries<TContext> : IWarpSqlQueries<TContext>
             ],
             x =>
             {
-                tasks.Add(new ClusterTaskState(x.GetString(0), x.GetBoolean(1), TimeSpan.FromSeconds(x.GetDouble(2))) { Scheduled = x.GetBoolean(5) });
-                legacy |= x.GetBoolean(3);
-                others |= x.GetBoolean(4);
+                tasks.Add(new ClusterTaskState(x.GetString(0), x.GetBoolean(1), TimeSpan.FromSeconds(x.GetDouble(2))) { Scheduled = x.GetBoolean(4) });
+                others |= x.GetBoolean(3);
             },
             ct);
 
-        return new ClusterTaskClaims(tasks, legacy) { OtherServersAlive = others };
+        return new ClusterTaskClaims(tasks) { OtherServersAlive = others };
     }
 
     public async Task<bool> RequestClusterTaskRunAsync(DbContext context, string name, Guid serverId, CancellationToken ct)

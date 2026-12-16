@@ -11,6 +11,10 @@ export default defineConfig({
   test: {
     environment: 'happy-dom',
     globals: true,
+    // Node has its own localStorage / sessionStorage globals (on by default since Node 25), and its localStorage is
+    // undefined without --localstorage-file. Vitest does not replace a global that already exists, so the tests got
+    // Node's instead of happy-dom's. This turns Node's off in the test workers.
+    execArgv: ['--no-experimental-webstorage'],
     // Pinned so local-time and number formatting read the same on a developer machine and in CI; tests that are about
     // local time switch to a DST zone themselves (lib/timeZone.testUtils.ts).
     env: { TZ: 'UTC' },

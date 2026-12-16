@@ -161,7 +161,7 @@ builder.Services.AddWarpServer<AppDbContext>(opt =>
 | Option | Type | Default | Description |
 |--------|------|---------|-------------|
 | `Threshold` | `int` | `3` | Consecutive failures before the circuit opens |
-| `Duration` | `TimeSpan` | `1 minute` | How long the circuit stays open before the half-open probe window |
+| `Duration` | `TimeSpan` | `1 minute` | How long the circuit stays open before the half-open probe window. Also how long a probe may go unanswered before another job takes it over (at least 1 minute) |
 | `ResetJitter` | `TimeSpan` | `10 seconds` | Jitter added to each rescheduled `ScheduleTime` so rescheduled jobs don't all hit the downstream at the exact moment the circuit expires |
 
 Overrides on `[CircuitBreaker]` — on the handler class or on the job/message type, handler first — use `Group`, `Threshold`, `DurationSeconds`, and `ResetJitterSeconds`; there is no enqueue-time rung for the breaker (see [Precedence](/docs/features/circuit-breaker#contract-or-handler)). The `CircuitBreakerState` entity is part of Warp's base schema (registered by `AddWarp` unconditionally), so no separate migration is required when you turn the addon on. See [Circuit Breaker](/docs/features/circuit-breaker) for details.

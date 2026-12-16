@@ -1,4 +1,5 @@
 using System.Data.Common;
+using System.Globalization;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -17,6 +18,7 @@ namespace Warp.Worker;
 /// finished it (the write is skipped once the row is no longer that run's, <see cref="JobRunOwner"/>),
 /// the counters to insert, and the log entries to insert (final state log + any drained handler logs). The
 /// per-type / per-handler statistics travel as one <see cref="JobStatSample"/>, expanded into keys at the flush.
+/// <c>IfCancelled</c> is set on a failed or requeued completion: how it ends if its job was deleted meanwhile.
 /// </summary>
 internal readonly record struct PendingCompletion(
     Job Job,
@@ -24,7 +26,8 @@ internal readonly record struct PendingCompletion(
     IReadOnlyList<Counter> Counters,
     IReadOnlyList<JobLog> Logs,
     ErrorOccurrence? Occurrence = null,
-    JobStatSample? Stats = null);
+    JobStatSample? Stats = null,
+    PendingCancellation? IfCancelled = null);
 
 /// <summary>
 /// What a flush took, for the wake that follows it (rule 6.11): the distinct parents of the flushed
@@ -85,6 +88,9 @@ internal sealed class CompletionBatch
     private readonly TimeSpan _flushInterval;
     private DateTimeOffset? _firstEntryTimestamp;
 
+    // Set only on a batch from OpenForLateCompletions: the context it writes through, instead of one per statement.
+    private DbContext? _heldContext;
+
     // Numbers each buffer: a drain ends the current one. A flush timer is started for one buffer and
     // must not flush a later one, which may be only a moment old.
     private long _generation;
@@ -110,6 +116,22 @@ internal sealed class CompletionBatch
         _flushInterval = flushInterval;
         _buffer = new List<PendingCompletion>(_batchSize);
         BackpressureThreshold = backpressureThreshold ?? Math.Max(MaxBuffersPerStatement * _batchSize, MinBackpressureThreshold);
+    }
+
+    /// <summary>
+    /// A second batch that writes through one context opened now, for completions that arrive once the host's
+    /// service provider is disposed and nothing can be resolved any more (#446). One flush at a time: they
+    /// share the context. Disposing <paramref name="scope"/> gives the context back.
+    /// </summary>
+    internal CompletionBatch OpenForLateCompletions(out IDisposable scope)
+    {
+        var held = _scopeFactory.CreateScope();
+        scope = held;
+
+        return new CompletionBatch(_scopeFactory, _timeProvider, _logger, _exceptionClassifier, _batchSize, _flushInterval, _counterBuffer, _completeJobs, BackpressureThreshold)
+        {
+            _heldContext = held.ServiceProvider.GetRequiredService<IWarpServerContext>().Context,
+        };
     }
 
     // A statement writes at most this many buffers' worth of jobs, and past the same number of buffers
@@ -281,12 +303,15 @@ internal sealed class CompletionBatch
         // before falling through to the split-on-failure path so we don't fragment the batch
         // unnecessarily on a contention spike.
         var attempt = 0;
+        List<PendingCompletion>? refused = null;
         while (true)
         {
             try
             {
-                using var scope = _scopeFactory.CreateScope();
-                var context = scope.ServiceProvider.GetRequiredService<IWarpServerContext>().Context;
+                // A held context still tracks what its last statement saved.
+                _heldContext?.ChangeTracker.Clear();
+                using var scope = _heldContext is null ? _scopeFactory.CreateScope() : null;
+                var context = _heldContext ?? scope!.ServiceProvider.GetRequiredService<IWarpServerContext>().Context;
 
                 // The jobs and their log rows go in one set-based statement (rule 6.13), not through the
                 // change tracker, which writes one UPDATE and one INSERT per row. Only an error-grouping
@@ -342,6 +367,15 @@ internal sealed class CompletionBatch
                 {
                     if (writtenIds != null && !writtenIds.Contains(entries[i].Job.Id))
                     {
+                        // Refused because its job was deleted while it ran, or because the row is not this
+                        // run's: the write below tells which (#490).
+                        if (entries[i].IfCancelled is { } ifCancelled)
+                        {
+                            (refused ??= []).Add(AsCancelled(entries[i], ifCancelled));
+
+                            continue;
+                        }
+
                         _logger.LogInformation(
                             "Discarding the completion of job {jobId}: its row no longer exists, or was taken back and claimed again while this run held it",
                             entries[i].Job.Id);
@@ -368,7 +402,7 @@ internal sealed class CompletionBatch
                     _counterBuffer.Add(key, value);
                 }
 
-                return;
+                break;
             }
             catch (Exception ex) when (attempt < MaxDeadlockRetries && (_exceptionClassifier.IsTransientDeadlock(ex) || ex is DbException { IsTransient: true }))
             {
@@ -401,5 +435,30 @@ internal sealed class CompletionBatch
                 return;
             }
         }
+
+        // A statement of its own, after the batch has committed and counted, so a failure here never repeats
+        // the batch. Sent only when a failed or requeued job was refused; the second time around none is.
+        if (refused != null)
+        {
+            await FlushRangeAsync([.. refused], 0, refused.Count, cancellationToken);
+        }
+    }
+
+    // The dispatcher half of WarpWorkerService.FinalizeAsCancelled: the two move together. The error occurrence
+    // is left out because the refused write's transaction has already saved it.
+    private PendingCompletion AsCancelled(PendingCompletion entry, PendingCancellation ifCancelled)
+    {
+        var now = _timeProvider.GetUtcNow().UtcDateTime;
+        var cancelled = ifCancelled.Apply(entry.Job, now);
+        var hourSuffix = now.ToString("yyyy-MM-dd-HH", CultureInfo.InvariantCulture);
+
+        return new PendingCompletion(
+            entry.Job,
+            entry.Owner,
+            [
+                new Counter { Key = "stats:deleted", Value = 1 },
+                new Counter { Key = $"stats:deleted:{hourSuffix}", Value = 1 },
+            ],
+            [.. entry.Logs.Where(x => !PendingCancellation.IsNextAttempt(x)), cancelled]);
     }
 }

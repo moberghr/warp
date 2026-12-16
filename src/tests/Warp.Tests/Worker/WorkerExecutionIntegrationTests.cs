@@ -104,6 +104,144 @@ public abstract class WorkerExecutionIntegrationTestsBase : IntegrationTestBase
         logs.Count(x => string.Equals(x.EventType, "Processing", StringComparison.Ordinal)).ShouldBe(1, "the monitor wrote it, so the completion must not write it again");
     }
 
+    // The monitor has taken the job's "Processing" row, so the completion does not carry it, and the job
+    // finishes while the monitor's save is still on its way. The host must not report itself stopped before
+    // that save ends: the process exits next, and the row would be lost (seen on CI, where it landed after
+    // the stop because the test process lives on).
+    [TimedTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task GivenTheMonitorIsWritingAFinishedJobsProcessingLog_WhenTheServerStops_ThenTheStopWaitsForIt(bool useDispatcher)
+    {
+        var ct = Xunit.TestContext.Current.CancellationToken;
+        var barrier = new BarrierSignal();
+        var hold = new HoldMonitorLogSaveInterceptor();
+        var server = await StartAsync(useDispatcher, barrier, services => services.AddServerContextInterceptor(hold));
+        Guid jobId;
+        Task? stop = null;
+        try
+        {
+            var publisher = server.CreatePublisher();
+            jobId = await publisher.Enqueue(new BarrierRequest());
+            await publisher.SaveChangesAsync(ct);
+            await hold.Held.WaitAsync(TimeSpan.FromSeconds(5), ct);
+            barrier.CanFinish.Release();
+            await server.WaitForJobState(jobId, State.Completed, TimeSpan.FromSeconds(3));
+
+            // Act
+            var stopping = server.GetService<IHostApplicationLifetime>().ApplicationStopping;
+            var stopStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            await using var registration = stopping.Register(() => stopStarted.TrySetResult());
+            stop = StopServerAsync();
+            await stopStarted.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+
+            // Assert: everything else of an idle host stops in a few milliseconds.
+            await Should.ThrowAsync<TimeoutException>(() => stop.WaitAsync(TimeSpan.FromMilliseconds(500), ct));
+        }
+        finally
+        {
+            barrier.CanFinish.Release();
+            hold.Release();
+            await (stop ?? StopServerAsync());
+        }
+
+        await using var context = Fixture.CreateContext();
+        (await context.Set<JobLog>()
+            .Where(x => x.JobId == jobId)
+            .CountAsync(x => x.EventType == "Processing", ct)).ShouldBe(1);
+
+        async Task StopServerAsync() => await server.DisposeAsync();
+    }
+
+    // How long a finished job can be without its "Processing" row when nothing fails: until the monitor's save in
+    // flight ends. That very save writes it, not a later tick or the host's stop.
+    [TimedTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task GivenTheMonitorIsWritingAFinishedJobsProcessingLog_WhenThatSaveEnds_ThenTheRowIsThere(bool useDispatcher)
+    {
+        var ct = Xunit.TestContext.Current.CancellationToken;
+        var barrier = new BarrierSignal();
+        var hold = new HoldMonitorLogSaveInterceptor();
+        await using var server = await StartAsync(useDispatcher, barrier, services => services.AddServerContextInterceptor(hold));
+        try
+        {
+            var publisher = server.CreatePublisher();
+            var jobId = await publisher.Enqueue(new BarrierRequest());
+            await publisher.SaveChangesAsync(ct);
+            await hold.Held.WaitAsync(TimeSpan.FromSeconds(5), ct);
+            barrier.CanFinish.Release();
+            await server.WaitForJobState(jobId, State.Completed, TimeSpan.FromSeconds(3));
+            (await server.GetJobLogs(jobId)).ShouldNotContain(x => string.Equals(x.EventType, "Processing", StringComparison.Ordinal));
+
+            // Act
+            hold.Release();
+            await hold.Saved.WaitAsync(TimeSpan.FromSeconds(5), ct);
+
+            // Assert
+            (await server.GetJobLogs(jobId)).Count(x => string.Equals(x.EventType, "Processing", StringComparison.Ordinal)).ShouldBe(1);
+            hold.Saves.ShouldBe(1, "the save in flight writes the row; nothing tries it again");
+        }
+        finally
+        {
+            barrier.CanFinish.Release();
+            hold.Release();
+        }
+    }
+
+    // The monitor's save commits and still throws, as when the connection drops before the acknowledgement
+    // arrives. The rows are in the database, so a finalizing write that carried them again failed on their key:
+    // the job was left Processing, to be recovered and run a second time.
+    [TimedTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task GivenTheMonitorsLogSaveCommitsAndThenThrows_WhenTheHandlerSucceeds_ThenTheJobCompletesWithOneProcessingLog(bool useDispatcher)
+    {
+        var ct = Xunit.TestContext.Current.CancellationToken;
+        var barrier = new BarrierSignal();
+        using var capture = new CapturingLoggerProvider();
+        Guid jobId;
+        await using (var server = await StartAsync(
+            useDispatcher,
+            barrier,
+            services =>
+            {
+                services.AddServerContextInterceptor(new ThrowAfterMonitorLogSaveInterceptor());
+                services.AddSingleton<ILoggerProvider>(capture);
+            }))
+        {
+            try
+            {
+                var publisher = server.CreatePublisher();
+                jobId = await publisher.Enqueue(new BarrierRequest());
+                await publisher.SaveChangesAsync(ct);
+
+                // Logged once the monitor has decided where the rows go, so the handler cannot finish before that.
+                await WarpTestServer.WaitUntil(
+                    "The monitor's failed save",
+                    () => Task.FromResult(capture.Messages.Any(x => x.StartsWith("Failed to write the logs of", StringComparison.Ordinal))),
+                    TimeSpan.FromSeconds(5),
+                    ct);
+            }
+            finally
+            {
+                barrier.CanFinish.Release();
+            }
+
+            await server.WaitForJobState(jobId, State.Completed, TimeSpan.FromSeconds(3));
+        }
+
+        await using var context = Fixture.CreateContext();
+        var events = await context.Set<JobLog>()
+            .Where(x => x.JobId == jobId)
+            .Select(x => x.EventType)
+            .ToListAsync(ct);
+        events.Count(x => string.Equals(x, "Processing", StringComparison.Ordinal)).ShouldBe(1);
+        events.Count(x => string.Equals(x, "Completed", StringComparison.Ordinal)).ShouldBe(1);
+        events.ShouldNotContain("Failed");
+        barrier.Running.CurrentCount.ShouldBe(1, "the handler ran more than once");
+    }
+
     // The other half: a job that finishes before the monitor's first flush still gets its "Processing"
     // row, with the completion, stamped with the instant the worker took it.
     [TimedTheory]
@@ -169,6 +307,10 @@ public abstract class WorkerExecutionIntegrationTestsBase : IntegrationTestBase
         }
 
         await server.WaitForJobState(jobId, State.Completed, TimeSpan.FromSeconds(5));
+
+        // The handler can outlive a monitor tick, and then the monitor's own save writes the row, possibly just
+        // after the completion (rule 6.14).
+        await server.WaitForJobLog(jobId, "Processing");
 
         var logs = await server.GetJobLogs(jobId);
         var processing = logs.Single(x => string.Equals(x.EventType, "Processing", StringComparison.Ordinal));
@@ -556,6 +698,86 @@ public abstract class WorkerExecutionIntegrationTestsBase : IntegrationTestBase
                 services.AddSingleton(barrier);
                 configureServices?.Invoke(services);
             });
+
+    // Holds the monitor's save of a "Processing" row (rule 6.14). Single-worker finalization saves one through EF
+    // too, but always with the job itself; the dispatcher's completion is a raw statement.
+    private sealed class HoldMonitorLogSaveInterceptor : SaveChangesInterceptor
+    {
+        private readonly TaskCompletionSource _held = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource _release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource _saved = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private int _saves;
+
+        public Task Held => _held.Task;
+
+        public Task Saved => _saved.Task;
+
+        public int Saves => Volatile.Read(ref _saves);
+
+        public void Release() => _release.TrySetResult();
+
+        public override async ValueTask<InterceptionResult<int>> SavingChangesAsync(
+            DbContextEventData eventData,
+            InterceptionResult<int> result,
+            CancellationToken cancellationToken = default)
+        {
+            if (WritesProcessingLogAlone(eventData))
+            {
+                Interlocked.Increment(ref _saves);
+                _held.TrySetResult();
+                await _release.Task;
+            }
+
+            return result;
+        }
+
+        public override ValueTask<int> SavedChangesAsync(
+            SaveChangesCompletedEventData eventData,
+            int result,
+            CancellationToken cancellationToken = default)
+        {
+            if (WritesProcessingLogAlone(eventData))
+            {
+                _saved.TrySetResult();
+            }
+
+            return ValueTask.FromResult(result);
+        }
+
+        private static bool WritesProcessingLogAlone(DbContextEventData eventData)
+        {
+            var tracker = eventData.Context!.ChangeTracker;
+            var writesProcessing = tracker
+                .Entries<JobLog>()
+                .Any(x => string.Equals(x.Entity.EventType, "Processing", StringComparison.Ordinal));
+
+            return writesProcessing && !tracker.Entries<Job>().Any();
+        }
+    }
+
+    // Throws once, after the monitor's save of a "Processing" row has committed (told apart from single-worker
+    // finalization as above).
+    private sealed class ThrowAfterMonitorLogSaveInterceptor : SaveChangesInterceptor
+    {
+        private int _thrown;
+
+        public override ValueTask<int> SavedChangesAsync(
+            SaveChangesCompletedEventData eventData,
+            int result,
+            CancellationToken cancellationToken = default)
+        {
+            var tracker = eventData.Context!.ChangeTracker;
+            var wroteProcessing = tracker
+                .Entries<JobLog>()
+                .Any(x => string.Equals(x.Entity.EventType, "Processing", StringComparison.Ordinal));
+            if (wroteProcessing && !tracker.Entries<Job>().Any() && Interlocked.Exchange(ref _thrown, 1) == 0)
+            {
+                throw new TimeoutException("Injected failure: the save committed, its acknowledgement was lost");
+            }
+
+            return ValueTask.FromResult(result);
+        }
+    }
 
     // Throws once, on the statement the worker group's monitor uses to renew its running jobs' keep-alive
     // (rule 6.14). The provider SQL names its rows "beat", which nothing else does.

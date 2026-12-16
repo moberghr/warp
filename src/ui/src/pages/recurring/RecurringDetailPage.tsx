@@ -10,7 +10,7 @@ import { RelativeTime } from '@/components/RelativeTime';
 import { LoadingState, ErrorState } from '@/components/PageState';
 import { usePersistedPageSize } from '@/hooks/usePersistedPageSize';
 import { shortType, formatDateTimeMinute, shortId } from '@/utils/format';
-import { describeCron } from './recurringModel';
+import { describeCron, lastRunTime } from './recurringModel';
 import { Hint } from '@/components/ui/tooltip';
 import { decodeUrlSafeId } from '@/lib/urlSafeId';
 import type { RecurringJobDetailModel, RecurringJobHistoryModel, PagedList } from '@/types';
@@ -52,6 +52,7 @@ export default function RecurringDetailPage() {
   if (!detail) return <LoadingState />;
 
   const cronDescription = describeCron(detail.cron);
+  const lastRanAt = lastRunTime(detail);
 
   // Enable is reversible and harmless — apply immediately. Disable on a production
   // recurring job (billing sweep, reconciliation, etc.) is potentially an outage, so it
@@ -89,7 +90,7 @@ export default function RecurringDetailPage() {
             than hidden behind the tooltip the list has to rely on. */}
         {cronDescription && <span className="text-sm text-muted-foreground">{cronDescription}</span>}
         {detail.disabledAt ? (
-          <span className="inline-flex items-center rounded-full bg-orange-100 px-2.5 py-0.5 text-xs font-medium text-orange-800 dark:bg-orange-900/30 dark:text-orange-400">
+          <span className="inline-flex items-center gap-1 rounded-full bg-orange-100 px-2.5 py-0.5 text-xs font-medium text-orange-800 dark:bg-orange-900/30 dark:text-orange-400">
             Disabled <RelativeTime date={detail.disabledAt} precision="minute" />
           </span>
         ) : (
@@ -155,9 +156,11 @@ export default function RecurringDetailPage() {
                   'N/A'
                 )}
               </div>
+              {/* The newest real run, the same one the list reports — a manual Trigger counts,
+                  where the scheduler's own lastExecution would still say Never. */}
               <div>
                 <span className="text-muted-foreground">Last Execution:</span>{' '}
-                {detail.lastExecution ? <RelativeTime date={detail.lastExecution} precision="minute" display="relative" /> : 'Never'}
+                {lastRanAt ? <RelativeTime date={lastRanAt} precision="minute" display="relative" /> : 'Never'}
               </div>
             </CardContent>
           </Card>

@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.ChangeTracking;
 using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -70,10 +71,7 @@ public class WarpWorkerService<TContext> : IWarpWorkerService
     // The run id the claim stamped on the current job (#347): what a re-finalization's guard compares with.
     private Guid? _claimedRunId;
 
-    // Resolved from the first job's scope: the announcements are internal to Core, and this class's public
-    // constructor cannot take them.
-    private EnqueueAnnouncements? _announcements;
-    private bool _announcementsResolved;
+    private readonly EnqueueAnnouncements? _announcements;
 
     public WarpWorkerService(Guid workerId, IServiceScopeFactory serviceScopeFactory, ILogger<WarpWorkerService<TContext>> logger, IOptions<WarpServerConfiguration> configuration, WorkerGroupConfiguration groupConfiguration, TimeProvider timeProvider, IWarpSqlQueries<TContext> sqlQueries, IWarpNotificationTransport notificationTransport, ServerTaskSignals<TContext> signals, WarpCounterBuffer counterBuffer)
         : this(workerId, serviceScopeFactory, logger, configuration, groupConfiguration, timeProvider, sqlQueries, notificationTransport, signals, counterBuffer, monitor: null)
@@ -95,6 +93,11 @@ public class WarpWorkerService<TContext> : IWarpWorkerService
         _signals = signals;
 
         _counterBuffer = counterBuffer;
+
+        // Resolved here and not when first needed: a handler that outlived its host finishes after the service
+        // provider is disposed (#446). Not a parameter: the type is internal to Core, the constructor is public.
+        using var scope = serviceScopeFactory.CreateScope();
+        _announcements = scope.ServiceProvider.GetService<EnqueueAnnouncements>();
     }
 
     public async Task<bool> GetAndProcessJob(CancellationToken cancellationToken)
@@ -307,8 +310,15 @@ public class WarpWorkerService<TContext> : IWarpWorkerService
             PerfTrace.Mark(PerfTrace.BeginTransaction2);
             await using var endTransaction = await BeginFinalizingTransactionAsync(workerContext, job);
 
+            // As the attempt leaves them, before its outcome plans a next one (PendingCancellation).
+            PendingCancellation? ifCancelled = null;
             if (successOutcome != null)
             {
+                if (PendingCancellation.Overrides(successOutcome.State))
+                {
+                    ifCancelled = new PendingCancellation(job.ScheduleTime, job.HandlerType, incomingAttempts, durationMs, _workerId, _configuration.JobExpirationTimeout);
+                }
+
                 job.CurrentState = successOutcome.State;
                 if (successOutcome.ClearHandlerType)
                 {
@@ -334,7 +344,7 @@ public class WarpWorkerService<TContext> : IWarpWorkerService
             await SaveProgressRows(workerContext, progressCollector);
 
             PerfTrace.Mark(PerfTrace.SaveCompleted);
-            written = await CommitFinalizationAsync(workerContext, endTransaction, job);
+            written = await CommitFinalizationAsync(workerContext, endTransaction, job, ifCancelled);
         }
         catch (OperationCanceledException) when (jobCts.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
         {
@@ -358,6 +368,9 @@ public class WarpWorkerService<TContext> : IWarpWorkerService
             job.CurrentState = State.Deleted;
             job.ExpireAt = cancelNow.Add(_configuration.JobExpirationTimeout);
             ClearCancellationMode(workerContext, job);
+
+            // The monitor read the mark off the row, so this write expects it there.
+            CancellationModeOf(workerContext, job).OriginalValue = CancellationMode.Graceful;
             job.CurrentWorkerId = null;
             job.LastKeepAlive = null;
             job.RunId = null;
@@ -392,7 +405,7 @@ public class WarpWorkerService<TContext> : IWarpWorkerService
 
             await SaveProgressRows(workerContext, progressCollector);
 
-            written = await CommitFinalizationAsync(workerContext, endTransaction, job);
+            written = await CommitFinalizationAsync(workerContext, endTransaction, job, ifCancelled: null);
         }
         catch (Exception e)
         {
@@ -402,6 +415,9 @@ public class WarpWorkerService<TContext> : IWarpWorkerService
 
             // Read pipeline outcome from handler scope before disposing
             var outcome = jobContext?.Outcome;
+            var ifCancelled = PendingCancellation.Overrides(outcome?.State ?? State.Failed)
+                ? new PendingCancellation(job.ScheduleTime, job.HandlerType, incomingAttempts, errorDurationMs, _workerId, _configuration.JobExpirationTimeout)
+                : null;
             if (outcome != null)
             {
                 job.CurrentState = outcome.State;
@@ -476,7 +492,7 @@ public class WarpWorkerService<TContext> : IWarpWorkerService
 
             await SaveProgressRows(workerContext, progressCollector);
 
-            written = await CommitFinalizationAsync(workerContext, endTransaction, job);
+            written = await CommitFinalizationAsync(workerContext, endTransaction, job, ifCancelled);
         }
         finally
         {
@@ -508,19 +524,15 @@ public class WarpWorkerService<TContext> : IWarpWorkerService
         // one notification: published here, it was one round trip per job on this path, and on SQL Server
         // a fan-out to every listening process per job (~2 statements per job more than one per batch).
         var finalized = new Notification(NotificationKind.JobFinalized, FinalizedParentsPayload.Encode(job.ParentJobId, settled));
-        if (!_announcementsResolved)
-        {
-            _announcements = workerScope.ServiceProvider.GetService<EnqueueAnnouncements>();
-            _announcementsResolved = true;
-        }
-
         if (_announcements is { IsActive: true })
         {
             _announcements.Announce([finalized]);
         }
         else
         {
-            await NotificationDispatch.FireAsync(_notificationTransport, [finalized], cancellationToken);
+            // No relay, or it stopped with the host before this handler returned (#446). Not the stopping token:
+            // it has fired by then, and the job is already committed.
+            await NotificationDispatch.FireAsync(_notificationTransport, [finalized], CancellationToken.None);
         }
 
         PerfTrace.Mark(PerfTrace.Done);
@@ -535,15 +547,38 @@ public class WarpWorkerService<TContext> : IWarpWorkerService
     /// claimed again carries another run id, so the save updates nothing and EF reports a concurrency
     /// conflict, as it does for a row deleted while the job ran. Nothing of this attempt is then written or
     /// counted: the row belongs to the new run, or to nobody.
+    /// <para>
+    /// The cancellation mode is a token too (#490), so a job deleted while it ran, which the attempt does not
+    /// know, is a conflict as well. The first conflict is therefore answered by one more save that expects the
+    /// mark, with a failed or requeued attempt turned into a deletion (<paramref name="ifCancelled"/>); only a
+    /// second one means the row is not this run's. An attempt nobody cancelled sends what it always sent.
+    /// </para>
     /// </summary>
-    private async Task<bool> CommitFinalizationAsync(DbContext workerContext, IDbContextTransaction transaction, Job job)
+    private async Task<bool> CommitFinalizationAsync(DbContext workerContext, IDbContextTransaction transaction, Job job, PendingCancellation? ifCancelled)
     {
+        if (ifCancelled != null && CancellationModeOf(workerContext, job).OriginalValue != CancellationMode.None)
+        {
+            FinalizeAsCancelled(workerContext, job, ifCancelled);
+        }
+
         try
         {
             await workerContext.SaveChangesAsync(default);
         }
         catch (DbUpdateConcurrencyException ex) when (ConcurrencyConflicts.IsRowConflict(ex))
         {
+            var mode = CancellationModeOf(workerContext, job);
+            if (mode.OriginalValue == CancellationMode.None)
+            {
+                // The log rows may have gone out in the same command as the refused update, so this
+                // transaction is given up and everything is sent again.
+                await transaction.RollbackAsync(default);
+                mode.OriginalValue = CancellationMode.Graceful;
+                await using var second = await workerContext.Database.BeginTransactionAsync(default);
+
+                return await CommitFinalizationAsync(workerContext, second, job, ifCancelled);
+            }
+
             ClearStaged();
             _logger.LogInformation(
                 "Discarding the completion of job {jobId}: its row no longer exists, or was taken back and claimed again while this run held it",
@@ -557,6 +592,26 @@ public class WarpWorkerService<TContext> : IWarpWorkerService
         CommitStagedCounters();
 
         return true;
+    }
+
+    // The single-worker half of what CompletionBatch does with a refused completion: the two move together.
+    // The failure's own log row and its error occurrence stay, since the handler did throw.
+    private void FinalizeAsCancelled(DbContext context, Job job, PendingCancellation ifCancelled)
+    {
+        var now = _timeProvider.GetUtcNow().UtcDateTime;
+        foreach (var log in _finalizationLogs.Where(PendingCancellation.IsNextAttempt))
+        {
+            context.Entry(log).State = EntityState.Detached;
+        }
+
+        _finalizationLogs.RemoveAll(PendingCancellation.IsNextAttempt);
+
+        var cancelled = ifCancelled.Apply(job, now);
+        context.Set<JobLog>().Add(cancelled);
+        _finalizationLogs.Add(cancelled);
+
+        ClearStaged();
+        AddCounters("stats:deleted", $"stats:deleted:{now.ToString("yyyy-MM-dd-HH", CultureInfo.InvariantCulture)}");
     }
 
     private static async Task ExecuteJob(Job job, IServiceProvider provider, CancellationToken cancellationToken)
@@ -589,8 +644,12 @@ public class WarpWorkerService<TContext> : IWarpWorkerService
     private static void ClearCancellationMode(DbContext context, Job job)
     {
         job.CancellationMode = CancellationMode.None;
-        context.Entry(job).Property(x => x.CancellationMode).IsModified = true;
+        CancellationModeOf(context, job).IsModified = true;
     }
+
+    // By name: the lambda form builds an expression tree on every call, and this runs for every job.
+    private static PropertyEntry<Job, CancellationMode> CancellationModeOf(DbContext context, Job job) =>
+        context.Entry(job).Property<CancellationMode>(nameof(Job.CancellationMode));
 
     /// <summary>
     /// Finalizes job state: clears worker fields, adds counters and log entry.

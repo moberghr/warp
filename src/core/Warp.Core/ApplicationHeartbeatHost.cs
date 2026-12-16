@@ -26,9 +26,7 @@ namespace Warp.Core;
 /// <c>LastHeartbeatAt</c> is compared by the servers' <c>ExpirationCleanup</c> on the database's clock (rule
 /// 2.20), so with a database provider registered the beat writes the DATABASE's time, in one statement: a
 /// process whose own clock lags the database's by more than <c>ApplicationInstanceStaleGrace</c> was swept while
-/// alive. While a server from before 8.0 is alive (a <c>Server</c> row without <c>CoordinationVersion</c>) it
-/// writes this process's own time instead, as 7.7 did, because such a server sweeps on its own clock; the same
-/// statement decides. Without a provider (EF only) it keeps the local time.
+/// alive. Without a provider (EF only) it keeps the local time.
 /// </para>
 /// </summary>
 internal sealed class ApplicationHeartbeatHost<TContext> : BackgroundService
@@ -185,7 +183,7 @@ internal sealed class ApplicationHeartbeatHost<TContext> : BackgroundService
             && scope.ServiceProvider.GetService<IWarpSqlQueries<TContext>>() is not null;
         if (_databaseTime)
         {
-            await BeatAtDatabaseTimeAsync(context, now, snapshot, ct);
+            await BeatAtDatabaseTimeAsync(context, snapshot, ct);
         }
 
         await RecordDeployAsync(context, now, ct);
@@ -224,7 +222,7 @@ internal sealed class ApplicationHeartbeatHost<TContext> : BackgroundService
 
         if (_databaseTime)
         {
-            if (await BeatAtDatabaseTimeAsync(context, now, snapshot, ct) == 0)
+            if (await BeatAtDatabaseTimeAsync(context, snapshot, ct) == 0)
             {
                 WarnSweptOnce();
             }
@@ -248,22 +246,17 @@ internal sealed class ApplicationHeartbeatHost<TContext> : BackgroundService
     }
 
     // One statement. DateTime.UtcNow inside the update is the DATABASE's clock (GETUTCDATE() / now()), not this
-    // process's: deliberately, see the class summary. While a server from before 8.0 is alive the same statement
-    // writes this process's time instead (rule 2.20) — REMOVE that branch in the release after 8.x. Returns the
-    // rows updated: zero when the instance was swept.
-    private Task<int> BeatAtDatabaseTimeAsync(DbContext context, DateTime now, ProcessCpuTracker.Snapshot? snapshot, CancellationToken ct)
+    // process's: deliberately, see the class summary. Returns the rows updated: zero when the instance was swept.
+    private Task<int> BeatAtDatabaseTimeAsync(DbContext context, ProcessCpuTracker.Snapshot? snapshot, CancellationToken ct)
     {
         var cpuPercent = snapshot?.CpuPercent;
         var workingSet = snapshot?.WorkingSet;
-        var servers = context.Set<Server>();
 
         return context.Set<ApplicationInstance>()
             .Where(x => x.Id == _instanceId)
             .ExecuteUpdateAsync(
                 x => x
-                    .SetProperty(
-                        y => y.LastHeartbeatAt,
-                        y => servers.Any(z => z.CoordinationVersion == null) ? now : DateTime.UtcNow)
+                    .SetProperty(y => y.LastHeartbeatAt, y => DateTime.UtcNow)
                     .SetProperty(y => y.CpuUsagePercent, cpuPercent)
                     .SetProperty(y => y.MemoryWorkingSetBytes, workingSet),
                 ct);

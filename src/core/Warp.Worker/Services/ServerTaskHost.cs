@@ -43,6 +43,8 @@ public sealed class ServerTaskHost<TContext> : BackgroundService
     {
     }
 
+    // lockProvider is not used: tasks take a lease, not a lock (rule 6.23). It stays so the public constructors
+    // keep their signatures.
     public ServerTaskHost(
         IServiceScopeFactory scopes,
         IWarpLockProvider lockProvider,
@@ -55,7 +57,7 @@ public sealed class ServerTaskHost<TContext> : BackgroundService
         _startupGate = startupGate;
         var logger = loggerFactory.CreateLogger<ServerTaskHost<TContext>>();
         var signalInterval = configuration.Value.ServerTaskSignalInterval ?? TimeSpan.Zero;
-        _runner = new ServerTaskRunner<TContext>(scopes, lockProvider);
+        _runner = new ServerTaskRunner<TContext>(scopes);
 
         using (var metadataScope = scopes.CreateScope())
         {
@@ -87,8 +89,7 @@ public sealed class ServerTaskHost<TContext> : BackgroundService
                 configuration.Value.ServerId,
                 loggerFactory.CreateLogger<ClusterTaskScheduler<TContext>>(),
                 signalInterval,
-                configuration.Value.HealthCheckTimeout,
-                (time as DatabaseClock)?.LegacyServers);
+                configuration.Value.HealthCheckTimeout);
 
             foreach (var (name, channels) in _scheduler.Subscriptions)
             {
@@ -155,9 +156,7 @@ public sealed class ServerTaskHost<TContext> : BackgroundService
                 $"Server task {typeof(TTask).Name} is not run by this host: it is not registered as IServerTask, or its DefaultInterval is null.");
         }
 
-        var (_, message) = await _runner.RunAsync(info, underLegacyLock: false, ct);
-
-        return message;
+        return await _runner.RunAsync(info, ct);
     }
 
     // Test-only: the loops of this server's own tasks.

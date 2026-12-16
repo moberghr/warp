@@ -190,24 +190,28 @@ public abstract class BatchedCompletionIntegrationTestsBase : IntegrationTestBas
             // The flusher's final flush is the only path that can persist the 4 buffered
             // completions — the parked handler keeps the idle trigger from firing.
             await server.DisposeAsync();
-
-            // Release the orphaned handler so its task doesn't keep waiting after the host is
-            // gone. The post-handler code may observe disposed scopes, but nothing awaits it.
-            barrier.CanFinish.Release();
         }
 
-        // Assert — the 4 short jobs must reach Completed via the shutdown-flush path. The 5th
-        // (barrier) is the in-flight orphan; it stays Processing because its handler was still
-        // parked when shutdown returned. StaleJobRecovery would clean it up in production.
-        var ctx = Fixture.CreateContext();
-        var jobs = await ctx.Set<Job>()
-            .Where(j => j.Queue == isolatedQueue)
-            .OrderBy(j => j.CreateTime)
-            .AsNoTracking()
-            .ToListAsync(Xunit.TestContext.Current.CancellationToken);
-        jobs.Count.ShouldBe(5);
-        jobs.Take(4).ShouldAllBe(j => j.CurrentState == State.Completed);
-        jobs[4].CurrentState.ShouldBe(State.Processing);
+        try
+        {
+            // Assert — the 4 short jobs must reach Completed via the shutdown-flush path. The 5th
+            // (barrier) is the in-flight orphan; it stays Processing because its handler was still
+            // parked when shutdown returned. StaleJobRecovery would clean it up in production.
+            var ctx = Fixture.CreateContext();
+            var jobs = await ctx.Set<Job>()
+                .Where(j => j.Queue == isolatedQueue)
+                .OrderBy(j => j.CreateTime)
+                .AsNoTracking()
+                .ToListAsync(Xunit.TestContext.Current.CancellationToken);
+            jobs.Count.ShouldBe(5);
+            jobs.Take(4).ShouldAllBe(j => j.CurrentState == State.Completed);
+            jobs[4].CurrentState.ShouldBe(State.Processing);
+        }
+        finally
+        {
+            // Only now: a handler that returns after the host is gone still has its completion written (#446).
+            barrier.CanFinish.Release();
+        }
 
         // The released orphan's worker goes on after the host is gone; wait for it to end before returning.
         (await server.WaitForWorkToEndAsync(TimeSpan.FromSeconds(5)))

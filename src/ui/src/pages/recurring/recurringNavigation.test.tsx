@@ -6,13 +6,16 @@ import type { AxiosResponse } from 'axios';
 import api from '@/api/client';
 import { createDemoAdapter } from '@/demo/adapter';
 import * as data from '@/demo/data';
+import { recurringJobs } from '@/demo/data';
+import { absoluteLabel } from '@/utils/format';
 import RecurringPage from './RecurringPage';
 import RecurringDetailPage from './RecurringDetailPage';
 
 // Rendering coverage for the recurring surfaces, driven against the demo mock adapter. Proves the
-// three behaviours the pages promise: cron-derived instants render to the MINUTE, a disabled
-// definition hides its next execution but KEEPS its last one, and the last run is reachable from the
-// list — except when its job row has been cleaned up, where it must not be a link.
+// behaviours the pages promise: the recurring instants render to the MINUTE, a disabled definition
+// hides its next execution but KEEPS its last one, the last run is reachable from the list — except
+// when its job row has been cleaned up, where it must not be a link — and the Last Execution time is
+// the same run as the Last Result, a manual trigger included.
 beforeAll(() => {
   api.defaults.adapter = createDemoAdapter(false);
 });
@@ -298,9 +301,68 @@ describe('recurring list', () => {
         .filter((a) => a.getAttribute('href')?.startsWith('/detail/')).length,
     ).toBe(0);
   });
+
+  it('a definition only ever triggered manually shows when it ran, linked', async () => {
+    renderAt('/recurring');
+
+    // 'Nightly Summary' is issue #472's case: the scheduler never fired it (lastExecution is null),
+    // someone clicked Trigger, and the run completed. The cell used to read "Never" beside a result.
+    const row = await rowFor('Nightly Summary');
+    const last = cell(row, CellIndex.lastExecution);
+
+    expect(within(last).queryByText('Never')).toBeNull();
+    expect(within(row).getByText('Completed')).toBeTruthy();
+
+    // The timestamp and the Last Result badge both open the manual run's job.
+    const lastRunLinks = within(row)
+      .getAllByRole('link')
+      .filter((a) => a.getAttribute('href')?.startsWith('/detail/'));
+
+    expect(lastRunLinks.length).toBe(2);
+    expect(lastRunLinks[0].getAttribute('href')).toBe(lastRunLinks[1].getAttribute('href'));
+    expect(last.contains(lastRunLinks[0])).toBe(true);
+  });
+
+  it('a manual trigger after a scheduled run moves the last execution to the manual run', async () => {
+    renderAt('/recurring');
+
+    // 'Business Hours Sync' fired on schedule and was then triggered by hand. The cell must show the
+    // manual run's instant — the one its link and the Last Result badge belong to — not the
+    // scheduler's own lastExecution.
+    const fixture = recurringJobs.find((x) => x.name === 'Business Hours Sync')!;
+    const row = await rowFor('Business Hours Sync');
+    const last = cell(row, CellIndex.lastExecution);
+
+    hover(within(last).getByRole('link'));
+
+    expect(await screen.findByText(absoluteLabel(fixture.lastRunAt!, 'minute'))).toBeTruthy();
+    expect(absoluteLabel(fixture.lastRunAt!, 'minute')).not.toBe(absoluteLabel(fixture.lastExecution!, 'minute'));
+  });
 });
 
 describe('recurring detail', () => {
+  // The Details card's "Last Execution:" line and the history table's body rows.
+  const lastExecutionLine = async () =>
+    (await screen.findByText(/^Last Execution:/)).parentElement as HTMLElement;
+
+  const historyRows = async () => {
+    const table = (await screen.findByText('Executed')).closest('table')!;
+
+    return Array.from(table.querySelectorAll('tbody tr')) as HTMLElement[];
+  };
+
+  it('reports a definition only ever triggered manually the way the list does', async () => {
+    renderAt(`/recurring/${encode('Nightly Summary')}`);
+
+    // The scheduler never fired this one, so the line used to read "Never".
+    const line = await lastExecutionLine();
+
+    expect(line.textContent).not.toContain('Never');
+
+    // Its history holds only its manual runs.
+    expect((await historyRows()).length).toBe(2);
+  });
+
   it('history shows a preserved outcome for a firing whose job row is gone', async () => {
     renderAt(`/recurring/${encode('Daily Report')}`);
 

@@ -172,19 +172,16 @@ public sealed class BackgroundServiceHost<TContext> : BackgroundService
             // for @me immediately, before waiting on user code. This is the graceful-shutdown
             // failover lever — a hung ExecuteAsync must not strand the lease.
             // Use a short-budget CTS independent of both the host and the passed CT.
-            // Collectors first: log lines written while stopping now fail their FK, which is expected.
-            foreach (var collector in _collectors)
-            {
-                collector.MarkStopping();
-            }
+            // Collectors first: no log write may run beside the instance delete (see MarkStopping).
+            var logWritesEnded = Task.WhenAll(_collectors.Select(x => x.MarkStopping()));
 
-            _ = DeleteLeaseAndInstanceRowsAsync();
+            _ = DeleteLeaseAndInstanceRowsAsync(logWritesEnded);
         }
 
         await base.StopAsync(cancellationToken);
     }
 
-    private async Task DeleteLeaseAndInstanceRowsAsync()
+    private async Task DeleteLeaseAndInstanceRowsAsync(Task logWritesEnded)
     {
         using var cleanupCts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
 
@@ -199,6 +196,9 @@ public sealed class BackgroundServiceHost<TContext> : BackgroundService
             await ctx.Set<Warp.Core.Data.Entities.BackgroundServiceLease>()
                 .Where(x => x.HolderServerId == serverId)
                 .ExecuteDeleteAsync(cleanupCts.Token);
+
+            // Only a log write already running, never user code; the lease is gone, so failover does not wait for it.
+            await logWritesEnded.WaitAsync(cleanupCts.Token);
 
             await ctx.Set<Warp.Core.Data.Entities.BackgroundServiceInstance>()
                 .Where(x => x.ServerId == serverId)

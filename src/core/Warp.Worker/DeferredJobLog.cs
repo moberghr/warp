@@ -38,7 +38,4 @@ internal sealed class DeferredJobLog
             }
         }
     }
-
-    // Puts back a row a failed save took, unless another has been set since.
-    public void Restore(JobLog log) => Interlocked.CompareExchange(ref _log, log, null);
 }

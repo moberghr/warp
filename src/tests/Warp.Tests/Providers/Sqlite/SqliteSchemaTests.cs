@@ -165,7 +165,7 @@ public sealed class SqliteSchemaTests : IntegrationTestBase, IClassFixture<Sqlit
             "LockJobByIdWaitAsync" => InTransaction(context, () => queries.LockJobByIdWaitAsync(context, job.Id, Ct)),
             "LockJobsByIdWaitAsync" => InTransaction(context, () => queries.LockJobsByIdWaitAsync(context, [job.Id], Ct)),
             "LockAllServersAsync" => InTransaction(context, () => queries.LockAllServersAsync(context, Ct)),
-            "HeartbeatAsync" => queries.HeartbeatAsync(context, serverId, DateTime.UtcNow, null, null, writeLocalTime: false, Ct),
+            "HeartbeatAsync" => queries.HeartbeatAsync(context, serverId, DateTime.UtcNow, null, null, Ct),
             "LockLeaseByServiceNameAsync" => InTransaction(context, () => queries.LockLeaseByServiceNameAsync(context, "service", Ct)),
             "LockDefinitionByServiceNameAsync" => InTransaction(context, () => queries.LockDefinitionByServiceNameAsync(context, "service", Ct)),
             "LockRateLimitBucketByKeyAsync" => InTransaction(context, () => queries.LockRateLimitBucketByKeyAsync(context, "key", Ct)),

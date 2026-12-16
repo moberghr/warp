@@ -74,6 +74,10 @@ public abstract class ProgressReportingIntegrationTestsBase : IAsyncLifetime
             ServerId = ServerId,
             Queues = DefaultQueues,
             EnableHandlerLogging = true,
+
+            // No monitor tick, so every log row is written when GetAndProcessJob returns (rule 6.14).
+            LogFlushInterval = TimeSpan.FromMinutes(1),
+            CancellationCheckInterval = TimeSpan.FromMinutes(1),
         });
         services.AddSingleton<IOptions<WarpServerConfiguration>>(workerConfig);
         services.AddSingleton<IOptions<WarpConfiguration>>(workerConfig);

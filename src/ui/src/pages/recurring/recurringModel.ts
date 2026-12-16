@@ -3,9 +3,20 @@ import type { RecurringJobModel } from '@/types';
 
 // Pure read-side model for the recurring surfaces (the counterModel precedent), so the two cells
 // that offer the last run — the Last Execution timestamp and the Last Result badge — can never
-// disagree about whether it is openable, or about what "cleaned up" means.
+// disagree about which run they describe, whether it is openable, or what "cleaned up" means.
 
-// A last run is openable only while its Job row still exists. ExpirationCleanup keeps the newest 100
+// When the last run happened: the start of the SAME firing the Last Result badge reports (the newest
+// non-skipped one, scheduled or manual). Not the scheduler's own lastExecution, which a manual
+// trigger never moves — reading that made a definition only ever started with Trigger show "Never"
+// beside a result. lastExecution stays the fallback for a definition whose history no longer holds a
+// run (trimmed by a version whose cleanup did not yet always keep it), where it is the only record left.
+export function lastRunTime(
+  job: Pick<RecurringJobModel, 'lastRunAt' | 'lastExecution'>,
+): string | null {
+  return job.lastRunAt ?? job.lastExecution;
+}
+
+// A last run is openable only while its Job row still exists. ExpirationCleanup keeps up to 100
 // RecurringJobLog rows per definition but sweeps the jobs themselves, and deleting a Job nulls
 // RecurringJobLog.JobId (DeleteBehavior.SetNull) — so a cleaned-up run must render as plain text
 // rather than a link into a 404 detail page, even though its outcome is still known.

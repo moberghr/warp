@@ -21,7 +21,7 @@ import {
 } from '@/api/hooks/useRecurring';
 import { absoluteLabel } from '@/utils/format';
 import { encodeUrlSafeId } from '@/lib/urlSafeId';
-import { lastRunHref, isLastRunCleanedUp, isLastRunOutcomeUnknown, describeCron } from './recurringModel';
+import { lastRunHref, lastRunTime, isLastRunCleanedUp, isLastRunOutcomeUnknown, describeCron } from './recurringModel';
 import type { RecurringJobModel } from '@/types';
 import { PageHeading } from '@/components/PageHeading';
 
@@ -158,22 +158,24 @@ export default function RecurringPage() {
           ),
       },
       {
-        accessorKey: 'lastExecution',
+        id: 'lastExecution',
         header: 'Last Execution',
-        // Shown whether or not the definition is disabled — the run happened, and the scheduler's
-        // skip branch deliberately never advances LastExecution. The timestamp links to that run's
-        // job (the Last Result badge links to the same place) unless the job has been cleaned up.
+        // The time of the SAME run the Last Result column reports — the newest real firing, whether
+        // the schedule or a manual Trigger started it — so the two cells never describe different
+        // runs. Shown whether or not the definition is disabled: the run happened, and a skipped
+        // occurrence is not a run. The timestamp links to that run's job (the Last Result badge links
+        // to the same place) unless the job has been cleaned up.
         cell: ({ row }) => {
-          const { lastExecution } = row.original;
+          const ranAt = lastRunTime(row.original);
 
-          if (!lastExecution) {
+          if (!ranAt) {
             return <span className="text-sm text-muted-foreground">Never</span>;
           }
 
           // One hint per element, never a hint inside a hint: the timestamp and the swept-job note
           // share this cell's single tooltip rather than nesting two triggers.
           const swept = isLastRunCleanedUp(row.original) || isLastRunOutcomeUnknown(row.original);
-          const stamp = absoluteLabel(lastExecution, 'minute');
+          const stamp = absoluteLabel(ranAt, 'minute');
           const hint = swept ? `${stamp} · the job for this run has been cleaned up` : stamp;
           const href = lastRunHref(row.original);
 
@@ -181,11 +183,11 @@ export default function RecurringPage() {
             <Hint text={hint}>
               {href ? (
                 <Link to={href} className="text-sm text-primary hover:underline">
-                  <RelativeLabel date={lastExecution} />
+                  <RelativeLabel date={ranAt} />
                 </Link>
               ) : (
                 <span className="text-sm text-muted-foreground decoration-dotted underline-offset-4 hover:underline">
-                  <RelativeLabel date={lastExecution} />
+                  <RelativeLabel date={ranAt} />
                 </span>
               )}
             </Hint>
