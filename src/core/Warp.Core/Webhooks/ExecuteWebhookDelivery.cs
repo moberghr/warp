@@ -375,6 +375,13 @@ internal sealed class ExecuteWebhookDeliveryHandler<TContext> : IJobHandler<Exec
         {
             // Another executor created it first — exactly what was needed.
         }
+        catch (ObjectDisposedException exception)
+        {
+            // The subscriber answered after the host stopped and disposed its services (#446): no scope can be opened.
+            // The outcome is still written on this attempt's prepared context; with no endpoint row the delivery ends
+            // Exhausted rather than Parked. Letting this escape left it Pending, and the sweep sent it again.
+            _logger.LogWarning(exception, "Could not create the endpoint row for webhook group {GroupName}; the host has stopped", groupName);
+        }
     }
 
     // A tracked success recovers a Failing endpoint, and the endpoint monitor then releases its parked deliveries.

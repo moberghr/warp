@@ -22,6 +22,8 @@ namespace Warp.Tests.Webhooks;
 [GenerateDatabaseTests(SerializeInCollection = "HeavyIntegration")]
 public abstract class WebhookLateAttemptTestsBase : IntegrationTestBase
 {
+    private const string Group = "orders";
+
     protected WebhookLateAttemptTestsBase(IDatabaseFixture fixture)
         : base(fixture)
     {
@@ -38,6 +40,66 @@ public abstract class WebhookLateAttemptTestsBase : IntegrationTestBase
     [InlineData(false, false)]
     public async Task Attempt_SubscriberAnswersAfterTheHostIsGone_ItsOutcomeIsRecorded(bool useDispatcher, bool succeeds)
     {
+        var (delivery, warnings) = await RunLateAttemptAsync(
+            useDispatcher,
+            succeeds ? HttpStatusCode.OK : HttpStatusCode.InternalServerError,
+            succeeds ? [] : [TimeSpan.FromHours(1)],
+            trackEndpointHealth: false,
+            endpointRowExists: false);
+
+        delivery.AttemptCount.ShouldBe(1);
+        if (succeeds)
+        {
+            delivery.Status.ShouldBe(WebhookDeliveryStatus.Delivered, warnings);
+            delivery.NextAttemptAt.ShouldBeNull();
+        }
+        else
+        {
+            // Staging the retry job runs the publish pipeline, which resolves from the disposed provider, so the outcome
+            // is not written: the row stays Pending under the retry time the claim stamped, and the stuck-delivery sweep
+            // sends the retry once that time plus WebhookStuckDeliveryGrace has passed. Late, not lost, not doubled.
+            delivery.Status.ShouldBe(WebhookDeliveryStatus.Pending);
+            delivery.NextAttemptAt.ShouldNotBeNull();
+            delivery.NextAttemptAt.Value.ShouldBeGreaterThan(DateTime.UtcNow.AddMinutes(30));
+        }
+    }
+
+    // A tracked delivery's last attempt fails after the host had gone. Its endpoint row cannot be created any more (no
+    // scope), but the outcome is still written: Parked when the row was there, Exhausted when it was not. Never left
+    // Pending, which the stuck-delivery sweep would POST again.
+    [TimedTheory]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    public async Task TrackedLastAttempt_FailsAfterTheHostIsGone_IsSettledNotResent(bool useDispatcher, bool endpointRowExists)
+    {
+        var (delivery, warnings) = await RunLateAttemptAsync(
+            useDispatcher,
+            HttpStatusCode.InternalServerError,
+            [],
+            trackEndpointHealth: true,
+            endpointRowExists);
+
+        delivery.AttemptCount.ShouldBe(1);
+        delivery.Status.ShouldBe(endpointRowExists ? WebhookDeliveryStatus.Parked : WebhookDeliveryStatus.Exhausted, warnings);
+        delivery.NextAttemptAt.ShouldBeNull();
+    }
+
+    private async Task<(WebhookDelivery Delivery, string Warnings)> RunLateAttemptAsync(
+        bool useDispatcher,
+        HttpStatusCode status,
+        IReadOnlyList<TimeSpan> retrySchedule,
+        bool trackEndpointHealth,
+        bool endpointRowExists)
+    {
+        if (endpointRowExists)
+        {
+            await using var seed = Fixture.CreateContext();
+            seed.Set<WebhookEndpoint>().Add(new WebhookEndpoint { Name = Group, State = WebhookEndpointState.Healthy, CreatedAt = DateTime.UtcNow });
+            await seed.SaveChangesAsync(Ct);
+        }
+
         var barrier = new BarrierSignal();
         var logs = new CapturingLoggerProvider();
         var server = await WarpTestServer.StartAsync(
@@ -48,14 +110,14 @@ public abstract class WebhookLateAttemptTestsBase : IntegrationTestBase
                 cfg.WorkerCount = 1;
                 cfg.PrefetchCount = 0;
                 cfg.Queues = ["default"];
-                cfg.AddWebhooks();
+                cfg.AddWebhooks(w => w.TrackEndpointHealth = trackEndpointHealth);
             },
             configureServices: services =>
             {
                 services.AddSingleton<ILoggerProvider>(logs);
                 services.Configure<HostOptions>(x => x.ShutdownTimeout = TimeSpan.FromMilliseconds(500));
                 services.AddHttpClient(WebhookConstants.AdapterName)
-                    .ConfigurePrimaryHttpMessageHandler(() => new PinnedHandler(barrier, succeeds ? HttpStatusCode.OK : HttpStatusCode.InternalServerError));
+                    .ConfigurePrimaryHttpMessageHandler(() => new PinnedHandler(barrier, status));
             });
 
         Guid deliveryId;
@@ -68,7 +130,8 @@ public abstract class WebhookLateAttemptTestsBase : IntegrationTestBase
                     Url = "https://example.test/hook",
                     EventType = "order.created",
                     Payload = "{\"order\":42}",
-                    RetrySchedule = succeeds ? [] : [TimeSpan.FromHours(1)],
+                    Group = Group,
+                    RetrySchedule = retrySchedule,
                 },
                 Ct);
             (await barrier.Running.WaitAsync(TimeSpan.FromSeconds(5), Ct)).ShouldBeTrue("the attempt never reached the subscriber");
@@ -88,27 +151,13 @@ public abstract class WebhookLateAttemptTestsBase : IntegrationTestBase
         barrier.CanFinish.Release();
         (await server.WaitForWorkToEndAsync(TimeSpan.FromSeconds(5))).ShouldBeTrue("the orphaned worker did not finish");
 
-        // Assert
         var delivery = await Fixture.CreateContext().Set<WebhookDelivery>()
             .AsNoTracking()
             .Where(x => x.Id == deliveryId)
             .SingleAsync(Ct);
         var warnings = string.Join(Environment.NewLine, logs.Logs.Skip(loggedBefore).Where(x => x.Level >= LogLevel.Warning).Select(x => $"{x.Message} {x.Exception}"));
-        delivery.AttemptCount.ShouldBe(1);
-        if (succeeds)
-        {
-            delivery.Status.ShouldBe(WebhookDeliveryStatus.Delivered, warnings);
-            delivery.NextAttemptAt.ShouldBeNull();
-        }
-        else
-        {
-            // Staging the retry job runs the publish pipeline, which resolves from the disposed provider, so the outcome
-            // is not written: the row stays Pending under the retry time the claim stamped, and the stuck-delivery sweep
-            // sends the retry once that time plus WebhookStuckDeliveryGrace has passed. Late, not lost, not doubled.
-            delivery.Status.ShouldBe(WebhookDeliveryStatus.Pending);
-            delivery.NextAttemptAt.ShouldNotBeNull();
-            delivery.NextAttemptAt.Value.ShouldBeGreaterThan(DateTime.UtcNow.AddMinutes(30));
-        }
+
+        return (delivery, warnings);
     }
 
     /// <summary>Holds the response until the test lets it go, then answers with the status it was given.</summary>
