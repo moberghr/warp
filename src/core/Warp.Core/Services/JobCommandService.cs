@@ -763,22 +763,18 @@ public class JobCommandService<TContext> : IJobCommandService
             }
         }
 
-        // Step 2: Lock each parent and bump JobCount. Sorted iteration — concurrent
-        // BulkRequeueJobs callers walk parents in PK order, so no two callers can hold
-        // parent locks in opposing orders, eliminating the cross-caller deadlock cycle.
-        foreach (var (parentId, affectedCount) in perParentAffected.OrderBy(kvp => kvp.Key))
+        // Step 2: lock the parents, in id order in one statement as the children, and bump JobCount. Set-based: the
+        // values come from the rows under the lock, never from a parent an earlier chunk or the application tracks.
+        if (perParentAffected.Count > 0)
         {
-            var parent = await LockJobAsync(parentId);
-            if (parent == null)
-            {
-                continue;
-            }
+            await _sqlQueries.LockJobsByIdWaitAsync(_context, [.. perParentAffected.Keys.Order()], default);
 
-            parent.JobCount += affectedCount;
-            if (parent.CurrentState == State.Completed || parent.CurrentState == State.Failed)
+            var groups = perParentAffected.GroupBy(
+                x => (Requeued: x.Value, IsBatch: parentKinds.GetValueOrDefault(x.Key) == JobKind.Batch),
+                x => x.Key);
+            foreach (var group in groups)
             {
-                parent.CurrentState = parent.Kind == JobKind.Batch ? State.Awaiting : State.Processing;
-                parent.ExpireAt = null;
+                await ReopenParentsAsync([.. group.Order()], group.Key.Requeued, group.Key.IsBatch ? State.Awaiting : State.Processing);
             }
         }
 
@@ -788,19 +784,41 @@ public class JobCommandService<TContext> : IJobCommandService
         return (result, queues, flippedForMeter);
     }
 
-    // Locks a job's row and returns it as it is under the lock. For a job the context already tracks (an earlier chunk,
-    // an earlier call in the scope) EF returns that instance with the values it had then, and what another caller
-    // committed since would be overwritten (a parent's JobCount) or decided on (a state), so it is read again. One with
-    // unsaved changes is the application's own, on its own context: reading it again would drop them.
+    // Each parent waits for that many more children, and one that had ended runs again, as in RequeueJob.
+    private Task<int> ReopenParentsAsync(Guid[] parentIds, int requeued, State reopened) =>
+        _context.Set<Job>()
+            .Where(x => parentIds.Contains(x.Id))
+            .ExecuteUpdateAsync(s => s
+                .SetProperty(j => j.JobCount, j => j.JobCount + requeued)
+                .SetProperty(j => j.ExpireAt, j => j.CurrentState == State.Completed || j.CurrentState == State.Failed ? null : j.ExpireAt)
+                .SetProperty(j => j.CurrentState, j => j.CurrentState == State.Completed || j.CurrentState == State.Failed ? reopened : j.CurrentState));
+
+    // Locks a job's row and returns it as it is under the lock. For a job the context already tracks (an earlier call
+    // in the scope, or the application on its own context) EF returns that instance with the values it had then, and
+    // what another caller committed since would be overwritten (a parent's JobCount) or decided on (a state). So its
+    // values are read again, except those the application changed and has not saved. Looking for a tracked job scans
+    // the change tracker: for one job and its parent, not for a chunk.
     private async Task<Job?> LockJobAsync(Guid jobId)
     {
         var tracked = _context.ChangeTracker.Entries<Job>()
-            .Where(x => x.State == EntityState.Unchanged)
+            .Where(x => x.State is EntityState.Unchanged or EntityState.Modified)
             .FirstOrDefault(x => x.Entity.Id == jobId);
         var job = await _sqlQueries.LockJobByIdWaitAsync(_context, jobId, default);
-        if (job != null && tracked != null)
+        if (job == null || tracked == null)
         {
-            await tracked.ReloadAsync();
+            return job;
+        }
+
+        var stored = await tracked.GetDatabaseValuesAsync();
+        foreach (var property in tracked.Properties.Where(x => !x.IsModified))
+        {
+            var value = stored![property.Metadata];
+            if (!Equals(property.CurrentValue, value))
+            {
+                property.OriginalValue = value;
+                property.CurrentValue = value;
+                property.IsModified = false;
+            }
         }
 
         return job;

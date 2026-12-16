@@ -1122,6 +1122,29 @@ public abstract class JobCommandServiceTestsBase : IAsyncLifetime
         parent.CurrentState.ShouldBe(State.Awaiting);
     }
 
+    // The application tracks the batch on its own context with an unsaved edit to something else. Its JobCount still
+    // comes from the row as it is under the lock, and the edit is kept and saved with the requeue.
+    [TimedTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Requeue_ParentTrackedWithAnUnsavedEdit_KeepsTheEditAndTheOtherCallersCount(bool bulk)
+    {
+        var ct = Xunit.TestContext.Current.CancellationToken;
+        var (parentId, childIds) = await SeedBatchWithTwoFailedChildrenAsync();
+        await using var context = _fixture.CreateContext();
+        var tracked = await context.Set<Job>().SingleAsync(x => x.Id == parentId, ct);
+        tracked.Queue = "edited";
+        await AddToJobCountAsync(parentId, 5);
+        var svc = TestTasks.CreateJobCommandService(context);
+
+        await (bulk ? svc.BulkRequeueJobs([childIds[0]]) : svc.RequeueJob(childIds[0]));
+
+        var parent = await _fixture.CreateContext().Set<Job>().AsNoTracking().SingleAsync(x => x.Id == parentId, ct);
+        parent.JobCount.ShouldBe(6);
+        parent.CurrentState.ShouldBe(State.Awaiting);
+        parent.Queue.ShouldBe("edited");
+    }
+
     // The job itself is read fresh under its lock too: it started after the scope first read it, so it is cancelled.
     [TimedFact]
     public async Task CancelJob_JobStartedSinceTheScopeFirstReadIt_RequestsCancellation()
@@ -1174,7 +1197,7 @@ public abstract class JobCommandServiceTestsBase : IAsyncLifetime
         (await readCtx.Set<JobLog>().AsNoTracking().CountAsync(x => x.JobId == messageId, ct)).ShouldBe(0);
     }
 
-    // The database can also end a deadlock once the chunk has staged its logs, counters and the requeue's parent: in
+    // The database can also end a deadlock once the chunk has updated its rows and staged its logs and counters: in
     // the save, which leaves them all pending, or at the commit, after they were saved. The retry starts clean.
     [TimedTheory]
     [InlineData(false, false)]
