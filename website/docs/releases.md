@@ -36,6 +36,8 @@ sidebar_position: 6
 
 **Fix: a job deleted while it was running could still be retried.** Deleting a running job asks its worker to stop it, and the worker checks for that every `CancellationCheckInterval` (5 seconds by default). If the handler failed by itself before the next check, the request was lost: with retries left the job was scheduled again and ran again, and without them it ended `Failed`. A job put back on the queue in that window by a `Wait` mutex or semaphore, a rate limit or an open circuit ran again as well. Such a job now ends `Deleted`, with the exception of the failed attempt kept in its log, and it counts as deleted, not as failed, requeued or retried. A handler that ignores the request and completes still ends `Completed`. Both worker modes were affected, on every database. No extra database round trip for a job that nobody deleted, no migration, no configuration change. See [Job Cancellation](./features/cancellation.md). ([#490](https://github.com/moberghr/warp/issues/490))
 
+**Fix: on SQL Server with database push, a server could start on new jobs seconds late.** With `UseDispatcher = false` and several servers, every finished job is announced to every server, and each server read those announcements one per round trip. Under load they could arrive faster than they were read, so the wake for newly enqueued jobs waited behind them, and a server other than the one that enqueued the jobs stayed idle meanwhile. A server now reads everything waiting for it in one round trip. No job was lost: the other servers ran them ([#369](https://github.com/moberghr/warp/issues/369)).
+
 ## 9.1.0
 
 *2026-12-14*
