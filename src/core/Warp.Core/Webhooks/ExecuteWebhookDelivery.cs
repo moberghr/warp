@@ -185,6 +185,12 @@ internal sealed class ExecuteWebhookDeliveryHandler<TContext> : IJobHandler<Exec
         var hasRetry = attemptNumber <= delivery.RetrySchedule.Count;
         DateTime? nextAttemptAt = hasRetry ? now + delivery.RetrySchedule[attemptNumber - 1] : now;
 
+        // The subscriber may answer after the host has stopped and disposed its services (#446): the outcome is then
+        // written on this context, which must not need anything from them, or the row stays Pending and the
+        // stuck-delivery sweep sends a delivered event again. No database call. Before the claim: should it fail (the
+        // host disposed in between), no attempt has been counted, and the sweep sends this one without spending a retry.
+        LateWriteSetUp.Prepare(_context);
+
         // Claim this attempt atomically BEFORE the HTTP leg (BUG-3): two executor jobs for one delivery (a
         // stale-lease re-enqueue) both read the same (Pending, AttemptCount) and would each POST and race
         // AttemptCount. The guarded increment lets exactly one win — the loser matches zero rows and completes
@@ -195,11 +201,6 @@ internal sealed class ExecuteWebhookDeliveryHandler<TContext> : IJobHandler<Exec
         {
             return;
         }
-
-        // The subscriber may answer after the host has stopped and disposed its services (#446): the outcome is then
-        // written on this context, which must not need anything from them, or the row stays Pending and the
-        // stuck-delivery sweep sends a delivered event again. No database call.
-        LateWriteSetUp.Prepare(_context);
 
         var attempt = await TryDeliverAsync(delivery, cancellationToken);
 
