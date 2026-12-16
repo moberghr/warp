@@ -10,7 +10,6 @@ using Warp.Core.Data.Queries;
 using Warp.Core.Entities;
 using Warp.Core.Enums;
 using Warp.Core.Services;
-using Warp.Worker.Services;
 
 namespace Warp.Worker;
 
@@ -131,7 +130,7 @@ internal sealed class CompletionBatch
 
         return new CompletionBatch(_scopeFactory, _timeProvider, _logger, _exceptionClassifier, _batchSize, _flushInterval, _counterBuffer, _completeJobs, BackpressureThreshold)
         {
-            _heldContext = LateContext.Open(held),
+            _heldContext = held.ServiceProvider.GetRequiredService<IWarpServerContext>().Context,
         };
     }
 
