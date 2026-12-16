@@ -14,6 +14,12 @@ namespace Warp.Tests.Admin;
 [GenerateDatabaseTests]
 public abstract class FailedJobTypeFilterTestsBase : IAsyncLifetime
 {
+    private const string NightlyShortName = "Reports.Jobs.NightlySummaryJob";
+
+    private const string NightlyV1 = NightlyShortName + ", Reports, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null";
+
+    private const string NightlyV2 = NightlyShortName + ", Reports, Version=2.0.0.0, Culture=neutral, PublicKeyToken=null";
+
     private readonly IDatabaseFixture _fixture;
 
     protected FailedJobTypeFilterTestsBase(IDatabaseFixture fixture) => _fixture = fixture;
@@ -348,6 +354,122 @@ public abstract class FailedJobTypeFilterTestsBase : IAsyncLifetime
         result.TotalCount.ShouldBe(2);
         result.Items.ShouldAllBe(j => j.CurrentState == State.Failed);
     }
+
+    // #478: an issue's culprit is the type without its assembly (WarpTelemetry.GetShortTypeName), while the job row
+    // stores the assembly-qualified name. The lookup by that short name finds the rows in every state.
+    [TimedFact]
+    public async Task GetJobsByType_ShortTypeName_FindsAssemblyQualifiedJobsInEveryState()
+    {
+        var states = Enum.GetValues<State>();
+        var ctx = _fixture.CreateContext();
+        var expected = new List<Guid>();
+        foreach (var state in states)
+        {
+            var job = TypedJob(NightlyV1, state);
+            expected.Add(job.Id);
+            ctx.Set<Job>().Add(job);
+        }
+
+        var otherVersion = TypedJob(NightlyV2, State.Completed);
+        expected.Add(otherVersion.Id);
+        ctx.Set<Job>().Add(otherVersion);
+        ctx.Set<Job>().AddRange(NightlyLookAlikes().Select(x => TypedJob(x, State.Completed)));
+        await ctx.SaveChangesAsync(Xunit.TestContext.Current.CancellationToken);
+
+        var svc = new JobQueryService<TestContext>(_fixture.CreateContext(), TimeProvider.System);
+        var result = await svc.GetJobsByType(new BaseListRequest { Page = 0, PageSize = 100 }, NightlyShortName, null);
+
+        result.TotalCount.ShouldBe(expected.Count);
+        result.Items.Select(x => x.Id).ShouldBe(expected, ignoreOrder: true);
+        result.Items.Select(x => x.CurrentState).Distinct().ShouldBe(states, ignoreOrder: true);
+    }
+
+    // The count, the page count and the pages are one query: they agree for a short name as for a full one.
+    [TimedFact]
+    public async Task GetJobsByType_ShortTypeNamePaged_CountAndPagesAgree()
+    {
+        var ctx = _fixture.CreateContext();
+        var expected = new List<Guid>();
+        for (var i = 0; i < 5; i++)
+        {
+            var job = TypedJob(i % 2 == 0 ? NightlyV1 : NightlyV2, i == 0 ? State.Deleted : State.Failed);
+            expected.Add(job.Id);
+            ctx.Set<Job>().Add(job);
+        }
+
+        ctx.Set<Job>().AddRange(NightlyLookAlikes().Select(x => TypedJob(x, State.Failed)));
+        await ctx.SaveChangesAsync(Xunit.TestContext.Current.CancellationToken);
+
+        var svc = new JobQueryService<TestContext>(_fixture.CreateContext(), TimeProvider.System);
+        var first = await svc.GetJobsByType(new BaseListRequest { Page = 0, PageSize = 2 }, NightlyShortName, null);
+        var second = await svc.GetJobsByType(new BaseListRequest { Page = 1, PageSize = 2 }, NightlyShortName, null);
+        var third = await svc.GetJobsByType(new BaseListRequest { Page = 2, PageSize = 2 }, NightlyShortName, null);
+        var deleted = await svc.GetJobsByType(new BaseListRequest { Page = 0, PageSize = 2 }, NightlyShortName, State.Deleted);
+
+        first.TotalCount.ShouldBe(5);
+        first.PageCount.ShouldBe(3);
+        third.Items.Count.ShouldBe(1);
+        first.Items.Concat(second.Items).Concat(third.Items).Select(x => x.Id).ShouldBe(expected, ignoreOrder: true);
+        deleted.TotalCount.ShouldBe(1);
+        deleted.Items.Select(x => x.Id).ShouldBe([expected[0]]);
+    }
+
+    // A name that carries its assembly is matched as before: exactly, or in any version with AnyVersion.
+    [TimedFact]
+    public async Task GetJobsByType_AssemblyQualifiedName_MatchesExactlyUnlessAnyVersion()
+    {
+        var v1 = TypedJob(NightlyV1, State.Completed);
+        var v2 = TypedJob(NightlyV2, State.Completed);
+        var ctx = _fixture.CreateContext();
+        ctx.Set<Job>().AddRange(v1, v2);
+        ctx.Set<Job>().AddRange(NightlyLookAlikes().Select(x => TypedJob(x, State.Completed)));
+        await ctx.SaveChangesAsync(Xunit.TestContext.Current.CancellationToken);
+
+        var svc = new JobQueryService<TestContext>(_fixture.CreateContext(), TimeProvider.System);
+        var exact = await svc.GetJobsByType(new BaseListRequest { Page = 0, PageSize = 100 }, NightlyV1, null);
+        var anyVersion = await svc.GetJobsByType(
+            new BaseListRequest { Page = 0, PageSize = 100 },
+            new JobListFilter { Type = NightlyShortName + ", Reports", AnyVersion = true });
+        var unversioned = await svc.GetJobsByType(new BaseListRequest { Page = 0, PageSize = 100 }, NightlyShortName + ", Reports", null);
+
+        exact.Items.Select(x => x.Id).ShouldBe([v1.Id]);
+        exact.TotalCount.ShouldBe(1);
+        anyVersion.Items.Select(x => x.Id).ShouldBe([v1.Id, v2.Id], ignoreOrder: true);
+        unversioned.TotalCount.ShouldBe(0);
+    }
+
+    // The short name is a literal: `_`, `%`, `[` and the escape character in it match only themselves. A generic
+    // job's culprit is cut inside its first type argument, which is where the brackets come from.
+    [TimedTheory]
+    [InlineData("Shop_Jobs.Send%Mail", "Shop_Jobs.Send%Mail, Shop, Version=1.0.0.0", "ShopXJobs.SendAnyMail, Shop, Version=1.0.0.0")]
+    [InlineData("Shop.Wrap`1[[Shop.Send", "Shop.Wrap`1[[Shop.Send, Shop, Version=1.0.0.0]], Shop, Version=1.0.0.0", "Shop.Wrap`1[[Shop.SendLater, Shop, Version=1.0.0.0]], Shop, Version=1.0.0.0")]
+    [InlineData("Shop.Outer\\+Odd", "Shop.Outer\\+Odd, Shop, Version=1.0.0.0", "Shop.Outer+Odd, Shop, Version=1.0.0.0")]
+    public async Task GetJobsByType_ShortTypeNameWithLikeMetacharacters_IsMatchedLiterally(string shortName, string stored, string lookAlike)
+    {
+        var match = TypedJob(stored, State.Failed);
+        var other = TypedJob(lookAlike, State.Failed);
+        var ctx = _fixture.CreateContext();
+        ctx.Set<Job>().AddRange(match, other);
+        await ctx.SaveChangesAsync(Xunit.TestContext.Current.CancellationToken);
+
+        var svc = new JobQueryService<TestContext>(_fixture.CreateContext(), TimeProvider.System);
+        var result = await svc.GetJobsByType(new BaseListRequest { Page = 0, PageSize = 100 }, shortName, null);
+
+        result.TotalCount.ShouldBe(1);
+        result.Items.Select(x => x.Id).ShouldBe([match.Id]);
+    }
+
+    // Types that share text with the short name and are other types: a longer name, a nested type, a generic one,
+    // the same name in another namespace, and the name as a generic argument.
+    private static string[] NightlyLookAlikes() =>
+    [
+        NightlyShortName + "V2, Reports, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+        NightlyShortName + "+Step, Reports, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+        NightlyShortName + "`1[[System.Int32, System.Private.CoreLib, Version=10.0.0.0, Culture=neutral, PublicKeyToken=7cec85d7bea7798e]], Reports, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+        "Legacy." + NightlyShortName + ", Reports, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+        "Reports.Wrap`1[[" + NightlyV1 + "]], Reports, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+        NightlyShortName + " , Reports",
+    ];
 
     private static Job FailedJobCreatedAt(Guid id, DateTime createTime) =>
         new()
