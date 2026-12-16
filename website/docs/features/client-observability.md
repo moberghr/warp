@@ -95,9 +95,9 @@ A full buffer in the server drops events without refusing the request, and count
 
 Earlier versions required a key: `o.AddIngestKey(name, key)` and `data-key` on the script tag. `AddIngestKey` and `IngestKeys` are obsolete and will be removed in a later major version. Until then they work as before: a configured key decides the name, whatever `data-app` says, and an unknown key is refused.
 
-A key's name may not start with `~`, which marks a frontend without a name: the app fails at startup with a message naming it.
+A key's name may not start with `~`, which marks a frontend without a name, and two keys' names may not differ only in case: the app fails at startup with a message naming them.
 
-To move, replace `data-key="…"` with `data-app="<the same name in lowercase>"`, allow the origin if the pages are on another one, and then remove `AddIngestKey`. The name stays the same, so the history does too.
+To move, replace `data-key="…"` with `data-app="<the same name>"`. A `data-app` that matches a configured key's name in any case is stored with the key's spelling, so the history stays together., allow the origin if the pages are on another one, and then remove `AddIngestKey`. The name stays the same, so the history does too.
 
 ## Secrets in URLs
 

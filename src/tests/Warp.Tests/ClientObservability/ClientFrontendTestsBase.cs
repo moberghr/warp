@@ -151,6 +151,29 @@ public abstract class ClientFrontendTestsBase : IAsyncLifetime
     }
 
     [TimedFact]
+    public async Task CounterAggregator_KeyNameAndDataAppInAnotherCase_FoldIntoOneApplication()
+    {
+        // A host moving from AddIngestKey("Shop-Web", …) to data-app="shop-web": the page's events stay where the key's are.
+#pragma warning disable CS0618 // Keys keep working until they are removed.
+        await using var host = Build(x => x.AddIngestKey("Shop-Web", "pk_test"));
+#pragma warning restore CS0618
+        host.Services.GetRequiredService<ClientFrontends>().TryResolve("shop-web", "https://code.test", claim: true, out var application, out _).ShouldBeTrue();
+        var context = _fixture.CreateContext();
+        context.Set<Counter>().AddRange(ClientEventKeys.Build(ClientEventType.Log, "info", null, "Shop-Web", "2026-12-16-12"));
+        context.Set<Counter>().AddRange(ClientEventKeys.Build(ClientEventType.Log, "info", null, application, "2026-12-16-12"));
+        await context.SaveChangesAsync(Ct);
+
+        await TestTasks.CreateCounterAggregator(_fixture.CreateContext()).ExecuteAsync(Ct);
+
+        var keys = await _fixture.CreateContext().Set<Statistic>()
+            .AsNoTracking()
+            .Where(x => x.Key.StartsWith(ClientEventKeys.AppPrefix))
+            .Select(x => x.Key)
+            .ToListAsync(Ct);
+        keys.ShouldHaveSingleItem().ShouldContain(":Shop-Web:");
+    }
+
+    [TimedFact]
     public async Task Flush_OtelOnly_WritesNoRow()
     {
         await using var host = Build(x => x.Sink = RecordingSink.Otel);

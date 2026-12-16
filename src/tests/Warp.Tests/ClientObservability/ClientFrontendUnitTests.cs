@@ -110,6 +110,43 @@ public sealed class ClientFrontendUnitTests
     }
 
     [TimedFact]
+    public void TryResolve_NameOfAConfiguredKeyInAnotherCase_TakesTheKeysSpelling()
+    {
+        var options = new WarpClientObservabilityOptions();
+#pragma warning disable CS0618 // Keys keep working until they are removed.
+        options.AddIngestKey("Shop-Web", "pk_test");
+#pragma warning restore CS0618
+
+        new ClientFrontends(Options.Create(options), _time).TryResolve("shop-web", Origin, claim: true, out var application, out _).ShouldBeTrue();
+
+        application.ShouldBe("Shop-Web");
+    }
+
+    [TimedTheory]
+    [InlineData("shop-web")]
+    [InlineData("Shop-Web ")]
+    public void Constructor_KeyNamesThatAreOneApplication_Throws(string other)
+    {
+        var options = new WarpClientObservabilityOptions();
+#pragma warning disable CS0618 // Keys keep working until they are removed.
+        options.AddIngestKey("Shop-Web", "pk_one");
+        options.AddIngestKey(other, "pk_two");
+#pragma warning restore CS0618
+
+        Should.Throw<InvalidOperationException>(() => new ClientFrontends(Options.Create(options), _time)).Message.ShouldContain("'Shop-Web'");
+    }
+
+    [TimedTheory]
+    [InlineData("https://Shop.Test")]
+    [InlineData("HTTPS://SHOP.TEST:443")]
+    public void TryResolve_NoNameAndAHostInCapitals_IsStoredInLowercase(string origin)
+    {
+        Frontends(maxNames: 1).TryResolve(null, origin, claim: true, out var application, out _).ShouldBeTrue();
+
+        application.ShouldBe("~shop.test");
+    }
+
+    [TimedFact]
     public void TryResolve_NothingToStore_TakesNoPlace()
     {
         var frontends = Frontends(maxNames: 1);

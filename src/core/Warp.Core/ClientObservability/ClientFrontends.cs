@@ -20,6 +20,7 @@ public sealed class ClientFrontends
     private readonly TimeProvider _timeProvider;
     private readonly FrozenSet<string> _allowedOrigins;
     private readonly FrozenSet<string> _unnamedOnAllowedOrigins;
+    private readonly FrozenDictionary<string, string> _keyNames;
     private readonly Dictionary<string, DateTimeOffset> _names = new(StringComparer.Ordinal);
     private readonly Lock _gate = new();
 
@@ -28,13 +29,26 @@ public sealed class ClientFrontends
         ArgumentNullException.ThrowIfNull(options);
 
 #pragma warning disable CS0618 // Keys keep working until they are removed.
-        var marked = options.Value.IngestKeys.Values.FirstOrDefault(ClientFrontend.IsUnnamed);
+        var keyNames = options.Value.IngestKeys.Values.Distinct(StringComparer.Ordinal).ToList();
 #pragma warning restore CS0618
+        var marked = keyNames.FirstOrDefault(ClientFrontend.IsUnnamed);
         if (marked is not null)
         {
             throw new InvalidOperationException(
                 $"The ingest key application name '{marked}' starts with '~', which marks a frontend that sends no name. Rename it in AddIngestKey.");
         }
+
+        // A database that compares keys ignoring case (SQL Server's default) stores one row for two spellings.
+        var clash = keyNames
+            .GroupBy(x => x.Trim(), StringComparer.OrdinalIgnoreCase)
+            .FirstOrDefault(x => x.Count() > 1);
+        if (clash is not null)
+        {
+            throw new InvalidOperationException(
+                $"The ingest key application names {string.Join(" and ", clash.Select(x => $"'{x}'"))} differ only in case or spaces, so they are one application. Give them one spelling in AddIngestKey.");
+        }
+
+        _keyNames = keyNames.ToFrozenDictionary(x => x.Trim(), x => x, StringComparer.OrdinalIgnoreCase);
 
         _maxNames = options.Value.MaxFrontendNames;
         _timeProvider = timeProvider;
@@ -62,8 +76,8 @@ public sealed class ClientFrontends
     public bool IsOriginAllowed(string origin) => _allowedOrigins.Contains(origin);
 
     /// <summary>
-    /// The application a request without an ingest key is stored under: <paramref name="app"/> (<c>data-app</c>) in lowercase,
-    /// else the host of <paramref name="origin"/>, marked as unnamed. Only a request that stores something
+    /// The application a request without an ingest key is stored under: <paramref name="app"/> (<c>data-app</c>) spelled as a
+    /// configured key's name that equals it ignoring case, else in lowercase; else the host of <paramref name="origin"/>, marked as unnamed. Only a request that stores something
     /// (<paramref name="claim"/>) takes one of the <c>MaxFrontendNames</c> places. The caller has checked that the origin may
     /// post.
     /// </summary>
@@ -82,8 +96,9 @@ public sealed class ClientFrontends
                 return false;
             }
 
-            // One stored form: a database that compares keys ignoring case would otherwise see two keys as one row.
-            name = name.ToLowerInvariant();
+            // One stored form: a database that compares keys ignoring case would otherwise see two keys as one row. A
+            // configured key's name keeps its spelling, so a page moving from the key to data-app keeps its history.
+            name = _keyNames.GetValueOrDefault(name) ?? name.ToLowerInvariant();
         }
         else
         {
