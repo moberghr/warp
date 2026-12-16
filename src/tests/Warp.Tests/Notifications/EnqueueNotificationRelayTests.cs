@@ -98,6 +98,36 @@ public class EnqueueNotificationRelayTests
     }
 
     [TimedFact]
+    public async Task FinalizedRelay_MoreThanAThousandWaitingForTheSpacing_PublishesThemAllAtItsEnd()
+    {
+        // With a smaller batch the jobs past it waited for a second spacing, and a thousand queued skipped the first.
+        var ct = Xunit.TestContext.Current.CancellationToken;
+        var clock = new SignallingTimeProvider();
+        var announcements = new EnqueueAnnouncements([new EnqueueNotificationRelayMarker()]);
+        using var transport = new RecordingTransport();
+        using var relay = new FinalizedNotificationRelay(announcements, transport) { SpacingClock = clock };
+        await relay.StartAsync(ct);
+        announcements.Announce([Finalized(Guid.NewGuid(), Guid.NewGuid())]);
+        await transport.WaitForCount(1);
+        var parent = Guid.NewGuid();
+        List<Notification> waiting = [.. Enumerable.Range(0, 1_001).Select(_ => Finalized(parent, Guid.NewGuid()))];
+
+        announcements.Announce(waiting);
+        await clock.TimerCreated.Task.WaitAsync(ct);
+        transport.Published.Count.ShouldBe(1);
+        clock.Advance(FinalizedNotificationRelay.MinSpacing);
+
+        // As one flush merges them; the payload's id limit splits them into several notifications.
+        var expected = FinalizedParentsPayload.Merge(waiting.Select(x => x.Queue)).Count;
+        await transport.WaitForCount(1 + expected);
+        var published = string.Join('|', transport.Published.Skip(1).Select(x => x.Queue));
+        waiting
+            .Select(x => x.Queue!.Split(';')[1])
+            .Where(x => !published.Contains(x, StringComparison.Ordinal))
+            .ShouldBeEmpty("jobs left for a later spacing");
+    }
+
+    [TimedFact]
     public async Task FinalizedRelay_JobFinishingAfterAQuietSpell_IsPublishedAtOnce()
     {
         var ct = Xunit.TestContext.Current.CancellationToken;

@@ -22,8 +22,6 @@ internal sealed class FinalizedNotificationRelay : DrainService<Notification>
     // default), which folds the wakes that arrive closer together anyway.
     internal static readonly TimeSpan MinSpacing = TimeSpan.FromMilliseconds(100);
 
-    private const int RelayBatchSize = 1_000;
-
     private readonly EnqueueAnnouncements _announcements;
     private readonly IWarpNotificationTransport _transport;
     private long? _lastPublishAt;
@@ -42,7 +40,9 @@ internal sealed class FinalizedNotificationRelay : DrainService<Notification>
 
     protected override ChannelReader<Notification> Reader => _announcements.FinalizedReader;
 
-    protected override int BatchSize => RelayBatchSize;
+    // Everything the queue can hold: what waited out the spacing goes in one flush, not the rest a spacing later, and
+    // only a full queue skips the wait.
+    protected override int BatchSize => EnqueueAnnouncements.Capacity;
 
     protected override TimeSpan ShutdownDrainBudget => TimeSpan.FromSeconds(5);
 
