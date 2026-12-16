@@ -1,5 +1,6 @@
 using System.Globalization;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.ChangeTracking;
 using Microsoft.Extensions.Options;
 using Warp.Core.Data;
 using Warp.Core.Data.Entities;
@@ -796,19 +797,17 @@ public class JobCommandService<TContext> : IJobCommandService
     // Locks a job's row and returns it as it is under the lock. For a job the context already tracks (an earlier call
     // in the scope, or the application on its own context) EF returns that instance with the values it had then, and
     // what another caller committed since would be overwritten (a parent's JobCount) or decided on (a state). So its
-    // values are read again, except those the application changed and has not saved. Looking for a tracked job scans
-    // the change tracker: for one job and its parent, not for a chunk.
+    // values are read again, except those the application changed and has not saved.
     private async Task<Job?> LockJobAsync(Guid jobId)
     {
-        var tracked = _context.ChangeTracker.Entries<Job>()
-            .Where(x => x.State is EntityState.Unchanged or EntityState.Modified)
-            .FirstOrDefault(x => x.Entity.Id == jobId);
+        var tracked = FindTracked(jobId);
         var job = await _sqlQueries.LockJobByIdWaitAsync(_context, jobId, default);
         if (job == null || tracked == null)
         {
             return job;
         }
 
+        tracked.DetectChanges();
         var stored = await tracked.GetDatabaseValuesAsync();
         foreach (var property in tracked.Properties.Where(x => !x.IsModified))
         {
@@ -822,6 +821,22 @@ public class JobCommandService<TContext> : IJobCommandService
         }
 
         return job;
+    }
+
+    // A lookup by key. ChangeTracker.Entries, and Local while automatic detection is on, first detect changes over
+    // everything tracked, which a requeue would do with a row lock held.
+    private EntityEntry<Job>? FindTracked(Guid jobId)
+    {
+        var autoDetect = _context.ChangeTracker.AutoDetectChangesEnabled;
+        _context.ChangeTracker.AutoDetectChangesEnabled = false;
+        try
+        {
+            return _context.Set<Job>().Local.FindEntry(jobId);
+        }
+        finally
+        {
+            _context.ChangeTracker.AutoDetectChangesEnabled = autoDetect;
+        }
     }
 
     private async Task<int> ExecuteRequeueUpdate(Guid[] ids, State sourceState, DateTime now, bool clearHandler)

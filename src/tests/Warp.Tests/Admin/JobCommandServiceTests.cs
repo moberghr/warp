@@ -1145,6 +1145,30 @@ public abstract class JobCommandServiceTestsBase : IAsyncLifetime
         parent.Queue.ShouldBe("edited");
     }
 
+    // Change detection over the whole tracker costs what is tracked, under row locks: a requeue does it once, in its
+    // save, however many parents it changes. The bulk call's one chunk stages logs and counters for every child.
+    [TimedTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Requeue_SeveralParents_DetectsChangesOverTheTrackerOnlyInItsSave(bool bulk)
+    {
+        var first = await SeedBatchWithTwoFailedChildrenAsync();
+        var second = await SeedBatchWithTwoFailedChildrenAsync();
+        var third = await SeedBatchWithTwoFailedChildrenAsync();
+        await using var context = _fixture.CreateContext();
+        var scans = 0;
+        context.ChangeTracker.DetectingAllChanges += (_, _) => scans++;
+        context.Set<Counter>().Add(new Counter { Key = "a plain save", Value = 1 });
+        await context.SaveChangesAsync(Xunit.TestContext.Current.CancellationToken);
+        var scansOfOneSave = scans;
+        scans = 0;
+        var svc = TestTasks.CreateJobCommandService(context);
+
+        await (bulk ? svc.BulkRequeueJobs([.. first.ChildIds, .. second.ChildIds, .. third.ChildIds]) : svc.RequeueJob(first.ChildIds[0]));
+
+        scans.ShouldBe(scansOfOneSave);
+    }
+
     // The job itself is read fresh under its lock too: it started after the scope first read it, so it is cancelled.
     [TimedFact]
     public async Task CancelJob_JobStartedSinceTheScopeFirstReadIt_RequestsCancellation()
