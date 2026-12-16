@@ -18,6 +18,15 @@ sidebar_position: 6
 - **No migration.** `Server.CoordinationVersion` stays and is still written, because 8.x and 9.x servers read it during the deploy.
 - **API, breaking for a custom `IWarpSqlQueries` only:** `HeartbeatAsync` no longer takes `writeLocalTime` (always write the database's time), and `ClusterTaskClaims` no longer has `LegacyServersAlive`.
 
+**Breaking: Warp's implementation classes are internal.** An application uses Warp through the interfaces it injects, the builders, options, attributes, requests and models; the classes behind them are no longer public. Code that named one of them must use what replaces it:
+
+- **Services** (`JobQueryService<TContext>`, `RecurringJobService<TContext>`, `Publisher<TContext>`, `BatchPublisher<TContext>`, `RecurringJobPublisher<TContext>`, the dashboard query and command services, `ConcurrencyLimitManager<TContext>`, `RateLimitManager<TContext>`, the saga, webhook, SLO and metric services, `SagaStore<TContext>`): inject the interface from DI (`IJobQueryService`, `IRecurringJobService`, `IPublisher`, `IBatchPublisher`, `IRecurringJobPublisher`, `IConcurrencyLimitManager`, `IRateLimitManager`, `ISagaStore`, ...). Building one on your own `DbContext` is no longer possible; it was never supported.
+- **Pipeline behaviors** (`RetryPipelineBehavior`, `TimeoutPipelineBehavior`, `ConcurrencyPipelineBehavior`, `RateLimitPipelineBehavior`, `CircuitBreakerPipelineBehavior`, `TimeoutPublishBehavior`, `NoRestartPublishBehavior`): register them with `opt.AddRetry()`, `opt.AddTimeout()`, `opt.AddConcurrency()`, `opt.AddRateLimit()`, `opt.AddCircuitBreaker()`, `opt.AddNoRestart()`.
+- **Server hosts and tasks** in `Warp.Worker` (`Heartbeat`, `Orchestrator`, `MessageRouter` and the other server tasks, `ServerTaskHost`, `WarpWorker`, `WarpDispatcher`, `PauseStateHolder`, ...): `AddWarpServer` registers them; configure them through `WarpServerBuilder`. `IServerTask` stays public for tasks of your own.
+- **Plumbing** (`Mediator`, `MetadataSerializer`, `MetadataFactory`, `WarpNotifierDispatcher`, `NullNotificationTransport`, `NotificationListenerTask`, the providers' `*WarpSqlQueries` and `*NotificationTransport` classes, `ExecuteWebhookDelivery`, `ErrorFingerprint`): `IMediator` from DI; the rest has no application use.
+- **Constructors:** `DatabaseClock`, `WarpBuilder`, `WarpServerBuilder` and `ClaimWatermark` are built by Warp only; their constructors are internal.
+- Public classes that are not meant to be derived from are now `sealed` (options, models, attributes, exceptions). Entity classes stay unsealed.
+
 **New: a frontend needs one line and a script tag.** `app.MapWarpClientObservability()` and `<script src="/warp/ingest/client.js" data-app="shop-web"></script>` are enough for pages on the same origin; `AddClientObservability` is only for options. No key and no registration. See [Client observability](./features/client-observability.md#setup).
 
 - **Another origin** needs one line: `o.AllowOrigin("https://shop.example.com")`.
