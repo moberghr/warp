@@ -123,7 +123,8 @@ public static class TestTasks
             Options.Create(new WarpConfiguration()),
             NullTransport,
             Warp.Tests.Helpers.TestTasks.QueriesFor(context),
-            signals ?? new ServerTaskSignals<TContext>());
+            signals ?? new ServerTaskSignals<TContext>(),
+            ClassifierFor(context));
     }
 
     public static MessageRouter<TContext> CreateMessageRouter<TContext>(

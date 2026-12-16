@@ -331,6 +331,79 @@ public abstract class CancellationModeTestsBase : IAsyncLifetime
         result.Skipped.ShouldBe(1);
     }
 
+    // A job the bulk delete read as Failed is requeued by another caller before the bulk delete locks it. The caller
+    // asked to delete the job it saw, not the work it has become: the job is skipped and stays Enqueued, as the
+    // conditional UPDATE on the state it was read in skipped it before.
+    [TimedFact]
+    public async Task BulkDeleteJobs_AJobRequeuedBetweenTheReadAndTheLock_IsSkipped()
+    {
+        // Arrange
+        var requeuedId = await InsertJobAsync(State.Failed);
+        var otherId = await InsertJobAsync(State.Failed);
+        var requeue = new RequeueBeforeTheTransaction(_fixture, requeuedId);
+
+        // Act
+        var svc = Warp.Tests.Helpers.TestTasks.CreateJobCommandService(CreateContextWith(requeue));
+        var result = await svc.BulkDeleteJobs([requeuedId, otherId]);
+
+        // Assert
+        requeue.Requeued.ShouldBeTrue("the other caller never requeued the job");
+        result.Succeeded.ShouldBe(1);
+        result.Skipped.ShouldBe(1);
+        var readCtx = _fixture.CreateContext();
+        var jobs = await readCtx.Set<Job>()
+            .AsNoTracking()
+            .ToDictionaryAsync(x => x.Id, Xunit.TestContext.Current.CancellationToken);
+        jobs[requeuedId].CurrentState.ShouldBe(State.Enqueued);
+        jobs[otherId].CurrentState.ShouldBe(State.Deleted);
+        (await readCtx.Set<JobLog>().AsNoTracking().CountAsync(x => x.JobId == requeuedId, Xunit.TestContext.Current.CancellationToken)).ShouldBe(0);
+    }
+
+    // A bulk delete or bulk requeue changes a parent and its child, and locks them in id order: it holds the parent
+    // and waits for the child, which another caller holds while it asks for the parent, as RequeueJob(child) does. The
+    // database breaks the deadlock by rolling the bulk call back; it reads, locks and writes the chunk again once the
+    // other caller committed, and counts, logs and announces each job once.
+    [TimedTheory(30_000)] // genuinely slow: the database detects the deadlock (SQL Server's lock monitor runs every 5 s)
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task BulkCall_RolledBackToBreakADeadlock_RetriesTheChunk(bool requeue)
+    {
+        SqliteSkip.When(_fixture, "SQLite has one writer at a time: two transactions never each hold a row the other waits for.");
+
+        // Arrange: ids that sort the parent first in .NET, PostgreSQL and SQL Server alike.
+        var parentId = await InsertJobAsync(State.Failed, kind: JobKind.Batch, id: Guid.Parse("11111111-1111-1111-1111-111111111111"));
+        var childId = await InsertJobAsync(State.Failed, parent: parentId, id: Guid.Parse("22222222-2222-2222-2222-222222222222"));
+        var ct = Xunit.TestContext.Current.CancellationToken;
+        await using var other = _fixture.CreateContext();
+        var queries = Warp.Tests.Helpers.TestTasks.QueriesFor(other);
+        await using var transaction = await other.Database.BeginTransactionAsync(ct);
+
+        // Make the bulk call the one the database rolls back.
+        await other.Database.ExecuteSqlRawAsync(
+            other.Database.IsNpgsql() ? "SET LOCAL deadlock_timeout = '20s'" : "SET DEADLOCK_PRIORITY HIGH",
+            ct);
+        (await queries.LockJobByIdWaitAsync(other, childId, ct)).ShouldNotBeNull();
+
+        // Act
+        var svc = Warp.Tests.Helpers.TestTasks.CreateJobCommandService(_fixture.CreateContext());
+        var bulk = requeue ? svc.BulkRequeueJobs([parentId, childId]) : svc.BulkDeleteJobs([parentId, childId]);
+        await WarpTestServer.WaitUntil("the bulk call to wait for the child's lock", async () => bulk.IsCompleted || await IsWaitingOnALockAsync(), ct: ct);
+        (await queries.LockJobByIdWaitAsync(other, parentId, ct)).ShouldNotBeNull();
+        await transaction.CommitAsync(ct);
+        var result = await bulk;
+
+        // Assert
+        result.Succeeded.ShouldBe(2);
+        result.Skipped.ShouldBe(0);
+        var (state, eventType, statKey) = requeue
+            ? (State.Enqueued, "Requeued", "stats:requeued")
+            : (State.Deleted, "Deleted", "stats:deleted");
+        var readCtx = _fixture.CreateContext();
+        (await readCtx.Set<Job>().AsNoTracking().CountAsync(x => x.CurrentState == state, ct)).ShouldBe(2);
+        (await readCtx.Set<JobLog>().AsNoTracking().CountAsync(x => x.EventType == eventType, ct)).ShouldBe(2);
+        (await readCtx.Set<Counter>().AsNoTracking().Where(x => x.Key == statKey).SumAsync(x => (long)x.Value, ct)).ShouldBe(2);
+    }
+
     // A job passed to the bulk delete is committed by a publisher only after the bulk delete's lock statement, and
     // another caller deletes it before the bulk delete's update. The bulk delete locks only what it read before it
     // locked, so it skips the job as missing: it does not count, log or announce the other caller's delete.
@@ -457,6 +530,17 @@ public abstract class CancellationModeTestsBase : IAsyncLifetime
         (await readCtx.Set<Counter>().CountAsync(Xunit.TestContext.Current.CancellationToken)).ShouldBe(0);
     }
 
+    // Whether a session of this database is waiting on a row lock.
+    private async Task<bool> IsWaitingOnALockAsync()
+    {
+        await using var ctx = _fixture.CreateContext();
+        var sql = ctx.Database.IsNpgsql()
+            ? "SELECT COUNT(*)::int AS \"Value\" FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND datname = current_database()"
+            : "SELECT COUNT(*) AS [Value] FROM sys.dm_exec_requests WHERE blocking_session_id <> 0 AND database_id = DB_ID()";
+
+        return await ctx.Database.SqlQueryRaw<int>(sql).SingleAsync(Xunit.TestContext.Current.CancellationToken) > 0;
+    }
+
     private TestContext CreateContextWith(IInterceptor interceptor)
     {
         using var baseCtx = _fixture.CreateContext();
@@ -467,10 +551,10 @@ public abstract class CancellationModeTestsBase : IAsyncLifetime
         return new TestContext(options);
     }
 
-    private async Task<Guid> InsertJobAsync(State state, CancellationMode mode = CancellationMode.None, JobKind kind = JobKind.Job, Guid? parent = null)
+    private async Task<Guid> InsertJobAsync(State state, CancellationMode mode = CancellationMode.None, JobKind kind = JobKind.Job, Guid? parent = null, Guid? id = null)
     {
         var ctx = _fixture.CreateContext();
-        var jobId = Guid.NewGuid();
+        var jobId = id ?? Guid.NewGuid();
         ctx.Set<Job>().Add(new Job
         {
             Id = jobId,
@@ -621,6 +705,36 @@ public abstract class CancellationModeTestsBase : IAsyncLifetime
                 System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(ex.InnerException).Throw();
                 throw;
             }
+        }
+    }
+
+    // As the bulk delete's first plain read closes (before its transaction and its lock), another caller requeues
+    // the job, as RequeueJob does. No transaction and no SQLite write gate are held then.
+    private sealed class RequeueBeforeTheTransaction : DbCommandInterceptor
+    {
+        private readonly IDatabaseFixture _fixture;
+        private readonly Guid _jobId;
+        private int _fired;
+
+        public RequeueBeforeTheTransaction(IDatabaseFixture fixture, Guid jobId)
+        {
+            _fixture = fixture;
+            _jobId = jobId;
+        }
+
+        public bool Requeued { get; private set; }
+
+        public override async ValueTask<InterceptionResult> DataReaderClosingAsync(DbCommand command, DataReaderClosingEventData eventData, InterceptionResult result)
+        {
+            if (Interlocked.Exchange(ref _fired, 1) == 0)
+            {
+                await using var ctx = _fixture.CreateContext();
+                Requeued = await ctx.Set<Job>()
+                    .Where(x => x.Id == _jobId)
+                    .ExecuteUpdateAsync(x => x.SetProperty(p => p.CurrentState, State.Enqueued)) == 1;
+            }
+
+            return result;
         }
     }
 }
