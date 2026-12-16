@@ -3,11 +3,13 @@ using System.Diagnostics.Metrics;
 using Shouldly;
 using Warp.Core.Enums;
 using Warp.Core.Notifications;
+using Warp.Tests.Helpers;
 
 namespace Warp.Tests.Notifications;
 
 // The relay publishes what the enqueue interceptor announced (#322). It folds whatever queued up
 // into one notification per (kind, queue), and publishes what is still queued when the host stops.
+// Finished jobs go through a relay of their own, which leaves a least time between two publishes.
 [Trait("Category", "NoDb")]
 public class EnqueueNotificationRelayTests
 {
@@ -39,28 +41,127 @@ public class EnqueueNotificationRelayTests
     }
 
     [TimedFact]
-    public async Task Relay_FinalizedJobsOfOneBatch_PublishesOneNotificationNamingEveryJob()
+    public async Task FinalizedRelay_JobsQueuedTogether_PublishesOneNotificationNamingEveryJob()
     {
         // Single-worker mode announces one per finished job; publishing each was a round trip per job.
         var announcements = new EnqueueAnnouncements([new EnqueueNotificationRelayMarker()]);
         using var transport = new RecordingTransport();
-        using var relay = new EnqueueNotificationRelay(announcements, transport);
+        using var relay = new FinalizedNotificationRelay(announcements, transport);
         var jobs = Enumerable.Range(0, 3).Select(_ => (Parent: Guid.NewGuid(), Job: Guid.NewGuid())).ToList();
-        announcements.Announce([.. jobs.Select(x => new Notification(NotificationKind.JobFinalized, FinalizedParentsPayload.Encode(x.Parent, x.Job)))]);
-        announcements.Announce([new Notification(NotificationKind.JobEnqueued, "a")]);
+        announcements.Announce([.. jobs.Select(x => Finalized(x.Parent, x.Job))]);
 
         await relay.StartAsync(Xunit.TestContext.Current.CancellationToken);
-        await transport.WaitForCount(2);
+        await transport.WaitForCount(1);
         await relay.StopAsync(Xunit.TestContext.Current.CancellationToken);
 
-        var finalized = transport.Published.Where(x => x.Kind == NotificationKind.JobFinalized).ShouldHaveSingleItem();
+        var finalized = transport.Published.ShouldHaveSingleItem();
+        finalized.Kind.ShouldBe(NotificationKind.JobFinalized);
         foreach (var (parent, job) in jobs)
         {
             finalized.Queue.ShouldNotBeNull().ShouldContain(parent.ToString("N"));
             finalized.Queue.ShouldContain(job.ToString("N"));
         }
+    }
 
-        transport.Published.ShouldContain((NotificationKind.JobEnqueued, (string?)"a"));
+    [TimedFact]
+    public async Task FinalizedRelay_JobsFinishingOneAfterAnother_PublishesTheFirstAtOnceAndTheRestTogether()
+    {
+        // The relay keeps up with every announcement here, so without the spacing each would be published alone.
+        var ct = Xunit.TestContext.Current.CancellationToken;
+        var clock = new SignallingTimeProvider();
+        var announcements = new EnqueueAnnouncements([new EnqueueNotificationRelayMarker()]);
+        using var transport = new RecordingTransport();
+        using var relay = new FinalizedNotificationRelay(announcements, transport) { SpacingClock = clock };
+        await relay.StartAsync(ct);
+        var first = Guid.NewGuid();
+        var second = Guid.NewGuid();
+        var third = Guid.NewGuid();
+
+        // Nothing was published yet: no wait, the clock stands still.
+        announcements.Announce([Finalized(Guid.NewGuid(), first)]);
+        await transport.WaitForCount(1);
+
+        announcements.Announce([Finalized(Guid.NewGuid(), second)]);
+        await clock.TimerCreated.Task.WaitAsync(ct);
+        announcements.Announce([Finalized(Guid.NewGuid(), third)]);
+        transport.Published.Count.ShouldBe(1);
+
+        // No announcement follows: the jobs that finished after the last publish cause the next one themselves.
+        clock.Advance(FinalizedNotificationRelay.MinSpacing);
+        await transport.WaitForCount(2);
+        await relay.StopAsync(ct);
+
+        transport.Published.Count.ShouldBe(2);
+        transport.Published[0].Queue.ShouldNotBeNull().ShouldContain(first.ToString("N"));
+        transport.Published[1].Queue.ShouldNotBeNull().ShouldContain(second.ToString("N"));
+        transport.Published[1].Queue.ShouldNotBeNull().ShouldContain(third.ToString("N"));
+    }
+
+    [TimedFact]
+    public async Task FinalizedRelay_JobFinishingAfterAQuietSpell_IsPublishedAtOnce()
+    {
+        var ct = Xunit.TestContext.Current.CancellationToken;
+        var clock = new SignallingTimeProvider();
+        var announcements = new EnqueueAnnouncements([new EnqueueNotificationRelayMarker()]);
+        using var transport = new RecordingTransport();
+        using var relay = new FinalizedNotificationRelay(announcements, transport) { SpacingClock = clock };
+        await relay.StartAsync(ct);
+        announcements.Announce([Finalized(Guid.NewGuid(), Guid.NewGuid())]);
+        await transport.WaitForCount(1);
+        clock.Advance(FinalizedNotificationRelay.MinSpacing);
+
+        announcements.Announce([Finalized(Guid.NewGuid(), Guid.NewGuid())]);
+
+        await transport.WaitForCount(2);
+        clock.TimerCreated.Task.IsCompleted.ShouldBeFalse();
+        await relay.StopAsync(ct);
+    }
+
+    [TimedFact]
+    public async Task FinalizedRelay_StoppedDuringTheSpacing_PublishesWhatWaits()
+    {
+        var ct = Xunit.TestContext.Current.CancellationToken;
+        var clock = new SignallingTimeProvider();
+        var announcements = new EnqueueAnnouncements([new EnqueueNotificationRelayMarker()]);
+        using var transport = new RecordingTransport();
+        using var relay = new FinalizedNotificationRelay(announcements, transport) { SpacingClock = clock };
+        await relay.StartAsync(ct);
+        announcements.Announce([Finalized(Guid.NewGuid(), Guid.NewGuid())]);
+        await transport.WaitForCount(1);
+        var waiting = Guid.NewGuid();
+        announcements.Announce([Finalized(Guid.NewGuid(), waiting)]);
+        await clock.TimerCreated.Task.WaitAsync(ct);
+
+        await relay.StopAsync(ct);
+
+        transport.Published.Count.ShouldBe(2);
+        transport.Published[1].Queue.ShouldNotBeNull().ShouldContain(waiting.ToString("N"));
+        announcements.IsActive.ShouldBeFalse();
+    }
+
+    [TimedFact]
+    public async Task Relays_FinishedJobsWaitForTheirSpacing_EnqueueIsPublishedAtOnce()
+    {
+        // The clock never moves again, so an enqueue that shared the wait of the finished job would never go out.
+        var ct = Xunit.TestContext.Current.CancellationToken;
+        var clock = new SignallingTimeProvider();
+        var announcements = new EnqueueAnnouncements([new EnqueueNotificationRelayMarker()]);
+        using var transport = new RecordingTransport();
+        using var enqueueRelay = new EnqueueNotificationRelay(announcements, transport);
+        using var finalizedRelay = new FinalizedNotificationRelay(announcements, transport) { SpacingClock = clock };
+        await enqueueRelay.StartAsync(ct);
+        await finalizedRelay.StartAsync(ct);
+        announcements.Announce([Finalized(Guid.NewGuid(), Guid.NewGuid())]);
+        await transport.WaitForCount(1);
+        announcements.Announce([Finalized(Guid.NewGuid(), Guid.NewGuid())]);
+        await clock.TimerCreated.Task.WaitAsync(ct);
+
+        announcements.Announce([new Notification(NotificationKind.JobEnqueued, "a"), new Notification(NotificationKind.MessageEnqueued, null)]);
+
+        await transport.WaitForCount(3);
+        transport.Published.Skip(1).ShouldBe([(NotificationKind.JobEnqueued, "a"), (NotificationKind.MessageEnqueued, null)]);
+        await finalizedRelay.StopAsync(ct);
+        await enqueueRelay.StopAsync(ct);
     }
 
     [TimedFact]
@@ -128,6 +229,9 @@ public class EnqueueNotificationRelayTests
         announcements.IsActive.ShouldBeFalse();
         announcements.Reader.TryRead(out _).ShouldBeFalse();
     }
+
+    private static Notification Finalized(Guid parent, Guid job) =>
+        new(NotificationKind.JobFinalized, FinalizedParentsPayload.Encode(parent, job));
 
     private sealed class RecordingTransport : IWarpNotificationTransport, IDisposable
     {

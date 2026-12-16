@@ -1,7 +1,7 @@
 using System.Threading.Channels;
-using Microsoft.Extensions.Time.Testing;
 using Shouldly;
 using Warp.Core.Buffering;
+using Warp.Tests.Helpers;
 
 namespace Warp.Tests.Core;
 
@@ -134,20 +134,6 @@ public class DrainServiceTests
 
         drain.Flushed.ShouldBeEmpty();
         drain.FakeClock.TimerCreated.Task.IsCompleted.ShouldBeFalse();
-    }
-
-    // Signals when the loop starts its window wait, so a test advances the clock only once the timer exists.
-    private sealed class SignallingTimeProvider : FakeTimeProvider
-    {
-        public TaskCompletionSource TimerCreated { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
-
-        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
-        {
-            var timer = base.CreateTimer(callback, state, dueTime, period);
-            TimerCreated.TrySetResult();
-
-            return timer;
-        }
     }
 
     private sealed class TestDrain : DrainService<int>, IAsyncDisposable

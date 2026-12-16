@@ -1,8 +1,12 @@
+using Microsoft.Extensions.DependencyInjection;
 using Shouldly;
 using Warp.Core.Enums;
+using Warp.Core.Notifications;
 using Warp.Tests.Fixtures;
+using Warp.Tests.Helpers;
 using Warp.Tests.TestData.Handlers;
 using Warp.Worker;
+using Warp.Worker.Services;
 
 namespace Warp.Tests.Notifications;
 
@@ -14,6 +18,8 @@ public abstract class DatabasePushIntegrationTestsBase : IntegrationTestBase
 {
     // Service Broker delivers more slowly than NOTIFY; one limit that both meet, half the poll interval.
     private static readonly TimeSpan PushDeadline = TimeSpan.FromSeconds(5);
+
+    private const string OtherHostQueue = "high";
 
     protected DatabasePushIntegrationTestsBase(IDatabaseFixture fixture)
         : base(fixture)
@@ -114,5 +120,104 @@ public abstract class DatabasePushIntegrationTestsBase : IntegrationTestBase
         await publisher.SaveChangesAsync(Xunit.TestContext.Current.CancellationToken);
 
         await server.WaitForJobState(jobId, State.Completed, PushDeadline);
+    }
+
+    [TimedFact]
+    public async Task BatchFinishedByAnotherHost_LastJobEndsWithinTheSpacing_OrchestratorCompletesItWithoutItsInterval()
+    {
+        // The first job is announced at once, which leaves the batch unfinished. The second, which settles it, ends
+        // while the relay still waits: only the notification that follows the wait can have the batch completed.
+        var ct = Xunit.TestContext.Current.CancellationToken;
+        var barrier = new BarrierSignal();
+        var clock = new SignallingTimeProvider();
+        await using var orchestrating = await StartOrchestratingHostAsync("warp_push_it_batch");
+        await using var working = await StartWorkingHostAsync("warp_push_it_batch", barrier, clock);
+        var publisher = working.CreateBatchPublisher();
+        var batchId = await publisher.StartNew([new BarrierRequest(), new BarrierRequest()]);
+        await publisher.SaveChangesAsync(ct);
+        await WaitForRunningAsync(barrier, 2);
+        await FinishOneAndHoldTheOtherBackAsync(barrier, clock);
+
+        clock.Advance(FinalizedNotificationRelay.MinSpacing);
+
+        await working.WaitForJobState(batchId, State.Completed, PushDeadline);
+    }
+
+    [TimedFact]
+    public async Task JobEnqueuedByAnotherHost_WhileFinishedJobsWaitForTheirSpacing_IsPickedUpWithoutPolling()
+    {
+        // The clock of the spacing never moves, so an enqueue that waited with the finished jobs would never be sent.
+        var ct = Xunit.TestContext.Current.CancellationToken;
+        var barrier = new BarrierSignal();
+        var clock = new SignallingTimeProvider();
+        await using var orchestrating = await StartOrchestratingHostAsync("warp_push_it_spaced");
+        await using var working = await StartWorkingHostAsync("warp_push_it_spaced", barrier, clock);
+        var publisher = working.CreatePublisher();
+        await publisher.Enqueue(new BarrierRequest());
+        await publisher.Enqueue(new BarrierRequest());
+        await publisher.SaveChangesAsync(ct);
+        await WaitForRunningAsync(barrier, 2);
+        await FinishOneAndHoldTheOtherBackAsync(barrier, clock);
+
+        var jobId = await publisher.Enqueue(new CounterRequest(), OtherHostQueue);
+        await publisher.SaveChangesAsync(ct);
+
+        await orchestrating.WaitForJobState(jobId, State.Completed, PushDeadline);
+    }
+
+    // Runs the Orchestrator, at an interval no test waits for, and only the jobs of its own queue. It has a worker
+    // because the Orchestrator comes with one (DisableWorker leaves both out).
+    private Task<WarpTestServer> StartOrchestratingHostAsync(string channel) =>
+        WarpTestServer.StartAsync(
+            Fixture,
+            cfg =>
+            {
+                cfg.Queues = [OtherHostQueue];
+                cfg.PollingInterval = TimeSpan.FromSeconds(10);
+                cfg.MaxPollingInterval = TimeSpan.FromSeconds(10);
+                cfg.OrchestrationInterval = TimeSpan.FromMinutes(10);
+                cfg.UseDatabasePush(o => o.ChannelName = channel);
+            });
+
+    // Runs the jobs in single-worker mode, which announces every finished job, and has no Orchestrator of its own.
+    // The spacing of those announcements runs on the test's clock.
+    private Task<WarpTestServer> StartWorkingHostAsync(string channel, BarrierSignal barrier, TimeProvider spacingClock) =>
+        WarpTestServer.StartAsync(
+            Fixture,
+            cfg =>
+            {
+                cfg.UseDispatcher = false;
+                cfg.WorkerCount = 2;
+                cfg.Queues = ["default"];
+                cfg.UseDatabasePush(o => o.ChannelName = channel);
+            },
+            services =>
+            {
+                services.AddSingleton(barrier);
+                services.Remove(services.Single(x => x.ImplementationType == typeof(Orchestrator<TestContext>)));
+                services.Remove(services.Single(x => x.ImplementationType == typeof(FinalizedNotificationRelay)));
+                services.AddHostedService(x =>
+                    new FinalizedNotificationRelay(x.GetRequiredService<EnqueueAnnouncements>(), x.GetRequiredService<IWarpNotificationTransport>())
+                    {
+                        SpacingClock = spacingClock,
+                    });
+            });
+
+    private static async Task WaitForRunningAsync(BarrierSignal barrier, int count)
+    {
+        for (var i = 0; i < count; i++)
+        {
+            (await barrier.Running.WaitAsync(PushDeadline, Xunit.TestContext.Current.CancellationToken)).ShouldBeTrue($"only {i} of {count} handlers started");
+        }
+    }
+
+    // The relay reads the clock when it takes what it publishes, and starts a timer when it has to wait.
+    private static async Task FinishOneAndHoldTheOtherBackAsync(BarrierSignal barrier, SignallingTimeProvider clock)
+    {
+        var ct = Xunit.TestContext.Current.CancellationToken;
+        barrier.CanFinish.Release();
+        await clock.TimestampRead.Task.WaitAsync(ct);
+        barrier.CanFinish.Release();
+        await clock.TimerCreated.Task.WaitAsync(ct);
     }
 }
