@@ -1,7 +1,7 @@
 namespace Warp.Core.Data.Queries;
 
 /// <summary>What one claim statement returned (rule 6.23).</summary>
-public sealed record ClusterTaskClaims(IReadOnlyList<ClusterTaskState> Tasks, bool LegacyServersAlive)
+public sealed record ClusterTaskClaims(IReadOnlyList<ClusterTaskState> Tasks)
 {
     /// <summary>
     /// Whether a server other than the claiming one is alive (heartbeat within the live window, on the

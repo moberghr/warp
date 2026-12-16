@@ -982,12 +982,14 @@ Base feature (no addon opt-in for the schema — `AddWarp<TContext>` always adds
 
 Warp takes two kinds of database lock, and only one survives transaction pooling:
 
-- **Transaction-scoped** (`pg_try_advisory_xact_lock` / `sp_getapplock` in a transaction, released at `COMMIT`) — most server tasks: `Heartbeat`, `Orchestrator`, `ScheduledJobActivation`, `RecurringJobScheduler`, `StaleJobRecovery`, `CounterAggregator`, `ServerCleanup`, `ExpirationCleanup`, `ErrorGroupAggregator`, `StatisticRollup`. Safe through any pooling mode.
-- **Session-scoped** (`pg_advisory_lock`, released by an explicit unlock on the same backend session) — work spanning more than one transaction: recurring-job registration, `MessageRouter`, sagas, rate limiting, concurrency slots. **Broken by transaction pooling.**
+- **Transaction-scoped** (`pg_try_advisory_xact_lock` / `sp_getapplock` in a transaction, released at `COMMIT`) — work that fits in one transaction, such as saving a metric board or seeding SLOs. Safe through any pooling mode.
+- **Session-scoped** (`pg_advisory_lock`, released by an explicit unlock on the same backend session) — work spanning more than one transaction: recurring-job registration, sagas, rate limiting, concurrency slots. **Broken by transaction pooling.**
+
+Server tasks take neither: a lease row in the database decides which server runs each one.
 
 A pooler in transaction mode gives a different backend session per transaction, so acquire and release land on different sessions: `pg_advisory_unlock` returns false and Medallion throws `InvalidOperationException: Attempted to release a lock that was not held`. The exception is the symptom — the real bug is that the acquire never provided mutual exclusion. Transaction pooling also breaks `UseDatabasePush()` on Postgres (`LISTEN`/`NOTIFY` is session-scoped).
 
-Because most server tasks use the transaction-scoped lock, a transaction-pooled deployment looks *mostly* healthy: jobs run and the heartbeat ticks while message routing silently stops and sagas requeue forever.
+Because only a few features use the session-scoped lock, a transaction-pooled deployment looks *mostly* healthy: jobs run and the heartbeat ticks while sagas requeue forever.
 
 **It is the pool mode, not the pooler.** `pool_mode = session` behaves exactly like a direct connection and is fully supported. Open-source PgBouncer defaults to session mode; managed poolers usually default to transaction mode.
 
@@ -1645,6 +1647,8 @@ The changes that need action when coming from 7.7:
 4. **Database requirements**: PostgreSQL 13 or newer with `timestamp with time zone` columns (no Npgsql legacy timestamp mode); SQL Server compatibility level 130 or higher.
 5. **Connections**: a third Npgsql pool (`:warp-server`) raises peak connections per process.
 6. **SQL Server with `UseDatabasePush()`**: the login needs `CREATE QUEUE` and `CREATE SERVICE`.
+
+Only 8.0 to 9.1 can run beside 7.7 servers. Later releases cannot, so from 7.x roll to 9.1 first.
 
 Full list, including the rolling-deploy notes: https://moberghr.github.io/warp/docs/operations/upgrading-to-8.md
 

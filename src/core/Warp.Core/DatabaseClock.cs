@@ -20,10 +20,6 @@ namespace Warp.Core;
 /// the clock runs at half speed until it reaches it. A larger offset, or one smaller by more than measurement
 /// error explains (a host clock found to be off), applies at once.
 /// </para>
-/// <para>
-/// While a server from before 8.0 is alive (<see cref="LegacyServerPresence"/>) the offset is still measured
-/// but not applied: that server compares its own clock, so this one does too, as 7.7 did (rule 2.20).
-/// </para>
 /// </summary>
 public sealed class DatabaseClock : TimeProvider
 {
@@ -47,30 +43,19 @@ public sealed class DatabaseClock : TimeProvider
     private Correction _correction = new(0, 0, 0);
 
     /// <summary>
-    /// Initializes a new instance of the <see cref="DatabaseClock"/> class that always applies the measured
-    /// offset: it knows of no server from before 8.0.
+    /// Initializes a new instance of the <see cref="DatabaseClock"/> class over the process's own clock.
     /// </summary>
     public DatabaseClock(TimeProvider local)
-        : this(local, new LegacyServerPresence(alive: false))
-    {
-    }
-
-    internal DatabaseClock(TimeProvider local, LegacyServerPresence legacyServers)
     {
         ArgumentNullException.ThrowIfNull(local);
-        ArgumentNullException.ThrowIfNull(legacyServers);
         Local = local;
-        LegacyServers = legacyServers;
     }
 
     /// <summary>The process's own clock, which the offset corrects.</summary>
     public TimeProvider Local { get; }
 
-    /// <summary>The database clock minus this process's clock, as last measured (applied or not).</summary>
+    /// <summary>The database clock minus this process's clock, as last measured.</summary>
     public TimeSpan Offset => TimeSpan.FromTicks(Volatile.Read(ref _correction).ToTicks);
-
-    /// <summary>Whether a server from before 8.0 is alive, which suspends the correction. Removable with it.</summary>
-    internal LegacyServerPresence LegacyServers { get; }
 
     public override TimeZoneInfo LocalTimeZone => Local.LocalTimeZone;
 
@@ -80,7 +65,7 @@ public sealed class DatabaseClock : TimeProvider
     {
         var local = Local.GetUtcNow();
 
-        return LegacyServers.Alive ? local : local.AddTicks(Volatile.Read(ref _correction).At(local.UtcTicks));
+        return local.AddTicks(Volatile.Read(ref _correction).At(local.UtcTicks));
     }
 
     public override long GetTimestamp() => Local.GetTimestamp();

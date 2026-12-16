@@ -22,9 +22,8 @@ public class Server
     public int ServiceCount { get; set; }
 
     /// <summary>
-    /// How this server coordinates cluster-wide server tasks. Null: a server from before the lease (it
-    /// takes each task's lock every interval); while one is alive, newer servers also take that lock
-    /// around each run, so a task never runs on an old and a new server at once during a deploy.
+    /// How this server coordinates cluster-wide server tasks (<c>ServerCoordination</c>). Written, not read, by
+    /// this version. 8.x and 9.x servers read it: to them a row without it is a server from before the lease.
     /// </summary>
     public int? CoordinationVersion { get; set; }
 
