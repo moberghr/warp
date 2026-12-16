@@ -83,6 +83,24 @@ function app(name: string, live: number, total: number): ApplicationSummaryModel
   };
 }
 
+/** A frontend only: client events under the name, no process reporting it (§8.27). */
+function frontend(name: string): ApplicationSummaryModel {
+  return {
+    ...app(name, 0, 0),
+    client: {
+      name,
+      lastEventAt: '2026-12-01T00:00:00Z',
+      isLive: false,
+      liveWindowSeconds: 300,
+      countWindowSeconds: 3600,
+      eventCount: 0,
+      errorCount: 0,
+      countsAreCapped: false,
+      releases: [],
+    },
+  };
+}
+
 function server(serverName: string, silentForMs: number, pausedAt: string | null = null, application: string | null = null): ServerModel {
   return {
     id: `id-${serverName}`,
@@ -381,6 +399,27 @@ describe('HealthCard', () => {
     expect(await screen.findByText('All servers checking in')).toBeTruthy();
     expect(screen.getByText('2 servers')).toBeTruthy();
     expect(screen.queryByText('Applications')).toBeNull();
+  });
+
+  it('does not count a frontend as an application, and still says no server is connected', async () => {
+    getApplications.mockResolvedValue([frontend('admin-web')]);
+    getServers.mockResolvedValue([]);
+
+    renderCard(<HealthCard />);
+
+    expect(await screen.findByText('No servers connected')).toBeTruthy();
+    expect(screen.queryByText('admin-web')).toBeNull();
+    expect(screen.queryByText('All instances live')).toBeNull();
+  });
+
+  it('counts only the server applications beside a frontend', async () => {
+    getApplications.mockResolvedValue([frontend('admin-web'), app('orders-api', 2, 2)]);
+
+    renderCard(<HealthCard />);
+
+    expect(await screen.findByText('All instances live')).toBeTruthy();
+    expect(screen.getByText('1 application')).toBeTruthy();
+    expect(screen.queryByText('admin-web')).toBeNull();
   });
 
   it('names a server that has gone silent, and leaves a paused one alone', async () => {

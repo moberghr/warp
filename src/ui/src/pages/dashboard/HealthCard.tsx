@@ -10,6 +10,7 @@ import { INSTANCE_ROSTER_POLL_MS, queryKeys } from '@/lib/queryClient';
 import { SloStatePill } from '@/pages/slo/shared';
 import { formatBudget } from '@/pages/slo/sloDisplay';
 import type { ServerModel } from '@/types';
+import { isClientOnly } from '@/pages/applications/clientApplicationModel';
 import { encodeAppId } from '@/types/applications';
 import { SloState } from '@/types/slo';
 import { formatDateTimeExact } from '@/utils/format';
@@ -57,7 +58,8 @@ function ApplicationsHealth() {
     queryFn: () => api.getApplications(),
     refetchInterval: INSTANCE_ROSTER_POLL_MS,
   });
-  const applications = Array.isArray(query.data) ? query.data : null;
+  // A frontend has no instances (§8.27): it is no row to judge here, nor a reason to skip the server list below.
+  const applications = Array.isArray(query.data) ? query.data.filter((x) => !isClientOnly(x, x.instanceCount)) : null;
 
   // No application is named: the roster is empty and the Applications page shows the flat server list
   // instead, so that is what gets judged here too. Tested on the data, not on a successful status: a

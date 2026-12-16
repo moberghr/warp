@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
+using Warp.Core.Data.Entities;
 using Warp.Core.Enums;
 
 namespace Warp.Core.ErrorGrouping;
@@ -38,6 +39,17 @@ internal static partial class ErrorFingerprint
     /// <summary>Identity for an endpoint status-code group (4xx): <c>hash(status + route)</c>, no exception involved.</summary>
     public static string ComputeForStatusCode(int statusCode, string route)
         => Compute(ErrorSource.Endpoint, $"HTTP {statusCode}", route);
+
+    /// <summary>
+    /// Identity of an occurrence: its status group, or its top in-app frame with the culprit as the fallback. The
+    /// aggregator and every on-read lookup use this one function, so both agree.
+    /// </summary>
+    public static string ComputeForOccurrence(ErrorOccurrence occurrence, IReadOnlyCollection<string> inAppDenylist)
+    {
+        return occurrence.Kind == ErrorKind.StatusCode
+            ? ComputeForStatusCode(occurrence.StatusCode ?? 0, occurrence.Culprit)
+            : Compute(occurrence.Source, occurrence.ExceptionType, ExtractTopFrame(occurrence.Stack, inAppDenylist) ?? occurrence.Culprit);
+    }
 
     /// <summary>
     /// Collapse the variable parts of a message so occurrences group and the result is PII-safe: GUIDs, quoted

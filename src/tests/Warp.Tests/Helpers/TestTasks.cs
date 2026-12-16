@@ -176,7 +176,9 @@ public static class TestTasks
     {
         return new CounterAggregator<TContext>(
             new TestServerContext(context),
-            Options.Create(new WarpServerConfiguration()));
+            Options.Create(new WarpServerConfiguration()),
+            NullLogger<CounterAggregator<TContext>>.Instance,
+            ClassifierFor(context));
     }
 
     internal static ScheduledJobActivation<TContext> CreateScheduledJobActivation<TContext>(

@@ -38,9 +38,13 @@ public abstract class ErrorGroupCleanupTestsBase : IAsyncLifetime
             Group("fp-expired", expireAt: DateTime.UtcNow.AddHours(-1)),
             Group("fp-future", expireAt: DateTime.UtcNow.AddHours(1)),
             Group("fp-never", expireAt: null));
+        ctx.Set<ErrorGroupRelease>().AddRange(ctx.Set<ErrorGroup>().Local.Select(x => new ErrorGroupRelease { ErrorGroupId = x.Id, Release = x.Fingerprint }).ToList());
         await ctx.SaveChangesAsync(Ct);
 
         var deleted = await CreateCleanup().CleanupExpiredErrorGroupsAsync(Ct);
+
+        var releases = await _fixture.CreateContext().Set<ErrorGroupRelease>().Select(x => x.Release).ToListAsync(Ct);
+        releases.ShouldBe(["fp-future", "fp-never"], ignoreOrder: true);
 
         deleted.ShouldBe(1);
         var remaining = await _fixture.CreateContext().Set<ErrorGroup>().Select(x => x.Fingerprint).ToListAsync(Ct);

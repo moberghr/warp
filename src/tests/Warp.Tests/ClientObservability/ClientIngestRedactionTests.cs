@@ -170,6 +170,34 @@ public sealed class ClientIngestRedactionTests
         host.Records.ShouldAllBe(x => !JsonSerializer.Serialize(x).Contains("SECRET", StringComparison.Ordinal));
         host.Records[0].Message.ShouldBe("order {key} not found");
         host.Records[0].Properties.ShouldBe("""{"id-{key}":{"href":"success/{key}","x":["{key}"]}}""");
+        host.Records.ShouldAllBe(x => x.Release == null);
+    }
+
+    [Fact]
+    public async Task Post_ReleaseRepeatsAValueOfTheBatchUrl_IsDroppedThere_AndKeptWholeElsewhere()
+    {
+        await using var host = await ClientIngestTestHost.StartAsync(x => x.RedactUrl("/success/{key}"));
+
+        await host.PostAsync("""{"release":"2026.12.1","events":[{"type":"error","message":"x","url":"/success/2026.12.1"}]}""");
+        await host.PostAsync("""{"release":"2026.12.1","events":[{"type":"error","message":"x","url":"/orders"}]}""");
+
+        // Never "{key}": the release is stored as the application wrote it, or not at all.
+        host.Records.Select(x => x.Release).ShouldBe([null, "2026.12.1"]);
+    }
+
+    [Fact]
+    public async Task Post_ReleaseLongerThan128Bytes_IsDropped_AndOneOf128BytesKeptWhole()
+    {
+        await using var host = await ClientIngestTestHost.StartAsync();
+        var fits = new string('a', 128);
+
+        // 128 characters but 129 UTF-8 bytes: a cut copy would be a second spelling of the release.
+        var tooLong = "é" + new string('a', 127);
+
+        await host.PostAsync($$"""{"release":"{{fits}}","events":[{"type":"log","message":"x"}]}""");
+        await host.PostAsync($$"""{"release":"{{tooLong}}","events":[{"type":"log","message":"x"}]}""");
+
+        host.Records.Select(x => x.Release).ShouldBe([fits, null]);
     }
 
     [Theory]

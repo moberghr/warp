@@ -18,6 +18,9 @@ public sealed class ApplicationDetailModel
     public IReadOnlyList<string> Versions { get; init; } = [];
 
     public IReadOnlyList<string> Environments { get; init; } = [];
+
+    /// <summary>The frontend that reports client events under this name, or null when none is stored. A frontend-only application has no <see cref="Instances"/>.</summary>
+    public ClientApplicationModel? Client { get; init; }
 }
 
 /// <summary>

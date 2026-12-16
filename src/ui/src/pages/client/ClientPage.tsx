@@ -1,16 +1,18 @@
 import { useMemo, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import type { ColumnDef } from '@tanstack/react-table';
+import { ClientAppName } from '@/components/ClientAppName';
 import { Card, CardContent } from '@/components/ui/card';
 import { LoadingState, ErrorState } from '@/components/PageState';
 import { DataTable } from '@/components/DataTable';
 import { RelativeTime } from '@/components/RelativeTime';
 import * as api from '@/api';
 import { ClientEventType } from '@/types/client';
-import type { ClientEventItem, ClientVitalStat } from '@/types/client';
+import type { ClientEventItem } from '@/types/client';
 import { PageHeading } from '@/components/PageHeading';
 import { DASHBOARD_LOCALE } from '@/utils/format';
+import { VitalTile } from './VitalTile';
 
 // Client (browser) observability (§8.27): errors, logs, web vitals and custom events reported by a frontend
 // app through the Warp ingest endpoint. Summary tiles + web-vital p75s (Google-colored) come from the durable
@@ -18,15 +20,20 @@ import { DASHBOARD_LOCALE } from '@/utils/format';
 export default function ClientPage() {
   const [type, setType] = useState<ClientEventType | undefined>(undefined);
 
+  // ?application=: the Applications page links here with it. The counts and the stream follow it; the vitals and the top
+  // errors are aggregated over every application, and their headings say so.
+  const [searchParams] = useSearchParams();
+  const application = searchParams.get('application') || undefined;
+
   const summary = useQuery({
-    queryKey: ['client', 'summary'] as const,
-    queryFn: () => api.getClientSummary(),
+    queryKey: ['client', 'summary', application] as const,
+    queryFn: () => api.getClientSummary(application),
     refetchInterval: 30_000,
   });
 
   const events = useQuery({
-    queryKey: ['client', 'events', type] as const,
-    queryFn: () => api.getClientEvents({ type, pageSize: 50 }),
+    queryKey: ['client', 'events', type, application] as const,
+    queryFn: () => api.getClientEvents({ type, application, pageSize: 50 }),
     refetchInterval: 30_000,
   });
 
@@ -93,6 +100,13 @@ export default function ClientPage() {
       <div className="mb-4">
         <PageHeading className="">Client</PageHeading>
         <p className="text-sm text-muted-foreground mt-1">Errors, logs, web vitals and custom events reported by your frontend apps.</p>
+        {application && (
+          <p className="text-sm mt-1">
+            Application <span className="font-mono"><ClientAppName application={application} /></span>
+            {' · '}
+            <Link to="/client" className="text-primary hover:underline">Show all</Link>
+          </p>
+        )}
       </div>
 
       <div className="grid grid-cols-2 md:grid-cols-6 gap-3 mb-4">
@@ -106,7 +120,7 @@ export default function ClientPage() {
 
       {s.vitals.length > 0 && (
         <div className="mb-4">
-          <h2 className="text-sm font-semibold text-muted-foreground uppercase mb-2">Core Web Vitals (p75)</h2>
+          <h2 className="text-sm font-semibold text-muted-foreground uppercase mb-2">Core Web Vitals (p75){application && ' · all applications'}</h2>
           <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
             {s.vitals.map((v) => (
               <VitalTile key={v.name} vital={v} />
@@ -117,7 +131,7 @@ export default function ClientPage() {
 
       {s.topErrors.length > 0 && (
         <div className="mb-4">
-          <h2 className="text-sm font-semibold text-muted-foreground uppercase mb-2">Top errors</h2>
+          <h2 className="text-sm font-semibold text-muted-foreground uppercase mb-2">Top errors{application && ' · all applications'}</h2>
           <Card>
             <CardContent className="p-3 space-y-1">
               {s.topErrors.map((e) => (
@@ -149,32 +163,6 @@ export default function ClientPage() {
         <DataTable columns={columns} data={events.data.items} emptyMessage="No client events recorded yet" getRowId={(row) => row.id} />
       )}
     </div>
-  );
-}
-
-// Google Core Web Vitals p75 thresholds (ms; CLS unitless): good / needs-improvement / poor.
-const THRESHOLDS: Record<string, { good: number; poor: number }> = {
-  LCP: { good: 2500, poor: 4000 },
-  INP: { good: 200, poor: 500 },
-  CLS: { good: 0.1, poor: 0.25 },
-  FCP: { good: 1800, poor: 3000 },
-  TTFB: { good: 800, poor: 1800 },
-};
-
-function VitalTile({ vital }: { vital: ClientVitalStat }) {
-  const t = THRESHOLDS[vital.name];
-  const rating = !t ? 'muted' : vital.p75Value <= t.good ? 'good' : vital.p75Value <= t.poor ? 'ni' : 'poor';
-  const color = rating === 'good' ? 'text-green-600 dark:text-green-400' : rating === 'ni' ? 'text-amber-600 dark:text-amber-400' : rating === 'poor' ? 'text-destructive' : '';
-  const display = vital.name === 'CLS' ? vital.p75Value.toFixed(3) : `${Math.round(vital.p75Value)}ms`;
-
-  return (
-    <Card>
-      <CardContent className="p-3">
-        <div className="text-xs text-muted-foreground">{vital.name}</div>
-        <div className={`text-xl font-bold tabular-nums ${color}`}>{display}</div>
-        <div className="text-xs text-muted-foreground">{vital.sampleCount.toLocaleString(DASHBOARD_LOCALE)} samples</div>
-      </CardContent>
-    </Card>
   );
 }
 

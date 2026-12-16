@@ -14,7 +14,7 @@ import type {
   JobExecutionMetricsModel,
 } from '@/types/applications';
 import type { EndpointListItem, EndpointDetail, EndpointCallDetail, EndpointHistoryPoint } from '@/types/endpoints';
-import type { ClientObservabilitySummary, ClientEventPage, ClientEventDetail, ClientSession } from '@/types/client';
+import type { ClientApplicationOverview, ClientIssueEvent, ClientObservabilitySummary, ClientEventPage, ClientEventDetail, ClientSession } from '@/types/client';
 import type { TraceOverview } from '@/types/trace';
 import type { ErrorGroupList, ErrorGroupDetail } from '@/types/issues';
 import type {
@@ -75,6 +75,13 @@ export const getClientSummary = (application?: string) =>
 
 export const getClientApplications = () =>
   api.get<string[]>('/client/applications').then(r => r.data);
+
+/** One frontend's health and problems. 404 when no client event of it is stored. */
+export const getClientOverview = (application: string) =>
+  api.get<ClientApplicationOverview>('/client/overview', { params: { application } }).then(r => r.data);
+
+export const getClientIssueEvents = (application: string, fingerprint: string) =>
+  api.get<ClientIssueEvent[]>(`/client/issues/${encodeURIComponent(fingerprint)}/events`, { params: { application } }).then(r => r.data);
 
 export const getClientEvents = (params: { application?: string; type?: number; session?: string; page?: number; pageSize?: number }) =>
   api.get<ClientEventPage>('/client/events', { params }).then(r => r.data);

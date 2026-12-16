@@ -6,6 +6,7 @@ using Warp.Core.ClientObservability;
 using Warp.Core.Data.Entities;
 using Warp.Core.Endpoints;
 using Warp.Core.Enums;
+using Warp.Core.ErrorGrouping;
 using Warp.Tests.Fixtures;
 
 namespace Warp.Tests.ErrorGrouping;
@@ -89,6 +90,23 @@ public abstract class SourceAppendTestsBase : IAsyncLifetime
         var occurrence = await _fixture.CreateContext().Set<ErrorOccurrence>().SingleAsync(Ct);
         occurrence.Source.ShouldBe(ErrorSource.Client);
         occurrence.Culprit.ShouldBe("/checkout");
+
+        var row = await _fixture.CreateContext().Set<ClientEventLog>().SingleAsync(Ct);
+        row.Fingerprint.ShouldBe(ErrorFingerprint.ComputeForOccurrence(occurrence, ErrorFingerprint.DefaultInAppDenylist));
+    }
+
+    [TimedFact]
+    public async Task Client_ErrorRecord_CarriesItsOwnRelease_NeverTheReceivingServersVersion()
+    {
+        var withRelease = new ClientEventRecord { Application = "web", Type = ClientEventType.Error, Name = "TypeError", Release = "web-7", Timestamp = DateTime.UtcNow };
+        var without = withRelease with { Name = "RangeError", Release = null };
+
+        await ClientEventFlusher<TestContext>.PersistBatchAsync(
+            _fixture.CreateContext(), [withRelease, without], Guard(), new WarpConfiguration { ApplicationVersion = "server-1" }, TimeProvider.System, Ct);
+
+        var versions = await _fixture.CreateContext().Set<ErrorOccurrence>().ToDictionaryAsync(x => x.ExceptionType, x => x.Version, Ct);
+        versions["TypeError"].ShouldBe("web-7");
+        versions["RangeError"].ShouldBeNull();
     }
 
     [TimedFact]
@@ -106,6 +124,7 @@ public abstract class SourceAppendTestsBase : IAsyncLifetime
             _fixture.CreateContext(), [record], Guard(), new WarpConfiguration(), TimeProvider.System, Ct);
 
         (await _fixture.CreateContext().Set<ErrorOccurrence>().CountAsync(Ct)).ShouldBe(0);
+        (await _fixture.CreateContext().Set<ClientEventLog>().SingleAsync(Ct)).Fingerprint.ShouldBeNull();
     }
 
     [TimedFact]

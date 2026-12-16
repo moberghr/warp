@@ -1,6 +1,7 @@
 using System.Globalization;
 using Microsoft.EntityFrameworkCore;
 using Warp.Core.CircuitBreaker;
+using Warp.Core.Data;
 using Warp.Core.Data.Entities;
 using Warp.Core.Enums;
 using Warp.Core.Models;
@@ -102,12 +103,27 @@ internal sealed partial class TopologyQueryService<TContext>
             .Distinct(StringComparer.Ordinal)
             .ToList();
         var backlogKeys = queues.ConvertAll(x => QueueBacklogKeys.Total(QueueBacklogKeys.Sanitize(x), QueueBacklogKeys.DepthToken));
-        var depths = await _context.Set<Statistic>()
+        var depthRows = await _context.Set<Statistic>()
             .AsNoTracking()
             .Where(x => EF.Parameter(backlogKeys).Contains(x.Key))
             .Select(x =>
                 new { x.Key, x.Value })
-            .ToDictionaryAsync(x => x.Key, x => x.Value, StringComparer.Ordinal, ct);
+            .ToListAsync(ct);
+
+        // The IN above matches as the database compares keys, and on SQL Server the sampler keeps the stored key's
+        // spelling of a queue name, which need not be the node's. A gauge goes to the queue spelled as it is stored,
+        // else to one spelling the database equates with it: only one, so a node listing both is not counted twice.
+        var keyComparer = StoreKeyComparer.For(_context);
+        var backlog = new Dictionary<string, long>(StringComparer.Ordinal);
+        foreach (var row in depthRows)
+        {
+            var at = backlogKeys.FindIndex(x => string.Equals(x, row.Key, StringComparison.Ordinal));
+            at = at >= 0 ? at : backlogKeys.FindIndex(x => keyComparer.Equals(x, row.Key));
+            if (at >= 0)
+            {
+                backlog[queues[at]] = backlog.GetValueOrDefault(queues[at]) + row.Value;
+            }
+        }
 
         // An objective not evaluated yet has no state to show.
         var slos = definitions
@@ -122,9 +138,7 @@ internal sealed partial class TopologyQueryService<TContext>
             Issues = issues
                 .GroupBy(x => (x.Source, x.Culprit))
                 .ToDictionary(x => x.Key, x => x.Sum(y => y.Count)),
-            Backlog = queues
-                .Where(x => depths.ContainsKey(QueueBacklogKeys.Total(QueueBacklogKeys.Sanitize(x), QueueBacklogKeys.DepthToken)))
-                .ToDictionary(x => x, x => depths[QueueBacklogKeys.Total(QueueBacklogKeys.Sanitize(x), QueueBacklogKeys.DepthToken)], StringComparer.Ordinal),
+            Backlog = backlog,
         };
     }
 }

@@ -53,7 +53,7 @@ public abstract class IssueAffectedJobsNavigationTestsBase : IntegrationTestBase
             .Where(x => x.Source == ErrorSource.Job)
             .Select(x => x.Fingerprint)
             .SingleAsync(Ct);
-        var issue = await new ErrorGroupQueryService<TestContext>(Fixture.CreateContext(), TimeProvider.System).GetGroup(fingerprint, Ct);
+        var issue = await new ErrorGroupQueryService<TestContext>(Fixture.CreateContext(), TimeProvider.System, new WarpConfiguration()).GetGroup(fingerprint, Ct);
         issue.ShouldNotBeNull();
         issue.Culprit.ShouldBe(typeof(ThrowExceptionRequest).FullName);
 

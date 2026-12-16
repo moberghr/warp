@@ -1,5 +1,6 @@
 using System.Globalization;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Shouldly;
 using Warp.Core.Data.Entities;
@@ -250,7 +251,8 @@ public abstract class StatisticRollupTestsBase : IAsyncLifetime
                 DailyStatisticsRetention = dailyRetention,
                 FineResolutionMinutes = 5,
             }),
-            TimeProvider.System)
+            TimeProvider.System,
+            NullLogger<StatisticRollup<TestContext>>.Instance)
             .ExecuteAsync(Ct);
 
     private async Task<long?> ValueAsync(string key)

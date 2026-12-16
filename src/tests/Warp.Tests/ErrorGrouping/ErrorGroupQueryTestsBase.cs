@@ -1,8 +1,11 @@
 using System.Globalization;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
 using Shouldly;
+using Warp.Core;
 using Warp.Core.Data.Entities;
 using Warp.Core.Enums;
+using Warp.Core.ErrorGrouping;
 using Warp.Core.Services;
 using Warp.Tests.Fixtures;
 
@@ -27,7 +30,7 @@ public abstract class ErrorGroupQueryTestsBase : IAsyncLifetime
 
     private static CancellationToken Ct => Xunit.TestContext.Current.CancellationToken;
 
-    private ErrorGroupQueryService<TestContext> Service() => new(_fixture.CreateContext(), TimeProvider.System);
+    private ErrorGroupQueryService<TestContext> Service() => new(_fixture.CreateContext(), TimeProvider.System, new WarpConfiguration());
 
     [TimedFact]
     public async Task GetGroups_FiltersBySourceStatusAndApplication_WithTotal()
@@ -44,6 +47,93 @@ public abstract class ErrorGroupQueryTestsBase : IAsyncLifetime
         (await Service().GetGroups(null, ErrorGroupStatus.Unresolved, null, null, 0, 50, Ct)).Total.ShouldBe(3);
         (await Service().GetGroups(null, null, "shop", null, 0, 50, Ct)).Total.ShouldBe(3);
         (await Service().GetGroups(ErrorSource.Job, ErrorGroupStatus.Unresolved, "shop", null, 0, 50, Ct)).Total.ShouldBe(1);
+    }
+
+    [TimedFact]
+    public async Task GetGroups_ApplicationFilter_AlsoListsClientIssuesItsFrontendShares()
+    {
+        // "shared" was first seen by admin-web; shop-web has a stored error of it, as the frontend overview counts it.
+        var ctx = _fixture.CreateContext();
+        ctx.Set<ErrorGroup>().AddRange(
+            Group("fp-own", ErrorSource.Client, ErrorGroupStatus.Unresolved, "shop-web"),
+            Group("fp-shared", ErrorSource.Client, ErrorGroupStatus.Unresolved, "admin-web"),
+            Group("fp-foreign", ErrorSource.Client, ErrorGroupStatus.Unresolved, "admin-web"),
+            Group("fp-job", ErrorSource.Job, ErrorGroupStatus.Unresolved, "admin-web"));
+        ctx.Set<ClientEventLog>().AddRange(
+            ClientError("shop-web", "fp-shared"),
+            ClientError("admin-web", "fp-foreign"),
+            ClientError("shop-web", "fp-job"));
+        await ctx.SaveChangesAsync(Ct);
+
+        // Without a source filter: a job group is never matched by a frontend's error.
+        var list = await Service().GetGroups(null, ErrorGroupStatus.Unresolved, "shop-web", null, 0, 50, Ct);
+
+        list.Total.ShouldBe(2);
+        list.Items.Select(x => x.Fingerprint).Order(StringComparer.Ordinal).ShouldBe(["fp-own", "fp-shared"]);
+    }
+
+    [TimedFact]
+    public async Task GetGroups_ClientApplicationFilter_TotalIsTheOverviewsIssueCount()
+    {
+        // A shared issue whose error was stored before the fingerprint column counts in both.
+        var before = ClientError("shop-web", fingerprint: null);
+        before.Name = "TypeError";
+        before.Url = "/cart";
+        var ctx = _fixture.CreateContext();
+        ctx.Set<ErrorGroup>().AddRange(
+            Group("fp-own", ErrorSource.Client, ErrorGroupStatus.Unresolved, "shop-web"),
+            Group("fp-shared", ErrorSource.Client, ErrorGroupStatus.Unresolved, "admin-web"),
+            Group(ErrorFingerprint.Compute(ErrorSource.Client, "TypeError", "/cart"), ErrorSource.Client, ErrorGroupStatus.Unresolved, "admin-web"),
+            Group("fp-foreign", ErrorSource.Client, ErrorGroupStatus.Unresolved, "admin-web"));
+        ctx.Set<ClientEventLog>().AddRange(before, ClientError("shop-web", "fp-shared"));
+        await ctx.SaveChangesAsync(Ct);
+
+        var list = await Service().GetGroups(ErrorSource.Client, ErrorGroupStatus.Unresolved, "shop-web", null, 0, 50, Ct);
+
+        var overview = (await new ClientApplicationQueryService(_fixture.CreateContext(), TimeProvider.System, Options.Create(new WarpConfiguration())).GetOverview("shop-web", Ct)).ShouldNotBeNull();
+        list.Total.ShouldBe(3);
+        overview.IssueCount.ShouldBe(3);
+        list.Items.Select(x => x.Fingerprint).Order(StringComparer.Ordinal)
+            .ShouldBe(overview.Issues.Select(x => x.Fingerprint).Order(StringComparer.Ordinal));
+    }
+
+    [TimedFact]
+    public async Task GetGroups_ApplicationIsTheProcessesSpelling_ListsTheFrontendsIssuesToo()
+    {
+        // The selector sends the roster's "Shop-Api"; the browser events and their groups are stored as "shop-api".
+        var before = ClientError("shop-api", fingerprint: null);
+        before.Name = "TypeError";
+        before.Url = "/cart";
+        var recomputed = ErrorFingerprint.Compute(ErrorSource.Client, "TypeError", "/cart");
+        var ctx = _fixture.CreateContext();
+        ctx.Set<ErrorGroup>().AddRange(
+            Group("fp-job", ErrorSource.Job, ErrorGroupStatus.Unresolved, "Shop-Api"),
+            Group("fp-own", ErrorSource.Client, ErrorGroupStatus.Unresolved, "shop-api"),
+            Group("fp-shared", ErrorSource.Client, ErrorGroupStatus.Unresolved, "admin-web"),
+            Group(recomputed, ErrorSource.Client, ErrorGroupStatus.Unresolved, "admin-web"),
+            Group("fp-foreign", ErrorSource.Client, ErrorGroupStatus.Unresolved, "admin-web"));
+        ctx.Set<ClientEventLog>().AddRange(before, ClientError("shop-api", "fp-shared"));
+        await ctx.SaveChangesAsync(Ct);
+
+        var client = await Service().GetGroups(ErrorSource.Client, null, "Shop-Api", null, 0, 50, Ct);
+        client.Items.Select(x => x.Fingerprint).ShouldBe(["fp-own", "fp-shared", recomputed], ignoreOrder: true);
+
+        var all = await Service().GetGroups(null, null, "Shop-Api", null, 0, 50, Ct);
+        all.Items.Select(x => x.Fingerprint).ShouldBe(["fp-job", "fp-own", "fp-shared", recomputed], ignoreOrder: true);
+    }
+
+    [TimedFact]
+    public async Task GetGroups_FrontendsEventsAreGone_StillListsItsIssuesForTheProcessesSpelling()
+    {
+        var ctx = _fixture.CreateContext();
+        ctx.Set<ErrorGroup>().AddRange(
+            Group("fp-own", ErrorSource.Client, ErrorGroupStatus.Unresolved, "shop-api"),
+            Group("fp-foreign", ErrorSource.Client, ErrorGroupStatus.Unresolved, "admin-web"));
+        await ctx.SaveChangesAsync(Ct);
+
+        var list = await Service().GetGroups(ErrorSource.Client, null, "Shop-Api", null, 0, 50, Ct);
+
+        list.Items.ShouldHaveSingleItem().Fingerprint.ShouldBe("fp-own");
     }
 
     [TimedFact]
@@ -129,6 +219,10 @@ public abstract class ErrorGroupQueryTestsBase : IAsyncLifetime
 
         var ctx = _fixture.CreateContext();
         ctx.Set<ErrorGroup>().Add(group);
+        var firstSeen = new DateTime(2026, 7, 28, 10, 0, 0, DateTimeKind.Utc);
+        ctx.Set<ErrorGroupRelease>().AddRange(
+            new ErrorGroupRelease { ErrorGroupId = group.Id, Release = "1.4.2", FirstSeenAt = firstSeen },
+            new ErrorGroupRelease { ErrorGroupId = group.Id, Application = "web", Release = "1.5.0", FirstSeenAt = firstSeen.AddDays(1) });
         await ctx.SaveChangesAsync(Ct);
 
         var detail = await Service().GetGroup(fingerprint, Ct);
@@ -136,6 +230,7 @@ public abstract class ErrorGroupQueryTestsBase : IAsyncLifetime
         detail.ShouldNotBeNull();
         detail!.FirstSeenVersion.ShouldBe("1.4.2");
         detail.LastSeenVersion.ShouldBe("1.5.0");
+        detail.Releases.Select(x => (x.Application, x.Release, x.FirstSeenAt)).ShouldBe([("web", "1.5.0", firstSeen.AddDays(1)), (null, "1.4.2", firstSeen)]);
         detail.Environment.ShouldBe("prod");
 
         var sample = detail.RecentSamples.ShouldHaveSingleItem();
@@ -208,6 +303,15 @@ public abstract class ErrorGroupQueryTestsBase : IAsyncLifetime
         LastSeenAt = DateTime.UtcNow,
         Count = 1,
         Status = status,
+    };
+
+    private static ClientEventLog ClientError(string application, string? fingerprint) => new()
+    {
+        Application = application,
+        Type = ClientEventType.Error,
+        Fingerprint = fingerprint,
+        Timestamp = DateTime.UtcNow,
+        ReceivedAt = DateTime.UtcNow,
     };
 
     private static Statistic Stat(string fingerprint, DateTime hourUtc, long value) => new()
