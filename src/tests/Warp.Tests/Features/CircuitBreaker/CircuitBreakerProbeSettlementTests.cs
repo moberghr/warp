@@ -101,8 +101,10 @@ public abstract class CircuitBreakerProbeSettlementTestsBase : IAsyncLifetime
         await AssertReleasedAsync();
     }
 
+    // Whatever a probe throws once its job was cancelled is part of the cancellation (#477): the token decides,
+    // not the exception's type, so the probe is released for the next job rather than counted as a failure.
     [TimedFact]
-    public async Task HandleAsync_ProbeFailsWhileTokenIsCancelled_ReopensAndKeepsTheException()
+    public async Task HandleAsync_ProbeThrowsWhileTokenIsCancelled_ReleasesTheSlotAndKeepsTheException()
     {
         await SeedAsync(CircuitState.Open, Now.AddSeconds(-1));
         using var cts = new CancellationTokenSource();
@@ -117,7 +119,7 @@ public abstract class CircuitBreakerProbeSettlementTestsBase : IAsyncLifetime
             },
             cts.Token));
 
-        await AssertReopenedAsync();
+        await AssertReleasedAsync();
     }
 
     [TimedFact]

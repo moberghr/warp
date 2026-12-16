@@ -186,7 +186,7 @@ This is why a requeue decrements nothing. Earlier versions decremented the sourc
 
 Each state total is written independently of its breakdown, so a reader never sums the parts to get a total. The breakdown usually totals *less* than its state key: an outcome with no attributable cause carries no reason, and that difference is the unattributed remainder — surfaced rather than hidden, since a breakdown that silently fails to add up reads like a bug.
 
-**The umbrella is computed on read as `failed + deleted`, and no `stats:unsuccessful` row is ever written.** Ten different sites move those two keys — both worker paths, `DeleteJob`, `BulkDeleteJobs`, crash recovery's cancel and fail arms, worker cancellation — and a stored umbrella has to be maintained at every one of them or it under-reports. Deriving it puts the definition in one place, where it cannot drift from the totals it sums.
+**The umbrella is computed on read as `failed + deleted`, and no `stats:unsuccessful` row is ever written.** Ten different sites move those two keys — both worker paths, `DeleteJob`, `BulkDeleteJobs`, crash recovery's cancel, delete and fail arms, worker cancellation (a cancel moves `failed`, a delete moves `deleted`) — and a stored umbrella has to be maintained at every one of them or it under-reports. Deriving it puts the definition in one place, where it cannot drift from the totals it sums.
 
 Only `failed` and `deleted` sit under the umbrella. A **requeue is not a terminal outcome** — the same job runs again and lands in one of the other totals — so it is a top-level key, not an unsuccessful one.
 
@@ -206,6 +206,7 @@ Only `failed` and `deleted` sit under the umbrella. A **requeue is not a termina
 | `Recovery` | `recovery` | Crash recovery re-queued work whose worker stopped responding |
 | `CircuitBreaker` | `circuitbreaker` | The breaker held the job back and rescheduled it |
 | `NonRetryable` | `non-retryable` | The retry decision (`RetryOptions.Decide`) failed the job with budget left |
+| `Cancelled` | `cancelled` | A running job was cancelled (`CancelJob`) and ended `Failed`; see [Job Cancellation](./cancellation.md) |
 
 A custom pipeline behaviour may set `Reason` on any outcome it constructs:
 

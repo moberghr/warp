@@ -99,6 +99,12 @@ The server detail page shows each task's last status, duration and run time, alo
 
 Individual workers have their own page — see [Workers](/docs/dashboard/workers).
 
+### Frontends
+
+**Add a frontend** gives you the script tag for [client observability](/docs/features/client-observability). It is shown when the process that serves the dashboard also maps the ingest endpoint.
+
+**Client events refused in the last 24 hours** appears at the top of the page when the endpoint turned requests away, with the origin, the reason and the number of requests. For an origin that is not allowed it shows the line of code that allows it, to add where the endpoint is mapped. The origin is what the request claims, so only allow sites you know.
+
 ## See also
 
 - [Multi-application observability](/docs/features/applications) — how the roster, provenance and per-app

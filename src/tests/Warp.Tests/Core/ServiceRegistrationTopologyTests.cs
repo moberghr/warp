@@ -258,6 +258,19 @@ public class ServiceRegistrationTopologyTests
     }
 
     [TimedFact]
+    public void AddWarp_Only_ResolvesTheClientFrontendQueryService()
+    {
+        // A dashboard-only host shows what another process refused (§8.27), with no AddClientObservability.
+        var services = NewServices();
+        services.AddWarp<TestContext>(_ => { });
+
+        using var sp = services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true });
+        using var scope = sp.CreateScope();
+
+        scope.ServiceProvider.GetService<IClientFrontendQueryService>().ShouldNotBeNull();
+    }
+
+    [TimedFact]
     public void AddMetricBoard_CalledTwice_RegistersOneSeederAndOneMergedBoard()
     {
         var services = NewServices();

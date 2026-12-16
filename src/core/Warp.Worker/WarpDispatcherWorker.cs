@@ -211,6 +211,10 @@ public class WarpDispatcherWorker<TContext> : BackgroundService
         JobContext? jobContext = null;
         DateTime? totalDeadlineUtc = null;
         var incomingAttempts = 0L;
+
+        // Set once the handler has returned: from then on an exception is the worker's own, never part of a
+        // cancellation, even when the job's token was cancelled meanwhile (WarpWorkerService does the same).
+        var handlerReturned = false;
         try
         {
             PerfTrace.Mark(PerfTrace.ExecuteHandler);
@@ -266,6 +270,7 @@ public class WarpDispatcherWorker<TContext> : BackgroundService
             handlerStopwatch = Stopwatch.StartNew();
             await ExecuteJob(job, handlerScope.ServiceProvider, jobCts.Token);
             handlerStopwatch.Stop();
+            handlerReturned = true;
 
             // The handler owns its DbContext and commits its own work (rule 6.17): the worker never
             // resolves or saves it.
@@ -313,7 +318,7 @@ public class WarpDispatcherWorker<TContext> : BackgroundService
             PendingCancellation? ifCancelled = null;
             if (successOutcome != null)
             {
-                if (PendingCancellation.Overrides(successOutcome.State))
+                if (PendingCancellation.CanBeOverridden(successOutcome.State))
                 {
                     ifCancelled = new PendingCancellation(job.ScheduleTime, job.HandlerType, incomingAttempts, durationMs, _workerId, _configuration.JobExpirationTimeout);
                 }
@@ -344,11 +349,17 @@ public class WarpDispatcherWorker<TContext> : BackgroundService
             // handler cannot be built (#446). It never ran: not a failure. The row stays Processing.
             _logger.LogInformation("Not running job {id}: the host has stopped; stale job recovery requeues it", job.Id);
         }
-        catch (OperationCanceledException) when (jobCts.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+        catch (Exception e) when (!handlerReturned && jobCts.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
         {
+            // Decided by the token, not by the exception's type (#477): only the monitor cancels the job's
+            // token, and only for a user's cancel or delete (the host stopping does not), so whatever the
+            // handler threw once it was cancelled is part of the cancellation. Handlers and the libraries under
+            // them wrap the OperationCanceledException, or report the cancel as an error of their own. Only
+            // while the handler runs: what fails after it returned goes to the arm below, with its exception
+            // in the job's log.
             MarkHandlerFailed();
 
-            // Job was cancelled (deleted while running) — dispose handler scope first
+            // Job was cancelled or deleted while running — dispose handler scope first
             handlerScope?.Dispose();
             handlerScope = null;
 
@@ -359,11 +370,26 @@ public class WarpDispatcherWorker<TContext> : BackgroundService
             JobLogContext.Current = null;
             JobExecutionContext.Current = null;
             _logger.LogInformation("Job {id} was cancelled", job.Id);
+            if (e is not OperationCanceledException)
+            {
+                _logger.LogDebug(e, "Job {id} threw {exceptionType} after its cancellation was requested; treated as cancelled", job.Id, e.GetType().Name);
+            }
+
+            // Read before letting go of the registration: Cancel fails the job, Delete deletes it (§8.5).
+            var requested = monitoring.RequestedCancellation;
             monitoring.Dispose();
 
             var cancelNow = _timeProvider.GetUtcNow().UtcDateTime;
-            job.CurrentState = State.Deleted;
-            job.ExpireAt = cancelNow.Add(_configuration.JobExpirationTimeout);
+            var cancelDurationMs = handlerStopwatch?.Elapsed.TotalMilliseconds;
+            var cancelled = CancelledFinalization.Build(requested, job.Id, _workerId, cancelNow, _configuration.JobExpirationTimeout, cancelDurationMs);
+
+            // A delete that replaced the cancel after the monitor had read it ends the job Deleted all the same.
+            var ifReplaced = new PendingCancellation(job.ScheduleTime, job.HandlerType, incomingAttempts, cancelDurationMs, _workerId, _configuration.JobExpirationTimeout)
+            {
+                Replaces = cancelled.Log,
+            };
+            job.CurrentState = cancelled.State;
+            job.ExpireAt = cancelled.ExpireAt;
             job.CancellationMode = CancellationMode.None;
             job.CurrentWorkerId = null;
             job.LastKeepAlive = null;
@@ -378,25 +404,19 @@ public class WarpDispatcherWorker<TContext> : BackgroundService
             }
 
             // Match BuildFinalization: emit both the aggregate and per-hour counters so cancellations
-            // show up in the dashboard's hourly graph alongside other terminal states.
-            var hourSuffix = cancelNow.ToString("yyyy-MM-dd-HH", CultureInfo.InvariantCulture);
+            // show up in the dashboard's hourly graph alongside other terminal states. The keys and the
+            // final log row come from CancelledFinalization, shared with WarpWorkerService (§8.33 lockstep).
             IReadOnlyList<Counter> cancelCounters =
             [
-                new() { Key = "stats:deleted", Value = 1 },
-                new() { Key = $"stats:deleted:{hourSuffix}", Value = 1 },
+                .. cancelled.CounterKeys.Select(x =>
+                    new Counter
+                    {
+                        Key = x,
+                        Value = 1,
+                    }),
             ];
-            var cancelLog = new JobLog
-            {
-                JobId = job.Id,
-                EventType = "Cancelled",
-                Timestamp = cancelNow,
-                Level = "Information",
-                Message = "Job was cancelled by user",
-                DurationMs = handlerStopwatch?.Elapsed.TotalMilliseconds,
-                WorkerId = _workerId,
-            };
-            var logs = CollectLogs([cancelLog], logCollector, progressCollector, processingLog).ToArray();
-            await AddCompletionAsync(new PendingCompletion(job, owner, cancelCounters, logs), cancellationToken);
+            var logs = CollectLogs([cancelled.Log], logCollector, progressCollector, processingLog).ToArray();
+            await AddCompletionAsync(new PendingCompletion(job, owner, cancelCounters, logs, IfCancelled: ifReplaced), cancellationToken);
         }
         catch (Exception e)
         {
@@ -406,7 +426,7 @@ public class WarpDispatcherWorker<TContext> : BackgroundService
 
             // Read pipeline outcome from handler scope before disposing
             var outcome = jobContext?.Outcome;
-            var ifCancelled = PendingCancellation.Overrides(outcome?.State ?? State.Failed)
+            var ifCancelled = PendingCancellation.CanBeOverridden(outcome?.State ?? State.Failed)
                 ? new PendingCancellation(job.ScheduleTime, job.HandlerType, incomingAttempts, errorDurationMs, _workerId, _configuration.JobExpirationTimeout)
                 : null;
             if (outcome != null)

@@ -30,6 +30,7 @@ export interface ClientHistoryPoint {
   logs: number;
   events: number;
   vitals: number;
+  requests: number;
 }
 
 export interface ClientObservabilitySummary {
@@ -38,6 +39,8 @@ export interface ClientObservabilitySummary {
   logCount: number;
   eventCount: number;
   vitalCount: number;
+  /** Not part of errorRate. */
+  requestCount: number;
   errorRate: number;
   topErrors: ClientNameCount[];
   topEvents: ClientNameCount[];

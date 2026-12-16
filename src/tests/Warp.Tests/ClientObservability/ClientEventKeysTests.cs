@@ -85,6 +85,31 @@ public class ClientEventKeysTests
     }
 
     [Fact]
+    public void TypeToken_EveryEnumValue_HasItsOwnToken()
+    {
+        var tokens = Enum.GetValues<ClientEventType>()
+            .Select(ClientEventKeys.TypeToken)
+            .ToList();
+
+        // A type without a token is counted under "unknown", in the stored keys and in the meter's type tag.
+        tokens.ShouldNotContain("unknown");
+        tokens.ShouldBeUnique();
+    }
+
+    [Fact]
+    public void Build_Request_CountsUnderItsOwnType()
+    {
+        var counters = ClientEventKeys.Build(ClientEventType.Request, name: null, value: 42, application: "shop", hourBucket: "2026-07-26-08");
+
+        counters.Select(x => x.Key).ShouldBe(
+        [
+            "clientevent:total:request:count",
+            "clientevent:total:request:hist:2026-07-26-08",
+            "clientevent-app:shop:total:request:count",
+        ]);
+    }
+
+    [Fact]
     public void Parsers_RoundTrip()
     {
         ClientEventKeys.TryParseTypeTotal("clientevent:total:error:count", out var t1).ShouldBeTrue();

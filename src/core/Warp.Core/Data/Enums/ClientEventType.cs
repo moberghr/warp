@@ -1,10 +1,10 @@
 namespace Warp.Core.Enums;
 
 /// <summary>
-/// Discriminates the one <see cref="Warp.Core.Data.Entities.ClientEventLog"/> primitive into the four kinds a
+/// Discriminates the one <see cref="Warp.Core.Data.Entities.ClientEventLog"/> primitive into the five kinds a
 /// browser reports (§8.27). Values from 1 (§8.11). <see cref="Log"/> and <see cref="Event"/> are the
-/// host-driven <c>log()</c> / <c>track()</c> shapes; <see cref="Error"/> and <see cref="Vital"/> are
-/// auto-captured by the shipped client script.
+/// host-driven <c>log()</c> / <c>track()</c> shapes; <see cref="Error"/>, <see cref="Vital"/> and
+/// <see cref="Request"/> are auto-captured by the shipped client script.
 /// </summary>
 public enum ClientEventType
 {

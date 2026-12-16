@@ -93,6 +93,7 @@ public sealed class ClientEventQueryService<TContext> : IClientEventQueryService
         var logs = typeCounts.GetValueOrDefault(ClientEventKeys.TypeToken(ClientEventType.Log));
         var events = typeCounts.GetValueOrDefault(ClientEventKeys.TypeToken(ClientEventType.Event));
         var vitals = typeCounts.GetValueOrDefault(ClientEventKeys.TypeToken(ClientEventType.Vital));
+        var requests = typeCounts.GetValueOrDefault(ClientEventKeys.TypeToken(ClientEventType.Request));
         var total = errors + logs + events + vitals;
 
         return new ClientObservabilitySummaryModel
@@ -102,6 +103,7 @@ public sealed class ClientEventQueryService<TContext> : IClientEventQueryService
             LogCount = logs,
             EventCount = events,
             VitalCount = vitals,
+            RequestCount = requests,
             ErrorRate = total > 0 ? (double)errors / total : 0,
             TopErrors = TopN(topErrors),
             TopEvents = TopN(topEvents),
@@ -116,6 +118,7 @@ public sealed class ClientEventQueryService<TContext> : IClientEventQueryService
                         Logs = x.Value.Logs,
                         Events = x.Value.Events,
                         Vitals = x.Value.Vitals,
+                        Requests = x.Value.Requests,
                     }),],
         };
     }
@@ -409,6 +412,8 @@ public sealed class ClientEventQueryService<TContext> : IClientEventQueryService
 
         public long Vitals { get; private set; }
 
+        public long Requests { get; private set; }
+
         public void Add(string typeToken, long value)
         {
             if (string.Equals(typeToken, ClientEventKeys.TypeToken(ClientEventType.Error), StringComparison.Ordinal))
@@ -426,6 +431,10 @@ public sealed class ClientEventQueryService<TContext> : IClientEventQueryService
             else if (string.Equals(typeToken, ClientEventKeys.TypeToken(ClientEventType.Vital), StringComparison.Ordinal))
             {
                 Vitals += value;
+            }
+            else if (string.Equals(typeToken, ClientEventKeys.TypeToken(ClientEventType.Request), StringComparison.Ordinal))
+            {
+                Requests += value;
             }
         }
     }

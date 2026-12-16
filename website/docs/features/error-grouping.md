@@ -59,7 +59,7 @@ The detail page is built to answer "what is this, is it new, and where do I look
 - **First-seen / last-seen version + environment.** Occurrences are stamped with the executor's `ApplicationVersion` / `ApplicationEnvironment`, and a browser error with the frontend's own release (`data-release`), not the version of the server that received it; the group records the version it was **first** seen in and the **latest** version still producing it — the fastest way to tie an issue to a deploy.
 - **First seen per release.** When each release first produced the issue, with its application. At most 50 releases are kept per issue, the earliest ones, because a browser sends its own release.
 - **A recent-occurrences timeline.** The group keeps a rolling set of its last ~10 occurrences (message + version + trace id), so instead of one sample you get a walkable list — each with a **trace →** link into the [unified trace view](./tracing.md).
-- **Jump to the failing work.** A job issue links straight to the failed jobs of that type; every occurrence links to its trace, where the request → endpoint → jobs → outbound calls each open to their own detail.
+- **Jump to the failing work.** A job issue links to the jobs of its culprit type (**View affected jobs**): every job of that type in any state and from any assembly version, newest first, not only the ones that failed with this error; an occurrence's trace link is the way to one exact failing job. The overflow issue (`{other}`) covers many types and has no such link. Every occurrence links to its trace, where the request → endpoint → jobs → outbound calls each open to their own detail.
 
 ## Navigation
 

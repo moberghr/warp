@@ -100,11 +100,11 @@ public class CircuitBreakerPipelineBehavior<TRequest, TResponse> : IPipelineBeha
         {
             response = await next(request, cancellationToken);
         }
-        catch (Exception exception)
+        catch
         {
             if (probeUntil is { } failedProbe)
             {
-                if (IsProbeFailure(exception, cancellationToken))
+                if (IsProbeFailure(cancellationToken))
                 {
                     await RecordFailureAsync(groupKey, attr, options, CancellationToken.None);
                 }
@@ -113,6 +113,14 @@ public class CircuitBreakerPipelineBehavior<TRequest, TResponse> : IPipelineBeha
                     await ReleaseProbeAsync(groupKey, failedProbe);
                 }
 
+                throw;
+            }
+
+            if (cancellationToken.IsCancellationRequested)
+            {
+                // A cancelled attempt says nothing about the downstream's health, whatever it threw on the way
+                // out (#477), so it is not a failure of the circuit. The record below was also given the cancelled
+                // token, so it either counted the cancel as a failure or threw in place of the handler's exception.
                 throw;
             }
 
@@ -162,10 +170,12 @@ public class CircuitBreakerPipelineBehavior<TRequest, TResponse> : IPipelineBeha
 
     // Stricter than the closed-circuit rule: a probe's throw is an answer even when retry will run the job
     // again (its reschedule outcome describes the JOB; the dependency still failed). Only a cancelled attempt
-    // and one deliberately discarded say nothing about the dependency.
-    private bool IsProbeFailure(Exception exception, CancellationToken cancellationToken)
+    // and one deliberately discarded say nothing about the dependency. A cancelled attempt is decided by the
+    // token, not by the exception's type (#477): whatever the handler threw once it was cancelled is part of
+    // the cancellation, so the probe is released for the next job rather than counted.
+    private bool IsProbeFailure(CancellationToken cancellationToken)
     {
-        if (exception is OperationCanceledException && cancellationToken.IsCancellationRequested)
+        if (cancellationToken.IsCancellationRequested)
         {
             return false;
         }

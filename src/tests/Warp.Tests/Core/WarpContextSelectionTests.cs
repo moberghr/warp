@@ -63,6 +63,7 @@ public sealed class WarpContextSelectionTests
         typeof(IMetricQueryService),
         typeof(IMetricBoardQueryService),
         typeof(IMetricAnnotationQueryService),
+        typeof(IClientFrontendQueryService),
         typeof(IWebhookQueryService),
         typeof(ISagaQueryService),
         typeof(IJobCommandService),

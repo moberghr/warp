@@ -271,6 +271,10 @@ A 404 right after a rollout means no instance of the new version has registered 
 
 Activities carry a `warp.application` OpenTelemetry attribute when `ApplicationName` is set (absent when `null`), so you can correlate a request across applications in your trace backend.
 
+### Frontend applications
+
+A browser frontend runs no Warp process and needs no registration: map the ingest endpoint and add a script tag. The Applications page builds the tag for you, and shows the client events refused in the last 24 hours. See [client observability](./client-observability.md#setup).
+
 ### The Applications dashboard page
 
 The former **Servers** page is now **Applications** (the `/servers` route redirects to `/applications`). It groups all instances — servers ∪ non-servers — into one roster via a unified `InstanceView`, with an application detail page and per-instance detail. Because `IApplicationQueryService` is registered by `AddWarp` itself, the page and its API resolve even in a dashboard-only / publisher-only process that never runs a server.

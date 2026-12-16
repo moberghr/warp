@@ -35,6 +35,8 @@ public abstract class ClientEventQueryTestsBase : IAsyncLifetime
             ("clientevent:total:error:count", 3),
             ("clientevent:total:log:count", 5),
             ("clientevent:total:event:count", 2),
+            ("clientevent:total:request:count", 90),
+            ("clientevent:total:request:hist:2026-07-26-08", 90),
             ("clientevent:name:error:TypeError:count", 3),
             ("clientevent:vital:LCP:count", 4),
             ("clientevent:vital:LCP:dur", 8000),        // avg = 2000
@@ -45,7 +47,9 @@ public abstract class ClientEventQueryTestsBase : IAsyncLifetime
         summary.ErrorCount.ShouldBe(3);
         summary.LogCount.ShouldBe(5);
         summary.EventCount.ShouldBe(2);
-        summary.ErrorRate.ShouldBe(3.0 / 10, tolerance: 0.001);   // 3 errors / 10 total
+        summary.RequestCount.ShouldBe(90);
+        summary.History.ShouldHaveSingleItem().Requests.ShouldBe(90);
+        summary.ErrorRate.ShouldBe(3.0 / 10, tolerance: 0.001);   // 3 errors / 10 total, requests left out
         summary.TopErrors.ShouldContain(x => x.Name == "TypeError" && x.Count == 3);
 
         var lcp = summary.Vitals.Single(x => string.Equals(x.Name, "LCP", StringComparison.Ordinal));

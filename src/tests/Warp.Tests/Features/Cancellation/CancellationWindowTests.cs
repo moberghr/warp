@@ -99,6 +99,74 @@ public abstract class CancellationWindowTestsBase : IntegrationTestBase
         totals["stats:deleted-timeout"].ShouldBe(1);
     }
 
+    // Rule 8.5: a cancel only stops the job running again. An attempt that would run again ends Failed with the
+    // reason cancelled instead; one that failed for good keeps its own failure.
+    [TimedTheory]
+    [InlineData(PinnedEnding.Throw, 3, true)]
+    [InlineData(PinnedEnding.Throw, 3, false)]
+    [InlineData(PinnedEnding.RequeueNow, 0, true)]
+    [InlineData(PinnedEnding.RequeueNow, 0, false)]
+    [InlineData(PinnedEnding.RescheduleLater, 0, true)]
+    [InlineData(PinnedEnding.RescheduleLater, 0, false)]
+    public async Task GivenJobCancelledWhileRunning_WhenItsAttemptAsksToRunAgain_ThenItEndsFailedAsCancelled(PinnedEnding ending, int maxRetries, bool useDispatcher)
+    {
+        var started = DateTime.UtcNow;
+        var (job, logs, totals) = await CancelWhileRunningAsync(ending, maxRetries, useDispatcher);
+
+        job.CurrentState.ShouldBe(State.Failed);
+        job.CancellationMode.ShouldBe(CancellationMode.None);
+        job.RunId.ShouldBeNull();
+        job.ExpireAt.ShouldBeNull();
+        job.ScheduleTime.ShouldBeLessThan(started.AddMinutes(30));
+        job.HandlerType.ShouldNotBeNull();
+        MetadataSerializer.Deserialize(job.Metadata).ShouldNotContainKey("RetriedTimes");
+
+        // The cancel's own row, and beside it the failed attempt's row with its exception, as on the delete path.
+        var threw = ending == PinnedEnding.Throw;
+        var events = logs.ConvertAll(x => x.EventType);
+        events.Count(x => string.Equals(x, "Failed", StringComparison.Ordinal)).ShouldBe(threw ? 2 : 1);
+        events.ShouldNotContain("Scheduled");
+        events.ShouldNotContain("Enqueued");
+        logs.Count(x => string.Equals(x.Message, "Job was cancelled by user and marked failed; it is not retried", StringComparison.Ordinal)).ShouldBe(1);
+        logs.Count(x => x.Exception != null).ShouldBe(threw ? 1 : 0);
+
+        totals["stats:failed"].ShouldBe(1);
+        totals["stats:failed-cancelled"].ShouldBe(1);
+        totals.Keys.ShouldNotContain(x => x.StartsWith("stats:requeued", StringComparison.Ordinal));
+        totals.Keys.ShouldNotContain(x => x.StartsWith("stats:retried-jobs", StringComparison.Ordinal));
+        totals.Keys.ShouldNotContain(x => x.StartsWith("stats:deleted", StringComparison.Ordinal));
+    }
+
+    [TimedTheory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task GivenJobCancelledWhileRunning_WhenItsAttemptFailsWithNoRetryLeft_ThenItKeepsItsOwnFailure(bool useDispatcher)
+    {
+        var (job, logs, totals) = await CancelWhileRunningAsync(PinnedEnding.Throw, maxRetries: 0, useDispatcher);
+
+        job.CurrentState.ShouldBe(State.Failed);
+        job.CancellationMode.ShouldBe(CancellationMode.None);
+        job.RunId.ShouldBeNull();
+        logs.Count(x => string.Equals(x.EventType, "Failed", StringComparison.Ordinal)).ShouldBe(1);
+        logs.Count(x => x.Exception != null).ShouldBe(1);
+        totals["stats:failed"].ShouldBe(1);
+        totals.Keys.ShouldNotContain("stats:failed-cancelled");
+    }
+
+    [TimedTheory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task GivenJobCancelledWhileRunning_WhenItsHandlerCompletes_ThenItStaysCompleted(bool useDispatcher)
+    {
+        var (job, logs, totals) = await CancelWhileRunningAsync(PinnedEnding.Complete, maxRetries: 3, useDispatcher);
+
+        job.CurrentState.ShouldBe(State.Completed);
+        job.CancellationMode.ShouldBe(CancellationMode.None);
+        logs.Count(x => string.Equals(x.EventType, "Completed", StringComparison.Ordinal)).ShouldBe(1);
+        totals["stats:succeeded"].ShouldBe(1);
+        totals.Keys.ShouldNotContain(x => x.StartsWith("stats:failed", StringComparison.Ordinal));
+    }
+
     // A refused write is sent again as a deletion, but not when the row was refused because stale recovery had
     // taken the job back and another claim holds it: that run's row, deleted or not, is not this attempt's to end.
     [TimedTheory]
@@ -146,6 +214,9 @@ public abstract class CancellationWindowTestsBase : IntegrationTestBase
 
     private Task<(Job Job, List<JobLog> Logs, Dictionary<string, long> Totals)> DeleteWhileRunningAsync(PinnedEnding ending, int maxRetries, bool useDispatcher) =>
         RunPinnedAsync(ending, maxRetries, useDispatcher, (server, jobId) => server.CreateCommandService().DeleteJob(jobId), rowMoves: true);
+
+    private Task<(Job Job, List<JobLog> Logs, Dictionary<string, long> Totals)> CancelWhileRunningAsync(PinnedEnding ending, int maxRetries, bool useDispatcher) =>
+        RunPinnedAsync(ending, maxRetries, useDispatcher, (server, jobId) => server.CreateCommandService().CancelJob(jobId), rowMoves: true);
 
     private async Task<(Job Job, List<JobLog> Logs, Dictionary<string, long> Totals)> RunPinnedAsync(
         PinnedEnding ending,

@@ -35,14 +35,23 @@ internal sealed class AddWarpOnlyTestHost : IAsyncDisposable
         Action<WarpBuilder<TestContext>>? configure = null,
         Action<IServiceCollection>? configureServices = null)
     {
+        var commands = new CommandRecorder();
+        var services = new ServiceCollection();
+        services.AddLogging(x => x.SetMinimumLevel(LogLevel.Warning));
+        AddTo(services, fixture, commands, configure);
+        configureServices?.Invoke(services);
+
+        return new AddWarpOnlyTestHost(services.BuildServiceProvider(), commands);
+    }
+
+    /// <summary>The same registrations in a host the test builds itself.</summary>
+    public static void AddTo(IServiceCollection services, IDatabaseFixture fixture, CommandRecorder commands, Action<WarpBuilder<TestContext>>? configure = null)
+    {
         using var probe = fixture.CreateContext();
         var connectionString = probe.Database.GetConnectionString()!;
         var isPostgres = probe.Database.ProviderName?.Contains("Npgsql", StringComparison.Ordinal) == true;
         var isSqlite = probe.Database.IsSqlite();
-        var commands = new CommandRecorder();
 
-        var services = new ServiceCollection();
-        services.AddLogging(x => x.SetMinimumLevel(LogLevel.Warning));
         services.AddDbContext<TestContext>(x =>
         {
             if (isPostgres)
@@ -77,9 +86,6 @@ internal sealed class AddWarpOnlyTestHost : IAsyncDisposable
 
             configure?.Invoke(x);
         });
-        configureServices?.Invoke(services);
-
-        return new AddWarpOnlyTestHost(services.BuildServiceProvider(), commands);
     }
 
     public ValueTask DisposeAsync() => Services.DisposeAsync();

@@ -1,6 +1,8 @@
 import type { InternalAxiosRequestConfig, AxiosResponse } from 'axios';
 import * as data from './data';
+import { demoClientSetup } from './data/clientFrontends';
 import { decodeUrlSafeId } from '@/lib/urlSafeId';
+import { matchesJobType } from '@/pages/jobs/jobTypeMatch';
 import { demoAdapters, demoAdapterDetails, demoAdapterCalls } from './data/adapters';
 import { demoEndpoints, demoEndpointDetails, demoEndpointCalls } from './data/endpoints';
 import { aggregateHistory } from './data/history';
@@ -107,6 +109,11 @@ export function createDemoAdapter(isLoginMode: boolean) {
     const applicationResult = routeApplications(method, url, config);
     if (applicationResult !== undefined) {
       return applicationResult;
+    }
+
+    // Setup of browser frontends (§8.27).
+    if (url === '/client/setup') {
+      return resolve(demoClientSetup, config);
     }
 
     // Issues: error grouping (§8.29) — always-on Core feature. The detail route (and its status
@@ -533,7 +540,7 @@ function routeIssues(
 
   // GET /issues — list.
   if (method === 'get' && (url === '/issues' || url.startsWith('/issues?'))) {
-    return resolve(data.getIssuesDemo(), config);
+    return resolve(data.getIssuesDemo((config.params ?? {}) as data.IssuesDemoParams), config);
   }
 
   return undefined;
@@ -1076,7 +1083,7 @@ function routeGet(url: string, params: Record<string, unknown>): unknown {
     ];
 
     return data.paginate(
-      pool.filter((j) => j.type === type),
+      pool.filter((j) => matchesJobType(j.type, type)),
       page,
       pageSize,
     );

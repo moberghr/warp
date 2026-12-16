@@ -15,7 +15,7 @@ internal static class ClientDemoPage
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Warp client observability demo</title>
-  <script src="/warp/ingest/client.js" data-key="pk_demo_spa" data-release="1.0.0"></script>
+  <script src="/warp/ingest/client.js" data-app="warp-demo-spa" data-release="1.0.0"></script>
   <style>
     body { font-family: system-ui, sans-serif; max-width: 640px; margin: 3rem auto; padding: 0 1rem; }
     button { display: block; margin: 0.5rem 0; padding: 0.6rem 1rem; font-size: 1rem; cursor: pointer; }

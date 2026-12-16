@@ -145,6 +145,8 @@ export const getJobProgress = (jobId: string) =>
 
 export const requeueJob = (jobId: string) => api.post(`/jobs/${jobId}/requeue`);
 export const deleteJob = (jobId: string) => api.post(`/jobs/${jobId}/delete`);
+// Stops a running job and leaves it Failed (not retried). Deleting a running job stops it and leaves it Deleted.
+export const cancelJob = (jobId: string) => api.post(`/jobs/${jobId}/cancel`);
 
 // Messages
 export const getMessages = (page = 0, pageSize = 20, state?: string) =>
@@ -536,6 +538,10 @@ export const upsertAnnotation = (body: import('@/types/annotations').MetricAnnot
   api.post<{ id: number }>('/annotations', body).then(r => r.data);
 
 export const deleteAnnotation = (id: number) => api.delete(`/annotations/${id}`);
+
+// Setup of browser frontends (§8.27): refused requests, and the path for the script tag.
+export const getClientSetup = () =>
+  api.get<import('@/types/clientFrontends').ClientFrontendSetup>('/client/setup').then(r => r.data);
 
 // Extensions
 export const getExtensions = () =>

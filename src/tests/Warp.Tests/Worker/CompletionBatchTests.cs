@@ -716,6 +716,47 @@ public abstract class CompletionBatchTestsBase : IAsyncLifetime
         (await _fixture.CreateContext().Set<ErrorOccurrence>().CountAsync(Xunit.TestContext.Current.CancellationToken)).ShouldBe(1);
     }
 
+    // A custom provider that does not know the cancel mode refuses a failed job on a marked row. The refused
+    // write's transaction has saved the occurrence by then: the job is written again without it.
+    [TimedFact]
+    public async Task FlushAsync_RefusedFailureThatKeepsItsOutcome_IsWrittenAgainWithoutASecondErrorOccurrence()
+    {
+        var ct = Xunit.TestContext.Current.CancellationToken;
+        var job = await InsertProcessingJob();
+        await _fixture.CreateContext().Set<Job>()
+            .Where(x => x.Id == job.Id)
+            .ExecuteUpdateAsync(x => x.SetProperty(p => p.CancellationMode, CancellationMode.GracefulFail), ct);
+        var writes = 0;
+        var batch = new CompletionBatch(
+            CreateScopeFactory(),
+            _time,
+            NullLogger.Instance,
+            NoDeadlocks,
+            batchSize: 10,
+            flushInterval: TimeSpan.FromSeconds(10),
+            _counterBuffer,
+            (context, jobs, owners, logs, token) => ++writes == 1
+                ? Task.FromResult<IReadOnlyCollection<Guid>>([])
+                : CompleteJobs(context, jobs, owners, logs, token));
+        var occurrence = ErrorOccurrenceFactory.FromException(
+            ErrorSource.Job,
+            new InvalidOperationException("boom"),
+            "TestRequest",
+            job.TraceId,
+            application: null,
+            _time.GetUtcNow().UtcDateTime);
+        var entry = MakeRetriedEntry(job) with { Occurrence = occurrence };
+        job.CurrentState = State.Failed;
+        batch.Add(entry);
+
+        await batch.FlushAsync();
+
+        writes.ShouldBe(2);
+        await using var context = _fixture.CreateContext();
+        (await context.Set<ErrorOccurrence>().CountAsync(ct)).ShouldBe(1);
+        (await context.Set<Job>().Where(x => x.Id == job.Id).Select(x => x.CurrentState).SingleAsync(ct)).ShouldBe(State.Failed);
+    }
+
     // The provider's statement, noting whether the flush had a transaction open when it ran.
     private static CompletionBatch.CompleteJobs Recording(List<bool> openTransactions) =>
         (context, jobs, owners, logs, ct) =>

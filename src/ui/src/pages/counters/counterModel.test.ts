@@ -255,6 +255,26 @@ describe('buildOutcomeRows', () => {
     expect(rows.find((r) => r.key === 'stats:failed#over-attributed')).toMatchObject({ value: 3, warn: true });
   });
 
+  it('lists a cancelled job as a reason under failed, not as a key of its own', () => {
+    // A cancel ends the running job Failed with the cancelled reason; a delete of a running job counts
+    // under deleted with no reason.
+    const rows = buildOutcomeRows([
+      { key: 'stats:failed', value: 5 },
+      { key: 'stats:failed-retry-exhausted', value: 2 },
+      { key: 'stats:failed-cancelled', value: 3 },
+    ]);
+
+    expect(rows.find((r) => r.key === 'stats:failed-cancelled')).toEqual({
+      key: 'stats:failed-cancelled',
+      label: 'stats:failed-cancelled',
+      value: 3,
+      depth: 2,
+    });
+    expect(rows.find((r) => r.key === 'stats:failed')?.depth).toBe(1);
+    expect(rows.find((r) => r.key === 'stats:unsuccessful')?.value).toBe(5);
+    expect(rows.some((r) => r.key === 'stats:failed#unattributed')).toBe(false);
+  });
+
   it('still renders a stats key no group claims', () => {
     // A new outcome key added in Core must not vanish just because this page has not been taught about it.
     const rows = buildOutcomeRows([{ key: 'stats:something-new', value: 5 }]);

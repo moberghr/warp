@@ -1084,6 +1084,8 @@ export const servers: ServerModel[] = [
   {
     id: IDS.server1,
     serverName: 'warp-prod-server-1',
+    // The demo applications roster lists both servers as checkout-worker instances.
+    application: 'checkout-worker',
     startedTime: ago(7200),
     lastHeartbeatTime: ago(3),
     serviceCount: 10,
@@ -1095,6 +1097,7 @@ export const servers: ServerModel[] = [
   {
     id: IDS.server2,
     serverName: 'warp-prod-server-2',
+    application: 'checkout-worker',
     startedTime: ago(3600),
     lastHeartbeatTime: ago(5),
     serviceCount: 5,
@@ -1842,6 +1845,7 @@ export function getClientSummaryDemo() {
     logCount: 8213,
     eventCount: 4021,
     vitalCount: 15903,
+    requestCount: 48210,
     errorRate: 0.043,
     topErrors: [
       { name: 'TypeError', count: 612 },
@@ -1936,7 +1940,7 @@ const demoIssues = [
     source: 1, kind: 1,
     exceptionType: 'System.NullReferenceException',
     title: 'Object reference not set to an instance of an object',
-    culprit: 'Acme.Orders.ProcessOrderHandler.HandleAsync',
+    culprit: 'Acme.Orders.ProcessOrderRequest',
     statusCode: null, application: 'orders-api',
     firstSeenAt: ago(60 * 60 * 26), lastSeenAt: ago(90), count: 4212,
     status: 1, isNew: false, isRegressed: false,
@@ -1966,7 +1970,7 @@ const demoIssues = [
     source: 1, kind: 1,
     exceptionType: 'System.TimeoutException',
     title: 'The operation has timed out',
-    culprit: 'Acme.Reports.GenerateReportHandler.HandleAsync',
+    culprit: 'Acme.Reports.GenerateReportRequest',
     statusCode: null, application: 'reports-worker',
     firstSeenAt: ago(60 * 60 * 48), lastSeenAt: ago(60 * 60 * 5), count: 91,
     status: 2, isNew: false, isRegressed: false,
@@ -1986,7 +1990,7 @@ const demoIssues = [
     source: 1, kind: 1,
     exceptionType: 'Npgsql.PostgresException',
     title: '40P01: deadlock detected',
-    culprit: 'Acme.Inventory.SyncInventoryHandler.HandleAsync',
+    culprit: 'Acme.Inventory.SyncInventoryRequest',
     statusCode: null, application: 'inventory-worker',
     firstSeenAt: ago(60 * 60 * 18), lastSeenAt: ago(600), count: 204,
     status: 1, isNew: false, isRegressed: false,
@@ -2073,8 +2077,27 @@ export function getClientIssueEventsDemo(): ClientIssueEvent[] {
   ];
 }
 
-export function getIssuesDemo() {
-  return { items: demoIssues, total: demoIssues.length };
+export interface IssuesDemoParams {
+  status?: number;
+  kind?: number;
+  pageSize?: number;
+}
+
+// Mirrors the real list endpoint for status and kind: each applies only when it is sent, the order is
+// last seen first, `total` counts the filtered set and `pageSize` only bounds the rows. The nav badge
+// and the dashboard's Open issues card read that total, so a demo that ignored the status would count
+// the resolved group as open. The source and application filters stay unapplied, as they always were
+// here: the demo's applications are not the ones a shared link names.
+export function getIssuesDemo(params: IssuesDemoParams = {}) {
+  const matching = demoIssues
+    .filter((x) => params.status == null || x.status === Number(params.status))
+    .filter((x) => params.kind == null || x.kind === Number(params.kind))
+    .sort((a, b) => new Date(b.lastSeenAt).getTime() - new Date(a.lastSeenAt).getTime());
+
+  return {
+    items: params.pageSize == null ? matching : matching.slice(0, Number(params.pageSize)),
+    total: matching.length,
+  };
 }
 
 const demoIssueSamples: Record<string, string> = {

@@ -10,6 +10,7 @@ using Microsoft.Extensions.Options;
 using Warp.Core.Adapters;
 using Warp.Core.BackgroundServices;
 using Warp.Core.Bridging;
+using Warp.Core.ClientObservability;
 using Warp.Core.Data.Converters;
 using Warp.Core.Data.Entities;
 using Warp.Core.Data.Queries;
@@ -231,13 +232,18 @@ public static class ServiceConfiguration
 
         // Client (browser) observability read service — registered by AddWarp (like IEndpointQueryService) so
         // dashboard-only / publisher-only processes serve /api/client without running the ingest endpoint. The
-        // ClientEventLog table is always in the schema (§2.11); AddClientObservability() gates only the
-        // recorder/flusher/ingest endpoint plus the addons flag (§8.27).
+        // ClientEventLog table is always in the schema (§2.11). The recording pipeline is registered here too and idles
+        // until MapWarpClientObservability() maps the endpoint (§8.27).
+        ClientObservabilityServiceConfiguration.AddDefaultPipeline(services, typeof(TContext));
         services.TryAddScoped<IClientEventQueryService>(x => new ClientEventQueryService<TContext>(x.GetRequiredService<IWarpContext>().Context));
         services.TryAddScoped<IClientApplicationQueryService>(x => new ClientApplicationQueryService(
             x.GetRequiredService<IWarpContext>().Context,
             x.GetRequiredService<TimeProvider>(),
             x.GetRequiredService<IOptions<WarpConfiguration>>()));
+        services.TryAddScoped<IClientFrontendQueryService>(x => new ClientFrontendQueryService<TContext>(
+            x.GetRequiredService<IWarpContext>().Context,
+            x.GetRequiredService<TimeProvider>(),
+            x.GetRequiredService<ClientFrontends>()));
 
         // Records an error no job, request or call carries (an unmappable bridge message) into the issue pipeline (§8.29).
         services.TryAddSingleton<IErrorOccurrenceRecorder, ErrorOccurrenceRecorder>();

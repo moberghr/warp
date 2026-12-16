@@ -32,3 +32,102 @@ public class ThrowsOwnCancellationCommand : IJobHandler<ThrowsOwnCancellationReq
     public Task HandleAsync(ThrowsOwnCancellationRequest message, CancellationToken cancellationToken) =>
         throw new OperationCanceledException("The handler gave up on its own");
 }
+
+public class WrapsCancellationRequest : IJob;
+
+/// <summary>
+/// Parks on the barrier observing its token and, once it is cancelled, reports the cancellation as an error
+/// of its own with the cancellation as the inner exception: what a handler does when a library under it
+/// wraps the <see cref="OperationCanceledException"/> (#477).
+/// </summary>
+public class WrapsCancellationCommand : IJobHandler<WrapsCancellationRequest>
+{
+    private readonly BarrierSignal _signal;
+
+    public WrapsCancellationCommand(BarrierSignal signal) => _signal = signal;
+
+    public async Task HandleAsync(WrapsCancellationRequest message, CancellationToken cancellationToken)
+    {
+        _signal.Running.Release();
+
+        try
+        {
+            await _signal.CanFinish.WaitAsync(cancellationToken);
+        }
+        catch (OperationCanceledException)
+        {
+            throw new InvalidOperationException("wrapped", new TaskCanceledException());
+        }
+    }
+}
+
+public class FailsAfterReturningRequest : IJob;
+
+/// <summary>
+/// Waits until its token is cancelled, ignores that and returns normally; disposing its scope then fails. What
+/// the worker sees is an error after the handler returned, on a job whose token is cancelled.
+/// </summary>
+public class FailsAfterReturningCommand : IJobHandler<FailsAfterReturningRequest>
+{
+    private readonly BarrierSignal _signal;
+
+    // Resolved, so that the handler's scope disposes it.
+    public FailsAfterReturningCommand(BarrierSignal signal, ThrowsOnDispose dependency)
+    {
+        ArgumentNullException.ThrowIfNull(dependency);
+        _signal = signal;
+    }
+
+    public async Task HandleAsync(FailsAfterReturningRequest message, CancellationToken cancellationToken)
+    {
+        _signal.Running.Release();
+
+        try
+        {
+            await _signal.CanFinish.WaitAsync(cancellationToken);
+        }
+        catch (OperationCanceledException)
+        {
+            // Ignored: the work is finished anyway.
+        }
+    }
+}
+
+public sealed class ThrowsOnDispose : IDisposable
+{
+    public const string Message = "The scope could not be disposed";
+
+#pragma warning disable S3877 // the point of this fixture: the handler's scope fails to dispose.
+    public void Dispose() => throw new InvalidOperationException(Message);
+#pragma warning restore S3877
+}
+
+public class CancelledThenPinnedRequest : IJob;
+
+/// <summary>
+/// Reports on <c>Running</c> when it starts and again once its token is cancelled, then parks on the barrier
+/// before it lets the cancellation out: holds the window between the monitor reading a request and the
+/// worker's finalizing write.
+/// </summary>
+public class CancelledThenPinnedCommand : IJobHandler<CancelledThenPinnedRequest>
+{
+    private readonly BarrierSignal _signal;
+
+    public CancelledThenPinnedCommand(BarrierSignal signal) => _signal = signal;
+
+    public async Task HandleAsync(CancelledThenPinnedRequest message, CancellationToken cancellationToken)
+    {
+        _signal.Running.Release();
+
+        try
+        {
+            await _signal.CanFinish.WaitAsync(cancellationToken);
+        }
+        catch (OperationCanceledException)
+        {
+            _signal.Running.Release();
+            await _signal.CanFinish.WaitAsync(CancellationToken.None);
+            throw;
+        }
+    }
+}

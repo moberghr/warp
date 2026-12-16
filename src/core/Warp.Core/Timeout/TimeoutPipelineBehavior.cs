@@ -116,15 +116,28 @@ public class TimeoutPipelineBehavior<TRequest, TResponse> : IPipelineBehavior<TR
         {
             return await next(request, linked.Token);
         }
-        catch (OperationCanceledException) when (cts.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+        catch (Exception exception) when (cts.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
         {
+            // Decided by the tokens, not by the exception's type (#477): the budget ran out and the job was not
+            // cancelled, so whatever the handler threw once its token was cancelled is the timeout. Handlers
+            // and the libraries under them wrap the OperationCanceledException or report the cancel as an
+            // error of their own, which used to pass for an ordinary failure and skip the timeout's mode.
             var message = effectiveScope == TimeoutScope.Total
                 ? $"Timed out (deadline exceeded, {seconds}s total budget)"
                 : $"Timed out after {seconds}s";
 
             if (effectiveMode == TimeoutMode.Fail)
             {
-                throw new TimeoutException(message);
+                // What the handler threw instead of an OperationCanceledException stays readable as the cause.
+                throw exception is OperationCanceledException
+                    ? new TimeoutException(message)
+                    : new TimeoutException(message, exception);
+            }
+
+            if (exception is not OperationCanceledException)
+            {
+                // Delete mode keeps no exception on the job, so this is the only record of what was thrown.
+                _logger.LogDebug(exception, "{RequestType} threw {ExceptionType} after its timeout elapsed; treated as the timeout", typeof(TRequest).Name, exception.GetType().Name);
             }
 
             _jobContext.Outcome = new JobOutcome

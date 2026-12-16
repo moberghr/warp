@@ -123,6 +123,9 @@ budget), `RequestType`, `HandlerType` and `JobId`, so rules for one job type go 
 - With `AddTimeout()` in `Fail` mode, the `TimeoutException` reaches the callback like any other exception
   and is retried unless you return `Fail` for it.
 - A circuit breaker counts a `Fail` decision as one failure, the same as that job exhausting its retries.
+- An attempt that was cancelled (a cancel or a delete of the running job) is never retried and never reaches
+  the callback, whatever the handler throws once its token is cancelled. See
+  [Job Cancellation](/docs/features/cancellation).
 - The callback is global; there is no per-handler variant. Match on `ctx.RequestType` / `ctx.HandlerType`.
 
 ## Named Queues
@@ -203,13 +206,17 @@ This only registers the definition. The `RecurringJobScheduler` task creates job
 
 ## Cancellation
 
-Cancel a running job gracefully:
+Stop a running job gracefully, either by cancelling it or by deleting it:
 
 ```csharp
+// Stop the handler and keep the job: it ends Failed with the reason "cancelled", is not retried and does not expire.
+await jobCommandService.CancelJob(jobId);
+
+// Stop the handler and remove the job: it ends Deleted.
 await jobCommandService.DeleteJob(jobId);
 ```
 
-If the job is processing, this sets `CancellationMode = Graceful` instead of immediately changing state. The worker detects it and cancels the handler's `CancellationToken`. A job that fails after you cancelled it ends `Deleted` and is not retried. See [Job Cancellation](/docs/features/cancellation) for the full flow.
+Neither changes the job's state at once: `CancelJob` sets `CancellationMode = GracefulFail` and `DeleteJob` sets `CancellationMode = Graceful` on a processing job. The worker detects it and cancels the handler's `CancellationToken`. A cancelled job is never run again, even if its attempt fails or would be retried before the worker notices; a handler that ignores the token and finishes ends `Completed`. `CancelJob` does nothing to a job that is not processing. See [Job Cancellation](/docs/features/cancellation) for the full flow.
 
 ## Concurrency control (Mutex + Semaphore)
 
