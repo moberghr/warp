@@ -33,7 +33,7 @@ All five are optional. `BrandName` still names the browser tab when `LogoUrl` re
 
 ### Menu layout
 
-The nav bar ships with its own grouping (Workloads, Traffic, Runtime, Health). Override it when a deployment leads with different pages, and name each page from the `WarpDashboardPage` enum:
+The nav bar ships with three pages up front (Dashboard, Jobs and Issues, the last with a red badge counting the open issues) and its own grouping for the rest (Workloads, Traffic, Runtime, Health). Override it when a deployment leads with different pages, and name each page from the `WarpDashboardPage` enum:
 
 ```csharp
 app.MapWarpDashboard(o => o.ConfigureMenu(m => m
@@ -130,24 +130,20 @@ Nothing is required of you, and there is no setting to get wrong: configure JSON
 
 ## Dashboard
 
-The main dashboard shows real-time statistics, live graphs, and server status.
+The main dashboard shows what needs attention and live graphs. The count tiles it used to open with are gone: the nav bar shows the enqueued and failed job counts beside **Jobs**, the message and batch counts are summed on the **Workloads** trigger and shown beside each page in its panel, and the per-state counts (Processing and Scheduled among them) are in the Jobs page's sidebar.
 
-### Metric Cards
+### Open issues and health
 
-Six clickable metric cards are displayed at the top of the dashboard:
+At the top of the dashboard, two cards say whether something needs attention:
 
-- **Enqueued** — jobs waiting to be picked up
-- **Processing** — jobs currently being executed
-- **Scheduled** — jobs scheduled for future execution
-- **Failed** — jobs that have failed
-- **Messages** — pub/sub messages
-- **Batches** — batch groups
+- **Open issues** lists the five unresolved [issues](./health/issues.md) with the most recent activity: exception type, title, a **new** or **regressed** mark, application, source, event count and last seen. A row opens the issue, **View all issues** opens the list, and the number beside the title is the count of all open issues. It reads **No open issues** when there are none.
+- **Health** lists the [applications](./health/applications.md) with fewer live instances than registered ones (`1/2 live`) and, when SLOs are enabled, the [objectives](./health/slo.md) that are **Breaching** or **Warning**, worst first with the error budget left. A deployment that reports no applications gets its servers instead: the ones whose heartbeat has stopped (a paused server is not counted). When some applications are named, the servers that name none get a section of their own, **Servers without an application**, shown only when there are such servers. Each section shows at most four rows and links to its page. When nothing is wrong it is one quiet line per section (`All instances live`, `Nothing burning or breached`).
 
-Each card navigates to its corresponding page when clicked. Cards use conditional colors: **Processing** turns purple when the count is greater than zero, and **Failed** turns red when the count is greater than zero. All other cards use neutral styling.
+Both cards use the same rules as the pages they link to, so a row here is a row there. They refresh on their own (issues and SLOs every 30 seconds, applications and servers every 15), and a card that cannot load says so without affecting the rest of the page. When a refresh fails after a card has loaded, the rows that name a problem stay, marked **Unable to refresh: showing the last read**, and a quiet line such as `All instances live` is replaced by **Unable to load ...**: the card does not vouch for a state it can no longer read.
 
 ### Graphs
 
-Below the metric cards, the dashboard includes two graphs:
+Below the two cards, the dashboard includes two graphs:
 
 - **Realtime graph** — a live jobs/sec line chart that updates continuously
 - **Historical graph** — a bar chart with a 24-hour / 7-day toggle showing succeeded and failed job counts over time

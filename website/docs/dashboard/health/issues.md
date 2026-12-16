@@ -14,6 +14,10 @@ failed jobs, endpoint responses, outbound adapter calls, and browser errors repo
 The list gives **Issue**, **Source**, **Events**, **Last seen** and **Status**, with filters for source,
 status and application. Always shown — issue grouping is a Core feature, not an addon.
 
+Issues sits on the nav bar beside Dashboard and Jobs. Its red badge counts the open issues (unresolved,
+4xx status-code groups left out, which is what the list shows by default) and is hidden at zero. The
+dashboard's **Open issues** card lists the five most recently active of them.
+
 ## How things group
 
 The fingerprint is `hash(source + exception type + locus)`:
