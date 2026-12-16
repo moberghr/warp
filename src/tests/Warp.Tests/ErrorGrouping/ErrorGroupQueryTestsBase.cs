@@ -98,6 +98,45 @@ public abstract class ErrorGroupQueryTestsBase : IAsyncLifetime
     }
 
     [TimedFact]
+    public async Task GetGroups_ApplicationIsTheProcessesSpelling_ListsTheFrontendsIssuesToo()
+    {
+        // The selector sends the roster's "Shop-Api"; the browser events and their groups are stored as "shop-api".
+        var before = ClientError("shop-api", fingerprint: null);
+        before.Name = "TypeError";
+        before.Url = "/cart";
+        var recomputed = ErrorFingerprint.Compute(ErrorSource.Client, "TypeError", "/cart");
+        var ctx = _fixture.CreateContext();
+        ctx.Set<ErrorGroup>().AddRange(
+            Group("fp-job", ErrorSource.Job, ErrorGroupStatus.Unresolved, "Shop-Api"),
+            Group("fp-own", ErrorSource.Client, ErrorGroupStatus.Unresolved, "shop-api"),
+            Group("fp-shared", ErrorSource.Client, ErrorGroupStatus.Unresolved, "admin-web"),
+            Group(recomputed, ErrorSource.Client, ErrorGroupStatus.Unresolved, "admin-web"),
+            Group("fp-foreign", ErrorSource.Client, ErrorGroupStatus.Unresolved, "admin-web"));
+        ctx.Set<ClientEventLog>().AddRange(before, ClientError("shop-api", "fp-shared"));
+        await ctx.SaveChangesAsync(Ct);
+
+        var client = await Service().GetGroups(ErrorSource.Client, null, "Shop-Api", null, 0, 50, Ct);
+        client.Items.Select(x => x.Fingerprint).ShouldBe(["fp-own", "fp-shared", recomputed], ignoreOrder: true);
+
+        var all = await Service().GetGroups(null, null, "Shop-Api", null, 0, 50, Ct);
+        all.Items.Select(x => x.Fingerprint).ShouldBe(["fp-job", "fp-own", "fp-shared", recomputed], ignoreOrder: true);
+    }
+
+    [TimedFact]
+    public async Task GetGroups_FrontendsEventsAreGone_StillListsItsIssuesForTheProcessesSpelling()
+    {
+        var ctx = _fixture.CreateContext();
+        ctx.Set<ErrorGroup>().AddRange(
+            Group("fp-own", ErrorSource.Client, ErrorGroupStatus.Unresolved, "shop-api"),
+            Group("fp-foreign", ErrorSource.Client, ErrorGroupStatus.Unresolved, "admin-web"));
+        await ctx.SaveChangesAsync(Ct);
+
+        var list = await Service().GetGroups(ErrorSource.Client, null, "Shop-Api", null, 0, 50, Ct);
+
+        list.Items.ShouldHaveSingleItem().Fingerprint.ShouldBe("fp-own");
+    }
+
+    [TimedFact]
     public async Task GetGroups_FiltersByKind()
     {
         var ctx = _fixture.CreateContext();

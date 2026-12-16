@@ -157,6 +157,21 @@ describe('a frontend on the application detail page', () => {
     expect((await screen.findByRole('link', { name: /Client events/ })).getAttribute('href')).toBe('/client?application=orders-api');
     await waitFor(() => expect(requests.find((x) => x.url === '/client/overview')?.params.application).toBe('orders-api'));
   });
+
+  it("reads and links everything by the application's own name when opened by the frontend's spelling", async () => {
+    const linked = encodeAppId('orders-api');
+    const own = encodeAppId('Orders-Api');
+    const { data } = await demo({ url: `/applications/${linked}`, method: 'get' } as InternalAxiosRequestConfig);
+    serve({ [`/applications/${linked}`]: { ...(data as ApplicationDetailModel), name: 'Orders-Api', client: client({ name: 'orders-api' }) } });
+    renderAt(`/applications/${linked}`);
+
+    await screen.findByText('Instances');
+    await waitFor(() => expect(requests.map((x) => x.url)).toEqual(expect.arrayContaining([`/applications/${own}/jobstats`, `/applications/${own}/deploys`])));
+    expect(requests.filter((x) => x.url?.startsWith(`/applications/${linked}/`))).toEqual([]);
+    const instances = screen.getAllByRole('link').map((x) => x.getAttribute('href')).filter((x) => x?.includes('/instances/'));
+    expect(instances.length).toBeGreaterThan(0);
+    expect(instances.every((x) => x!.startsWith(`/applications/${encodeURIComponent(own)}/`))).toBe(true);
+  });
 });
 
 describe('the Client page opened from an application', () => {

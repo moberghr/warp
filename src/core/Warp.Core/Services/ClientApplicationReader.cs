@@ -95,6 +95,22 @@ internal static class ClientApplicationReader
             ?? candidates.Max(StringComparer.Ordinal);
     }
 
+    /// <summary>
+    /// The spelling an application's client events are stored under, or null when it has none: a caller may pass a process's
+    /// spelling of the same name (§8.23), which the database may or may not find them by.
+    /// </summary>
+    public static async Task<string?> FindStoredName(DbContext context, string application, CancellationToken ct)
+    {
+        var stored = await context.Set<ClientEventLog>()
+            .AsNoTracking()
+            .Where(x => x.Application == application)
+            .Select(x => x.Application)
+            .Take(1)
+            .ToListAsync(ct);
+
+        return stored.FirstOrDefault() ?? FindName(await GetNames(context, ct), application);
+    }
+
     private static async Task<List<ClientApplicationModel>> Read(DbContext context, string[] names, DateTime now, int maxCountedEvents, CancellationToken ct)
     {
         var countFrom = now - CountWindow;

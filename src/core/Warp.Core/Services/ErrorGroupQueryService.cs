@@ -56,7 +56,8 @@ public sealed class ErrorGroupQueryService<TContext> : IErrorGroupQueryService
         {
             // Only a browser issue lists the other applications that have its errors: their events are stored with it.
             query = source is null or ErrorSource.Client
-                ? await ErrorGroupApplicationFilter.ApplyAsync(_context, query, application, _inAppDenylist, ct)
+                ? await ErrorGroupApplicationFilter.ApplyAsync(
+                    _context, query, application, await ErrorGroupApplicationFilter.FindFrontendAsync(_context, application, ct), _inAppDenylist, ct)
                 : query.Where(x => x.Application == application);
         }
 

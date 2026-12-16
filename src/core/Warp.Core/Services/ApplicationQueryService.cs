@@ -69,12 +69,8 @@ public class ApplicationQueryService<TContext> : IApplicationQueryService, IAppl
 
     public async Task<ApplicationDetailModel?> GetApplicationDetail(string application, CancellationToken ct = default)
     {
-        // All names, matched here: whether the database tells "Shop-Api" from "shop-api" depends on its collation.
-        var all = await LoadInstancesAsync(application: null, ct);
-        var names = all
-            .Select(x => x.Application)
-            .Distinct(StringComparer.Ordinal)
-            .ToList();
+        // Only the names of all, matched here: whether the database tells "Shop-Api" from "shop-api" depends on its collation.
+        var names = await LoadInstanceNamesAsync(ct);
         var clientNames = await ClientApplicationReader.GetNames(_context, ct);
         var name = ClientApplicationReader.FindName(names, application);
         var clientName = clientNames.Find(x => string.Equals(x, application, StringComparison.Ordinal))
@@ -87,7 +83,9 @@ public class ApplicationQueryService<TContext> : IApplicationQueryService, IAppl
             return null;
         }
 
-        var instances = all.FindAll(x => string.Equals(x.Application, name, StringComparison.Ordinal));
+        var instances = name is null
+            ? []
+            : (await LoadInstancesAsync(name, ct)).FindAll(x => string.Equals(x.Application, name, StringComparison.Ordinal));
 
         return new ApplicationDetailModel
         {
@@ -184,6 +182,27 @@ public class ApplicationQueryService<TContext> : IApplicationQueryService, IAppl
                     InstanceId = x.InstanceId,
                     InstanceName = x.InstanceName,
                 }),
+        ];
+    }
+
+    // No DISTINCT in the database: one that ignores case would keep one of two spellings.
+    private async Task<List<string>> LoadInstanceNamesAsync(CancellationToken ct)
+    {
+        var servers = await _context.Set<Server>()
+            .AsNoTracking()
+            .Where(x => x.Application != null)
+            .Select(x => x.Application!)
+            .ToListAsync(ct);
+        var others = await _context.Set<ApplicationInstance>()
+            .AsNoTracking()
+            .Select(x => x.ApplicationName)
+            .ToListAsync(ct);
+
+        return
+        [
+            .. servers
+                .Concat(others)
+                .Distinct(StringComparer.Ordinal),
         ];
     }
 

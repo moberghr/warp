@@ -27,6 +27,7 @@ import {
 import { errorMessage } from '@/lib/apiError';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { RelativeTime } from '@/components/RelativeTime';
+import { encodeAppId } from '@/types/applications';
 import { DASHBOARD_LOCALE } from '@/utils/format';
 import { INSTANCE_ROSTER_POLL_MS } from '@/lib/queryClient';
 import { useLiveInstanceCount } from '@/hooks/useTicking';
@@ -42,18 +43,23 @@ export default function ApplicationDetailPage() {
     refetchInterval: INSTANCE_ROSTER_POLL_MS,
   });
 
+  // The link may hold another spelling of the name (a frontend's, §8.23). Only the detail read resolves it; every other
+  // read and link uses the name it returns.
+  const applicationName = detailQuery.data?.name;
+  const applicationId = applicationName ? encodeAppId(applicationName) : '';
+
   // Rolled-up per-type execution metrics for this application (durable, survive Job-row cleanup).
   const statsQuery = useQuery({
-    queryKey: ['applications', 'jobstats', id] as const,
-    queryFn: () => api.getApplicationJobStats(id),
-    enabled: !!id,
+    queryKey: ['applications', 'jobstats', applicationId] as const,
+    queryFn: () => api.getApplicationJobStats(applicationId),
+    enabled: !!applicationId,
   });
 
   // Detected deploys (#325) — first instance of each new version; kept after the instances are gone.
   const deploysQuery = useQuery({
-    queryKey: ['applications', 'deploys', id] as const,
-    queryFn: () => api.getApplicationDeploys(id),
-    enabled: !!id,
+    queryKey: ['applications', 'deploys', applicationId] as const,
+    queryFn: () => api.getApplicationDeploys(applicationId),
+    enabled: !!applicationId,
   });
 
   const deploys = useMemo(() => withPreviousVersion(deploysQuery.data ?? []), [deploysQuery.data]);
@@ -63,7 +69,6 @@ export default function ApplicationDetailPage() {
   // settles on its own.
   // A frontend-only application records no deploys, so it gets a verdict only when the history does hold one (its
   // processes are gone): never because the history failed to load.
-  const applicationName = detailQuery.data?.name;
   const clientOnly = !!detailQuery.data && isClientOnly(detailQuery.data, detailQuery.data.instances.length);
   const verdictQuery = useQuery({
     queryKey: ['applications', 'verdict', applicationName] as const,
@@ -76,8 +81,8 @@ export default function ApplicationDetailPage() {
   const detail = detailQuery.data;
 
   const instances = useMemo(
-    () => (detail?.instances ?? []).map((x) => fromInstanceView(x, id)),
-    [detail, id],
+    () => (detail?.instances ?? []).map((x) => fromInstanceView(x, applicationId)),
+    [detail, applicationId],
   );
 
   // Above the early returns, as every hook must be — and re-derived on the clock, so the headline

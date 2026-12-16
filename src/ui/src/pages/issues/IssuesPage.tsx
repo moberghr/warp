@@ -65,7 +65,10 @@ export default function IssuesPage() {
         accessorKey: 'exceptionType',
         header: 'Issue',
         cell: ({ row }) => (
-          <Link to={`/issues/${encodeURIComponent(row.original.fingerprint)}`} className="block min-w-0 hover:underline">
+          // A browser issue's page lists one application's events: keep the one the list is filtered by.
+          <Link
+            to={`/issues/${encodeURIComponent(row.original.fingerprint)}${application !== null && row.original.source === ErrorSource.Client ? `?application=${encodeURIComponent(application)}` : ''}`}
+            className="block min-w-0 hover:underline">
             <span className="flex items-center gap-2">
               <span className="font-mono text-xs text-primary truncate">{row.original.exceptionType}</span>
               <IssueFlags isNew={row.original.isNew} isRegressed={row.original.isRegressed} />
@@ -104,7 +107,7 @@ export default function IssuesPage() {
         meta: { headerClassName: 'w-28' },
       },
     ],
-    [],
+    [application],
   );
 
   if (query.isError) return <ErrorState message="Unable to load issues" />;

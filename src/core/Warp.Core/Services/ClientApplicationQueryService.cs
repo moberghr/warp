@@ -329,19 +329,9 @@ internal sealed class ClientApplicationQueryService : IClientApplicationQuerySer
             .Where(x => x.Application == application);
     }
 
-    // The spelling the events are stored under: the counter keys hold it, and a caller may pass a process's spelling of the
-    // same name (§8.23), which the database may or may not find them by.
+    // The counter keys hold the stored spelling too.
     private async Task<string> FindStoredNameAsync(string application, CancellationToken ct)
-    {
-        var stored = await Events(application)
-            .Select(x => x.Application)
-            .Take(1)
-            .ToListAsync(ct);
-
-        return stored.FirstOrDefault()
-            ?? ClientApplicationReader.FindName(await ClientApplicationReader.GetNames(_context, ct), application)
-            ?? application;
-    }
+        => await ClientApplicationReader.FindStoredName(_context, application, ct) ?? application;
 
     // Day and hour alone name an hour within these 25, and each date part costs the database a conversion per row.
     private async Task<List<HourCount>> LoadHourlyCountsAsync(string application, DateTime from, CancellationToken ct)
@@ -499,7 +489,7 @@ internal sealed class ClientApplicationQueryService : IClientApplicationQuerySer
             .AsNoTracking()
             .Where(x => x.Source == ErrorSource.Client)
             .Where(x => x.Status == ErrorGroupStatus.Unresolved);
-        var query = await ErrorGroupApplicationFilter.ApplyAsync(_context, unresolved, application, _inAppDenylist, ct);
+        var query = await ErrorGroupApplicationFilter.ApplyAsync(_context, unresolved, application, application, _inAppDenylist, ct);
 
         var total = await query.CountAsync(ct);
         var groups = await query

@@ -236,6 +236,34 @@ public abstract class ApplicationQueryTestsBase : IAsyncLifetime
     }
 
     [TimedFact]
+    public async Task GetApplicationDetail_TwoApplicationsDifferOnlyInCase_EachHasItsOwnInstances()
+    {
+        var upper = await InsertServerAsync("Shop-Api", version: "2.0.0", environment: "prod", live: true, cpu: 10, memory: 100);
+        var lower = await InsertInstanceAsync("shop-api", version: "1.0.0", environment: "prod", live: true, cpu: 10, memory: 100);
+
+        var byUpper = (await CreateService().GetApplicationDetail("Shop-Api", Ct)).ShouldNotBeNull();
+        byUpper.Name.ShouldBe("Shop-Api");
+        byUpper.Instances.ShouldHaveSingleItem().Id.ShouldBe(upper);
+
+        var byLower = (await CreateService().GetApplicationDetail("shop-api", Ct)).ShouldNotBeNull();
+        byLower.Name.ShouldBe("shop-api");
+        byLower.Instances.ShouldHaveSingleItem().Id.ShouldBe(lower);
+    }
+
+    [TimedFact]
+    public async Task GetApplicationDetail_OtherApplications_LoadsOnlyItsOwnInstances()
+    {
+        await InsertServerAsync("shop", version: null, environment: null, live: true, cpu: 10, memory: 100);
+        await InsertInstanceAsync("shop", version: null, environment: null, live: true, cpu: 10, memory: 100);
+        await InsertServerAsync("admin", version: null, environment: null, live: true, cpu: 10, memory: 100);
+        await InsertInstanceAsync("billing", version: null, environment: null, live: true, cpu: 10, memory: 100);
+
+        var statements = await ObserveAsync(async x => (await x.GetApplicationDetail("SHOP", Ct)).ShouldNotBeNull().Instances.Count.ShouldBe(2));
+
+        statements.InstanceRows.ShouldBe(2);
+    }
+
+    [TimedFact]
     public async Task GetApplications_ReleasesDifferingOnlyInCase_AreTwoReleases()
     {
         var now = DateTime.UtcNow;
@@ -367,7 +395,9 @@ public abstract class ApplicationQueryTestsBase : IAsyncLifetime
             Options.Create(new WarpConfiguration { ApplicationInstanceStaleGrace = StaleGrace }));
     }
 
-    private async Task<int> CountStatementsAsync(Func<ApplicationQueryService<TestContext>, Task> act)
+    private async Task<int> CountStatementsAsync(Func<ApplicationQueryService<TestContext>, Task> act) => (await ObserveAsync(act)).Count;
+
+    private async Task<StatementCounter> ObserveAsync(Func<ApplicationQueryService<TestContext>, Task> act)
     {
         var counter = new StatementCounter();
         var options = (DbContextOptions<TestContext>)_fixture.CreateContext().GetService<IDbContextOptions>();
@@ -375,7 +405,7 @@ public abstract class ApplicationQueryTestsBase : IAsyncLifetime
 
         await act(new ApplicationQueryService<TestContext>(ctx, TimeProvider.System, Options.Create(new WarpConfiguration { ApplicationInstanceStaleGrace = StaleGrace })));
 
-        return counter.Count;
+        return counter;
     }
 
     private async Task<Guid> InsertServerAsync(string? application, string? version, string? environment, bool live, double? cpu, long? memory)
@@ -445,6 +475,20 @@ public abstract class ApplicationQueryTestsBase : IAsyncLifetime
         private int _count;
 
         public int Count => _count;
+
+        /// <summary>Rows read by the statements that select whole instances, not only their names.</summary>
+        public int InstanceRows { get; private set; }
+
+        public override InterceptionResult DataReaderDisposing(DbCommand command, DataReaderDisposingEventData eventData, InterceptionResult result)
+        {
+            if (command.CommandText.Contains("heartbeat", StringComparison.OrdinalIgnoreCase))
+            {
+                // The last read only finds the end.
+                InstanceRows += eventData.ReadCount - 1;
+            }
+
+            return result;
+        }
 
         public override ValueTask<DbDataReader> ReaderExecutedAsync(DbCommand command, CommandExecutedEventData eventData, DbDataReader result, CancellationToken cancellationToken = default)
         {
