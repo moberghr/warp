@@ -113,6 +113,7 @@ internal static class WarpContextOptions
         // EF in-memory keeps a store per internal service provider unless the options name a root, and Warp's context has
         // its own service provider: without a shared root it would read and write an empty store of its own. EF's public
         // extension info tells both (no internal type): the provider by its debug-info keys, the root by its log fragment.
+        // EF rewording either text fails WarpContextSelectionTests.WarpContext_NoProviderRegistered_ReadsWhatTheApplicationContextSaved / WarpContext_InMemoryWithoutARoot_ThrowsNamingTheRoot (both TFMs).
         var debugInfo = new Dictionary<string, string>(StringComparer.Ordinal);
         provider.Info.PopulateDebugInfo(debugInfo);
         if (debugInfo.Keys.Any(x => x.StartsWith("InMemoryDatabase:", StringComparison.Ordinal))
