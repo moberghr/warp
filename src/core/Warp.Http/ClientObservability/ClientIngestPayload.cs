@@ -6,7 +6,7 @@ namespace Warp.Http.ClientObservability;
 /// Wire contract for a batch POSTed to the client ingest endpoint (§8.27). Deserialised with the ASP.NET web defaults (camelCase,
 /// case-insensitive).
 /// </summary>
-public sealed class ClientIngestBatch
+internal sealed class ClientIngestBatch
 {
     /// <summary>The DSN key when sent in the body (a <c>sendBeacon</c> caller cannot set the <c>x-warp-key</c> header). The header takes precedence when both are present.</summary>
 #pragma warning disable S1133 // Kept until the next major version: hosts with keys configured keep working.
@@ -25,7 +25,7 @@ public sealed class ClientIngestBatch
 }
 
 /// <summary>One event in a client ingest batch. <c>type</c> is error|vital|log|event; <c>ts</c> is unix-ms.</summary>
-public sealed class ClientIngestEvent
+internal sealed class ClientIngestEvent
 {
     public string? Type { get; set; }
 

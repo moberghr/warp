@@ -20,7 +20,7 @@ namespace Warp.Core.Webhooks;
 /// <c>v1,g0hM9SsE+OTPJTGt/tmIKtSyZlE3uFJELVlNIOLJ1OE=</c>) in <c>WebhookSigningTests</c>.
 /// </para>
 /// </summary>
-public sealed class StandardWebhooksSigner : IWebhookSigner
+internal sealed class StandardWebhooksSigner : IWebhookSigner
 {
     private const string SecretPrefix = "whsec_";
 

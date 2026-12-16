@@ -4,7 +4,7 @@ namespace Warp.Core.Bridging;
 /// Job metadata a bridge writes, broker-neutral: where a received job came from, where a send job went. Identity
 /// only, never payloads (§1.2). The dashboard reads these keys for any broker.
 /// </summary>
-public static class BridgeMetadataKeys
+internal static class BridgeMetadataKeys
 {
     /// <summary>Received job: broker kind of the source (e.g. <c>sqs</c>).</summary>
     public const string SourceKind = "WarpSourceKind";

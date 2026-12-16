@@ -7,4 +7,4 @@ namespace Warp.Http.Observability;
 /// identity: the HTTP <see cref="Method"/> + route
 /// <see cref="RouteTemplate"/> (the bounded identity) and the handler/route <see cref="Operation"/> name.
 /// </summary>
-public sealed record WarpEndpointIdentity(string Method, string RouteTemplate, string Operation);
+internal sealed record WarpEndpointIdentity(string Method, string RouteTemplate, string Operation);
