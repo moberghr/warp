@@ -2,6 +2,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 using Warp.Core;
+using Warp.Core.Data;
 using Warp.Core.Data.Entities;
 using Warp.Core.Entities;
 using Warp.Core.Enums;
@@ -80,29 +81,46 @@ public sealed class BacklogSampler<TContext> : IServerTask
     // Counter rows under the qbacklog prefix, so CounterAggregator leaves it alone.
     private async Task UpsertBacklogStatisticsAsync(IReadOnlyList<BacklogSample> samples, CancellationToken ct)
     {
-        var existing = await _context.Set<Statistic>()
+        var stored = await _context.Set<Statistic>()
             .Where(x => x.Key.StartsWith(QueueBacklogKeys.Prefix + ":"))
-            .ToDictionaryAsync(x => x.Key, StringComparer.Ordinal, ct);
+            .ToListAsync(ct);
+
+        // Matched as the database compares keys (StoreKeyComparer). The GROUP BY above groups queue names by the
+        // database's collation too, so on SQL Server a queue whose stored key was spelled in one case can come back
+        // in another. An ordinal map missed the stored row, inserted a second spelling of its key and failed the save.
+        var existing = new Dictionary<string, Statistic>(StoreKeyComparer.For(_context));
 
         // A drained queue's backlog is 0, not its last non-zero reading — reset everything, then set present.
-        foreach (var stat in existing.Values)
+        foreach (var stat in stored)
         {
             stat.Value = 0;
+            existing.TryAdd(stat.Key, stat);
         }
+
+        // A key the comparer misses can still be one the database holds under another spelling (width, for example),
+        // and inserting it would fail the save and every queue's sample. Such a row was read above and matches none of
+        // the samples' keys; only when one like that exists is a miss asked for by key, else a miss costs no round trip.
+        var sampled = samples
+            .Select(x => QueueBacklogKeys.Sanitize(x.Queue))
+            .SelectMany(x => new[] { QueueBacklogKeys.Total(x, QueueBacklogKeys.DepthToken), QueueBacklogKeys.Total(x, QueueBacklogKeys.OldestAgeToken) })
+            .ToHashSet(StoreKeyComparer.For(_context));
+        var aliased = stored.Exists(x => !sampled.Contains(x.Key));
 
         foreach (var sample in samples)
         {
             var queue = QueueBacklogKeys.Sanitize(sample.Queue);
-            SetStatistic(existing, QueueBacklogKeys.Total(queue, QueueBacklogKeys.DepthToken), sample.Depth);
-            SetStatistic(existing, QueueBacklogKeys.Total(queue, QueueBacklogKeys.OldestAgeToken), (long)sample.OldestAgeSeconds);
+            await SetStatisticAsync(existing, QueueBacklogKeys.Total(queue, QueueBacklogKeys.DepthToken), sample.Depth, aliased, ct);
+            await SetStatisticAsync(existing, QueueBacklogKeys.Total(queue, QueueBacklogKeys.OldestAgeToken), (long)sample.OldestAgeSeconds, aliased, ct);
         }
 
         await _context.SaveChangesAsync(ct);
     }
 
-    private void SetStatistic(Dictionary<string, Statistic> existing, string key, long value)
+    private async Task SetStatisticAsync(Dictionary<string, Statistic> existing, string key, long value, bool aliased, CancellationToken ct)
     {
-        if (existing.TryGetValue(key, out var stat))
+        var stat = existing.GetValueOrDefault(key)
+            ?? (aliased ? await _context.Set<Statistic>().Where(x => x.Key == key).FirstOrDefaultAsync(ct) : null);
+        if (stat is not null)
         {
             stat.Value = value;
 

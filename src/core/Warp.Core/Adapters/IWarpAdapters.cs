@@ -141,6 +141,8 @@ internal sealed class AdapterRegistry
         _registrations[name] = new AdapterRegistration(options, configSummary);
     }
 
+    public bool IsRegistered(string name) => _registrations.ContainsKey(name);
+
     public WarpAdapterOptions Resolve(string name)
         => _registrations.TryGetValue(name, out var registration) ? registration.Options : _default;
 
