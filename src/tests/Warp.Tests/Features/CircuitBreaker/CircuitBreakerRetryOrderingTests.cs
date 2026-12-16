@@ -120,6 +120,53 @@ public abstract class CircuitBreakerRetryOrderingTestsBase : IAsyncLifetime
         state.FailureCount.ShouldBe(1);
     }
 
+    // #488: a probe whose failure retry will run again used to record nothing, which left the circuit
+    // half-open for good. For a probe the throw is the answer, with or without retry budget left.
+    [TimedFact]
+    public async Task BreakerOuterOfRetry_ProbeFailsWithRetryBudgetLeft_ReopensTheCircuit()
+    {
+        var queue = $"cb-ordering-{Guid.NewGuid():N}";
+        var jobId = Guid.NewGuid();
+        var now = DateTime.UtcNow;
+        var ctx = _fixture.CreateContext();
+        ctx.Set<CircuitBreakerState>().Add(new CircuitBreakerState
+        {
+            GroupKey = nameof(ThrowExceptionRequest),
+            FailureCount = 3,
+            LastFailureAt = now.AddMinutes(-5),
+            OpenUntil = now.AddSeconds(-1),
+            State = CircuitState.Open,
+        });
+        ctx.Set<Job>().Add(new Job
+        {
+            Id = jobId,
+            Kind = JobKind.Job,
+            CurrentState = State.Enqueued,
+            Type = typeof(ThrowExceptionRequest).AssemblyQualifiedName,
+            Message = JsonSerializer.Serialize(new ThrowExceptionRequest()),
+            CreateTime = now,
+            ScheduleTime = now,
+            Queue = queue,
+        });
+        await ctx.SaveChangesAsync(Xunit.TestContext.Current.CancellationToken);
+
+        await CreateBreakerOuterWorker(queue).GetAndProcessJob(CancellationToken.None);
+
+        var readCtx = _fixture.CreateContext();
+        var job = await readCtx.Set<Job>()
+            .AsNoTracking()
+            .FirstAsync(x => x.Id == jobId, Xunit.TestContext.Current.CancellationToken);
+        job.CurrentState.ShouldBe(State.Enqueued, "retry still reschedules the job");
+
+        var state = await readCtx.Set<CircuitBreakerState>()
+            .AsNoTracking()
+            .Where(x => x.GroupKey == nameof(ThrowExceptionRequest))
+            .FirstAsync(Xunit.TestContext.Current.CancellationToken);
+        state.State.ShouldBe(CircuitState.Open);
+        state.OpenUntil!.Value.ShouldBeGreaterThan(now);
+        state.FailureCount.ShouldBe(4);
+    }
+
     // Mirrors OutcomeMetricsTestsBase.CreateWorker, except the breaker is registered BEFORE retry — DI
     // insertion order is outer→inner, so this is the breaker-outer arrangement the docs describe. The
     // shared WarpTestServer host registers retry first and cannot exercise this shape.

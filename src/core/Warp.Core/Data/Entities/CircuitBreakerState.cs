@@ -8,6 +8,10 @@ public class CircuitBreakerState
 
     public int FailureCount { get; set; }
 
+    /// <summary>
+    /// While <see cref="CircuitState.Open"/>: when the circuit may be probed. While
+    /// <see cref="CircuitState.HalfOpen"/>: until when the running probe holds the probe slot.
+    /// </summary>
     public DateTime? OpenUntil { get; set; }
 
     public DateTime LastFailureAt { get; set; }
