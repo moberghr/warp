@@ -588,6 +588,35 @@ public abstract class CrashRecoveryTestsBase : IAsyncLifetime
         (await _fixture.CreateContext().Set<Job>().CountAsync(Xunit.TestContext.Current.CancellationToken)).ShouldBe(1);
     }
 
+    [TimedTheory]
+    [InlineData(State.Enqueued)]
+    [InlineData(State.Scheduled)]
+    public async Task RecoverStuckWebhookDeliveries_ExecutorLeftOnThePre82Queue_StagesANewOneAndLeavesTheOldRow(State oldState)
+    {
+        // A delivery from before 8.2 has no queue, and its executor can still sit on warp:webhooks, which nothing
+        // drains. It must not count as live work, or the delivery would never be sent.
+        var deliveryId = await SeedStuckDeliveryAsync();
+        var oldJob = await SeedJobAsync("warp:webhooks", oldState, deliveryId);
+
+        var recovered = await TestTasks
+            .CreateStaleJobRecovery(_fixture.CreateContext(), TimeProvider.System, TimeSpan.FromMinutes(5), webhookQueue: "webhooks")
+            .RecoverStuckWebhookDeliveriesAsync(CancellationToken.None);
+
+        recovered.ShouldBe(1);
+        var jobs = await _fixture.CreateContext().Set<Job>()
+            .ToListAsync(Xunit.TestContext.Current.CancellationToken);
+        jobs.Count.ShouldBe(2);
+
+        var old = jobs.Single(x => x.Id == oldJob);
+        old.Queue.ShouldBe("warp:webhooks");
+        old.CurrentState.ShouldBe(oldState);
+
+        var staged = jobs.Single(x => x.Id != oldJob);
+        staged.Queue.ShouldBe("webhooks");
+        staged.CurrentState.ShouldBe(State.Enqueued);
+        staged.Message!.ShouldContain(deliveryId.ToString());
+    }
+
     private async Task<Guid> SeedJobAsync(string queue, State state, Guid? deliveryId = null)
     {
         var jobId = Guid.NewGuid();

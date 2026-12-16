@@ -210,7 +210,7 @@ For application code:
 - **Dispatcher workers wait for a slow completion write.** Once a worker group holds 4 × `CompletionBatchSize` unwritten completions (never fewer than 200), its workers wait for the write in flight before taking the next job. With a healthy database this is never reached.
 - **Cross-process push notifications need a running host.** With `UseDatabasePush()`, notifications for published jobs are sent by a hosted service, off the saving thread. A process that publishes but never starts its hosted services (a console tool that builds a service provider and calls `IPublisher` directly) no longer sends them; other processes find its jobs by polling.
 
-For custom providers (`IWarpSqlQueries<TContext>` implementations):
+For custom providers (`IWarpSqlQueries<TContext>` implementations). `writeLocalTime` and `LegacyServersAlive` below exist only in 8.0 to 9.1; later releases removed both (see the [release notes](../releases.md)):
 
 - `ClaimEnqueuedJobsAsync` has a new `ClaimWatermark? watermark` parameter (before the `CancellationToken`).
 - New required members: `LockJobsByIdWaitAsync`, `CompleteJobsAsync`, `RenewRunningJobsAsync`, `ClaimClusterTasksAsync`, `RequestClusterTaskRunAsync`, `RenewClusterTaskLeaseAsync`, `CompleteClusterTaskAsync`, `RegisterClusterTasksAsync` (insert-if-absent: it must not fail on a row another server inserted first).

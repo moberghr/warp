@@ -445,9 +445,8 @@ public sealed class SqliteWarpSqlQueries<TContext> : IWarpSqlQueries<TContext>
     /// <para>
     /// Any other writer is not the lock. The transaction waits for the write lock behind it, asynchronously behind
     /// Warp's own writers in this process (<see cref="SqliteWriteGate"/>), instead of answering false: a
-    /// <c>false</c> for unrelated write traffic made a server task run under this lock skip its
-    /// run whenever a claim or a flush was writing at that instant, which lost the Orchestrator's wake for its whole
-    /// interval.
+    /// <c>false</c> for unrelated write traffic would tell a caller that somebody else holds its key whenever a claim
+    /// or a flush was writing at that instant.
     /// </para>
     /// </summary>
     /// <typeparam name="T">The work's result.</typeparam>

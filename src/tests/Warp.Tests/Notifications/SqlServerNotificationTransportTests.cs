@@ -326,6 +326,35 @@ public class SqlServerNotificationTransportTests : IAsyncLifetime, IClassFixture
     }
 
     [TimedFact]
+    public async Task PublishListen_NoSharedQueue_DeliversAndNeverCreatesIt()
+    {
+        // Arrange
+        const string channel = "warp_notify_shared_none";
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var transport = CreateTransport(channel);
+        var enumerator = transport.ListenAsync(cts.Token).GetAsyncEnumerator(cts.Token);
+        var next = enumerator.MoveNextAsync().AsTask();
+        try
+        {
+            await transport.ListenerReady.WaitAsync(cts.Token);
+
+            // Act
+            await transport.PublishAsync(NotificationKind.JobEnqueued, "default", cts.Token);
+
+            // Assert
+            (await next).ShouldBeTrue();
+            (await ServiceExistsAsync($"{channel}/service")).ShouldBeFalse("7.7's shared service was created");
+            (await QueueExistsAsync($"{channel}/queue")).ShouldBeFalse("7.7's shared queue was created");
+        }
+        finally
+        {
+            await cts.CancelAsync();
+            await next.ContinueWith(_ => { }, TaskScheduler.Default);
+            await DisposeQuietlyAsync(enumerator);
+        }
+    }
+
+    [TimedFact]
     public async Task Stop_AsTheNextWaitStarts_EndsAtOnce()
     {
         // SQL Server 2025 ignores a cancel that reaches a WAITFOR (RECEIVE) as it starts until the WAITFOR times out
@@ -499,6 +528,16 @@ public class SqlServerNotificationTransportTests : IAsyncLifetime, IClassFixture
         await conn.OpenAsync(Xunit.TestContext.Current.CancellationToken);
         await using var cmd = new SqlCommand(sql, conn);
         await cmd.ExecuteNonQueryAsync(Xunit.TestContext.Current.CancellationToken);
+    }
+
+    private async Task<bool> QueueExistsAsync(string name)
+    {
+        await using var conn = new SqlConnection(_fixture.ConnectionString);
+        await conn.OpenAsync(Xunit.TestContext.Current.CancellationToken);
+        await using var cmd = new SqlCommand("SELECT COUNT(*) FROM sys.service_queues WHERE name = @name", conn);
+        cmd.Parameters.AddWithValue("@name", name);
+
+        return (int)(await cmd.ExecuteScalarAsync(Xunit.TestContext.Current.CancellationToken))! > 0;
     }
 
     private async Task<bool> ServiceExistsAsync(string name)

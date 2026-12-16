@@ -8,7 +8,6 @@ using Warp.Core.Entities;
 using Warp.Core.Enums;
 using Warp.Tests.Fixtures;
 using Warp.Tests.Helpers;
-using Warp.Worker;
 using Warp.Worker.Services;
 
 namespace Warp.Tests.Worker;
