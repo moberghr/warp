@@ -24,4 +24,10 @@ public sealed class ApplicationSummaryModel
 
     /// <summary>Distinct non-null environments reported by this application's instances, ordinally sorted.</summary>
     public IReadOnlyList<string> Environments { get; init; } = [];
+
+    /// <summary>
+    /// The frontend that reports client events under this application's name, or null when none is stored. With an
+    /// <see cref="InstanceCount"/> of 0 the application is a frontend only: it has no process to be up or down.
+    /// </summary>
+    public ClientApplicationModel? Client { get; init; }
 }

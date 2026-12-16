@@ -131,8 +131,9 @@ export default function MetricDetailPage() {
     queryFn: () => api.getApplications(),
     staleTime: 60_000,
   });
+  // Only applications with a process: a frontend records no custom metric.
   const applications = useMemo(
-    () => (Array.isArray(applicationsQuery.data) ? applicationsQuery.data.map((x) => x.name) : []),
+    () => (Array.isArray(applicationsQuery.data) ? applicationsQuery.data.filter((x) => x.instanceCount > 0).map((x) => x.name) : []),
     [applicationsQuery.data],
   );
 

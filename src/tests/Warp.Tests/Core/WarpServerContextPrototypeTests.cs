@@ -7,6 +7,7 @@ using Shouldly;
 using Warp.Core;
 using Warp.Core.Data.Entities;
 using Warp.Core.Entities;
+using Warp.Tests.Helpers;
 
 namespace Warp.Tests.Core;
 
@@ -99,6 +100,20 @@ public sealed class WarpServerContextPrototypeTests
             .ShouldBe(user.GetIndexes().Select(x => string.Join(',', x.Properties.Select(y => y.Name))), ignoreOrder: true);
     }
 
+    [TimedFact]
+    public void ServerContext_MirrorsTheReleasesOfAnIssue()
+    {
+        using var provider = BuildProvider();
+
+        var user = provider.GetRequiredService<SnakeContext>().Model.FindEntityType(typeof(ErrorGroupRelease))!;
+        var server = provider.GetRequiredService<WarpContext<SnakeContext>>().Model.FindEntityType(typeof(ErrorGroupRelease));
+
+        server.ShouldNotBeNull();
+        user.GetTableName().ShouldBe("error_group_release");
+        server.GetTableName().ShouldBe(user.GetTableName());
+        ColumnName(server, nameof(ErrorGroupRelease.FirstSeenAt)).ShouldBe("first_seen_at");
+    }
+
     private static IReadOnlyEntityType UserEntity(ServiceProvider provider)
     {
         return provider.GetRequiredService<SnakeContext>().Model.FindEntityType(typeof(Job))!;
@@ -119,12 +134,16 @@ public sealed class WarpServerContextPrototypeTests
     private static ServiceProvider BuildProvider()
     {
         var services = new ServiceCollection();
+
+        // Not cached: Warp's mirror built by hand is a shape no host has (EfServiceProviderCaching).
         services.AddDbContext<SnakeContext>(x => x
             .UseNpgsql(DummyConnection)
-            .UseSnakeCaseNamingConvention());
+            .UseSnakeCaseNamingConvention()
+            .Uncached());
         services.AddDbContext<WarpContext<SnakeContext>>((sp, x) => x
             .UseNpgsql(DummyConnection)
-            .UseWarpServerModel(new WarpConfiguration(), sp.GetRequiredService<IWarpServerModelNames>()));
+            .UseWarpServerModel(new WarpConfiguration(), sp.GetRequiredService<IWarpServerModelNames>())
+            .Uncached());
         services.AddSingleton<IWarpServerModelNames>(sp =>
             new WarpServerModelNames<SnakeContext>(sp.GetRequiredService<IServiceScopeFactory>()));
 

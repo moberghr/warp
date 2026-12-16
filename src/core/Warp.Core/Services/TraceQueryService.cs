@@ -45,6 +45,7 @@ public sealed class TraceQueryService<TContext> : ITraceQueryService
         var clients = await _context.Set<ClientEventLog>()
             .AsNoTracking()
             .Where(x => x.TraceId == traceId)
+            .Where(x => x.Type != ClientEventType.Error) // an error's trace id is a guess by time ("possibly related"), not part of the trace
             .OrderBy(x => x.Timestamp)
             .Take(MaxSpansPerSource + 1)
             .Select(x => new { x.Id, x.Type, x.Name, x.Url, x.Value, x.Timestamp })
@@ -60,7 +61,6 @@ public sealed class TraceQueryService<TContext> : ITraceQueryService
                 StartTime = c.Timestamp,
                 DurationMs = c.Value,
                 Status = c.Type.ToString(),
-                IsError = c.Type == ClientEventType.Error,
             });
         }
 

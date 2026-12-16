@@ -114,7 +114,7 @@ public static class TestTasks
         return QueriesFor(context);
     }
 
-    public static JobCommandService<TContext> CreateJobCommandService<TContext>(TContext context, TimeProvider? timeProvider = null, ServerTaskSignals<TContext>? signals = null)
+    public static IJobCommandService CreateJobCommandService<TContext>(TContext context, TimeProvider? timeProvider = null, ServerTaskSignals<TContext>? signals = null)
         where TContext : DbContext
     {
         return new JobCommandService<TContext>(
@@ -123,7 +123,8 @@ public static class TestTasks
             Options.Create(new WarpConfiguration()),
             NullTransport,
             Warp.Tests.Helpers.TestTasks.QueriesFor(context),
-            signals ?? new ServerTaskSignals<TContext>());
+            signals ?? new ServerTaskSignals<TContext>(),
+            ClassifierFor(context));
     }
 
     public static MessageRouter<TContext> CreateMessageRouter<TContext>(
@@ -175,7 +176,9 @@ public static class TestTasks
     {
         return new CounterAggregator<TContext>(
             new TestServerContext(context),
-            Options.Create(new WarpServerConfiguration()));
+            Options.Create(new WarpServerConfiguration()),
+            NullLogger<CounterAggregator<TContext>>.Instance,
+            ClassifierFor(context));
     }
 
     public static ScheduledJobActivation<TContext> CreateScheduledJobActivation<TContext>(

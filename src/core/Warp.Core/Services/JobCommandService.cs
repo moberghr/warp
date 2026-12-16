@@ -1,6 +1,7 @@
 using System.Globalization;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
+using Warp.Core.Data;
 using Warp.Core.Data.Entities;
 using Warp.Core.Data.Queries;
 using Warp.Core.Entities;
@@ -18,7 +19,8 @@ public interface IJobCommandService
     /// Cancels a running job: its handler's <c>CancellationToken</c> is cancelled and, once the handler has
     /// stopped, the job ends <c>Failed</c> with <see cref="OutcomeReason.Cancelled"/>. It is not retried,
     /// whatever its retry budget, and it stays until it is requeued or deleted. A job that is not
-    /// <c>Processing</c> is left as it is, as is one whose deletion is already pending; a handler that ignores
+    /// <c>Processing</c> is left as it is, as is one whose deletion is already pending and a running message or
+    /// batch, which ends when its children do (see <see cref="CancelBatch"/>); a handler that ignores
     /// its token and finishes ends <c>Completed</c>. Throws <see cref="ArgumentException"/> when the job does
     /// not exist. Use <see cref="DeleteJob"/> to stop a running job and delete it.
     /// </summary>
@@ -43,11 +45,12 @@ public interface IJobCommandService
     Task<BulkResultModel> CancelBatch(Guid batchId);
 }
 
-public class JobCommandService<TContext> : IJobCommandService
+internal sealed class JobCommandService<TContext> : IJobCommandService
     where TContext : DbContext
 {
     private const string StatsRequeued = "stats:requeued";
     private const string StatsDeleted = "stats:deleted";
+    private const int MaxChunkAttempts = 3;
 
     private readonly DbContext _context;
     private readonly TimeProvider _timeProvider;
@@ -55,15 +58,16 @@ public class JobCommandService<TContext> : IJobCommandService
     private readonly IWarpNotificationTransport _notificationTransport;
     private readonly IWarpSqlQueries<TContext> _sqlQueries;
     private readonly ServerTaskSignals<TContext> _signals;
+    private readonly IDatabaseExceptionClassifier? _leaseClassifier;
 
-    public JobCommandService(TContext context, TimeProvider timeProvider, IOptions<WarpConfiguration> configuration, IWarpNotificationTransport notificationTransport, IWarpSqlQueries<TContext> sqlQueries, ServerTaskSignals<TContext> signals)
-        : this((DbContext)context, timeProvider, configuration, notificationTransport, sqlQueries, signals)
+    // The Warp context (rule 2.14): AddWarp passes IWarpContext.Context. The classifier comes with a lease of Warp's own
+    // context only: there every command starts from an empty change tracker (StartCommand) and a bulk chunk rolled back
+    // to break a deadlock is retried (RetryOnDeadlockAsync). Without it, IWarpContext fell back to the application's
+    // scoped context, whose change tracker holds the application's own unsaved entities, so neither happens. The
+    // fallback's removal (the follow-up to #506) removes this condition: the service then always owns its context.
+    public JobCommandService(DbContext context, TimeProvider timeProvider, IOptions<WarpConfiguration> configuration, IWarpNotificationTransport notificationTransport, IWarpSqlQueries<TContext> sqlQueries, ServerTaskSignals<TContext> signals, IDatabaseExceptionClassifier? leaseClassifier = null)
     {
-    }
-
-    // The Warp context (rule 2.14): AddWarp passes IWarpContext.Context, which is not a TContext.
-    internal JobCommandService(DbContext context, TimeProvider timeProvider, IOptions<WarpConfiguration> configuration, IWarpNotificationTransport notificationTransport, IWarpSqlQueries<TContext> sqlQueries, ServerTaskSignals<TContext> signals)
-    {
+        _leaseClassifier = leaseClassifier;
         _context = context;
         _timeProvider = timeProvider;
         _configuration = configuration.Value;
@@ -74,6 +78,7 @@ public class JobCommandService<TContext> : IJobCommandService
 
     public async Task CancelJob(Guid jobId)
     {
+        StartCommand();
         await using var transaction = await _context.Database.BeginTransactionAsync();
 
         var job = await _sqlQueries.LockJobByIdWaitAsync(_context, jobId, default);
@@ -86,8 +91,10 @@ public class JobCommandService<TContext> : IJobCommandService
 
         // Only a running job can be cancelled: one that is not running has no handler to stop, and failing a
         // job that never ran would count a failure that did not happen. A pending delete is the stronger
-        // request and stays; a pending cancel needs no second log row.
-        if (job.CurrentState != State.Processing || job.CancellationMode != CancellationMode.None)
+        // request and stays; a pending cancel needs no second log row. A running message or batch has no
+        // handler either: no worker watches it, so the mark would never be read, and the Orchestrator ends it
+        // from its children (rule 2.1).
+        if (job.CurrentState != State.Processing || job.CancellationMode != CancellationMode.None || job.Kind != JobKind.Job)
         {
             await transaction.RollbackAsync();
             return;
@@ -111,6 +118,7 @@ public class JobCommandService<TContext> : IJobCommandService
 
     public async Task DeleteJob(Guid jobId)
     {
+        StartCommand();
         await using var transaction = await _context.Database.BeginTransactionAsync();
 
         var job = await _sqlQueries.LockJobByIdWaitAsync(_context, jobId, default);
@@ -121,7 +129,10 @@ public class JobCommandService<TContext> : IJobCommandService
             throw new ArgumentException("Job not found.", nameof(jobId));
         }
 
-        if (job.CurrentState == State.Deleted)
+        // A running message or batch is the Orchestrator's to end, from its children, as RequeueJob leaves it too:
+        // no worker would read a mark on it, so it would only show "Cancelling..." until its children settled and
+        // then end as they did. A batch is stopped with CancelBatch.
+        if (job.CurrentState == State.Deleted || (job.CurrentState == State.Processing && job.Kind != JobKind.Job))
         {
             await transaction.RollbackAsync();
             return;
@@ -180,6 +191,7 @@ public class JobCommandService<TContext> : IJobCommandService
 
     public async Task RequeueJob(Guid jobId)
     {
+        StartCommand();
         await using var transaction = await _context.Database.BeginTransactionAsync();
 
         var job = await _sqlQueries.LockJobByIdWaitAsync(_context, jobId, default);
@@ -271,11 +283,11 @@ public class JobCommandService<TContext> : IJobCommandService
             return result;
         }
 
-        // Dedupe — matches 1-by-1 where repeating an ID after the first delete is a no-op
-        // success (state is already Deleted). Credit each duplicate to Succeeded so totals
-        // stay at jobIds.Length.
-        var uniqueIds = jobIds.Distinct().ToArray();
-        result.Succeeded += jobIds.Length - uniqueIds.Length;
+        // Dedupe, and count each id as often as it was passed, each time as its own outcome: matches
+        // 1-by-1, where repeating a deleted id is a no-op success and repeating a skipped one (missing, a
+        // running parent) is skipped again. The totals stay at jobIds.Length.
+        var passed = jobIds.CountBy(x => x).ToDictionary(x => x.Key, x => x.Value);
+        var uniqueIds = passed.Keys.ToArray();
 
         var now = _timeProvider.GetUtcNow().UtcDateTime;
         var expireAt = now.Add(_configuration.JobExpirationTimeout);
@@ -285,140 +297,9 @@ public class JobCommandService<TContext> : IJobCommandService
 
         foreach (var chunk in uniqueIds.Chunk(chunkSize))
         {
-            var snapshot = await _context.Set<Job>()
-                .AsNoTracking()
-                .Where(x => chunk.Contains(x.Id))
-                .Select(x =>
-                    new
-                    {
-                        x.Id,
-                        x.CurrentState,
-                    })
-                .ToListAsync();
-
-            // IDs missing from the DB count as Skipped (matches per-row ArgumentException behavior).
-            result.Skipped += chunk.Length - snapshot.Count;
-
-            // Already-Deleted matches the single-job no-op success path.
-            result.Succeeded += snapshot.Count(x => x.CurrentState == State.Deleted);
-
-            var groups = snapshot
-                .Where(x => x.CurrentState != State.Deleted)
-                .GroupBy(x => x.CurrentState)
-                .ToList();
-
-            if (groups.Count == 0)
-            {
-                continue;
-            }
-
-            await using var transaction = await _context.Database.BeginTransactionAsync();
-            var parentsOfDeleted = new HashSet<Guid>();
-            var deletedIds = new List<Guid>();
-
-            foreach (var group in groups)
-            {
-                var sourceState = group.Key;
-
-                // Sort ids — gives concurrent bulk callers identical UPDATE statements, so
-                // the engine plans an identical scan/lock order and no cycle can form across
-                // the row-lock acquisition phase.
-                var ids = group.Select(x => x.Id).Order().ToArray();
-
-                // Conditional UPDATE: only mutates rows still in sourceState. A concurrent
-                // RequeueJob holds the row lock from LockJobByIdWaitAsync; our UPDATE blocks
-                // behind it and re-evaluates the predicate after Requeue commits. If state
-                // moved off sourceState, the row is excluded. This is a tie-breaker, not a
-                // priority — whichever writer commits first wins, the loser observes the new
-                // state and skips. Either way exactly one of {Delete, Requeue} ever wins per
-                // job, with no half-updates and no log/counter rows for the loser.
-                //
-                // Processing jobs don't flip state here: we signal graceful cancellation and
-                // let RunningJobMonitor pick it up — same contract as the single-job path.
-                var affected = sourceState == State.Processing
-                    ? await _context.Set<Job>()
-                        .Where(x => ids.Contains(x.Id))
-                        .Where(x => x.CurrentState == State.Processing)
-                        .ExecuteUpdateAsync(s => s
-                            .SetProperty(j => j.CancellationMode, CancellationMode.Graceful))
-                    : await _context.Set<Job>()
-                        .Where(x => ids.Contains(x.Id))
-                        .Where(x => x.CurrentState == sourceState)
-                        .ExecuteUpdateAsync(s => s
-                            .SetProperty(j => j.CurrentState, State.Deleted)
-                            .SetProperty(j => j.ExpireAt, expireAt));
-
-                if (affected == 0)
-                {
-                    result.Skipped += ids.Length;
-                    continue;
-                }
-
-                // Re-query inside the same transaction to identify the exact IDs that flipped.
-                // Our UPDATE's row locks block any other writer from interleaving here.
-                var changedIds = sourceState == State.Processing
-                    ? await _context.Set<Job>()
-                        .AsNoTracking()
-                        .Where(x => ids.Contains(x.Id))
-                        .Where(x => x.CurrentState == State.Processing)
-                        .Where(x => x.CancellationMode == CancellationMode.Graceful)
-                        .Select(x => x.Id)
-                        .ToListAsync()
-                    : await _context.Set<Job>()
-                        .AsNoTracking()
-                        .Where(x => ids.Contains(x.Id))
-                        .Where(x => x.CurrentState == State.Deleted)
-                        .Select(x => x.Id)
-                        .ToListAsync();
-
-                if (sourceState == State.Processing)
-                {
-                    foreach (var id in changedIds)
-                    {
-                        _context.Set<JobLog>().Add(new JobLog
-                        {
-                            JobId = id,
-                            EventType = "CancellationRequested",
-                            Timestamp = now,
-                            Level = "Information",
-                            Message = $"Graceful cancellation requested for job {id}",
-                        });
-                    }
-                }
-                else
-                {
-                    foreach (var id in changedIds)
-                    {
-                        _context.Set<JobLog>().Add(new JobLog
-                        {
-                            JobId = id,
-                            EventType = "Deleted",
-                            Timestamp = now,
-                            Level = "Information",
-                            Message = $"Job {id} was deleted",
-                        });
-                    }
-
-                    deletedIds.AddRange(changedIds);
-                    parentsOfDeleted.UnionWith(await _context.Set<Job>()
-                        .AsNoTracking()
-                        .Where(x => changedIds.Contains(x.Id))
-                        .Where(x => x.ParentJobId != null)
-                        .Select(x => x.ParentJobId!.Value)
-                        .Distinct()
-                        .ToListAsync());
-
-                    // Only the delete is counted. The source state's counter is NOT rewritten — those jobs
-                    // really did succeed / fail, and deleting them afterwards does not un-happen it.
-                    AddStatCounters(StatsDeleted, affected);
-                }
-
-                result.Succeeded += affected;
-                result.Skipped += ids.Length - affected;
-            }
-
-            await _context.SaveChangesAsync();
-            await transaction.CommitAsync();
+            var (chunkResult, deletedIds, parentsOfDeleted) = await DeleteChunkAsync(chunk, passed, now, expireAt);
+            result.Succeeded += chunkResult.Succeeded;
+            result.Skipped += chunkResult.Skipped;
 
             if (deletedIds.Count > 0)
             {
@@ -427,6 +308,206 @@ public class JobCommandService<TContext> : IJobCommandService
         }
 
         return result;
+    }
+
+    // One chunk of BulkDeleteJobs, in a transaction of its own: what it counted, deleted and whose parents to wake.
+    private async Task<(BulkResultModel Result, List<Guid> Deleted, HashSet<Guid> Parents)> DeleteChunkAsync(
+        Guid[] chunk,
+        Dictionary<Guid, int> passed,
+        DateTime now,
+        DateTime expireAt)
+    {
+        // Pick what this call can change from a plain read, lock only that, in id order (as BulkRequeueJobs does),
+        // and read it again under the lock: every row counted, logged or updated below is then one this call holds.
+        // A job read without the lock could be deleted by another caller before the update and still be counted,
+        // logged and announced here; a job committed after the lock statement would be read without being locked.
+        // Rows this call cannot change (missing, already Deleted, a running message or batch) are never locked, so a
+        // parent left as it is does not join the lock order of its children: RequeueJob locks a child before its
+        // parent. A deadlock that remains (a parent and its child both changed here) is retried from the lock on,
+        // never from this read: the caller that won may have requeued a job this call saw failed.
+        var seen = await RetryOnDeadlockAsync(() => _context.Set<Job>()
+            .AsNoTracking()
+            .Where(x => chunk.Contains(x.Id))
+            .Select(x =>
+                new
+                {
+                    x.Id,
+                    x.CurrentState,
+                    x.Kind,
+                })
+            .ToListAsync());
+
+        // IDs missing from the DB count as Skipped (matches per-row ArgumentException behavior).
+        var found = seen.Select(x => x.Id).ToHashSet();
+        var skipped = TimesPassed(passed, chunk.Where(x => !found.Contains(x)));
+
+        // Already-Deleted matches the single-job no-op success path.
+        var succeeded = TimesPassed(passed, seen.Where(x => x.CurrentState == State.Deleted).Select(x => x.Id));
+        skipped += TimesPassed(passed, seen.Where(x => IsRunningParent(x.CurrentState, x.Kind)).Select(x => x.Id));
+
+        var candidates = seen
+            .Where(x => x.CurrentState != State.Deleted)
+            .Where(x => !IsRunningParent(x.CurrentState, x.Kind))
+            .ToDictionary(x => x.Id, x => x.CurrentState);
+        if (candidates.Count == 0)
+        {
+            return (new BulkResultModel { Succeeded = succeeded, Skipped = skipped }, [], []);
+        }
+
+        var (result, deletedIds, parentsOfDeleted) = await RetryOnDeadlockAsync(() => DeleteCandidatesAsync(candidates, passed, now, expireAt));
+        result.Succeeded += succeeded;
+        result.Skipped += skipped;
+
+        return (result, deletedIds, parentsOfDeleted);
+    }
+
+    // One attempt at a chunk: lock the candidates (id -> the state the call first read it in), read them again and write.
+    private async Task<(BulkResultModel Result, List<Guid> Deleted, HashSet<Guid> Parents)> DeleteCandidatesAsync(
+        Dictionary<Guid, State> candidates,
+        Dictionary<Guid, int> passed,
+        DateTime now,
+        DateTime expireAt)
+    {
+        var result = new BulkResultModel();
+        var parentsOfDeleted = new HashSet<Guid>();
+        var deletedIds = new List<Guid>();
+
+        StartCommand();
+        await using var transaction = await _context.Database.BeginTransactionAsync();
+        var candidateIds = candidates.Keys.Order().ToList();
+        await _sqlQueries.LockJobsByIdWaitAsync(_context, candidateIds, default);
+
+        var snapshot = await _context.Set<Job>()
+            .AsNoTracking()
+            .Where(x => candidateIds.Contains(x.Id))
+            .Select(x =>
+                new
+                {
+                    x.Id,
+                    x.CurrentState,
+                    x.ParentJobId,
+                })
+            .ToListAsync();
+
+        // Between the two reads a candidate can have been removed (skipped, as a missing id), deleted by another
+        // caller (the no-op success), or moved on: requeued, finished, started. A job that moved on is skipped, as
+        // the single conditional UPDATE on the state it was read in skipped it before: the caller asked to delete the
+        // job it saw, not the work it has become since (CancelBatch must not delete a child that just completed).
+        var locked = snapshot.Select(x => x.Id).ToHashSet();
+        result.Skipped += TimesPassed(passed, candidateIds.Where(x => !locked.Contains(x)));
+        result.Succeeded += TimesPassed(passed, snapshot.Where(x => x.CurrentState == State.Deleted).Select(x => x.Id));
+        result.Skipped += TimesPassed(passed, snapshot
+            .Where(x => x.CurrentState != State.Deleted)
+            .Where(x => x.CurrentState != candidates[x.Id])
+            .Select(x => x.Id));
+
+        var groups = snapshot
+            .Where(x => x.CurrentState != State.Deleted)
+            .Where(x => x.CurrentState == candidates[x.Id])
+            .GroupBy(x => x.CurrentState)
+            .ToList();
+
+        if (groups.Count == 0)
+        {
+            await transaction.RollbackAsync();
+            return (result, deletedIds, parentsOfDeleted);
+        }
+
+        foreach (var group in groups)
+        {
+            var sourceState = group.Key;
+            var changed = group
+                .OrderBy(x => x.Id)
+                .ToList();
+
+            // The rows are locked, so the state predicate holds for every one of them; it stays as the statement's
+            // own guard.
+            var ids = changed.ConvertAll(x => x.Id);
+
+            // Processing jobs don't flip state here: we signal graceful cancellation and let RunningJobMonitor pick it
+            // up — same contract as the single-job path.
+            if (sourceState == State.Processing)
+            {
+                await _context.Set<Job>()
+                    .Where(x => ids.Contains(x.Id))
+                    .Where(x => x.CurrentState == State.Processing)
+                    .ExecuteUpdateAsync(s => s
+                        .SetProperty(j => j.CancellationMode, CancellationMode.Graceful));
+
+                foreach (var id in ids)
+                {
+                    _context.Set<JobLog>().Add(new JobLog
+                    {
+                        JobId = id,
+                        EventType = "CancellationRequested",
+                        Timestamp = now,
+                        Level = "Information",
+                        Message = $"Graceful cancellation requested for job {id}",
+                    });
+                }
+            }
+            else
+            {
+                await _context.Set<Job>()
+                    .Where(x => ids.Contains(x.Id))
+                    .Where(x => x.CurrentState == sourceState)
+                    .ExecuteUpdateAsync(s => s
+                        .SetProperty(j => j.CurrentState, State.Deleted)
+                        .SetProperty(j => j.ExpireAt, expireAt));
+
+                foreach (var id in ids)
+                {
+                    _context.Set<JobLog>().Add(new JobLog
+                    {
+                        JobId = id,
+                        EventType = "Deleted",
+                        Timestamp = now,
+                        Level = "Information",
+                        Message = $"Job {id} was deleted",
+                    });
+                }
+
+                deletedIds.AddRange(ids);
+                parentsOfDeleted.UnionWith(changed
+                    .Where(x => x.ParentJobId != null)
+                    .Select(x => x.ParentJobId!.Value));
+
+                // Only the delete is counted, once per job deleted. The source state's counter is NOT rewritten —
+                // those jobs really did succeed / fail, and deleting them afterwards does not un-happen it.
+                AddStatCounters(StatsDeleted, ids.Count);
+            }
+
+            result.Succeeded += TimesPassed(passed, ids);
+        }
+
+        await _context.SaveChangesAsync();
+        await transaction.CommitAsync();
+
+        return (result, deletedIds, parentsOfDeleted);
+    }
+
+    // A transaction of a bulk call that the database rolled back to break a deadlock (or a serialization failure) is
+    // run again, up to MaxChunkAttempts times: lock, read under the lock, write. What the call picked from its first
+    // read stays, with the states it read: a job the other caller changed meanwhile is skipped, as without a deadlock.
+    // Lock order alone cannot rule a deadlock out: RequeueJob locks a child before its parent, a bulk call locks its
+    // rows in id order, and a parent can start running again (a child requeued) between a bulk call's read and its
+    // lock. When the attempts run out the error reaches the caller; every attempt was rolled back whole, chunks
+    // committed before it stay. Each attempt starts from an empty change tracker (StartCommand). Only on a lease of
+    // Warp's own context: see the constructor.
+    private async Task<T> RetryOnDeadlockAsync<T>(Func<Task<T>> attemptAsync)
+    {
+        var attempt = 1;
+        while (true)
+        {
+            try
+            {
+                return await attemptAsync();
+            }
+            catch (Exception ex) when (attempt < MaxChunkAttempts && _leaseClassifier?.IsTransientDeadlock(ex) == true)
+            {
+                attempt++;
+            }
+        }
     }
 
     // #238: cancel a batch — cancel/delete every DESCENDANT job that hasn't finished yet. Terminal jobs
@@ -519,150 +600,10 @@ public class JobCommandService<TContext> : IJobCommandService
 
         foreach (var chunk in uniqueIds.Chunk(chunkSize))
         {
-            var snapshot = await _context.Set<Job>()
-                .AsNoTracking()
-                .Where(x => chunk.Contains(x.Id))
-                .Select(x =>
-                    new
-                    {
-                        x.Id,
-                        x.CurrentState,
-                        x.ParentJobId,
-                        x.Queue,
-                    })
-                .ToListAsync();
-
-            result.Skipped += chunk.Length - snapshot.Count;
-
-            // already-Enqueued and Processing match the single-job no-op success path.
-            result.Succeeded += snapshot.Count(x => x.CurrentState == State.Enqueued || x.CurrentState == State.Processing);
-
-            var requeueable = snapshot
-                .Where(x => x.CurrentState != State.Enqueued && x.CurrentState != State.Processing)
-                .ToList();
-
-            if (requeueable.Count == 0)
-            {
-                continue;
-            }
-
-            var queueById = requeueable.ToDictionary(x => x.Id, x => string.IsNullOrEmpty(x.Queue) ? "default" : x.Queue);
-
-            // Pre-fetch parent kinds (lock-free) so the child UPDATE step can decide HandlerType
-            // clearing without holding any parent lock. Job.Kind is immutable after creation,
-            // so reading it without a lock is safe.
-            var parentIds = requeueable
-                .Where(x => x.ParentJobId != null)
-                .Select(x => x.ParentJobId!.Value)
-                .Distinct()
-                .ToArray();
-
-            var parentKinds = parentIds.Length == 0
-                ? []
-                : await _context.Set<Job>()
-                    .AsNoTracking()
-                    .Where(p => parentIds.Contains(p.Id))
-                    .Select(p =>
-                        new
-                        {
-                            p.Id,
-                            p.Kind,
-                        })
-                    .ToDictionaryAsync(x => x.Id, x => x.Kind);
-
-            await using var transaction = await _context.Database.BeginTransactionAsync();
-
-            // Every row this chunk may flip is locked first, in id order, in one statement: the order two
-            // concurrent bulk requeues (or a bulk and a single requeue) take row locks in must not depend
-            // on how they group the rows by state and parent, nor on the plan the database picks for the
-            // UPDATEs below. On a small table SQL Server ran those through a secondary index, and two bulk
-            // requeues deadlocked. Parents are locked after their children, as in the single RequeueJob.
-            await _sqlQueries.LockJobsByIdWaitAsync(_context, [.. requeueable.Select(x => x.Id).Order()], default);
-
-            // (Type, Queue) of every row this chunk flips, buffered so the always-on meter fires only
-            // after the commit below makes those requeues real.
-            var flippedForMeter = new List<(string? Type, string Queue)>();
-
-            // Step 1: UPDATE all child rows first. ExecuteUpdateAsync acquires statement-level
-            // row locks held until commit, matching the child-then-parent lock order used by
-            // single RequeueJob (line 107 → 139). This is the must-fix for the deadlock that
-            // would otherwise occur when a concurrent single RequeueJob races us for the same
-            // (child, parent) pair.
-            var perParentAffected = new Dictionary<Guid, int>();
-
-            // Parentless requeues — HandlerType always cleared (matches single-job RequeueJob).
-            var parentless = requeueable.Where(x => x.ParentJobId == null).ToList();
-            foreach (var group in parentless.GroupBy(x => x.CurrentState))
-            {
-                var sourceState = group.Key;
-
-                // Sort ids — gives concurrent bulk callers identical UPDATE statements.
-                var ids = group.Select(x => x.Id).Order().ToArray();
-
-                var affected = await ExecuteRequeueUpdate(ids, sourceState, now, clearHandler: true);
-                ApplyRequeueAccounting(result, affected, ids.Length);
-                await AddRequeueLogsForFlipped(ids, now, flippedForMeter);
-                CollectQueues(ids, queueById, affected, queuesToNotify);
-            }
-
-            // Parented children — clearHandler decided from pre-fetched parent kind (no lock).
-            // Parent missing from the kind dict ⇒ treat as no-parent ⇒ clearHandler = true
-            // (matches single RequeueJob's behavior when LockJobByIdWaitAsync returns null).
-            // Sort by parent id so concurrent BulkRequeueJobs callers acquire parent locks in
-            // identical order — eliminates the cross-caller cycle on Phase 2 parent locks.
-            var byParent = requeueable
-                .Where(x => x.ParentJobId != null)
-                .GroupBy(x => x.ParentJobId!.Value)
-                .OrderBy(g => g.Key)
-                .ToList();
-
-            foreach (var pg in byParent)
-            {
-                var parentId = pg.Key;
-                var clearHandler = !parentKinds.TryGetValue(parentId, out var parentKind)
-                    || parentKind != JobKind.Message;
-                var totalAffected = 0;
-
-                foreach (var group in pg.GroupBy(x => x.CurrentState))
-                {
-                    var sourceState = group.Key;
-                    var ids = group.Select(x => x.Id).Order().ToArray();
-
-                    var affected = await ExecuteRequeueUpdate(ids, sourceState, now, clearHandler);
-                    totalAffected += affected;
-
-                    ApplyRequeueAccounting(result, affected, ids.Length);
-                    await AddRequeueLogsForFlipped(ids, now, flippedForMeter);
-                    CollectQueues(ids, queueById, affected, queuesToNotify);
-                }
-
-                if (totalAffected > 0)
-                {
-                    perParentAffected[parentId] = totalAffected;
-                }
-            }
-
-            // Step 2: Lock each parent and bump JobCount. Sorted iteration — concurrent
-            // BulkRequeueJobs callers walk parents in PK order, so no two callers can hold
-            // parent locks in opposing orders, eliminating the cross-caller deadlock cycle.
-            foreach (var (parentId, affectedCount) in perParentAffected.OrderBy(kvp => kvp.Key))
-            {
-                var parent = await _sqlQueries.LockJobByIdWaitAsync(_context, parentId, default);
-                if (parent == null)
-                {
-                    continue;
-                }
-
-                parent.JobCount += affectedCount;
-                if (parent.CurrentState == State.Completed || parent.CurrentState == State.Failed)
-                {
-                    parent.CurrentState = parent.Kind == JobKind.Batch ? State.Awaiting : State.Processing;
-                    parent.ExpireAt = null;
-                }
-            }
-
-            await _context.SaveChangesAsync();
-            await transaction.CommitAsync();
+            var (chunkResult, queues, flippedForMeter) = await RequeueChunkAsync(chunk, now);
+            result.Succeeded += chunkResult.Succeeded;
+            result.Skipped += chunkResult.Skipped;
+            queuesToNotify.UnionWith(queues);
 
             foreach (var (type, jobQueue) in flippedForMeter)
             {
@@ -683,6 +624,185 @@ public class JobCommandService<TContext> : IJobCommandService
         }
 
         return result;
+    }
+
+    // One chunk of BulkRequeueJobs, in a transaction of its own: what it counted, the queues to wake and the requeues
+    // to meter once it committed.
+    private async Task<(BulkResultModel Result, HashSet<string> Queues, List<(string? Type, string Queue)> Flipped)> RequeueChunkAsync(Guid[] chunk, DateTime now)
+    {
+        // Read once, outside the retried part (as the bulk delete): the caller that won a deadlock may have deleted a
+        // job this call saw failed.
+        var snapshot = await RetryOnDeadlockAsync(() => _context.Set<Job>()
+            .AsNoTracking()
+            .Where(x => chunk.Contains(x.Id))
+            .Select(x => new RequeueCandidate(x.Id, x.CurrentState, x.ParentJobId, x.Queue))
+            .ToListAsync());
+
+        var skipped = chunk.Length - snapshot.Count;
+
+        // already-Enqueued and Processing match the single-job no-op success path.
+        var succeeded = snapshot.Count(x => x.CurrentState == State.Enqueued || x.CurrentState == State.Processing);
+
+        var requeueable = snapshot
+            .Where(x => x.CurrentState != State.Enqueued && x.CurrentState != State.Processing)
+            .ToList();
+
+        if (requeueable.Count == 0)
+        {
+            return (new BulkResultModel { Succeeded = succeeded, Skipped = skipped }, [], []);
+        }
+
+        // Pre-fetch parent kinds (lock-free) so the child UPDATE step can decide HandlerType
+        // clearing without holding any parent lock. Job.Kind is immutable after creation,
+        // so reading it without a lock is safe.
+        var parentIds = requeueable
+            .Where(x => x.ParentJobId != null)
+            .Select(x => x.ParentJobId!.Value)
+            .Distinct()
+            .ToArray();
+
+        var parentKinds = parentIds.Length == 0
+            ? []
+            : await RetryOnDeadlockAsync(() => _context.Set<Job>()
+                .AsNoTracking()
+                .Where(p => parentIds.Contains(p.Id))
+                .Select(p =>
+                    new
+                    {
+                        p.Id,
+                        p.Kind,
+                    })
+                .ToDictionaryAsync(x => x.Id, x => x.Kind));
+
+        var (result, queues, flippedForMeter) = await RetryOnDeadlockAsync(() => RequeueCandidatesAsync(requeueable, parentKinds, now));
+        result.Succeeded += succeeded;
+        result.Skipped += skipped;
+
+        return (result, queues, flippedForMeter);
+    }
+
+    // One attempt at a chunk: lock the jobs, in the state the call first read them in, and requeue those still in it.
+    private async Task<(BulkResultModel Result, HashSet<string> Queues, List<(string? Type, string Queue)> Flipped)> RequeueCandidatesAsync(
+        List<RequeueCandidate> requeueable,
+        Dictionary<Guid, JobKind> parentKinds,
+        DateTime now)
+    {
+        var result = new BulkResultModel();
+        var queues = new HashSet<string>(StringComparer.Ordinal);
+
+        // (Type, Queue) of every row this chunk flips, buffered so the always-on meter fires only
+        // after the commit below makes those requeues real.
+        var flippedForMeter = new List<(string? Type, string Queue)>();
+        var queueById = requeueable.ToDictionary(x => x.Id, x => string.IsNullOrEmpty(x.Queue) ? "default" : x.Queue);
+
+        StartCommand();
+        await using var transaction = await _context.Database.BeginTransactionAsync();
+
+        // Every row this chunk may flip is locked first, in id order, in one statement: the order two
+        // concurrent bulk requeues (or a bulk and a single requeue) take row locks in must not depend
+        // on how they group the rows by state and parent, nor on the plan the database picks for the
+        // UPDATEs below. On a small table SQL Server ran those through a secondary index, and two bulk
+        // requeues deadlocked. Parents are locked after their children, as in the single RequeueJob.
+        await _sqlQueries.LockJobsByIdWaitAsync(_context, [.. requeueable.Select(x => x.Id).Order()], default);
+
+        // Step 1: UPDATE all child rows first. ExecuteUpdateAsync acquires statement-level
+        // row locks held until commit, matching the child-then-parent lock order used by
+        // single RequeueJob (line 107 → 139). This is the must-fix for the deadlock that
+        // would otherwise occur when a concurrent single RequeueJob races us for the same
+        // (child, parent) pair.
+        var perParentAffected = new Dictionary<Guid, int>();
+
+        // Parentless requeues — HandlerType always cleared (matches single-job RequeueJob).
+        var parentless = requeueable.Where(x => x.ParentJobId == null).ToList();
+        foreach (var group in parentless.GroupBy(x => x.CurrentState))
+        {
+            var sourceState = group.Key;
+
+            // Sort ids — gives concurrent bulk callers identical UPDATE statements.
+            var ids = group.Select(x => x.Id).Order().ToArray();
+
+            var affected = await ExecuteRequeueUpdate(ids, sourceState, now, clearHandler: true);
+            ApplyRequeueAccounting(result, affected, ids.Length);
+            await AddRequeueLogsForFlipped(ids, now, flippedForMeter);
+            CollectQueues(ids, queueById, affected, queues);
+        }
+
+        // Parented children — clearHandler decided from pre-fetched parent kind (no lock).
+        // Parent missing from the kind dict ⇒ treat as no-parent ⇒ clearHandler = true
+        // (matches single RequeueJob's behavior when LockJobByIdWaitAsync returns null).
+        // Sort by parent id so concurrent BulkRequeueJobs callers acquire parent locks in
+        // identical order — eliminates the cross-caller cycle on Phase 2 parent locks.
+        var byParent = requeueable
+            .Where(x => x.ParentJobId != null)
+            .GroupBy(x => x.ParentJobId!.Value)
+            .OrderBy(g => g.Key)
+            .ToList();
+
+        foreach (var pg in byParent)
+        {
+            var parentId = pg.Key;
+            var clearHandler = !parentKinds.TryGetValue(parentId, out var parentKind)
+                || parentKind != JobKind.Message;
+            var totalAffected = 0;
+
+            foreach (var group in pg.GroupBy(x => x.CurrentState))
+            {
+                var sourceState = group.Key;
+                var ids = group.Select(x => x.Id).Order().ToArray();
+
+                var affected = await ExecuteRequeueUpdate(ids, sourceState, now, clearHandler);
+                totalAffected += affected;
+
+                ApplyRequeueAccounting(result, affected, ids.Length);
+                await AddRequeueLogsForFlipped(ids, now, flippedForMeter);
+                CollectQueues(ids, queueById, affected, queues);
+            }
+
+            if (totalAffected > 0)
+            {
+                perParentAffected[parentId] = totalAffected;
+            }
+        }
+
+        // Step 2: lock the parents, in id order in one statement as the children, and bump JobCount. Set-based: the
+        // values come from the rows under the lock, never from a parent an earlier chunk or the application tracks.
+        if (perParentAffected.Count > 0)
+        {
+            await _sqlQueries.LockJobsByIdWaitAsync(_context, [.. perParentAffected.Keys.Order()], default);
+
+            var groups = perParentAffected.GroupBy(
+                x => (Requeued: x.Value, IsBatch: parentKinds.GetValueOrDefault(x.Key) == JobKind.Batch),
+                x => x.Key);
+            foreach (var group in groups)
+            {
+                await ReopenParentsAsync([.. group.Order()], group.Key.Requeued, group.Key.IsBatch ? State.Awaiting : State.Processing);
+            }
+        }
+
+        await _context.SaveChangesAsync();
+        await transaction.CommitAsync();
+
+        return (result, queues, flippedForMeter);
+    }
+
+    // Each parent waits for that many more children, and one that had ended runs again, as in RequeueJob.
+    private Task<int> ReopenParentsAsync(Guid[] parentIds, int requeued, State reopened) =>
+        _context.Set<Job>()
+            .Where(x => parentIds.Contains(x.Id))
+            .ExecuteUpdateAsync(s => s
+                .SetProperty(j => j.JobCount, j => j.JobCount + requeued)
+                .SetProperty(j => j.ExpireAt, j => j.CurrentState == State.Completed || j.CurrentState == State.Failed ? null : j.ExpireAt)
+                .SetProperty(j => j.CurrentState, j => j.CurrentState == State.Completed || j.CurrentState == State.Failed ? reopened : j.CurrentState));
+
+    // A command reads every job it changes under its own lock: a job an earlier command in the scope left tracked would
+    // come back from the locking query with the values it had then, and a parent's JobCount another caller raised since
+    // would be written over. Only on Warp's own lease (see the constructor).
+    private void StartCommand()
+    {
+        if (_leaseClassifier is not null)
+        {
+            _context.ChangeTracker.Clear();
+        }
     }
 
     private async Task<int> ExecuteRequeueUpdate(Guid[] ids, State sourceState, DateTime now, bool clearHandler)
@@ -877,4 +997,13 @@ public class JobCommandService<TContext> : IJobCommandService
 
         return result;
     }
+
+    // A running message or batch is the Orchestrator's to end, from its children: the bulk delete leaves it as it is
+    // (see DeleteJob).
+    private static bool IsRunningParent(State state, JobKind kind) => state == State.Processing && kind != JobKind.Job;
+
+    // How many of the ids a bulk call was given these are, duplicates included.
+    private static int TimesPassed(Dictionary<Guid, int> passed, IEnumerable<Guid> ids) => ids.Sum(x => passed[x]);
+
+    private sealed record RequeueCandidate(Guid Id, State CurrentState, Guid? ParentJobId, string? Queue);
 }

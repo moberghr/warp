@@ -48,7 +48,7 @@ public class ErrorGroup
     /// <summary>Trace id of the most recent occurrence, for the "jump to trace" link. Null when unavailable.</summary>
     public Guid? SampleTraceId { get; set; }
 
-    /// <summary>App version at first sight of this issue (§8.23) — the "introduced in" hint. Null when unreported.</summary>
+    /// <summary>App version at first sight of this issue (§8.23), for a browser error the frontend's release — the "introduced in" hint. Null when unreported.</summary>
     public string? FirstSeenVersion { get; set; }
 
     /// <summary>App version of the most recent occurrence — a version bump here vs <see cref="FirstSeenVersion"/> flags a still-live issue across a deploy.</summary>

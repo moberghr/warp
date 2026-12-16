@@ -95,6 +95,9 @@ function TimelineRow({ entry }: { entry: ClientSessionEntry }) {
                 {entry.name && <span className="font-mono text-xs">{entry.name}</span>}
                 {entry.level && <span className="text-xs text-muted-foreground"> [{entry.level}]</span>}
                 {entry.message && <span className="block truncate text-muted-foreground">{entry.message}</span>}
+                {entry.type === ClientEventType.Error && entry.traceId && (
+                  <Link to={`/trace/${entry.traceId}`} className="text-xs text-primary hover:underline">possibly related trace →</Link>
+                )}
                 {entry.value != null && entry.type === ClientEventType.Vital && <span className="tabular-nums">{entry.value}</span>}
               </>
             )}

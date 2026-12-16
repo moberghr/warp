@@ -104,3 +104,110 @@ export interface ClientSession {
   /** Either source had older entries than the timeline shows. */
   isTruncated: boolean;
 }
+
+// One frontend's overview. Mirrors Warp.Core/Models/ClientApplicationOverviewModel.cs.
+
+export interface ClientPeriod {
+  errorCount: number;
+  /** Events of every type. */
+  eventCount: number;
+  errorRate: number;
+  sessionCount: number;
+  sessionsWithErrors: number;
+}
+
+export interface ClientIssue {
+  fingerprint: string;
+  exceptionType: string;
+  title: string;
+  culprit: string;
+  firstSeenAt: string;
+  lastSeenAt: string;
+  /** Since it was first seen, in any application that has it. */
+  count: number;
+  /** This application's: the sum of `trend`. */
+  recentCount: number;
+  /** By whole clock hours, the same ones as `hours`: the first also holds what came before the 24 hours began. */
+  trend: number[];
+  isNew: boolean;
+  isRegressed: boolean;
+  sessionsAffected: number;
+  /** Null when the first occurrence is no longer stored or carried no release. */
+  firstRelease: string | null;
+  isNewInCurrentRelease: boolean;
+  lastEventId: string | null;
+  lastSessionId: string | null;
+}
+
+export interface ClientRelease {
+  release: string;
+  /** The release most of the latest events carry. */
+  isCurrent: boolean;
+  lastSeenAt: string;
+  errorCount: number;
+  sessionsWithErrors: number;
+  newIssueCount: number;
+}
+
+export interface ClientRequestStat {
+  method: string;
+  path: string;
+  count: number;
+  failedCount: number;
+  p75Ms: number;
+  lastFailedTraceId: string | null;
+}
+
+export interface ClientServerFailure {
+  /** An ErrorSource: Endpoint or Job. */
+  source: number;
+  name: string;
+  application: string | null;
+  timestamp: string;
+  traceId: string;
+  jobId: string | null;
+  /** The job's attempt failed and it is not finished. */
+  isRetrying: boolean;
+  issueFingerprint: string | null;
+  sessionId: string | null;
+}
+
+export interface ClientErrorSession {
+  sessionId: string;
+  errorCount: number;
+  lastErrorAt: string;
+  lastError: string;
+  release: string | null;
+}
+
+export interface ClientApplicationOverview {
+  application: string;
+  current: ClientPeriod;
+  /** Null when the stored events do not reach back to the period before. */
+  previous: ClientPeriod | null;
+  /** The 25 clock hours the last 24 hours touch, oldest first; they add up to `current`. */
+  hours: { hour: string; errors: number; events: number }[];
+  issues: ClientIssue[];
+  issueCount: number;
+  releases: ClientRelease[];
+  vitals: ClientVitalStat[];
+  requests: ClientRequestStat[];
+  serverFailures: ClientServerFailure[];
+  errorSessions: ClientErrorSession[];
+  errorsAreCapped: boolean;
+  /** The error counts are lower bounds. */
+  errorCountsAreCapped: boolean;
+  /** Vitals, requests and server failures cover the newest events of the day only. */
+  latestEventsAreCapped: boolean;
+}
+
+export interface ClientIssueEvent {
+  id: string;
+  timestamp: string;
+  message: string | null;
+  url: string | null;
+  release: string | null;
+  sessionId: string | null;
+  /** The trace of a request that failed shortly before: possibly related, by time only. */
+  relatedTraceId: string | null;
+}
