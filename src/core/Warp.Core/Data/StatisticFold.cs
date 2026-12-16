@@ -34,51 +34,114 @@ internal static class StatisticFold
         => StageAsync(context, sums, insertMissing: true, ct);
 
     /// <summary>
-    /// The fallback after a staged save failed and <paramref name="context"/>'s tracker was cleared. Only an insert
-    /// can collide with a key the comparer did not match (SQL Server equates spellings beyond case and trailing
-    /// spaces), so the sums of stored rows are saved together again and only the new keys go one by one, each read by
-    /// the database's own comparison: a key that collides with a row saved just before it is added to that row.
-    /// Inside a transaction each failed save rolls back to its own savepoint. A key whose save still fails is skipped
-    /// and its sum is lost; the return value is how many were.
+    /// Whether a staged save that failed left <paramref name="context"/> where it was before the save, so its sums can
+    /// be folded again: no transaction (the save's own rolled back whole), or one in which EF rolled the save back to
+    /// its automatic savepoint. Without savepoints (SQL Server with <c>MultipleActiveResultSets</c>, or a caller that
+    /// turned them off) the statements before the failing one stay applied, and folding again would count them twice.
     /// </summary>
-    public static async Task<int> RefoldAsync(DbContext context, IReadOnlyDictionary<string, long> sums, CancellationToken ct)
+    public static bool CanRefold(DbContext context)
+    {
+        var transaction = context.Database.CurrentTransaction;
+
+        return transaction is null || (context.Database.AutoSavepointsEnabled && transaction.SupportsSavepoints);
+    }
+
+    /// <summary>
+    /// The fallback after a staged save failed on a key collision (<paramref name="isCollision"/>) and
+    /// <paramref name="context"/>'s tracker was cleared; the caller checks <see cref="CanRefold"/> first. Only an
+    /// insert can collide with a key the comparer did not match (SQL Server equates spellings beyond case and trailing
+    /// spaces), so the sums of stored rows are saved together again and the new keys are inserted in halves: a half
+    /// that fails is split again, so one colliding key costs about log2(n) saves, not one per key. A key left alone is
+    /// read by the database's own comparison and added to the row it collides with. Any other failure propagates, so
+    /// the caller's transaction rolls back and nothing is lost. Returns how many keys were refused even alone (their
+    /// sums are lost).
+    /// </summary>
+    public static async Task<int> RefoldAsync(
+        DbContext context,
+        IReadOnlyDictionary<string, long> sums,
+        Func<DbUpdateException, bool> isCollision,
+        CancellationToken ct)
     {
         var missing = await StageAsync(context, sums, insertMissing: false, ct);
         await context.SaveChangesAsync(ct);
         context.ChangeTracker.Clear();
 
-        var refused = 0;
-        foreach (var key in missing)
+        return await InsertAsync(context, sums, missing, isCollision, ct);
+    }
+
+    private static async Task<int> InsertAsync(
+        DbContext context,
+        IReadOnlyDictionary<string, long> sums,
+        List<string> keys,
+        Func<DbUpdateException, bool> isCollision,
+        CancellationToken ct)
+    {
+        if (keys.Count == 0)
         {
-            var sum = sums[key];
-            var stat = await context.Set<Statistic>()
-                .Where(x => x.Key == key)
-                .FirstOrDefaultAsync(ct);
+            return 0;
+        }
 
-            if (stat is null)
-            {
-                context.Set<Statistic>().Add(new Statistic { Key = key, Value = sum });
-            }
-            else
-            {
-                stat.Value += sum;
-            }
+        if (keys.Count == 1)
+        {
+            return await InsertOneAsync(context, keys[0], sums[keys[0]], isCollision, ct);
+        }
 
-            try
-            {
-                await context.SaveChangesAsync(ct);
-            }
-            catch (DbUpdateException)
-            {
-                refused++;
-            }
+        // Staged again rather than inserted blind: a key that collides with a row an earlier half stored is matched
+        // by the read and added to it.
+        var part = keys.ToDictionary(x => x, x => sums[x], StoreKeyComparer.For(context));
+        await StageAsync(context, part, insertMissing: true, ct);
+        try
+        {
+            await context.SaveChangesAsync(ct);
+            context.ChangeTracker.Clear();
 
-            // Nothing stays tracked between keys: the next key's read must come from the database, and a refused
-            // row must not be inserted again by the next save.
+            return 0;
+        }
+        catch (DbUpdateException ex) when (isCollision(ex))
+        {
             context.ChangeTracker.Clear();
         }
 
-        return refused;
+        var half = keys.Count / 2;
+
+        return await InsertAsync(context, sums, keys[..half], isCollision, ct)
+            + await InsertAsync(context, sums, keys[half..], isCollision, ct);
+    }
+
+    private static async Task<int> InsertOneAsync(
+        DbContext context,
+        string key,
+        long sum,
+        Func<DbUpdateException, bool> isCollision,
+        CancellationToken ct)
+    {
+        var stat = await context.Set<Statistic>()
+            .Where(x => x.Key == key)
+            .FirstOrDefaultAsync(ct);
+
+        if (stat is null)
+        {
+            context.Set<Statistic>().Add(new Statistic { Key = key, Value = sum });
+        }
+        else
+        {
+            stat.Value += sum;
+        }
+
+        try
+        {
+            await context.SaveChangesAsync(ct);
+
+            return 0;
+        }
+        catch (DbUpdateException ex) when (isCollision(ex))
+        {
+            return 1;
+        }
+        finally
+        {
+            context.ChangeTracker.Clear();
+        }
     }
 
     private static async Task<List<string>> StageAsync(DbContext context, IReadOnlyDictionary<string, long> sums, bool insertMissing, CancellationToken ct)

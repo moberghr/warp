@@ -1,6 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Warp.Core;
 using Warp.Core.Data;
@@ -45,17 +46,41 @@ public sealed class StatisticRollup<TContext> : IServerTask
     private readonly WarpServerConfiguration _configuration;
     private readonly TimeProvider _timeProvider;
     private readonly ILogger<StatisticRollup<TContext>> _logger;
+    private readonly IDatabaseExceptionClassifier? _classifier;
+
+    // Targets refused this pass, published to DroppedRecordCounters from OnCommittedAsync: a pass that rolls back
+    // keeps its source rows, so it dropped nothing.
+    private long _refused;
 
     public StatisticRollup(
         IWarpServerContext serverContext,
         IOptions<WarpServerConfiguration> configuration,
+        [FromKeyedServices(DatabaseClock.Key)] TimeProvider timeProvider)
+        : this(serverContext, configuration, timeProvider, NullLogger<StatisticRollup<TContext>>.Instance)
+    {
+    }
+
+    /// <summary>Initializes a new instance of the <see cref="StatisticRollup{TContext}"/> class.</summary>
+    /// <param name="serverContext">The server context the pass runs on.</param>
+    /// <param name="configuration">Server configuration.</param>
+    /// <param name="timeProvider">The database clock.</param>
+    /// <param name="logger">Logs a pass whose targets had to be folded apart.</param>
+    /// <param name="classifier">
+    /// The provider's classifier. Without one a failed save is never refolded: the pass fails and is retried, as
+    /// before the fallback existed.
+    /// </param>
+    public StatisticRollup(
+        IWarpServerContext serverContext,
+        IOptions<WarpServerConfiguration> configuration,
         [FromKeyedServices(DatabaseClock.Key)] TimeProvider timeProvider,
-        ILogger<StatisticRollup<TContext>> logger)
+        ILogger<StatisticRollup<TContext>> logger,
+        IDatabaseExceptionClassifier? classifier = null)
     {
         _context = serverContext.Context;
         _configuration = configuration.Value;
         _timeProvider = timeProvider;
         _logger = logger;
+        _classifier = classifier;
     }
 
     public string Name => "RollupStatistics";
@@ -179,18 +204,18 @@ public sealed class StatisticRollup<TContext> : IServerTask
         {
             await _context.SaveChangesAsync(ct);
         }
-        catch (DbUpdateException ex)
+        catch (DbUpdateException ex) when (IsCollision(ex) && StatisticFold.CanRefold(_context))
         {
             // A target the comparer did not match (SQL Server equates more spellings than case and trailing spaces).
-            // The sources are already deleted in this transaction; folding the new targets one by one lands their
-            // values instead of failing this pass, and every later one, again.
+            // The sources are already deleted in this transaction; folding the new targets apart lands their values
+            // instead of failing this pass, and every later one, again. Any other failure fails the pass whole.
             _context.ChangeTracker.Clear();
-            var refused = await StatisticFold.RefoldAsync(_context, additions, ct);
-            DroppedRecordCounters.Track(DropPipeline.Statistics, refused);
+            var refused = await StatisticFold.RefoldAsync(_context, additions, IsCollision, ct);
+            _refused += refused;
 
             // Neither the keys nor the database's message: keys can carry values a client sent (§1.2).
             _logger.LogWarning(
-                "Statistic rollup folded the new buckets of {Count} one by one because its save failed ({Error}); {Refused} were still refused and their values dropped.",
+                "Statistic rollup folded the new buckets of {Count} apart because its save failed ({Error}); {Refused} were still refused and their values dropped.",
                 additions.Count,
                 ex.InnerException?.GetType().Name ?? ex.GetType().Name,
                 refused);
@@ -198,4 +223,13 @@ public sealed class StatisticRollup<TContext> : IServerTask
 
         return $"Rolled {additions.Count} bucket(s), removed {deletions.Count} source row(s)";
     }
+
+    public Task OnCommittedAsync(CancellationToken ct)
+    {
+        DroppedRecordCounters.Track(DropPipeline.Statistics, Interlocked.Exchange(ref _refused, 0));
+
+        return Task.CompletedTask;
+    }
+
+    private bool IsCollision(DbUpdateException ex) => _classifier?.IsUniqueConstraintViolation(ex) == true;
 }

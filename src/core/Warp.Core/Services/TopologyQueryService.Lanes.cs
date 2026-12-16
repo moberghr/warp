@@ -1,6 +1,7 @@
 using System.Globalization;
 using Microsoft.EntityFrameworkCore;
 using Warp.Core.CircuitBreaker;
+using Warp.Core.Data;
 using Warp.Core.Data.Entities;
 using Warp.Core.Enums;
 using Warp.Core.Models;
@@ -102,12 +103,20 @@ public sealed partial class TopologyQueryService<TContext>
             .Distinct(StringComparer.Ordinal)
             .ToList();
         var backlogKeys = queues.ConvertAll(x => QueueBacklogKeys.Total(QueueBacklogKeys.Sanitize(x), QueueBacklogKeys.DepthToken));
-        var depths = await _context.Set<Statistic>()
+        var depthRows = await _context.Set<Statistic>()
             .AsNoTracking()
             .Where(x => EF.Parameter(backlogKeys).Contains(x.Key))
             .Select(x =>
                 new { x.Key, x.Value })
-            .ToDictionaryAsync(x => x.Key, x => x.Value, StringComparer.Ordinal, ct);
+            .ToListAsync(ct);
+
+        // The IN above matches as the database compares keys, and on SQL Server the sampler keeps the stored key's
+        // spelling of a queue name, which need not be the node's. Look the rows up the same way.
+        var depths = new Dictionary<string, long>(StoreKeyComparer.For(_context));
+        foreach (var row in depthRows)
+        {
+            depths[row.Key] = depths.GetValueOrDefault(row.Key) + row.Value;
+        }
 
         // An objective not evaluated yet has no state to show.
         var slos = definitions

@@ -164,13 +164,23 @@ internal sealed class AdapterCallFlusher<TContext> : DrainService<AdapterCallRec
 
         var now = timeProvider.GetUtcNow().UtcDateTime;
 
-        foreach (var record in batch)
+        // Every row and counter of a call is written under its definition's stored name. On SQL Server "Payments" and
+        // "payments" are one definition, and readers look counters up by the definition's name, so a call recorded
+        // under the other spelling would fold into keys nothing reads.
+        var storedNames = await UpsertDefinitionsAsync(context, batch, registry, now, ct);
+
+        foreach (var recorded in batch)
         {
+            var record = string.Equals(recorded.AdapterName, storedNames[recorded.AdapterName], StringComparison.Ordinal)
+                ? recorded
+                : recorded with { AdapterName = storedNames[recorded.AdapterName] };
+
             // SuppressLog (FailuresOnly success) skips the call-log ROW only — counters and the
-            // definition upsert below stay unconditional so success denominators are never lost.
+            // definition upsert above stay unconditional so success denominators are never lost.
             if (!record.SuppressLog)
             {
-                var options = registry.Resolve(record.AdapterName);
+                // The options are the ones registered under the name this process recorded the call with.
+                var options = registry.Resolve(recorded.AdapterName);
                 var retention = options.CallLogRetention ?? configuration.AdapterCallLogRetention;
 
                 context.Set<AdapterCallLog>().Add(new AdapterCallLog
@@ -220,8 +230,6 @@ internal sealed class AdapterCallFlusher<TContext> : DrainService<AdapterCallRec
                     configuration.ApplicationEnvironment));
             }
         }
-
-        await UpsertDefinitionsAsync(context, batch, registry, now, ct);
 
         await context.SaveChangesAsync(ct);
 
@@ -281,7 +289,9 @@ internal sealed class AdapterCallFlusher<TContext> : DrainService<AdapterCallRec
         }
     }
 
-    private static async Task UpsertDefinitionsAsync(
+    // Returns each name of the batch mapped to the spelling its definition is stored with (matched as the database
+    // compares names), which for a new definition is the first spelling seen.
+    private static async Task<Dictionary<string, string>> UpsertDefinitionsAsync(
         DbContext context,
         IReadOnlyList<AdapterCallRecord> batch,
         AdapterRegistry registry,
@@ -307,6 +317,8 @@ internal sealed class AdapterCallFlusher<TContext> : DrainService<AdapterCallRec
             byName.TryAdd(definition.Name, definition);
         }
 
+        var storedNames = new Dictionary<string, string>(comparer);
+
         foreach (var name in names)
         {
             // Non-secret config summary + group label registered at AddAdapter time; both null for ad-hoc
@@ -320,6 +332,8 @@ internal sealed class AdapterCallFlusher<TContext> : DrainService<AdapterCallRec
 
             if (byName.TryGetValue(name, out var definition))
             {
+                storedNames[name] = definition.Name;
+
                 // Lazy refresh: only touch the row once LastSeenAt is stale, so a hot adapter does not
                 // write the definition on every flush.
                 if (definition.LastSeenAt < now.Subtract(AdapterFlush.LastSeenStaleThreshold))
@@ -357,7 +371,10 @@ internal sealed class AdapterCallFlusher<TContext> : DrainService<AdapterCallRec
                 GroupLabel = groupLabel,
                 CallLogRetentionCount = retentionCount,
             });
+            storedNames[name] = name;
         }
+
+        return storedNames;
     }
 
     private static string? SerializeTags(IReadOnlyList<KeyValuePair<string, string>>? tags)

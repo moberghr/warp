@@ -153,7 +153,8 @@ public abstract class CounterKeyCollationTestsBase : IAsyncLifetime
                     new TestServerContext(context),
                     Options.Create(new WarpServerConfiguration { FineResolutionMinutes = 5 }),
                     TimeProvider.System,
-                    NullLogger<StatisticRollup<TestContext>>.Instance)
+                    NullLogger<StatisticRollup<TestContext>>.Instance,
+                    TestTasks.ClassifierFor(context))
                 .ExecuteAsync(Ct);
             await transaction.CommitAsync(Ct);
         }
@@ -219,14 +220,22 @@ public abstract class CounterKeyCollationTestsBase : IAsyncLifetime
         var definitions = await context.Set<AdapterDefinition>()
             .Select(x => x.Name)
             .ToListAsync(Ct);
+        var counterKeys = await context.Set<Counter>()
+            .Select(x => x.Key)
+            .ToListAsync(Ct);
         if (IsSqlServer())
         {
             definitions.ShouldBe(["Payments"]);
+
+            // Readers look an adapter's counters up by its definition's name, so both calls count under it.
+            counterKeys.ShouldAllBe(x => x.Contains(":Payments:", StringComparison.Ordinal) || x.EndsWith(":Payments", StringComparison.Ordinal));
+            (await context.Set<AdapterCallLog>().Select(x => x.AdapterName).Distinct().ToListAsync(Ct)).ShouldBe(["Payments"]);
 
             return;
         }
 
         definitions.Count.ShouldBe(2);
+        counterKeys.ShouldContain(x => x.Contains(":payments:", StringComparison.Ordinal));
     }
 
     private static AdapterCallRecord AdapterCall(string adapter)
@@ -241,11 +250,59 @@ public abstract class CounterKeyCollationTestsBase : IAsyncLifetime
             MachineName = "test-host",
         };
 
-    private async Task<int> TickAsync(CapturingLoggerProvider? logs = null)
+    // Without savepoints (SQL Server with MultipleActiveResultSets turns them off) a failed batch save can leave its
+    // earlier statements applied, so folding the batch again could count them twice. The pass must fail instead and
+    // roll back whole, leaving every counter for the next tick.
+    [TimedFact]
+    public async Task AggregateCounters_CollisionWithoutSavepoints_FailsThePassAndKeepsTheCounters()
+    {
+        await SeedCountersAsync(("clientevent:Error:TypeError", 2), ("clientevent:Error:\uFF34ypeError", 3));
+
+        if (!IsSqlServer())
+        {
+            // Nothing collides where keys compare exactly, so there is nothing to refold.
+            await TickAsync(savepoints: false);
+            (await _fixture.CreateContext().Set<Counter>().CountAsync(Ct)).ShouldBe(0);
+
+            return;
+        }
+
+        // The original collision, not a later failure of a refold that ran anyway (which counted the batch twice and
+        // then failed on the counters its first save had already deleted).
+        var error = await Should.ThrowAsync<DbUpdateException>(() => TickAsync(savepoints: false));
+        TestTasks.ClassifierFor(_fixture.CreateContext()).IsUniqueConstraintViolation(error).ShouldBeTrue();
+
+        (await _fixture.CreateContext().Set<Counter>().CountAsync(Ct)).ShouldBe(2);
+        (await ReadStatisticsAsync()).ShouldBeEmpty();
+    }
+
+    // The fallback inserts the batch's new keys in halves, so one collision among many new keys is isolated without
+    // a save per key; every value must still land exactly once.
+    [TimedFact]
+    public async Task AggregateCounters_OneCollisionAmongManyNewKeys_FoldsEveryValueOnce()
+    {
+        var counters = Enumerable.Range(0, 40)
+            .Select(x => ($"jobstat:Type{x}:succeeded", x + 1))
+            .Append(("clientevent:Error:TypeError", 2))
+            .Append(("clientevent:Error:\uFF34ypeError", 3))
+            .ToArray();
+        await SeedCountersAsync(counters);
+
+        await TickAsync();
+
+        (await _fixture.CreateContext().Set<Counter>().CountAsync(Ct)).ShouldBe(0);
+        var stats = await ReadStatisticsAsync();
+        stats.Count(x => x.Key.StartsWith("jobstat:", StringComparison.Ordinal)).ShouldBe(40);
+        stats.Where(x => x.Key.StartsWith("jobstat:", StringComparison.Ordinal)).Sum(x => x.Value).ShouldBe(Enumerable.Range(1, 40).Sum());
+        stats.Where(x => x.Key.StartsWith("clientevent:", StringComparison.Ordinal)).Sum(x => x.Value).ShouldBe(5);
+    }
+
+    private async Task<int> TickAsync(CapturingLoggerProvider? logs = null, bool savepoints = true)
     {
         // The task runner wraps a tick in one transaction (LocksWithTransaction); the test does the same so a
         // failing save behaves as it does in production.
         var context = _fixture.CreateContext();
+        context.Database.AutoSavepointsEnabled = savepoints;
         await using var transaction = await context.Database.BeginTransactionAsync(Ct);
         ILogger<CounterAggregator<TestContext>> logger = logs is null
             ? NullLogger<CounterAggregator<TestContext>>.Instance
@@ -253,7 +310,8 @@ public abstract class CounterKeyCollationTestsBase : IAsyncLifetime
         var folded = await new CounterAggregator<TestContext>(
                 new TestServerContext(context),
                 Options.Create(new WarpServerConfiguration()),
-                logger)
+                logger,
+                TestTasks.ClassifierFor(context))
             .AggregateCountersAsync(Ct);
         await transaction.CommitAsync(Ct);
 

@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Warp.Core;
 using Warp.Core.Data;
@@ -19,15 +20,37 @@ public sealed class CounterAggregator<TContext> : IServerTask
     private readonly DbContext _context;
     private readonly WarpServerConfiguration _configuration;
     private readonly ILogger<CounterAggregator<TContext>> _logger;
+    private readonly IDatabaseExceptionClassifier? _classifier;
+
+    // Keys refused this pass, published to DroppedRecordCounters from OnCommittedAsync: a pass that rolls back
+    // keeps its counters, so it dropped nothing.
+    private long _refused;
 
     public CounterAggregator(
         IWarpServerContext serverContext,
+        IOptions<WarpServerConfiguration> configuration)
+        : this(serverContext, configuration, NullLogger<CounterAggregator<TContext>>.Instance)
+    {
+    }
+
+    /// <summary>Initializes a new instance of the <see cref="CounterAggregator{TContext}"/> class.</summary>
+    /// <param name="serverContext">The server context the pass runs on.</param>
+    /// <param name="configuration">Server configuration.</param>
+    /// <param name="logger">Logs a batch that had to be folded key by key.</param>
+    /// <param name="classifier">
+    /// The provider's classifier. Without one a failed batch save is never refolded: the pass fails and is retried,
+    /// as before the fallback existed.
+    /// </param>
+    public CounterAggregator(
+        IWarpServerContext serverContext,
         IOptions<WarpServerConfiguration> configuration,
-        ILogger<CounterAggregator<TContext>> logger)
+        ILogger<CounterAggregator<TContext>> logger,
+        IDatabaseExceptionClassifier? classifier = null)
     {
         _context = serverContext.Context;
         _configuration = configuration.Value;
         _logger = logger;
+        _classifier = classifier;
     }
 
     public string Name => "AggregateCounters";
@@ -53,6 +76,13 @@ public sealed class CounterAggregator<TContext> : IServerTask
         var count = await AggregateCountersAsync(ct);
 
         return count > 0 ? $"Aggregated {count} counter rows" : null;
+    }
+
+    public Task OnCommittedAsync(CancellationToken ct)
+    {
+        DroppedRecordCounters.Track(DropPipeline.Statistics, Interlocked.Exchange(ref _refused, 0));
+
+        return Task.CompletedTask;
     }
 
     // Distinct-key IN-list for the Statistic pre-load stays well under the SQL Server 2100-parameter limit,
@@ -115,11 +145,11 @@ public sealed class CounterAggregator<TContext> : IServerTask
             {
                 await _context.SaveChangesAsync(ct);
             }
-            catch (DbUpdateException ex)
+            catch (DbUpdateException ex) when (IsCollision(ex) && StatisticFold.CanRefold(_context))
             {
-                // A key the comparer did not match (the database equates more spellings than case and trailing
-                // spaces) or anything else the database refused. Retrying the batch whole would fail on every tick
-                // and hold back every counter behind it, so its new keys are folded one by one instead.
+                // A key the comparer did not match: the database equates more spellings than case and trailing
+                // spaces. Retrying the batch whole would fail on every tick and hold back every counter behind it, so
+                // its new keys are folded apart instead. Any other failure fails the pass, which rolls back whole.
                 _context.ChangeTracker.Clear();
                 await FoldKeyByKeyAsync(batch, sums, ex, ct);
             }
@@ -137,8 +167,8 @@ public sealed class CounterAggregator<TContext> : IServerTask
 
     private async Task FoldKeyByKeyAsync(List<Counter> batch, Dictionary<string, long> sums, DbUpdateException error, CancellationToken ct)
     {
-        var refused = await StatisticFold.RefoldAsync(_context, sums, ct);
-        DroppedRecordCounters.Track(DropPipeline.Statistics, refused);
+        var refused = await StatisticFold.RefoldAsync(_context, sums, IsCollision, ct);
+        _refused += refused;
 
         // The batch's counters go either way: a key that still failed on its own would fail every later tick too.
         _context.Set<Counter>().RemoveRange(batch);
@@ -151,4 +181,6 @@ public sealed class CounterAggregator<TContext> : IServerTask
             error.InnerException?.GetType().Name ?? error.GetType().Name,
             refused);
     }
+
+    private bool IsCollision(DbUpdateException ex) => _classifier?.IsUniqueConstraintViolation(ex) == true;
 }
