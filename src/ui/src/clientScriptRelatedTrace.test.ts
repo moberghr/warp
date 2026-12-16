@@ -18,7 +18,8 @@ function openPage() {
   const clock = { now: 1_000_000 };
   const page = {
     addEventListener: on,
-    fetch: (url: string, init: RequestInit) => {
+    fetch: (input: string | URL, init: RequestInit) => {
+      const url = String(input);
       if (url === ENDPOINT) sent.push(...(JSON.parse(init.body as string) as { events: SentEvent[] }).events);
       const answer = answers[url] ?? 200;
       return answer instanceof Error ? Promise.reject(answer) : Promise.resolve({ status: answer });
@@ -48,8 +49,8 @@ function openPage() {
   return {
     clock,
     flush,
-    call: async (url: string, answer: Answer, headers?: Record<string, string>) => {
-      answers[url] = answer;
+    call: async (url: string | URL, answer: Answer, headers?: Record<string, string>) => {
+      answers[String(url)] = answer;
       await page.fetch(url, { headers }).catch(() => undefined);
     },
     /** Throws an error in the page and returns the two events the server gets: the last request and the error. */
@@ -110,6 +111,15 @@ describe('the trace id of a request whose page set a header of a later version',
 });
 
 describe('the trace an error is possibly related to', () => {
+  it('is not that of a failed call to another origin, given as a URL object', async () => {
+    const page = openPage();
+    await page.call(new URL('https://other.example/api/pay'), 500);
+
+    const { request, error } = await page.fail();
+    expect(request!.traceId).toBeUndefined();
+    expect(error.traceId).toBeUndefined();
+  });
+
   it('is missing when a later failure had no usable trace', async () => {
     const page = openPage();
     await page.call('/api/checkout', 500);

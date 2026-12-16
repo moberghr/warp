@@ -476,7 +476,9 @@ public static class WarpClientScript
     var nativeFetch = fetch;
     window.fetch = function (input, init) {
       init = init || {};
-      var reqUrl = typeof input === 'string' ? input : (input && input.url) || '';
+      // As fetch reads it: a Request has its url, anything else is its text. A URL object taken for an empty, so local, URL
+      // sent the trace and session headers to another origin. Text that cannot be read is no origin of ours.
+      var reqUrl; try { reqUrl = input && typeof input.url === 'string' ? input.url : String(input); } catch (e) { reqUrl = 'about:blank'; }
       var method = (init.method || (typeof input !== 'string' && input.method) || 'GET').toUpperCase();
       var traceId = null;
       var local = sameOrigin(reqUrl);
