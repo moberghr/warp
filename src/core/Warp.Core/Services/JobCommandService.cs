@@ -82,7 +82,7 @@ public class JobCommandService<TContext> : IJobCommandService
     {
         await using var transaction = await _context.Database.BeginTransactionAsync();
 
-        var job = await _sqlQueries.LockJobByIdWaitAsync(_context, jobId, default);
+        var job = await LockJobAsync(jobId);
 
         if (job == null)
         {
@@ -121,7 +121,7 @@ public class JobCommandService<TContext> : IJobCommandService
     {
         await using var transaction = await _context.Database.BeginTransactionAsync();
 
-        var job = await _sqlQueries.LockJobByIdWaitAsync(_context, jobId, default);
+        var job = await LockJobAsync(jobId);
 
         if (job == null)
         {
@@ -193,7 +193,7 @@ public class JobCommandService<TContext> : IJobCommandService
     {
         await using var transaction = await _context.Database.BeginTransactionAsync();
 
-        var job = await _sqlQueries.LockJobByIdWaitAsync(_context, jobId, default);
+        var job = await LockJobAsync(jobId);
 
         if (job == null)
         {
@@ -223,7 +223,7 @@ public class JobCommandService<TContext> : IJobCommandService
         Job? parent = null;
         if (job.ParentJobId != null)
         {
-            parent = await _sqlQueries.LockJobByIdWaitAsync(_context, job.ParentJobId.Value, default);
+            parent = await LockJobAsync(job.ParentJobId.Value);
             if (parent != null)
             {
                 parent.JobCount++;
@@ -768,7 +768,7 @@ public class JobCommandService<TContext> : IJobCommandService
         // parent locks in opposing orders, eliminating the cross-caller deadlock cycle.
         foreach (var (parentId, affectedCount) in perParentAffected.OrderBy(kvp => kvp.Key))
         {
-            var parent = await _sqlQueries.LockJobByIdWaitAsync(_context, parentId, default);
+            var parent = await LockJobAsync(parentId);
             if (parent == null)
             {
                 continue;
@@ -786,6 +786,24 @@ public class JobCommandService<TContext> : IJobCommandService
         await transaction.CommitAsync();
 
         return (result, queues, flippedForMeter);
+    }
+
+    // Locks a job's row and returns it as it is under the lock. For a job the context already tracks (an earlier chunk,
+    // an earlier call in the scope) EF returns that instance with the values it had then, and what another caller
+    // committed since would be overwritten (a parent's JobCount) or decided on (a state), so it is read again. One with
+    // unsaved changes is the application's own, on its own context: reading it again would drop them.
+    private async Task<Job?> LockJobAsync(Guid jobId)
+    {
+        var tracked = _context.ChangeTracker.Entries<Job>()
+            .Where(x => x.State == EntityState.Unchanged)
+            .FirstOrDefault(x => x.Entity.Id == jobId);
+        var job = await _sqlQueries.LockJobByIdWaitAsync(_context, jobId, default);
+        if (job != null && tracked != null)
+        {
+            await tracked.ReloadAsync();
+        }
+
+        return job;
     }
 
     private async Task<int> ExecuteRequeueUpdate(Guid[] ids, State sourceState, DateTime now, bool clearHandler)
