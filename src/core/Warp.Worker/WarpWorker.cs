@@ -6,7 +6,7 @@ using Warp.Core.Events;
 
 namespace Warp.Worker;
 
-public class WarpWorker<TContext> : BackgroundService
+internal sealed class WarpWorker<TContext> : BackgroundService
     where TContext : DbContext
 {
     private readonly ILogger<WarpWorker<TContext>> _logger;

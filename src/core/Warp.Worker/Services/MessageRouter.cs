@@ -19,7 +19,7 @@ namespace Warp.Worker.Services;
 /// Kind=Job per registered handler. Wake-up on <c>MessageEnqueued</c> push notifications
 /// is routed through <see cref="ServerTaskSignals{TContext}.SignalMessageEnqueued"/>.
 /// </summary>
-public sealed class MessageRouter<TContext> : IServerTask
+internal sealed class MessageRouter<TContext> : IServerTask
     where TContext : DbContext
 {
     private readonly DbContext _context;

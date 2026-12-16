@@ -18,7 +18,7 @@ namespace Warp.Worker.Services;
 /// per-task retention, and caps RecurringJobLog history. Also handles count-based
 /// cleanup when <see cref="WarpServerConfiguration.MaxExpirableJobCount"/> is set.
 /// </summary>
-public sealed class ExpirationCleanup<TContext> : IServerTask
+internal sealed class ExpirationCleanup<TContext> : IServerTask
     where TContext : DbContext
 {
     private readonly DbContext _context;

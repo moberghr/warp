@@ -26,7 +26,7 @@ namespace Warp.Worker.Services;
 /// and go through the normal queue, so recovery never sends more at once than the workers already would.
 /// </para>
 /// </summary>
-public sealed class WebhookEndpointMonitor<TContext> : IServerTask
+internal sealed class WebhookEndpointMonitor<TContext> : IServerTask
     where TContext : DbContext
 {
     internal const int ReleaseBatchSize = 200;

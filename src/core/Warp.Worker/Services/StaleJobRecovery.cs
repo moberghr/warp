@@ -32,7 +32,7 @@ namespace Warp.Worker.Services;
 /// transaction, and the live-job probe cannot block on Job row locks the stale-job sweep is still holding.
 /// </para>
 /// </summary>
-public sealed class StaleJobRecovery<TContext> : IServerTask
+internal sealed class StaleJobRecovery<TContext> : IServerTask
     where TContext : DbContext
 {
     private const int StuckDeliveryBatchSize = 100;

@@ -21,7 +21,7 @@ namespace Warp.Worker.Services;
 /// <c>Counter</c>, so the aggregator never doubles it); under <c>Otel</c> the gauges carry it and no rows are
 /// written. The grouped query is served by the existing <c>{Kind, CurrentState, Queue, ScheduleTime}</c> index.
 /// </summary>
-public sealed class BacklogSampler<TContext> : IServerTask
+internal sealed class BacklogSampler<TContext> : IServerTask
     where TContext : DbContext
 {
     private readonly DbContext _context;

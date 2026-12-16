@@ -26,7 +26,7 @@ namespace Warp.Worker.Services;
 /// healthy→breaching edge buffers a <see cref="SloBreachedEvent"/> (or <c>BacklogBreached</c> for a depth
 /// objective), dispatched post-commit from <see cref="OnCommittedAsync"/> (§8.25).
 /// </summary>
-public sealed class SloEvaluator<TContext> : IServerTask
+internal sealed class SloEvaluator<TContext> : IServerTask
     where TContext : DbContext
 {
     // Scale applied to prorated metric events before EvaluateRate's integer counts, and the largest total that

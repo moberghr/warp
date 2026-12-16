@@ -18,7 +18,7 @@ namespace Warp.Worker;
 /// Batch-fetches jobs from the database and distributes them to worker slots via a channel.
 /// One dispatcher per worker group. Workers execute handlers and complete jobs individually.
 /// </summary>
-public class WarpDispatcher<TContext> : BackgroundService
+internal sealed class WarpDispatcher<TContext> : BackgroundService
     where TContext : DbContext
 {
     // Where each queue's next claim starts reading the claim index (rule 6.16). Only the claim loop touches it.

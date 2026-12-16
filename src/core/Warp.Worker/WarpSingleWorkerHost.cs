@@ -20,7 +20,7 @@ namespace Warp.Worker;
 /// <see cref="WarpServerRegistration{TContext}"/>, which is registered first. No-ops when
 /// dispatcher mode is enabled.
 /// </summary>
-public class WarpSingleWorkerHost<TContext> : IHostedService
+internal sealed class WarpSingleWorkerHost<TContext> : IHostedService
     where TContext : DbContext
 {
     private readonly WarpServerConfiguration _configuration;

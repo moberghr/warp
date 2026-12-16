@@ -31,7 +31,7 @@ namespace Warp.Worker.Services;
 /// <c>ClockSkewWarningThreshold</c> it is reported once per excursion (Warning log + notification).
 /// </para>
 /// </summary>
-public sealed class Heartbeat<TContext> : IServerTask
+internal sealed class Heartbeat<TContext> : IServerTask
     where TContext : DbContext
 {
     private readonly DbContext _context;

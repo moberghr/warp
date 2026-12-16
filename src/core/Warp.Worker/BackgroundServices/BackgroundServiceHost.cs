@@ -23,7 +23,7 @@ namespace Warp.Worker.BackgroundServices;
 /// <c>IServerTask</c> execution path.
 /// </para>
 /// </remarks>
-public sealed class BackgroundServiceHost<TContext> : BackgroundService
+internal sealed class BackgroundServiceHost<TContext> : BackgroundService
     where TContext : DbContext
 {
     private readonly List<BackgroundServiceSupervisor<TContext>> _supervisors = [];
