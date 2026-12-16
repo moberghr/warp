@@ -243,6 +243,27 @@ public abstract class ErrorGroupAggregatorTestsBase : IAsyncLifetime
     }
 
     [TimedFact]
+    public async Task Aggregator_TwoVersionsInOneBatch_FirstSeenIsTheEarliest_AndALateOneDoesNotTakeLastSeenBack()
+    {
+        var basis = new DateTime(2026, 7, 28, 10, 0, 0, DateTimeKind.Utc);
+
+        var first = _fixture.CreateContext();
+        first.Set<ErrorOccurrence>().Add(JobNre("new", basis.AddMinutes(5), version: "1.5.0"));
+        first.Set<ErrorOccurrence>().Add(JobNre("old", basis, version: "1.4.2"));
+        await first.SaveChangesAsync(Ct);
+        await Aggregator().ExecuteAsync(Ct);
+
+        var late = _fixture.CreateContext();
+        late.Set<ErrorOccurrence>().Add(JobNre("late", basis.AddMinutes(1), version: "1.4.2"));
+        await late.SaveChangesAsync(Ct);
+        await Aggregator().ExecuteAsync(Ct);
+
+        var group = (await _fixture.CreateContext().Set<ErrorGroup>().AsNoTracking().ToListAsync(Ct)).ShouldHaveSingleItem();
+        group.FirstSeenVersion.ShouldBe("1.4.2");
+        group.LastSeenVersion.ShouldBe("1.5.0");
+    }
+
+    [TimedFact]
     public async Task Aggregator_RecentSamples_NewestFirst_CappedAtTen_AcrossFolds()
     {
         var basis = new DateTime(2026, 7, 28, 10, 0, 0, DateTimeKind.Utc);

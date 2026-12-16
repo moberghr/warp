@@ -56,7 +56,7 @@ Sentry-lite, deliberately minimal:
 The detail page is built to answer "what is this, is it new, and where do I look" at a glance:
 
 - **The real exception, not the wrapper.** Handlers run through a reflection-invoking mediator, so the raw exception is a `TargetInvocationException`. The fingerprint **unwraps** `TargetInvocationException`/`AggregateException` to the true inner cause, so the title reads `TimeoutException: payment gateway timed out`, not the plumbing — and the culprit is the **short** type name (`ChargeOrderHandler`), not an assembly-qualified string.
-- **First-seen / last-seen version + environment.** Occurrences are stamped with the executor's `ApplicationVersion` / `ApplicationEnvironment`; the group records the version it was **first** seen in and the **latest** version still producing it — the fastest way to tie an issue to a deploy.
+- **First-seen / last-seen version + environment.** Occurrences are stamped with the executor's `ApplicationVersion` / `ApplicationEnvironment`, and a browser error with the frontend's own release (`data-release`), not the version of the server that received it; the group records the version it was **first** seen in and the **latest** version still producing it — the fastest way to tie an issue to a deploy.
 - **A recent-occurrences timeline.** The group keeps a rolling set of its last ~10 occurrences (message + version + trace id), so instead of one sample you get a walkable list — each with a **trace →** link into the [unified trace view](./tracing.md).
 - **Jump to the failing work.** A job issue links straight to the failed jobs of that type; every occurrence links to its trace, where the request → endpoint → jobs → outbound calls each open to their own detail.
 

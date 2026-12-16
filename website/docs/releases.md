@@ -42,6 +42,8 @@ sidebar_position: 6
 
 Clicking a frontend opens its own page: errors and error-free sessions against the day before, its issues with trends and the release that brought them, releases, web vitals, failed and slow API requests, the server failures behind those requests, and recent sessions with errors ([A frontend's page](./features/applications.md#a-frontends-page)). An issue from the browser now lists its stored events, each linked to its session.
 
+**A browser issue shows the frontend's release.** Its first and last seen version were those of the server that received the error; they are now the release the page sent (`data-release`), or nothing when it sent none. An issue first seen before this release keeps the server's version as its first one. For every source, an issue whose first errors came from two versions now names the earlier one, and an error that arrives late no longer takes the last seen version back.
+
 - **API, additive:** `ApplicationSummaryModel.Client` and `ApplicationDetailModel.Client` (`client` in the JSON). `GET {prefix}/api/applications` now also returns frontends without a process, with `instanceCount: 0`: a script that alerts on `liveInstanceCount == 0` should also check `instanceCount > 0`.
 - **API, additive:** `IClientApplicationQueryService`, `GET {prefix}/api/client/overview` and `GET {prefix}/api/client/issues/{fingerprint}/events`. `ErrorFingerprint.ComputeForOccurrence` gives the issue an occurrence belongs to.
 

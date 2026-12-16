@@ -186,7 +186,8 @@ public sealed class ClientEventFlusher<TContext> : DrainService<ClientEventRecor
             }
 
             // Error-grouping inbox append (§8.29): a browser Error event is an error signal. Gated on the
-            // grouping disable switch and folded into the same SaveChanges as the client-event row above.
+            // grouping disable switch and folded into the same SaveChanges as the client-event row above. Its version
+            // is the frontend's release or nothing: this process's own version says nothing about the browser's code.
             if (configuration.ErrorGroupingInterval is not null && record.Type == ClientEventType.Error)
             {
                 context.Set<ErrorOccurrence>().Add(ErrorOccurrenceFactory.FromError(
@@ -198,7 +199,7 @@ public sealed class ClientEventFlusher<TContext> : DrainService<ClientEventRecor
                     record.TraceId,
                     record.Application,
                     record.Timestamp,
-                    configuration.ApplicationVersion,
+                    string.IsNullOrEmpty(record.Release) ? null : record.Release,
                     configuration.ApplicationEnvironment));
             }
         }

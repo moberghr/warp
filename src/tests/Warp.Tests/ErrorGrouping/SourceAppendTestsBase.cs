@@ -92,6 +92,20 @@ public abstract class SourceAppendTestsBase : IAsyncLifetime
     }
 
     [TimedFact]
+    public async Task Client_ErrorRecord_CarriesItsOwnRelease_NeverTheReceivingServersVersion()
+    {
+        var withRelease = new ClientEventRecord { Application = "web", Type = ClientEventType.Error, Name = "TypeError", Release = "web-7", Timestamp = DateTime.UtcNow };
+        var without = withRelease with { Name = "RangeError", Release = null };
+
+        await ClientEventFlusher<TestContext>.PersistBatchAsync(
+            _fixture.CreateContext(), [withRelease, without], Guard(), new WarpConfiguration { ApplicationVersion = "server-1" }, TimeProvider.System, Ct);
+
+        var versions = await _fixture.CreateContext().Set<ErrorOccurrence>().ToDictionaryAsync(x => x.ExceptionType, x => x.Version, Ct);
+        versions["TypeError"].ShouldBe("web-7");
+        versions["RangeError"].ShouldBeNull();
+    }
+
+    [TimedFact]
     public async Task Client_NonErrorRecord_AppendsNoErrorOccurrence()
     {
         var record = new ClientEventRecord

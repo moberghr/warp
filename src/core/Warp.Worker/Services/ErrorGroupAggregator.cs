@@ -219,7 +219,8 @@ public sealed class ErrorGroupAggregator<TContext> : IServerTask
         {
             group.Count += count;
 
-            if (latest.Version is not null)
+            // Occurrences can arrive late, so an older one must not take the last version back.
+            if (latest.Version is not null && lastSeen >= group.LastSeenAt)
             {
                 group.LastSeenVersion = latest.Version;
             }
@@ -256,6 +257,7 @@ public sealed class ErrorGroupAggregator<TContext> : IServerTask
             return;
         }
 
+        var earliest = occurrences.MinBy(x => x.Timestamp)!;
         var created = new ErrorGroup
         {
             Fingerprint = effective.Fingerprint,
@@ -266,12 +268,12 @@ public sealed class ErrorGroupAggregator<TContext> : IServerTask
             Culprit = Trim(effective.Culprit, 512),
             StatusCode = effective.Occurrence.StatusCode,
             Application = effective.Occurrence.Application,
-            FirstSeenAt = occurrences.Min(x => x.Timestamp),
+            FirstSeenAt = earliest.Timestamp,
             LastSeenAt = lastSeen,
             Count = count,
             LastSample = _configuration.CaptureErrorSamples ? BuildSample(latest) : null,
             SampleTraceId = latest.TraceId,
-            FirstSeenVersion = latest.Version,
+            FirstSeenVersion = earliest.Version,
             LastSeenVersion = latest.Version,
             Environment = latest.Environment,
             RecentSamples = _configuration.CaptureErrorSamples ? SerializeSamples(BuildSampleEntries(occurrences)) : null,
