@@ -6,6 +6,7 @@ import api from '@/api/client';
 import { createDemoAdapter } from '@/demo/adapter';
 import IssuesPage from './IssuesPage';
 import IssueDetailPage from './IssueDetailPage';
+import { ErrorGroupKind } from '@/types/issues';
 
 // Navigation coverage for the Issues (error-grouping §8.29) dashboard pages, driven against the demo
 // mock adapter. Proves the list LOADS across all four sources, each row is a CLICKABLE link into the
@@ -56,6 +57,29 @@ describe('issues dashboard navigation', () => {
     expect(await screen.findByText('HTTP 422')).toBeTruthy();
     expect((screen.getByRole('checkbox') as HTMLInputElement).checked).toBe(true);
     expect((screen.getByRole('combobox', { name: 'Application' }) as HTMLSelectElement).value).toBe('shop-api');
+  });
+
+  it('asks the server for exception groups only while 4xx is hidden, as the nav badge counts them', async () => {
+    const sent: unknown[] = [];
+    const id = api.interceptors.request.use((config) => {
+      if (config.url === '/issues') {
+        sent.push(config.params);
+      }
+
+      return config;
+    });
+
+    try {
+      renderAt('/issues');
+      await screen.findByText('System.NullReferenceException');
+      expect(sent.at(-1)).toMatchObject({ kind: ErrorGroupKind.Exception });
+
+      fireEvent.click(screen.getByRole('checkbox'));
+      await screen.findByText('HTTP 422');
+      expect((sent.at(-1) as { kind?: number }).kind).toBeUndefined();
+    } finally {
+      api.interceptors.request.eject(id);
+    }
   });
 
   it('issue detail loads with the sample stack and a Resolve button', async () => {
