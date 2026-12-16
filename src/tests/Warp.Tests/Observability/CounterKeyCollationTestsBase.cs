@@ -1,5 +1,7 @@
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
+using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
@@ -9,6 +11,7 @@ using Warp.Core.Adapters;
 using Warp.Core.Data.Entities;
 using Warp.Core.Entities;
 using Warp.Core.Enums;
+using Warp.Core.Logging;
 using Warp.Core.Services;
 using Warp.Tests.Fixtures;
 using Warp.Tests.Helpers;
@@ -276,32 +279,77 @@ public abstract class CounterKeyCollationTestsBase : IAsyncLifetime
         (await ReadStatisticsAsync()).ShouldBeEmpty();
     }
 
-    // The fallback inserts the batch's new keys in halves, so one collision among many new keys is isolated without
-    // a save per key; every value must still land exactly once.
+    // The fallback inserts the batch's new keys in halves, so one collision among many new keys is isolated in about
+    // 2·log2(n) saves; one save per key would take more than 200 here. Every value must still land exactly once.
     [TimedFact]
-    public async Task AggregateCounters_OneCollisionAmongManyNewKeys_FoldsEveryValueOnce()
+    public async Task AggregateCounters_OneCollisionAmongManyNewKeys_IsolatesItInFewSaves()
     {
-        var counters = Enumerable.Range(0, 40)
+        const int Keys = 200;
+        var counters = Enumerable.Range(0, Keys)
             .Select(x => ($"jobstat:Type{x}:succeeded", x + 1))
             .Append(("clientevent:Error:TypeError", 2))
             .Append(("clientevent:Error:\uFF34ypeError", 3))
             .ToArray();
         await SeedCountersAsync(counters);
+        var saves = new SaveCounter();
 
-        await TickAsync();
+        await TickAsync(interceptor: saves);
 
         (await _fixture.CreateContext().Set<Counter>().CountAsync(Ct)).ShouldBe(0);
         var stats = await ReadStatisticsAsync();
-        stats.Count(x => x.Key.StartsWith("jobstat:", StringComparison.Ordinal)).ShouldBe(40);
-        stats.Where(x => x.Key.StartsWith("jobstat:", StringComparison.Ordinal)).Sum(x => x.Value).ShouldBe(Enumerable.Range(1, 40).Sum());
+        stats.Count(x => x.Key.StartsWith("jobstat:", StringComparison.Ordinal)).ShouldBe(Keys);
+        stats.Where(x => x.Key.StartsWith("jobstat:", StringComparison.Ordinal)).Sum(x => x.Value).ShouldBe(Enumerable.Range(1, Keys).Sum());
         stats.Where(x => x.Key.StartsWith("clientevent:", StringComparison.Ordinal)).Sum(x => x.Value).ShouldBe(5);
+
+        // SQL Server: the failed batch save, the stored rows' save, two saves per halving step down to the colliding
+        // key (log2(202) < 8) and the counters' delete. Elsewhere nothing collides: the batch saves once.
+        if (!IsSqlServer())
+        {
+            saves.Count.ShouldBe(1);
+
+            return;
+        }
+
+        saves.Count.ShouldBeLessThanOrEqualTo(25);
     }
 
-    private async Task<int> TickAsync(CapturingLoggerProvider? logs = null, bool savepoints = true)
+    // Only a key collision may start the fallback. Any other failure (a timeout, a lost connection) must fail the pass:
+    // its transaction rolls back, every counter stays for the next pass and nothing is reported as dropped. Folding
+    // apart after such a failure would commit the counters' deletion on a save that might have been refused for good.
+    [TimedFact]
+    public async Task AggregateCounters_SaveFailsForAnotherReason_FailsThePassAndKeepsTheCounters()
+    {
+        await SeedCountersAsync(("jobstat:MyJob:succeeded", 2), ("clientevent:Error:TypeError", 3));
+        var options = (DbContextOptions<TestContext>)_fixture.CreateContext().GetService<IDbContextOptions>();
+        await using var context = new TestContext(new DbContextOptionsBuilder<TestContext>(options).AddInterceptors(new FailFirstSave()).Options);
+        var aggregator = new CounterAggregator<TestContext>(
+            new TestServerContext(context),
+            Options.Create(new WarpServerConfiguration()),
+            NullLogger<CounterAggregator<TestContext>>.Instance,
+            TestTasks.ClassifierFor(context));
+
+        await using (var transaction = await context.Database.BeginTransactionAsync(Ct))
+        {
+            await Should.ThrowAsync<DbUpdateException>(() => aggregator.AggregateCountersAsync(Ct));
+        }
+
+        (await _fixture.CreateContext().Set<Counter>().CountAsync(Ct)).ShouldBe(2);
+        (await ReadStatisticsAsync()).ShouldBeEmpty();
+        await aggregator.OnCommittedAsync(Ct);
+        DroppedRecordCounters.Drain(DropPipeline.Statistics).ShouldBe(0);
+    }
+
+    private async Task<int> TickAsync(CapturingLoggerProvider? logs = null, bool savepoints = true, IInterceptor? interceptor = null)
     {
         // The task runner wraps a tick in one transaction (LocksWithTransaction); the test does the same so a
         // failing save behaves as it does in production.
         var context = _fixture.CreateContext();
+        if (interceptor is not null)
+        {
+            var options = (DbContextOptions<TestContext>)context.GetService<IDbContextOptions>();
+            context = new TestContext(new DbContextOptionsBuilder<TestContext>(options).AddInterceptors(interceptor).Options);
+        }
+
         context.Database.AutoSavepointsEnabled = savepoints;
         await using var transaction = await context.Database.BeginTransactionAsync(Ct);
         ILogger<CounterAggregator<TestContext>> logger = logs is null
@@ -379,5 +427,35 @@ public abstract class CounterKeyCollationTestsBase : IAsyncLifetime
         return await _fixture.CreateContext().Set<Statistic>()
             .AsNoTracking()
             .ToListAsync(Ct);
+    }
+
+    private sealed class SaveCounter : SaveChangesInterceptor
+    {
+        public int Count { get; private set; }
+
+        public override ValueTask<InterceptionResult<int>> SavingChangesAsync(DbContextEventData eventData, InterceptionResult<int> result, CancellationToken cancellationToken = default)
+        {
+            Count++;
+
+            return ValueTask.FromResult(result);
+        }
+    }
+
+    // Stands in for a failure that is not a key collision, such as a command timeout.
+    private sealed class FailFirstSave : SaveChangesInterceptor
+    {
+        private bool _failed;
+
+        public override ValueTask<InterceptionResult<int>> SavingChangesAsync(DbContextEventData eventData, InterceptionResult<int> result, CancellationToken cancellationToken = default)
+        {
+            if (_failed)
+            {
+                return ValueTask.FromResult(result);
+            }
+
+            _failed = true;
+
+            throw new DbUpdateException("Simulated command timeout.", new TimeoutException());
+        }
     }
 }
