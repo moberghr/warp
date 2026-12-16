@@ -108,6 +108,15 @@ public class WarpDispatcherHost<TContext> : IHostedService
         // Only once every worker has stopped: nothing is added after this, and the final flush writes
         // the last completions. The monitors write the log rows they took from jobs that have finished since.
         await Task.WhenAll([.. _flushers.Select(x => x.StopAsync(cancellationToken)), .. _monitors.Select(x => x.StopAsync())]);
+
+        // Not awaited: a handler the stop gave up on still hands its completion to its flusher (#446).
+        _ = DisposeFlushersAsync(Task.WhenAll(_workers.Select(x => x.ExecuteTask ?? Task.CompletedTask)));
+    }
+
+    private async Task DisposeFlushersAsync(Task workersEnded)
+    {
+        // However they ended: a loop's own failure is its host's to report.
+        await workersEnded.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
         foreach (var flusher in _flushers)
         {
             flusher.Dispose();

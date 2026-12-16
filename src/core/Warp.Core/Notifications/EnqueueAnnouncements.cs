@@ -21,19 +21,25 @@ internal sealed class EnqueueAnnouncements
     internal const int Capacity = 10_000;
 
     private readonly DrainQueue<Notification> _queue = new(Capacity);
+    private readonly bool _hasRelay;
+    private volatile bool _completed;
 
     public EnqueueAnnouncements(IEnumerable<EnqueueNotificationRelayMarker> relays)
     {
-        IsActive = relays.Any();
+        _hasRelay = relays.Any();
     }
 
-    public bool IsActive { get; }
+    /// <summary>
+    /// Whether the relay takes announcements: registered, and not stopped with its host. A worker whose handler
+    /// outlived the host publishes its notification itself (#446).
+    /// </summary>
+    public bool IsActive => _hasRelay && !_completed;
 
     public ChannelReader<Notification> Reader => _queue.Reader;
 
     public void Announce(IReadOnlyList<Notification> committed)
     {
-        if (!IsActive)
+        if (!_hasRelay)
         {
             return;
         }
@@ -47,5 +53,9 @@ internal sealed class EnqueueAnnouncements
         }
     }
 
-    public void Complete() => _queue.Complete();
+    public void Complete()
+    {
+        _completed = true;
+        _queue.Complete();
+    }
 }
