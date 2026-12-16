@@ -8,7 +8,9 @@ using Shouldly;
 using Warp.Core.Data.Entities;
 using Warp.Core.Entities;
 using Warp.Core.Enums;
+using Warp.Core.Helper;
 using Warp.Core.Notifications;
+using Warp.Core.Retry;
 using Warp.Tests.Fixtures;
 using Warp.Tests.Observability;
 using Warp.Tests.TestData.Handlers;
@@ -175,7 +177,66 @@ public abstract class CompletionAfterHostStopTestsBase : IntegrationTestBase
         WorkerWarnings(logs, loggedBefore).ShouldBeEmpty();
     }
 
-    private Task<WarpTestServer> StartAsync(bool useDispatcher, int workers, int prefetch, BarrierSignal barrier, RecordingTransport transport, CapturingLoggerProvider logs) =>
+    // #490: a request only marks the row, so the late write is refused and the mode has to be read back, which
+    // the late batch can do only through the context it holds. The check interval is far beyond the test: the
+    // monitor must not be what ends the handler.
+    [TimedTheory]
+    [InlineData(CancellationMode.Graceful, PinnedEnding.Throw, true)]
+    [InlineData(CancellationMode.Graceful, PinnedEnding.Throw, false)]
+    [InlineData(CancellationMode.Graceful, PinnedEnding.RequeueNow, true)]
+    [InlineData(CancellationMode.Graceful, PinnedEnding.RequeueNow, false)]
+    [InlineData(CancellationMode.GracefulFail, PinnedEnding.Throw, true)]
+    [InlineData(CancellationMode.GracefulFail, PinnedEnding.Throw, false)]
+    [InlineData(CancellationMode.GracefulFail, PinnedEnding.RequeueNow, true)]
+    [InlineData(CancellationMode.GracefulFail, PinnedEnding.RequeueNow, false)]
+    public async Task GivenADeleteOrCancelPending_WhenTheAttemptEndsAfterTheHostIsGone_ThenTheJobEndsAsAsked(CancellationMode requested, PinnedEnding ending, bool useDispatcher)
+    {
+        var ct = Xunit.TestContext.Current.CancellationToken;
+        var barrier = new BarrierSignal();
+        using var release = new ReleaseAtEnd(barrier);
+        var logs = new CapturingLoggerProvider();
+        var server = await StartAsync(useDispatcher, workers: 1, prefetch: 0, barrier, new RecordingTransport(), logs, checkInterval: TimeSpan.FromMinutes(10));
+
+        Guid jobId;
+        try
+        {
+            var publisher = server.CreatePublisher();
+            jobId = await publisher.Enqueue(new PinnedEndingRequest { Ending = ending }, new JobParameters().WithRetry(3, [3600]));
+            await publisher.SaveChangesAsync(ct);
+            (await barrier.Running.WaitAsync(TimeSpan.FromSeconds(5), ct)).ShouldBeTrue("the handler never started");
+
+            var commands = server.CreateCommandService();
+            await (requested == CancellationMode.GracefulFail ? commands.CancelJob(jobId) : commands.DeleteJob(jobId));
+        }
+        finally
+        {
+            await server.DisposeAsync();
+        }
+
+        // Act
+        barrier.CanFinish.Release();
+        (await server.WaitForWorkToEndAsync(TimeSpan.FromSeconds(5))).ShouldBeTrue("the orphaned worker did not finish");
+
+        // Assert
+        await using var context = Fixture.CreateContext();
+        var job = await context.Set<Job>()
+            .AsNoTracking()
+            .Where(x => x.Id == jobId)
+            .SingleAsync(ct);
+        var cancelled = requested == CancellationMode.GracefulFail;
+        job.CurrentState.ShouldBe(cancelled ? State.Failed : State.Deleted);
+        job.CancellationMode.ShouldBe(CancellationMode.None);
+        job.RunId.ShouldBeNull();
+
+        var rows = await context.Set<JobLog>()
+            .AsNoTracking()
+            .Where(x => x.JobId == jobId)
+            .ToListAsync(ct);
+        rows.Count(x => x.Exception != null).ShouldBe(ending == PinnedEnding.Throw ? 1 : 0);
+        (await CountedAsync(cancelled ? "stats:failed-cancelled" : "stats:deleted")).ShouldBe(1);
+    }
+
+    private Task<WarpTestServer> StartAsync(bool useDispatcher, int workers, int prefetch, BarrierSignal barrier, RecordingTransport transport, CapturingLoggerProvider logs, TimeSpan? checkInterval = null) =>
         WarpTestServer.StartAsync(
             Fixture,
             config =>
@@ -183,6 +244,11 @@ public abstract class CompletionAfterHostStopTestsBase : IntegrationTestBase
                 config.UseDispatcher = useDispatcher;
                 config.WorkerCount = workers;
                 config.PrefetchCount = prefetch;
+                if (checkInterval is { } interval)
+                {
+                    config.CancellationCheckInterval = interval;
+                    config.InvisibilityTimeout = TimeSpan.FromHours(1);
+                }
             },
             services =>
             {

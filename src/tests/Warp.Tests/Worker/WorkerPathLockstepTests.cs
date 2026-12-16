@@ -50,6 +50,7 @@ public abstract partial class WorkerPathLockstepTestsBase : IntegrationTestBase
         CancelledThenRequeued = 13,
         CancelPendingThenFailed = 14,
         CancelPendingThenRequeued = 15,
+        CancelIgnoredThenFailedAfterReturning = 16,
     }
 
     // Two full hosts run one after the other, and the failing case waits out a retry delay in each.
@@ -69,6 +70,7 @@ public abstract partial class WorkerPathLockstepTestsBase : IntegrationTestBase
     [InlineData(Scenario.CancelledThenRequeued)]
     [InlineData(Scenario.CancelPendingThenFailed)]
     [InlineData(Scenario.CancelPendingThenRequeued)]
+    [InlineData(Scenario.CancelIgnoredThenFailedAfterReturning)]
     public async Task FinalizedRow_IsTheSameInSingleWorkerAndDispatcherMode(Scenario scenario)
     {
         var single = await RunToRestAsync(scenario, useDispatcher: false);
@@ -153,6 +155,13 @@ public abstract partial class WorkerPathLockstepTestsBase : IntegrationTestBase
                 counted.ShouldNotContain(x => x.StartsWith("counter stats:deleted", StringComparison.Ordinal));
                 break;
 
+            case Scenario.CancelIgnoredThenFailedAfterReturning:
+                // The handler returned: the error after it is the worker's, not part of the cancellation.
+                single[nameof(Job.CurrentState)].ShouldBe(nameof(State.Failed));
+                single["counter stats:failed"].ShouldBe("1");
+                counted.ShouldNotContain("counter stats:failed-cancelled");
+                break;
+
             default:
                 counted.ShouldContain(x => x.StartsWith("counter stats:", StringComparison.Ordinal));
                 break;
@@ -192,7 +201,11 @@ public abstract partial class WorkerPathLockstepTestsBase : IntegrationTestBase
                     cfg.JobMetricsSink = RecordingSink.Otel;
                 }
             },
-            services => services.AddSingleton(barrier)))
+            services =>
+            {
+                services.AddSingleton(barrier);
+                services.AddScoped<ThrowsOnDispose>();
+            }))
         {
             jobId = await RunScenarioAsync(server, scenario, barrier, ct);
         }
@@ -279,6 +292,14 @@ public abstract partial class WorkerPathLockstepTestsBase : IntegrationTestBase
                 (await barrier.Running.WaitAsync(TimeSpan.FromSeconds(5), ct)).ShouldBeTrue("the handler never started");
                 await server.CreateCommandService().DeleteJob(jobId);
                 await server.WaitForJobState(jobId, State.Deleted);
+                break;
+
+            case Scenario.CancelIgnoredThenFailedAfterReturning:
+                jobId = await publisher.Enqueue(new FailsAfterReturningRequest());
+                await publisher.SaveChangesAsync(ct);
+                (await barrier.Running.WaitAsync(TimeSpan.FromSeconds(5), ct)).ShouldBeTrue("the handler never started");
+                await server.CreateCommandService().CancelJob(jobId);
+                await server.WaitForJobState(jobId, State.Failed);
                 break;
 
             case Scenario.ParkedByOutcome:

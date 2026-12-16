@@ -211,6 +211,10 @@ public class WarpDispatcherWorker<TContext> : BackgroundService
         JobContext? jobContext = null;
         DateTime? totalDeadlineUtc = null;
         var incomingAttempts = 0L;
+
+        // Set once the handler has returned: from then on an exception is the worker's own, never part of a
+        // cancellation, even when the job's token was cancelled meanwhile (WarpWorkerService does the same).
+        var handlerReturned = false;
         try
         {
             PerfTrace.Mark(PerfTrace.ExecuteHandler);
@@ -266,6 +270,7 @@ public class WarpDispatcherWorker<TContext> : BackgroundService
             handlerStopwatch = Stopwatch.StartNew();
             await ExecuteJob(job, handlerScope.ServiceProvider, jobCts.Token);
             handlerStopwatch.Stop();
+            handlerReturned = true;
 
             // The handler owns its DbContext and commits its own work (rule 6.17): the worker never
             // resolves or saves it.
@@ -344,12 +349,14 @@ public class WarpDispatcherWorker<TContext> : BackgroundService
             // handler cannot be built (#446). It never ran: not a failure. The row stays Processing.
             _logger.LogInformation("Not running job {id}: the host has stopped; stale job recovery requeues it", job.Id);
         }
-        catch (Exception e) when (jobCts.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+        catch (Exception e) when (!handlerReturned && jobCts.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
         {
             // Decided by the token, not by the exception's type (#477): only the monitor cancels the job's
             // token, and only for a user's cancel or delete (the host stopping does not), so whatever the
             // handler threw once it was cancelled is part of the cancellation. Handlers and the libraries under
-            // them wrap the OperationCanceledException, or report the cancel as an error of their own.
+            // them wrap the OperationCanceledException, or report the cancel as an error of their own. Only
+            // while the handler runs: what fails after it returned goes to the arm below, with its exception
+            // in the job's log.
             MarkHandlerFailed();
 
             // Job was cancelled or deleted while running — dispose handler scope first

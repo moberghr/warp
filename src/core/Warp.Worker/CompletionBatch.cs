@@ -453,8 +453,10 @@ internal sealed class CompletionBatch
         Dictionary<Guid, (CancellationMode Mode, Guid? RunId)> stored;
         try
         {
-            using var scope = _scopeFactory.CreateScope();
-            var context = scope.ServiceProvider.GetRequiredService<IWarpServerContext>().Context;
+            // A late batch has only its held context: the provider is disposed, nothing can be resolved (#446).
+            _heldContext?.ChangeTracker.Clear();
+            using var scope = _heldContext is null ? _scopeFactory.CreateScope() : null;
+            var context = _heldContext ?? scope!.ServiceProvider.GetRequiredService<IWarpServerContext>().Context;
             var ids = refused.ConvertAll(x => x.Job.Id);
             stored = await context.Set<Job>()
                 .AsNoTracking()
@@ -482,9 +484,10 @@ internal sealed class CompletionBatch
                 continue;
             }
 
+            // Either way without the error occurrence: the refused write's transaction has already saved it.
             resend.Add(PendingCancellation.Overrides(entry.Job.CurrentState, row.Mode)
                 ? AsCancelled(entry, entry.IfCancelled!, row.Mode)
-                : entry with { IfCancelled = null });
+                : entry with { IfCancelled = null, Occurrence = null });
         }
 
         return [.. resend];

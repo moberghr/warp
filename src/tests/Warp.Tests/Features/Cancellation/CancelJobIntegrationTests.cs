@@ -134,6 +134,68 @@ public abstract class CancelJobIntegrationTestsBase : IntegrationTestBase
         logs.ShouldNotContain(x => string.Equals(x.EventType, "Failed", StringComparison.Ordinal));
     }
 
+    // The handler ignored the cancel and returned, so what fails after it is the worker's own error: the job is
+    // Failed with that exception, not with the cancel's reason.
+    [TimedTheory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task GivenHandlerThatIgnoresCancellation_WhenSomethingFailsAfterItReturned_ThenTheJobFailsWithThatError(bool useDispatcher)
+    {
+        var ct = Xunit.TestContext.Current.CancellationToken;
+        var barrier = new BarrierSignal();
+        await using var server = await StartAsync(useDispatcher, barrier);
+        var publisher = server.CreatePublisher();
+        var jobId = await publisher.Enqueue(new FailsAfterReturningRequest());
+        await publisher.SaveChangesAsync(ct);
+        (await barrier.Running.WaitAsync(TimeSpan.FromSeconds(5), ct)).ShouldBeTrue("the handler never started");
+
+        await server.CreateCommandService().CancelJob(jobId);
+
+        await WaitForStateAsync(server, jobId, State.Failed, barrier);
+
+        (await server.GetJob(jobId)).CancellationMode.ShouldBe(CancellationMode.None);
+        var failed = (await server.GetJobLogs(jobId)).Single(x => string.Equals(x.EventType, "Failed", StringComparison.Ordinal));
+        failed.Exception.ShouldNotBeNull().ShouldContain(ThrowsOnDispose.Message);
+    }
+
+    // Rule 8.5: the worker stopped the handler for a cancel, and a delete replaced it before the job was written.
+    [TimedTheory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task GivenACancelTheWorkerAlreadyRead_WhenTheJobIsThenDeleted_ThenItEndsDeleted(bool useDispatcher)
+    {
+        var ct = Xunit.TestContext.Current.CancellationToken;
+        var barrier = new BarrierSignal();
+        await using var server = await StartAsync(useDispatcher, barrier);
+        var publisher = server.CreatePublisher();
+        var jobId = await publisher.Enqueue(new CancelledThenPinnedRequest());
+        await publisher.SaveChangesAsync(ct);
+        (await barrier.Running.WaitAsync(TimeSpan.FromSeconds(5), ct)).ShouldBeTrue("the handler never started");
+
+        try
+        {
+            await server.CreateCommandService().CancelJob(jobId);
+            (await barrier.Running.WaitAsync(TimeSpan.FromSeconds(5), ct)).ShouldBeTrue("the handler was never cancelled");
+            await server.CreateCommandService().DeleteJob(jobId);
+        }
+        finally
+        {
+            barrier.CanFinish.Release();
+        }
+
+        await server.WaitForJobState(jobId, State.Deleted);
+
+        var job = await server.GetJob(jobId);
+        job.CancellationMode.ShouldBe(CancellationMode.None);
+        job.RunId.ShouldBeNull();
+        job.ExpireAt.ShouldNotBeNull();
+
+        // The delete's final row stands in for the cancel's, not beside it.
+        var logs = await server.GetJobLogs(jobId);
+        logs.Count(x => string.Equals(x.EventType, "Cancelled", StringComparison.Ordinal)).ShouldBe(1);
+        logs.ShouldNotContain(x => string.Equals(x.EventType, "Failed", StringComparison.Ordinal));
+    }
+
     [TimedTheory]
     [InlineData(true)]
     [InlineData(false)]
@@ -276,6 +338,7 @@ public abstract class CancelJobIntegrationTestsBase : IntegrationTestBase
             services =>
             {
                 services.AddSingleton(barrier);
+                services.AddScoped<ThrowsOnDispose>();
                 RemoveCircuitBreaker(services);
             });
 
