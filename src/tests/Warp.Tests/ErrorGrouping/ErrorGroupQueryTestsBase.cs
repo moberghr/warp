@@ -129,6 +129,10 @@ public abstract class ErrorGroupQueryTestsBase : IAsyncLifetime
 
         var ctx = _fixture.CreateContext();
         ctx.Set<ErrorGroup>().Add(group);
+        var firstSeen = new DateTime(2026, 7, 28, 10, 0, 0, DateTimeKind.Utc);
+        ctx.Set<ErrorGroupRelease>().AddRange(
+            new ErrorGroupRelease { ErrorGroupId = group.Id, Release = "1.4.2", FirstSeenAt = firstSeen },
+            new ErrorGroupRelease { ErrorGroupId = group.Id, Application = "web", Release = "1.5.0", FirstSeenAt = firstSeen.AddDays(1) });
         await ctx.SaveChangesAsync(Ct);
 
         var detail = await Service().GetGroup(fingerprint, Ct);
@@ -136,6 +140,7 @@ public abstract class ErrorGroupQueryTestsBase : IAsyncLifetime
         detail.ShouldNotBeNull();
         detail!.FirstSeenVersion.ShouldBe("1.4.2");
         detail.LastSeenVersion.ShouldBe("1.5.0");
+        detail.Releases.Select(x => (x.Application, x.Release, x.FirstSeenAt)).ShouldBe([("web", "1.5.0", firstSeen.AddDays(1)), (null, "1.4.2", firstSeen)]);
         detail.Environment.ShouldBe("prod");
 
         var sample = detail.RecentSamples.ShouldHaveSingleItem();

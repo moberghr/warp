@@ -104,6 +104,9 @@ public sealed class ErrorGroupDetailModel
     /// <summary>App version of the most recent occurrence — a bump vs <see cref="FirstSeenVersion"/> flags a still-live issue across a deploy.</summary>
     public string? LastSeenVersion { get; init; }
 
+    /// <summary>When the issue was first seen in each release, newest first, at most 50. For an issue older than this record it starts at the upgrade, not at the issue's first occurrence.</summary>
+    public IReadOnlyList<ErrorGroupReleaseModel> Releases { get; init; } = [];
+
     /// <summary>Deployment environment observed at first sight (§8.23). Null when unreported.</summary>
     public string? Environment { get; init; }
 
@@ -119,4 +122,14 @@ public sealed class ErrorGroupListModel
     public IReadOnlyList<ErrorGroupSummaryModel> Items { get; init; } = [];
 
     public int Total { get; init; }
+}
+
+public sealed class ErrorGroupReleaseModel
+{
+    /// <summary>The application that release is of; null when the occurrence had none.</summary>
+    public string? Application { get; init; }
+
+    public string Release { get; init; } = string.Empty;
+
+    public DateTime FirstSeenAt { get; init; }
 }

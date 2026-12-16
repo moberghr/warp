@@ -31,6 +31,8 @@ public sealed class ErrorGroupAggregator<TContext> : IServerTask
 
     private const int MaxSamples = 10;
 
+    private const int MaxReleasesPerIssue = 50;
+
     private const int SampleMessageMax = 300;
 
     private const int MaxSamplesJsonLength = 4000;
@@ -155,6 +157,7 @@ public sealed class ErrorGroupAggregator<TContext> : IServerTask
                 .ToListAsync(ct))
             .ToDictionary(x => x.Fingerprint, StringComparer.Ordinal);
 
+        var seen = new List<SeenRelease>();
         foreach (var perFingerprint in resolved.GroupBy(x => x.Fingerprint, StringComparer.Ordinal))
         {
             var items = perFingerprint.ToList();
@@ -162,6 +165,16 @@ public sealed class ErrorGroupAggregator<TContext> : IServerTask
 
             var effective = ResolveCardinality(items[0], groups, sourceCounts);
             UpsertGroup(effective, items, groups, sourceCounts, now);
+
+            // The {other} bucket holds unrelated errors, so a release says nothing about it.
+            if (!string.Equals(effective.ExceptionType, OtherToken, StringComparison.Ordinal))
+            {
+                seen.AddRange(items
+                    .Select(x => x.Occurrence)
+                    .Where(x => !string.IsNullOrEmpty(x.Version))
+                    .GroupBy(x => (Application: x.Application ?? string.Empty, Version: x.Version!))
+                    .Select(x => new SeenRelease(groups[effective.Fingerprint].Id, x.Key.Application, x.Key.Version, x.Min(y => y.Timestamp))));
+            }
 
             // Hourly trend Counter (survives raw-row and even ErrorGroup cleanup, §8.22).
             var hour = items.Max(x => x.Occurrence.Timestamp);
@@ -171,6 +184,66 @@ public sealed class ErrorGroupAggregator<TContext> : IServerTask
             {
                 _context.Set<Counter>().Add(new Counter { Key = ErrorGroupKeys.HourlyAppKey(effective.Fingerprint, app, hour), Value = items.Count });
             }
+        }
+
+        await AddNewReleasesAsync(seen, ct);
+    }
+
+    // One read while nothing is new: the rows of these issues and releases.
+    private async Task AddNewReleasesAsync(List<SeenRelease> seen, CancellationToken ct)
+    {
+        if (seen.Count == 0)
+        {
+            return;
+        }
+
+        var groupIds = seen
+            .Select(x => x.GroupId)
+            .Distinct()
+            .ToList();
+        var names = seen
+            .Select(x => x.Release)
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
+        var stored = await _context.Set<ErrorGroupRelease>()
+            .AsNoTracking()
+            .Where(x => EF.Parameter(groupIds).Contains(x.ErrorGroupId))
+            .Where(x => EF.Parameter(names).Contains(x.Release))
+            .Select(x => new { x.ErrorGroupId, x.Application, x.Release })
+            .ToListAsync(ct);
+        var known = stored
+            .Select(x => (x.ErrorGroupId, x.Application, x.Release))
+            .ToHashSet();
+        var added = seen.FindAll(x => !known.Contains((x.GroupId, x.Application, x.Release)));
+        if (added.Count == 0)
+        {
+            return;
+        }
+
+        var addedTo = added
+            .Select(x => x.GroupId)
+            .Distinct()
+            .ToList();
+        var counts = await _context.Set<ErrorGroupRelease>()
+            .Where(x => EF.Parameter(addedTo).Contains(x.ErrorGroupId))
+            .GroupBy(x => x.ErrorGroupId)
+            .Select(x => new { x.Key, Count = x.Count() })
+            .ToDictionaryAsync(x => x.Key, x => x.Count, ct);
+
+        foreach (var perGroup in added.GroupBy(x => x.GroupId))
+        {
+            // The earliest ones are kept: the first release is what the rows are for.
+            _context.Set<ErrorGroupRelease>().AddRange(perGroup
+                .OrderBy(x => x.FirstSeenAt)
+                .Take(MaxReleasesPerIssue - counts.GetValueOrDefault(perGroup.Key))
+                .Select(x =>
+                    new ErrorGroupRelease
+                    {
+                        ErrorGroupId = x.GroupId,
+                        Application = x.Application,
+                        Release = x.Release,
+                        FirstSeenAt = x.FirstSeenAt,
+                    }));
         }
     }
 
@@ -389,6 +462,8 @@ public sealed class ErrorGroupAggregator<TContext> : IServerTask
         => message is null ? null : Trim(message, SampleMessageMax);
 
     private sealed record ResolvedOccurrence(ErrorOccurrence Occurrence, string Fingerprint, string ExceptionType, string Title, string Culprit);
+
+    private sealed record SeenRelease(Guid GroupId, string Application, string Release, DateTime FirstSeenAt);
 
     private sealed record ErrorSampleEntry(Guid? TraceId, DateTime Timestamp, string? Message, string? Version);
 }

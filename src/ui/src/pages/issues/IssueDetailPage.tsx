@@ -1,6 +1,7 @@
 import { useMemo } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { ClientAppName } from '@/components/ClientAppName';
 import { Card, CardContent } from '@/components/ui/card';
 import { LoadingState, ErrorState } from '@/components/PageState';
 import { RelativeTime } from '@/components/RelativeTime';
@@ -134,6 +135,23 @@ export default function IssueDetailPage() {
           <Card>
             <CardContent className="p-3">
               <TrendChart points={data.trend} />
+            </CardContent>
+          </Card>
+        </div>
+      )}
+
+      {data.releases.length > 0 && (
+        <div className="mb-4">
+          <h2 className="text-sm font-semibold text-muted-foreground uppercase mb-2">First seen per release</h2>
+          <Card>
+            <CardContent className="p-0 divide-y">
+              {data.releases.map((x) => (
+                <div key={`${x.application}|${x.release}`} className="flex flex-wrap items-center gap-x-4 gap-y-1 px-4 py-2 text-sm">
+                  <span className="font-mono break-all">{x.release}</span>
+                  {x.application && <span className="text-muted-foreground"><ClientAppName application={x.application} /></span>}
+                  <span className="ml-auto text-muted-foreground"><RelativeTime date={x.firstSeenAt} /></span>
+                </div>
+              ))}
             </CardContent>
           </Card>
         </div>

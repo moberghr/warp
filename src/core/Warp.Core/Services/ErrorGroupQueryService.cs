@@ -142,6 +142,18 @@ public sealed class ErrorGroupQueryService<TContext> : IErrorGroupQueryService
             SampleTraceId = group.SampleTraceId,
             FirstSeenVersion = group.FirstSeenVersion,
             LastSeenVersion = group.LastSeenVersion,
+            Releases = await _context.Set<ErrorGroupRelease>()
+                .AsNoTracking()
+                .Where(x => x.ErrorGroupId == group.Id)
+                .OrderByDescending(x => x.FirstSeenAt)
+                .Select(x =>
+                    new ErrorGroupReleaseModel
+                    {
+                        Application = x.Application == string.Empty ? null : x.Application,
+                        Release = x.Release,
+                        FirstSeenAt = x.FirstSeenAt,
+                    })
+                .ToListAsync(ct),
             Environment = group.Environment,
             RecentSamples = ParseSamples(group.RecentSamples),
             Trend = await LoadTrendAsync(fingerprint, ct),

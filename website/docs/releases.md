@@ -48,17 +48,21 @@ Clicking a frontend opens its own page: errors and error-free sessions against t
 
 **A frontend's page finds an issue's browser errors however many came after them.** A stored browser error now keeps the issue it belongs to. Before, the page worked it out for the newest 1,000 errors only, so a rare issue behind a noisy one showed no sessions and no events. It now covers the newest 10,000 errors, and an issue lists its latest events from everything stored. Errors stored before the upgrade have no issue recorded and are still worked out when read, the newest 1,000 of them, until `ClientEventLogRetention` removes them.
 
+**An issue remembers when each release first had it.** The issue page lists the releases with the time each one first produced the error, for every source that reports a version, and a frontend's page marks the release that brought an issue even after its first event was removed. At most 50 releases are kept per issue, the earliest ones. Issues from before the upgrade start their list at the upgrade.
+
 - **API, additive:** `ApplicationSummaryModel.Client` and `ApplicationDetailModel.Client` (`client` in the JSON). `GET {prefix}/api/applications` now also returns frontends without a process, with `instanceCount: 0`: a script that alerts on `liveInstanceCount == 0` should also check `instanceCount > 0`.
 - **API, additive:** `IClientApplicationQueryService`, `GET {prefix}/api/client/overview` and `GET {prefix}/api/client/issues/{fingerprint}/events`. `ErrorFingerprint.ComputeForOccurrence` gives the issue an occurrence belongs to.
+- **API, additive:** `ErrorGroupDetailModel.Releases` (`releases` in the JSON of `GET {prefix}/api/issues/{fingerprint}`).
 
 ### Migration (Unreleased)
 
-**Additive.** Generate it with `dotnet ef migrations add <Name>` and apply it before any process of this release starts: an older process ignores the new column, a new one fails without it.
+**Additive.** Generate it with `dotnet ef migrations add <Name>` and apply it before any process of this release starts: an older process ignores the new column and table, a new one fails without them.
 
 - A nullable `Fingerprint` column (string, 64) on the client event table (`ClientEventLog`), and an index on `Application`, `Fingerprint`, `Timestamp`. No backfill.
 - The index on `Application`, `Timestamp` of the same table is replaced by one that also includes `Type`, `SessionId` and `Release`, so a frontend's page counts sessions (and on SQL Server lists errors) without reading the events themselves. SQLite has no such indexes and keeps the old one.
+- A new table `ErrorGroupRelease`: `Id`, `ErrorGroupId` (foreign key to `ErrorGroup`, cascade delete), `Application`, `Release`, `FirstSeenAt`, with an index on `ErrorGroupId`.
 
-The table holds at most `ClientEventLogRetentionCount` events per application, but building the indexes blocks writes to it meanwhile; events that arrive then wait in memory, and are dropped if the build outlasts the database command timeout or the buffer fills.
+The client event table holds at most `ClientEventLogRetentionCount` events per application, but building the indexes blocks writes to it meanwhile; events that arrive then wait in memory, and are dropped if the build outlasts the database command timeout or the buffer fills.
 
 ## 9.1.0
 

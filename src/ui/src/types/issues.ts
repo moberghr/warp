@@ -54,12 +54,20 @@ export interface ErrorSample {
   version: string | null;
 }
 
+export interface ErrorGroupRelease {
+  application: string | null;
+  release: string;
+  firstSeenAt: string;
+}
+
 export interface ErrorGroupDetail extends ErrorGroupSummary {
   lastSample: string | null;
   sampleTraceId: string | null;
   trend: ErrorGroupTrendPoint[];
   firstSeenVersion: string | null;
   lastSeenVersion: string | null;
+  /** When it was first seen in each release, newest first, at most 50. */
+  releases: ErrorGroupRelease[];
   environment: string | null;
   recentSamples: ErrorSample[];
 }

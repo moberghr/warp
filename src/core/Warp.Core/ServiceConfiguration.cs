@@ -665,6 +665,7 @@ public static class ServiceConfiguration
         AddApplicationInstanceLogEntity(modelBuilder, schema);
         AddApplicationDeployEntity(modelBuilder, schema);
         AddErrorGroupEntity(modelBuilder, schema);
+        AddErrorGroupReleaseEntity(modelBuilder, schema);
         AddErrorOccurrenceEntity(modelBuilder, schema);
         AddSloDefinitionEntity(modelBuilder, schema);
         AddSloEvaluationEntity(modelBuilder, schema);
@@ -1418,6 +1419,30 @@ public static class ServiceConfiguration
         group.HasIndex(p => p.ExpireAt);
 
         group.Metadata.SetSchema(schema);
+    }
+
+    public static void AddErrorGroupReleaseEntity(ModelBuilder modelBuilder, string? schema)
+    {
+        var release = modelBuilder.Entity<ErrorGroupRelease>();
+
+        release.Property(p => p.Id);
+        release.HasKey(p => p.Id);
+
+        release.Property(p => p.ErrorGroupId);
+        release.Property(p => p.Application).HasMaxLength(200).IsRequired();
+        release.Property(p => p.Release).HasMaxLength(200).IsRequired();
+        release.Property(p => p.FirstSeenAt);
+
+        release.HasOne<ErrorGroup>()
+            .WithMany()
+            .HasForeignKey(p => p.ErrorGroupId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        // Not unique: a case-insensitive database would refuse "1.0-RC" beside "1.0-rc", and a browser sends both if it
+        // likes. The aggregator is the only writer and compares in memory.
+        release.HasIndex(p => p.ErrorGroupId);
+
+        release.Metadata.SetSchema(schema);
     }
 
     public static void AddErrorOccurrenceEntity(ModelBuilder modelBuilder, string? schema)

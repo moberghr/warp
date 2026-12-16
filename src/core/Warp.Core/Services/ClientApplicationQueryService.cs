@@ -513,6 +513,7 @@ internal sealed class ClientApplicationQueryService : IClientApplicationQuerySer
             .Select(x =>
                 new
                 {
+                    x.Id,
                     x.Fingerprint,
                     x.ExceptionType,
                     x.Title,
@@ -526,6 +527,14 @@ internal sealed class ClientApplicationQueryService : IClientApplicationQuerySer
             .ToListAsync(ct);
 
         var trends = await LoadTrendsAsync(application, groups.ConvertAll(x => x.Fingerprint), hours, ct);
+        var groupIds = groups.ConvertAll(x => x.Id);
+        var firstSeen = (await _context.Set<ErrorGroupRelease>()
+                .AsNoTracking()
+                .Where(x => EF.Parameter(groupIds).Contains(x.ErrorGroupId))
+                .Where(x => x.Application == application)
+                .Select(x => new { x.ErrorGroupId, x.Release, x.FirstSeenAt })
+                .ToListAsync(ct))
+            .ToLookup(x => x.ErrorGroupId);
         var currentRelease = releases.Count > 1 ? releases.Find(x => x.IsCurrent)?.Release : null;
 
         var issues = groups.ConvertAll(x =>
@@ -533,9 +542,14 @@ internal sealed class ClientApplicationQueryService : IClientApplicationQuerySer
             var own = stored[x.Fingerprint].ToList();
             var trend = hours.ConvertAll(y => trends.GetValueOrDefault(ErrorGroupKeys.HourlyAppKey(x.Fingerprint, application, y)));
 
-            // Its release is the first one only while the group's first occurrence is still among the stored errors.
-            var first = own.MinBy(y => y.Timestamp);
-            var firstRelease = first is not null && first.Timestamp <= x.FirstSeenAt.AddMilliseconds(1) ? first.Release : null;
+            // A release is the first one only if it was seen with the group's first occurrence: in the recorded releases, or
+            // for a group older than those, while that occurrence is still among the stored errors.
+            var firstSeenBy = x.FirstSeenAt.AddMilliseconds(1);
+            var firstRelease = firstSeen[x.Id]
+                .Where(y => y.FirstSeenAt <= firstSeenBy)
+                .Select(y => y.Release)
+                .FirstOrDefault()
+                ?? own.FindLast(y => y.Timestamp <= firstSeenBy)?.Release;
 
             return new ClientIssueModel
             {

@@ -172,6 +172,22 @@ public abstract class ClientApplicationQueryTestsBase : IAsyncLifetime
     }
 
     [TimedFact]
+    public async Task GetOverview_FirstOccurrenceNoLongerStored_ItsRecordedReleaseStillCounts()
+    {
+        var now = Now();
+        var trimmed = Error("TypeError", "/cart", now.AddHours(-3), "a", "2.0");
+        var stored = Error("TypeError", "/cart", now.AddHours(-1), "b", "2.0");
+        await InsertAsync(stored, Event(App, ClientEventType.Log, now.AddHours(-5), release: "1.0"));
+        await GroupAsync(withReleases: true, trimmed, stored);
+
+        var overview = (await CreateService().GetOverview(App, Ct)).ShouldNotBeNull();
+
+        var issue = overview.Issues.ShouldHaveSingleItem();
+        issue.FirstRelease.ShouldBe("2.0");
+        issue.IsNewInCurrentRelease.ShouldBeTrue();
+    }
+
+    [TimedFact]
     public async Task GetOverview_IssueAnotherApplicationHadFirst_IsListedWithOnlyItsOwnTrend()
     {
         var now = Now();
@@ -402,12 +418,15 @@ public abstract class ClientApplicationQueryTestsBase : IAsyncLifetime
     }
 
     // The occurrences the client-event flusher appends for these errors, grouped by the real task.
-    private async Task GroupAsync(params ClientEventLog[] errors)
+    private Task GroupAsync(params ClientEventLog[] errors) => GroupAsync(withReleases: false, errors);
+
+    // Without releases: as an issue from before they were recorded.
+    private async Task GroupAsync(bool withReleases, params ClientEventLog[] errors)
     {
         await InsertAsync(
         [
             .. errors.Select(x => ErrorOccurrenceFactory.FromError(
-                ErrorSource.Client, x.Name, x.Message, x.Stack, x.Url ?? string.Empty, traceId: null, x.Application, x.Timestamp)),
+                ErrorSource.Client, x.Name, x.Message, x.Stack, x.Url ?? string.Empty, traceId: null, x.Application, x.Timestamp, withReleases ? x.Release : null)),
         ]);
 
         await new ErrorGroupAggregator<TestContext>(

@@ -264,6 +264,53 @@ public abstract class ErrorGroupAggregatorTestsBase : IAsyncLifetime
     }
 
     [TimedFact]
+    public async Task Aggregator_RecordsWhenAnIssueWasFirstSeenInEachRelease()
+    {
+        var basis = new DateTime(2026, 7, 28, 10, 0, 0, DateTimeKind.Utc);
+        var first = _fixture.CreateContext();
+
+        // Two names a case-insensitive database takes for one, and an occurrence without a version.
+        first.Set<ErrorOccurrence>().AddRange(
+            JobNre("a", basis.AddMinutes(1), version: "1.0-RC"),
+            JobNre("b", basis, version: "1.0-RC"),
+            JobNre("c", basis.AddMinutes(2), version: "1.0-rc"),
+            JobNre("d", basis.AddMinutes(3)));
+        await first.SaveChangesAsync(Ct);
+        await Aggregator().ExecuteAsync(Ct);
+
+        var second = _fixture.CreateContext();
+        second.Set<ErrorOccurrence>().AddRange(
+            JobNre("e", basis.AddMinutes(4), version: "1.0-RC"),
+            JobNre("f", basis.AddMinutes(5), version: "2.0"));
+        await second.SaveChangesAsync(Ct);
+        await Aggregator().ExecuteAsync(Ct);
+
+        var rows = await _fixture.CreateContext().Set<ErrorGroupRelease>().OrderBy(x => x.FirstSeenAt).ToListAsync(Ct);
+        rows.Select(x => (x.Application, x.Release, x.FirstSeenAt)).ShouldBe(
+        [
+            ("worker", "1.0-RC", basis),
+            ("worker", "1.0-rc", basis.AddMinutes(2)),
+            ("worker", "2.0", basis.AddMinutes(5)),
+        ]);
+    }
+
+    [TimedFact]
+    public async Task Aggregator_PastFiftyReleases_KeepsTheEarliest()
+    {
+        var basis = new DateTime(2026, 7, 28, 10, 0, 0, DateTimeKind.Utc);
+        for (var fold = 0; fold < 2; fold++)
+        {
+            var ctx = _fixture.CreateContext();
+            ctx.Set<ErrorOccurrence>().AddRange(Enumerable.Range(fold * 40, 40).Select(x => JobNre("boom", basis.AddMinutes(x), version: $"v{x}")));
+            await ctx.SaveChangesAsync(Ct);
+            await Aggregator().ExecuteAsync(Ct);
+        }
+
+        var rows = await _fixture.CreateContext().Set<ErrorGroupRelease>().OrderBy(x => x.FirstSeenAt).Select(x => x.Release).ToListAsync(Ct);
+        rows.ShouldBe(Enumerable.Range(0, 50).Select(x => $"v{x}"));
+    }
+
+    [TimedFact]
     public async Task Aggregator_RecentSamples_NewestFirst_CappedAtTen_AcrossFolds()
     {
         var basis = new DateTime(2026, 7, 28, 10, 0, 0, DateTimeKind.Utc);

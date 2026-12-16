@@ -2118,6 +2118,10 @@ export function getIssueDetailDemo(fingerprint: string) {
     trend,
     firstSeenVersion: '1.4.2',
     lastSeenVersion: '1.5.0',
+    releases: [
+      { application: summary.application, release: '1.5.0', firstSeenAt: ago(430) },
+      { application: summary.application, release: '1.4.2', firstSeenAt: summary.firstSeenAt },
+    ],
     environment: 'production',
     recentSamples: [
       { traceId: '4bf92f3577b34da6a3ce929d0e0e4736', timestamp: ago(90), message: 'Payment gateway did not respond for order 1017 within 30s', version: '1.5.0' },

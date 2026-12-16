@@ -108,7 +108,7 @@ public sealed class ClientIssueModel
     /// <summary>Distinct sessions among the stored errors.</summary>
     public int SessionsAffected { get; init; }
 
-    /// <summary>The release of the first occurrence; null when that event is no longer stored or carried none.</summary>
+    /// <summary>The release of the first occurrence; null when it carried none, was another application's, or is older than the recorded releases and no longer stored.</summary>
     public string? FirstRelease { get; init; }
 
     /// <summary>True when the issue first appeared in the current release, and another release is known to compare with.</summary>

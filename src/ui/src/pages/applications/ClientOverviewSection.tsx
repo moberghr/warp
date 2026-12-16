@@ -171,7 +171,7 @@ function Issues({ data }: { data: ClientApplicationOverview }) {
           </TableBody>
         </Table>
       )}
-      {data.errorsAreCapped && <Note>Sessions and first releases cover the latest stored errors only.</Note>}
+      {data.errorsAreCapped && <Note>Sessions cover the latest stored errors only.</Note>}
     </Section>
   );
 }

@@ -99,6 +99,20 @@ public sealed class WarpServerContextPrototypeTests
             .ShouldBe(user.GetIndexes().Select(x => string.Join(',', x.Properties.Select(y => y.Name))), ignoreOrder: true);
     }
 
+    [TimedFact]
+    public void ServerContext_MirrorsTheReleasesOfAnIssue()
+    {
+        using var provider = BuildProvider();
+
+        var user = provider.GetRequiredService<SnakeContext>().Model.FindEntityType(typeof(ErrorGroupRelease))!;
+        var server = provider.GetRequiredService<WarpContext<SnakeContext>>().Model.FindEntityType(typeof(ErrorGroupRelease));
+
+        server.ShouldNotBeNull();
+        user.GetTableName().ShouldBe("error_group_release");
+        server.GetTableName().ShouldBe(user.GetTableName());
+        ColumnName(server, nameof(ErrorGroupRelease.FirstSeenAt)).ShouldBe("first_seen_at");
+    }
+
     private static IReadOnlyEntityType UserEntity(ServiceProvider provider)
     {
         return provider.GetRequiredService<SnakeContext>().Model.FindEntityType(typeof(Job))!;
