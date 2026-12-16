@@ -100,16 +100,22 @@ public sealed class BacklogSampler<TContext> : IServerTask
         foreach (var sample in samples)
         {
             var queue = QueueBacklogKeys.Sanitize(sample.Queue);
-            SetStatistic(existing, QueueBacklogKeys.Total(queue, QueueBacklogKeys.DepthToken), sample.Depth);
-            SetStatistic(existing, QueueBacklogKeys.Total(queue, QueueBacklogKeys.OldestAgeToken), (long)sample.OldestAgeSeconds);
+            await SetStatisticAsync(existing, QueueBacklogKeys.Total(queue, QueueBacklogKeys.DepthToken), sample.Depth, ct);
+            await SetStatisticAsync(existing, QueueBacklogKeys.Total(queue, QueueBacklogKeys.OldestAgeToken), (long)sample.OldestAgeSeconds, ct);
         }
 
         await _context.SaveChangesAsync(ct);
     }
 
-    private void SetStatistic(Dictionary<string, Statistic> existing, string key, long value)
+    private async Task SetStatisticAsync(Dictionary<string, Statistic> existing, string key, long value, CancellationToken ct)
     {
-        if (existing.TryGetValue(key, out var stat))
+        // A key the comparer does not match is asked for by the database's own comparison before it is inserted: one it
+        // holds under another equal spelling (width, for example) would fail the save, and with it every queue's sample.
+        var stat = existing.GetValueOrDefault(key)
+            ?? await _context.Set<Statistic>()
+                .Where(x => x.Key == key)
+                .FirstOrDefaultAsync(ct);
+        if (stat is not null)
         {
             stat.Value = value;
 

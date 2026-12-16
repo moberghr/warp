@@ -85,7 +85,12 @@ internal static class MetricSinkWriter
 
         foreach (var row in rows)
         {
-            if (byName.TryGetValue(row.Name, out var current))
+            // A miss is asked for by the database's own comparison, which equates more than case (width, for example).
+            var current = byName.GetValueOrDefault(row.Name)
+                ?? await context.Set<MetricInstrument>()
+                    .Where(x => x.Name == row.Name)
+                    .FirstOrDefaultAsync(ct);
+            if (current is not null)
             {
                 Merge(current, row);
 

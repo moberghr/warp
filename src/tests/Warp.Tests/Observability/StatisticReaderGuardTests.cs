@@ -17,6 +17,7 @@ public sealed class StatisticReaderGuardTests
 
     private static readonly Dictionary<string, string> Exempt = new(StringComparer.Ordinal)
     {
+        ["BacklogSampler.SetStatisticAsync"] = "Matches the key in SQL only.",
         ["BridgeListenerStats.MarkAsync"] = "Matches the key in SQL only.",
         ["BridgeListenerStats.SetAsync"] = "Matches the key in SQL only.",
         ["BridgeQueueQueryService.BucketsAsync"] = "The name in these keys is a queue id, a lowercase hash of the exact address.",

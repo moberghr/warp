@@ -13,6 +13,7 @@ using Warp.Core.Data.Entities;
 using Warp.Core.Entities;
 using Warp.Core.Enums;
 using Warp.Core.Logging;
+using Warp.Core.Metrics;
 using Warp.Core.Services;
 using Warp.Tests.Fixtures;
 using Warp.Tests.Helpers;
@@ -271,6 +272,100 @@ public abstract class CounterKeyCollationTestsBase : IAsyncLifetime
         registered.CallLogRetentionCount.ShouldBe(7);
         registered.ConfigSummary.ShouldBe("registered");
         definitions.Count.ShouldBe(IsSqlServer() ? 1 : 2);
+    }
+
+    // SQL Server's default collation also equates a full-width letter with its ASCII one, which the in-memory comparer
+    // does not know: the stored definition is found by the database's own comparison.
+    [TimedFact]
+    public async Task PersistAdapterCalls_StoredNameFullWidth_CountsUnderTheStoredDefinition()
+    {
+        var seed = _fixture.CreateContext();
+        seed.Set<AdapterDefinition>().Add(new AdapterDefinition { Name = "Payments", FirstSeenAt = DateTime.UtcNow, LastSeenAt = DateTime.UtcNow });
+        await seed.SaveChangesAsync(Ct);
+
+        await AdapterCallFlusher<TestContext>.PersistBatchAsync(
+            _fixture.CreateContext(),
+            [AdapterCall("\uFF30ayments")],
+            new AdapterRegistry(),
+            new WarpConfiguration(),
+            TimeProvider.System,
+            Ct);
+
+        await AssertWidthVariantsKeptAsync(calls: 1);
+    }
+
+    // Both spellings are new in one batch: its save fails, and record by record the second finds the first's definition.
+    [TimedFact]
+    public async Task PersistAdapterCalls_TwoNewNamesDifferingInWidth_KeepEveryCall()
+    {
+        await AdapterCallFlusher<TestContext>.PersistWithFallbackAsync(
+            _fixture.CreateContext,
+            [AdapterCall("Payments"), AdapterCall("\uFF30ayments")],
+            new AdapterRegistry(),
+            new WarpConfiguration(),
+            TimeProvider.System,
+            NullLogger.Instance,
+            Ct);
+
+        await AssertWidthVariantsKeptAsync(calls: 2);
+    }
+
+    [TimedFact]
+    public async Task SampleBacklog_StoredKeyFullWidth_UpdatesWithoutFailing()
+    {
+        await SeedStatisticAsync("qbacklog:\uFF2Frders:depth", 9);
+        await SeedJobAsync("Orders");
+
+        await new BacklogSampler<TestContext>(
+                new TestServerContext(_fixture.CreateContext()),
+                TimeProvider.System,
+                Options.Create(new WarpServerConfiguration()))
+            .ExecuteAsync(Ct);
+
+        var depths = (await ReadStatisticsAsync())
+            .Where(x => x.Key.EndsWith(":depth", StringComparison.Ordinal))
+            .ToList();
+        depths.Count.ShouldBe(IsSqlServer() ? 1 : 2);
+        depths.Sum(x => x.Value).ShouldBe(1);
+    }
+
+    [TimedFact]
+    public async Task UpsertInstruments_StoredNameFullWidth_MergesWithoutFailing()
+    {
+        var first = DateTime.UtcNow.AddHours(-1);
+        await MetricSinkWriter.UpsertInstrumentsAsync(_fixture.CreateContext(), [Instrument("\uFF4Frders.placed", first)], Ct);
+
+        await MetricSinkWriter.UpsertInstrumentsAsync(_fixture.CreateContext(), [Instrument("orders.placed", first.AddHours(1))], Ct);
+
+        var seen = await _fixture.CreateContext().Set<MetricInstrument>()
+            .Select(x => x.LastSeenAt)
+            .ToListAsync(Ct);
+        seen.Count.ShouldBe(IsSqlServer() ? 1 : 2);
+        seen.Max().ShouldBeGreaterThan(first.AddMinutes(30));
+    }
+
+    private static MetricInstrument Instrument(string name, DateTime seenAt)
+        => new()
+        {
+            Name = name,
+            Meter = "Shop",
+            Kind = MetricKind.Counter,
+            FirstSeenAt = seenAt,
+            LastSeenAt = seenAt,
+        };
+
+    private async Task AssertWidthVariantsKeptAsync(int calls)
+    {
+        var context = _fixture.CreateContext();
+        var logged = await context.Set<AdapterCallLog>()
+            .Select(x => x.AdapterName)
+            .ToListAsync(Ct);
+        logged.Count.ShouldBe(calls);
+        (await context.Set<AdapterDefinition>().CountAsync(Ct)).ShouldBe(IsSqlServer() ? 1 : 2);
+        if (IsSqlServer())
+        {
+            logged.ShouldAllBe(x => string.Equals(x, "Payments", StringComparison.Ordinal));
+        }
     }
 
     private static AdapterCallRecord AdapterCall(string adapter)

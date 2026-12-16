@@ -326,7 +326,12 @@ internal sealed class AdapterCallFlusher<TContext> : DrainService<AdapterCallRec
 
         foreach (var group in spellings)
         {
-            byName.TryGetValue(group.Key, out var definition);
+            // The comparer knows the common equal spellings only. Before inserting, the database is asked by its own
+            // comparison (width, for example), or the insert fails on the unique index and the calls are dropped.
+            var definition = byName.GetValueOrDefault(group.Key)
+                ?? await context.Set<AdapterDefinition>()
+                    .Where(x => x.Name == group.Key)
+                    .FirstOrDefaultAsync(ct);
             var optionsName = OptionsSpelling(registry, group, definition?.Name);
 
             // Non-secret config summary + group label registered at AddAdapter time; both null for ad-hoc
