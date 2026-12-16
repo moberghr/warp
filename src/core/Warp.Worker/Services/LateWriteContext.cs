@@ -10,10 +10,8 @@ namespace Warp.Worker.Services;
 // The server context a host's stop opens for what a handler that outlives it still has to write (#446).
 internal static class LateWriteContext
 {
-    /// <summary>
-    /// Leases a context that keeps working once the host's service provider is disposed. Disposing the returned
-    /// scope gives it back.
-    /// </summary>
+    // Leases a context that keeps working once the host's service provider is disposed. Disposing the returned
+    // scope gives it back.
     public static IServiceScope Open(IServiceScopeFactory scopeFactory, out DbContext context)
     {
         var scope = scopeFactory.CreateScope();
