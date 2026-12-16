@@ -80,6 +80,26 @@ public abstract class TraceQueryTestsBase : IAsyncLifetime
     }
 
     [TimedFact]
+    public async Task GetTrace_TracedClientLog_IsPartOfTheTrace_ButATracedErrorIsNot()
+    {
+        var trace = Guid.NewGuid();
+        var basis = new DateTime(2026, 7, 27, 9, 0, 0, DateTimeKind.Utc);
+        var ctx = _fixture.CreateContext();
+
+        // A log with an explicit trace id (beforeSend or hand-made) is part of the trace; an error's is a guess by time.
+        ctx.Set<ClientEventLog>().Add(new ClientEventLog { Application = "shop", Type = ClientEventType.Log, Name = "info", TraceId = trace, Timestamp = basis, ReceivedAt = basis });
+        ctx.Set<ClientEventLog>().Add(new ClientEventLog { Application = "shop", Type = ClientEventType.Error, Name = "TypeError", TraceId = trace, Timestamp = basis.AddMilliseconds(1), ReceivedAt = basis });
+        await ctx.SaveChangesAsync(Ct);
+
+        var result = await new TraceQueryService<TestContext>(_fixture.CreateContext()).GetTrace(trace, Ct);
+
+        result.ShouldNotBeNull();
+        result!.ClientCount.ShouldBe(1);
+        result.Spans.ShouldHaveSingleItem().Status.ShouldBe(nameof(ClientEventType.Log));
+        result.ErrorCount.ShouldBe(0);
+    }
+
+    [TimedFact]
     public async Task GetTrace_JobSpan_UsesTerminalJobLogExecutionTiming()
     {
         var trace = Guid.NewGuid();

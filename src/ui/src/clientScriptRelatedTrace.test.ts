@@ -78,7 +78,17 @@ describe('the trace id of a request whose page set its own traceparent', () => {
     expect(error.traceId).toBe(own);
   });
 
-  it.each(['not-a-trace', `00-${'0'.repeat(32)}-00f067aa0ba902b7-01`])('is not reported when the header is invalid: %s', async (traceparent) => {
+  it.each([
+    'not-a-trace',
+    `00-${'0'.repeat(32)}-00f067aa0ba902b7-01`,
+    'ff-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01',
+    `00-4bf92f3577b34da6a3ce929d0e0e4736-${'0'.repeat(16)}-01`,
+    '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7',
+    '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-1',
+    '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01-extra',
+    '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b-01',
+    '01-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01x',
+  ])('is not reported when the header is invalid: %s', async (traceparent) => {
     const page = openPage();
     await page.call('/api/checkout', 500, { traceparent });
 
@@ -89,7 +99,25 @@ describe('the trace id of a request whose page set its own traceparent', () => {
   });
 });
 
+describe('the trace id of a request whose page set a header of a later version', () => {
+  it('is the one in that header, whatever follows the flags', async () => {
+    const page = openPage();
+    const own = '4bf92f3577b34da6a3ce929d0e0e4736';
+    await page.call('/api/checkout', 500, { traceparent: `01-${own}-00f067aa0ba902b7-01-more` });
+
+    expect((await page.fail()).error.traceId).toBe(own);
+  });
+});
+
 describe('the trace an error is possibly related to', () => {
+  it('is missing when a later failure had no usable trace', async () => {
+    const page = openPage();
+    await page.call('/api/checkout', 500);
+    await page.call('/api/cart', 503, { traceparent: 'not-a-trace' });
+
+    expect((await page.fail()).error.traceId).toBeUndefined();
+  });
+
   it('is the one of the request that just failed', async () => {
     const page = openPage();
     await page.call('/api/checkout', 500);

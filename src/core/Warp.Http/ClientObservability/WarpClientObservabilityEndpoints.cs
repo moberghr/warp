@@ -183,8 +183,8 @@ public static class WarpClientObservabilityEndpoints
 
         var session = ReadString(envelope!.Session);
 
-        // The release is the application's own word, kept whole or not at all: a redacted copy would list one release twice.
-        var release = KeptWhole(ReadString(envelope.Release), urls);
+        // The release is the application's own word, kept whole or not at all: a redacted or cut copy would list one release twice.
+        var release = FitsWhole(KeptWhole(ReadString(envelope.Release), urls), 128);
 
         var recorder = ctx.RequestServices.GetService<IClientEventRecorder>();
         var time = ctx.RequestServices.GetRequiredService<TimeProvider>();
@@ -197,7 +197,7 @@ public static class WarpClientObservabilityEndpoints
         var batch = new BatchContext(
             application,
             Truncate(urls.RedactText(session), 128),
-            Truncate(release, 128),
+            release,
             remoteIp,
             Truncate(urls.RedactText(userAgent), 1024),
             urls,
@@ -257,6 +257,9 @@ public static class WarpClientObservabilityEndpoints
     // redacted: the redacted text would be a second spelling of the same name or release.
     private static string? KeptWhole(string? text, ClientUrlRedaction urls) =>
         string.Equals(urls.RedactText(text), text, StringComparison.Ordinal) ? text : null;
+
+    private static string? FitsWhole(string? text, int maxBytes) =>
+        text is null || Encoding.UTF8.GetByteCount(text) <= maxBytes ? text : null;
 
     // One event a client got wrong must not cost the rest of the batch. It is dropped whole: storing what could not
     // be redacted is the one thing not to fall back to.

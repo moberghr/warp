@@ -466,6 +466,12 @@ public static class WarpClientScript
   // client requests stitch to the server work they triggered — the unified client<->server timeline.
   function hex(n) { var s = ''; for (var i = 0; i < n; i++) { s += Math.floor(Math.random() * 16).toString(16); } return s; }
   function sameOrigin(u) { try { return new URL(u, baseUrl()).origin === location.origin; } catch (e) { return false; } }
+  // The trace id of a complete, valid W3C traceparent (version not ff, ids not all zero, nothing after version 00's flags).
+  function ownTraceId(v) {
+    var m = /^([0-9a-f]{2})-([0-9a-f]{32})-([0-9a-f]{16})-[0-9a-f]{2}(-|$)/.exec(v);
+    if (!m || m[1] === 'ff' || /^0+$/.test(m[2]) || /^0+$/.test(m[3]) || (m[1] === '00' && m[4])) { return null; }
+    return m[2];
+  }
   if (captureRequests && typeof fetch === 'function') {
     var nativeFetch = fetch;
     window.fetch = function (input, init) {
@@ -473,13 +479,14 @@ public static class WarpClientScript
       var reqUrl = typeof input === 'string' ? input : (input && input.url) || '';
       var method = (init.method || (typeof input !== 'string' && input.method) || 'GET').toUpperCase();
       var traceId = null;
-      if (sameOrigin(reqUrl)) {
+      var local = sameOrigin(reqUrl);
+      if (local) {
         traceId = hex(32);
         try {
           var headers = new Headers(init.headers || (typeof input !== 'string' && input.headers) || undefined);
           // A page with tracing of its own keeps its header: the server follows that trace, so that id is the one to report.
           var own = headers.get('traceparent');
-          if (own) { traceId = (/^[0-9a-f]{2}-(?!0{32})([0-9a-f]{32})-/.exec(own) || [])[1] || null; }
+          if (own) { traceId = ownTraceId(own); }
           else { headers.set('traceparent', '00-' + traceId + '-' + hex(16) + '-01'); }
           // Propagate the session id as W3C baggage (OTel session.id) so the server stamps it on the request
           // and on every job it spawns — the session threads all the way down.
@@ -493,7 +500,8 @@ public static class WarpClientScript
         crumb('fetch', method + ' ' + crumbUrl(reqUrl) + ' -> ' + status);
         // Never record posts to the ingest endpoint itself (feedback loop).
         if (reqUrl.indexOf(endpoint) === -1) {
-          if (traceId && !aborted && (status === 0 || status >= 500)) { failedCall = { traceId: traceId, at: Date.now() }; }
+          // The latest failure decides, also when it has no usable trace: an older one is no longer the likely cause.
+          if (local && !aborted && (status === 0 || status >= 500)) { failedCall = traceId ? { traceId: traceId, at: Date.now() } : null; }
           var pathOnly = reqUrl; try { pathOnly = new URL(reqUrl, baseUrl()).pathname; } catch (e) { }
           enqueue({ type: 'request', name: method, value: Math.round(dur), url: pathOnly, traceId: traceId || undefined, props: { status: status } });
         }

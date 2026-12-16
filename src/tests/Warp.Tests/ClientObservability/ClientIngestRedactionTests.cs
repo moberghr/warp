@@ -185,6 +185,21 @@ public sealed class ClientIngestRedactionTests
         host.Records.Select(x => x.Release).ShouldBe([null, "2026.12.1"]);
     }
 
+    [Fact]
+    public async Task Post_ReleaseLongerThan128Bytes_IsDropped_AndOneOf128BytesKeptWhole()
+    {
+        await using var host = await ClientIngestTestHost.StartAsync();
+        var fits = new string('a', 128);
+
+        // 128 characters but 129 UTF-8 bytes: a cut copy would be a second spelling of the release.
+        var tooLong = "é" + new string('a', 127);
+
+        await host.PostAsync($$"""{"release":"{{fits}}","events":[{"type":"log","message":"x"}]}""");
+        await host.PostAsync($$"""{"release":"{{tooLong}}","events":[{"type":"log","message":"x"}]}""");
+
+        host.Records.Select(x => x.Release).ShouldBe([fits, null]);
+    }
+
     [Theory]
     [InlineData("fetch", "GET /success/SECRET1?x=1 -> 200")]
     [InlineData("navigation", "/success/SECRET1")]
