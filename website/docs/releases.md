@@ -84,16 +84,6 @@ Clicking a frontend opens its own page: errors and error-free sessions against t
 - **API, additive:** `IClientApplicationQueryService`, `GET {prefix}/api/client/overview` and `GET {prefix}/api/client/issues/{fingerprint}/events`. `ErrorFingerprint.ComputeForOccurrence` gives the issue an occurrence belongs to.
 - **API, additive:** `ErrorGroupDetailModel.Releases` (`releases` in the JSON of `GET {prefix}/api/issues/{fingerprint}`).
 
-### Migration (Unreleased)
-
-**Additive.** Generate it with `dotnet ef migrations add <Name>` and apply it before any process of this release starts: an older process ignores the new column and table, a new one fails without them.
-
-- A nullable `Fingerprint` column (string, 64) on the client event table (`ClientEventLog`), and an index on `Application`, `Fingerprint`, `Timestamp`. No backfill.
-- The index on `Application`, `Timestamp` of the same table is replaced by one that also includes `Type`, `SessionId` and `Release`, so a frontend's page counts sessions (and on SQL Server lists errors) without reading the events themselves. SQLite has no such indexes and keeps the old one.
-- A new table `ErrorGroupRelease`: `Id`, `ErrorGroupId` (foreign key to `ErrorGroup`, cascade delete), `Application`, `Release`, `FirstSeenAt`, with an index on `ErrorGroupId`.
-
-The client event table holds at most `ClientEventLogRetentionCount` events per application, but building the indexes blocks writes to it meanwhile; events that arrive then wait in memory, and are dropped if the build outlasts the database command timeout or the buffer fills.
-
 **Client observability: keep secrets in URLs out of what is stored.** A public page such as `/success/{key}` carries a secret in its path, and the browser script recorded it: in the page and request URLs, in breadcrumbs, and in error messages and stacks. `RedactedKeys` did not cover any of them ([Secrets in URLs](./features/client-observability.md#secrets-in-urls)).
 
 - **URL patterns.** `o.RedactUrl("/success/{key}")` stores every matching URL as the pattern. The script applies it before it sends an event, and the ingest endpoint applies it again to every field before anything is counted, metered or stored, so an old cached script or a hand-made request cannot bypass it. Without patterns, page and request URLs are stored as before.
@@ -124,6 +114,20 @@ The client event table holds at most `ClientEventLogRetentionCount` events per a
 **Fix: the columns of dashboard tables no longer move while the times tick.** A label such as "9 seconds ago" changes length as it counts, and the tables sized their columns from it, so the columns shifted every few seconds, most visibly on the Applications page. Time columns now keep room for the longest label. The instance tables on the Applications pages also have fixed column widths, so the columns line up across applications; a long instance name, version or environment is cut off, with the full text on hover.
 
 **Dashboard: Issues is a top-level page, and the dashboard shows open issues and health.** Issues moved out of the Health menu onto the nav bar beside Dashboard and Jobs, with a red badge counting the open issues (unresolved, 4xx status-code groups left out; hidden at zero). The dashboard page opens with two new cards: **Open issues** (the five most recently active, each linking to its issue) and **Health** (applications with fewer live instances than registered ones, and servers whose heartbeat stopped: all of them when no application reports, otherwise the ones that name no application; and, with SLOs enabled, the objectives that are Breaching or Warning). A refresh that fails after a card has loaded withdraws its all-clear line instead of leaving it green. Both read the existing endpoints with the rules the Issues, Applications and SLO pages already use; the badge and the Open issues card share one request (`GET {prefix}/api/issues?status=1&kind=1&pageSize=5`, every 30 seconds). URLs are unchanged. A host menu layout (`ConfigureMenu`) still decides where Issues goes: it renders where the layout names `WarpDashboardPage.Issues`, or in the overflow group when the layout leaves it out, and a group that holds it shows the open-issue count on its trigger. The search box in the header gives up its width before the nav does on a narrow desktop window. The Issues list now asks the server for exception groups while **Show 4xx** is off, so its rows are the ones the badge counts. The count tiles at the top of the dashboard (Enqueued, Processing, Scheduled, Failed, Messages, Batches and Dropped (24h)) are gone: the nav bar shows the enqueued and failed job counts beside Jobs and the message and batch counts on the Workloads menu, the per-state counts (Processing and Scheduled among them) are in the Jobs page's sidebar, and dropped records stay on the [System counters](./dashboard/health/counters/system.md) page. One additive API change: each row of `GET {prefix}/api/servers` (and `GET {prefix}/api/servers/{id}`) carries `application`, the server's `ApplicationName` or null (`ServerModel.Application`). No migration, no configuration change.
+
+### Migration (Unreleased)
+
+**Additive.** Generate it with `dotnet ef migrations add <Name>` and apply it before any process of this release starts: an older process ignores the new column and table, a new one fails without them.
+
+- A nullable `Fingerprint` column (string, 64) on the client event table (`ClientEventLog`), and an index on `Application`, `Fingerprint`, `Timestamp`. No backfill.
+- The index on `Application`, `Timestamp` of the same table is replaced by one that also includes `Type`, `SessionId` and `Release`, so a frontend's page counts sessions (and on SQL Server lists errors) without reading the events themselves. SQLite cannot include columns in an index and keeps the plain one.
+- A new table `ErrorGroupRelease`: `Id`, `ErrorGroupId` (foreign key to `ErrorGroup`, cascade delete), `Application`, `Release`, `FirstSeenAt`, with an index on `ErrorGroupId`.
+
+What the statements lock, while they run:
+
+- Adding the nullable column and creating the new table only change the catalog: a short exclusive lock, no rewrite of the rows.
+- Building an index lets the table be read but makes writes to it wait: a `SHARE` lock on PostgreSQL, a shared table lock on SQL Server, and the database's single write lock on SQLite, which holds up every write to that database file. The replaced index is dropped first, so reads by application have no index until its new one is built.
+- The table holds at most `ClientEventLogRetentionCount` events per application, so the builds are short, but events that arrive meanwhile wait in memory and are dropped if the build outlasts the database command timeout or the buffer fills. On a large table you can edit the generated migration to build the indexes `CONCURRENTLY` (PostgreSQL, outside a transaction) or `WITH (ONLINE = ON)` (SQL Server editions that support it).
 
 ## 9.1.0
 
