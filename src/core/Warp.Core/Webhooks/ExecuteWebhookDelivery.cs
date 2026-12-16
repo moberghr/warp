@@ -9,6 +9,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Warp.Core.Adapters;
+using Warp.Core.Data;
 using Warp.Core.Data.Entities;
 using Warp.Core.Enums;
 using Warp.Core.Handlers;
@@ -194,6 +195,11 @@ internal sealed class ExecuteWebhookDeliveryHandler<TContext> : IJobHandler<Exec
         {
             return;
         }
+
+        // The subscriber may answer after the host has stopped and disposed its services (#446): the outcome is then
+        // written on this context, which must not need anything from them, or the row stays Pending and the
+        // stuck-delivery sweep sends a delivered event again. No database call.
+        LateWriteSetUp.Prepare(_context);
 
         var attempt = await TryDeliverAsync(delivery, cancellationToken);
 
