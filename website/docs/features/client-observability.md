@@ -32,38 +32,72 @@ Each event on the stream opens to a full detail view — message, stack, redacte
 
 ## Setup
 
-Two steps: register the pipeline inside the `AddWarp` lambda, and map the ingest endpoint.
+1. Map the endpoint in the app that serves your pages. It must call `AddWarp` or `AddWarpServer`:
+
+   ```csharp
+   app.MapWarpClientObservability();
+   ```
+
+   Inside `MapGroup("/api")` the path starts with the group's prefix (`/api/warp/ingest/client.js`); the Applications page gives the tag with it.
+
+2. Add the script tag to your pages. `data-app` names the application:
+
+   ```html
+   <script src="/warp/ingest/client.js" data-app="shop-web"></script>
+   ```
+
+That is all. The script captures errors and web vitals by itself, keeps a breadcrumb trail, and gives you `window.warp.log(...)` and `window.warp.track(...)`. It sends events in batches, on an interval and when the page is hidden. They appear on the dashboard's **Client** page.
+
+### Pages on another origin
+
+If your pages are on `https://shop.example.com` and the endpoint is on `https://api.example.com`, use the full URL in the script tag (`src="https://api.example.com/warp/ingest/client.js"`) and allow the site in the app that has the endpoint:
 
 ```csharp
-builder.Services.AddWarp<AppDbContext>(opt =>
-{
-    opt.UsePostgreSql();
-
-    opt.AddClientObservability(o =>
-    {
-        o.AddIngestKey("shop-web", "pk_live_abc123");   // a public write-only DSN key → the trusted app name
-        o.AllowedOrigins.Add("https://shop.example.com");
-        o.CaptureRemoteIp = false;                       // IP is PII — opt in explicitly
-    });
-});
-
-var app = builder.Build();
-app.UseRouting();
-app.MapWarpClientObservability();   // POST /warp/ingest  +  GET /warp/ingest/client.js
+opt.AddClientObservability(o => o.AllowOrigin("https://shop.example.com"));
 ```
 
-Then include the shipped script on your pages:
+If you call `AddClientObservability` already, add `o.AllowOrigin(...)` inside it; a second call adds to the first. The same host with another scheme or port is another origin: a page on `http://shop.example.com` needs the line too when the endpoint is on `https://shop.example.com`.
 
-```html
-<script src="https://shop.example.com/warp/ingest/client.js"
-        data-key="pk_live_abc123"
-        data-release="1.4.2"
-        data-sample-rate="1.0"></script>
-```
+The origin check stops other websites from sending events through their visitors' browsers. It does not stop a script, which can claim any origin and any name. The check runs before the request body is read, and a rate limit per IP address, size limits and a limit on the number of names bound what a script can do. Treat the events as what visitors say, not as fact.
 
-That's it — the script auto-captures errors and web vitals, keeps a breadcrumb trail, and exposes `window.warp.log(...)` / `window.warp.track(...)`. It batches events and flushes via `fetch(keepalive)` / `sendBeacon` on an interval and on page hide.
+## Advanced
+
+### Script tag attributes
+
+| Attribute | What it does |
+|---|---|
+| `data-app` | The application name: 1 to 100 letters (a-z), digits, spaces, dots, underscores and hyphens, with a letter or digit at both ends. Case does not matter: names are stored and shown in lowercase. Without it the dashboard shows the page's host, marked **Unnamed**. |
+| `data-release` | Your version, to compare releases. |
+| `data-sample-rate` | The share of sessions that send events, from `0.0` to `1.0` (default `1.0`). |
+
+The attributes that switch a capture off are under [Record less on a public site](#record-less-on-a-public-site).
 
 The script is served with `Cache-Control: no-cache` and an `ETag`, so a browser checks for a newer copy on each page load and downloads it only when it changed. It carries this server's URL patterns and capture switches (both below), so a change to them reaches browsers with the next page load after your deploy.
+
+A name you add later applies to new events. Events already stored stay under the host until they age out (`ClientEventLogRetention`, 7 days by default).
+
+### When nothing arrives
+
+The **Applications** page shows the requests refused in the last 24 hours, by origin and reason. Counts are kept by the hour, so the window starts at the beginning of the hour 24 hours ago. On SQL Server without `READ_COMMITTED_SNAPSHOT`, a count read while it is being folded into the totals can briefly show twice. The page says an origin is "allowed since" only when the process that serves the dashboard also maps the endpoint; elsewhere it cannot know, and it shows the line to add where the endpoint is mapped. The meter `warp.client.requests.rejected` counts them by reason.
+
+| Reason | Answer | What to do |
+|---|---|---|
+| The origin is not allowed | 403, or no CORS grant at the preflight | `AllowOrigin`, if it is your site |
+| No origin was sent | 403 | Browsers send one; another client must set the `Origin` header |
+| The name in `data-app` is not valid | 400 | See the attribute table |
+| Too many different names | 403 | Raise `MaxFrontendNames` (50). Each process counts the names it saw in the last hour |
+| Rate limit, size, invalid JSON | 429, 413, 400 | `RateLimitPerMinute`, `MaxIngestBytes` |
+| Unknown ingest key | 401 | Remove `data-key` |
+
+A full buffer in the server drops events without refusing the request, and counts them in `warp.client.events.dropped`.
+
+### Ingest keys (obsolete)
+
+Earlier versions required a key: `o.AddIngestKey(name, key)` and `data-key` on the script tag. `AddIngestKey` and `IngestKeys` are obsolete and will be removed in a later major version. Until then they work as before: a configured key decides the name, whatever `data-app` says, and an unknown key is refused.
+
+A key's name may not start with `~`, which marks a frontend without a name, and two keys' names may not differ only in case: the app fails at startup with a message naming them.
+
+To move, replace `data-key="…"` with `data-app="<the same name>"`. A `data-app` that matches a configured key's name in any case is stored with the key's spelling, so the history stays together., allow the origin if the pages are on another one, and then remove `AddIngestKey`. The name stays the same, so the history does too.
 
 ## Secrets in URLs
 
@@ -74,7 +108,6 @@ Register the paths that carry a secret:
 ```csharp
 opt.AddClientObservability(o =>
 {
-    o.AddIngestKey("shop-web", "pk_live_abc123");
     o.RedactUrl("/success/{key}");
     o.RedactUrl("/api/orders/public/{key}/{**rest}");
 });
@@ -85,7 +118,7 @@ A matching URL is replaced by the pattern: `/success/Zk3x9` is stored as `/succe
 - **In the browser**, before the event is sent, so the script does not send the secret.
 - **At ingest**, before anything is counted, metered or stored, under every [sink](./observability-sinks.md). An old cached script or a hand-made request does not get past it.
 
-At ingest it covers every text the browser sends: the URL, the message and stack, breadcrumbs, event and error names (which become counter keys), log levels, the release and session id, and property names and values at any depth. [Issues](./error-grouping.md) are built from the redacted event.
+At ingest it covers every text the browser sends: the URL, the message and stack, breadcrumbs, event and error names (which become counter keys), log levels, the release and session id, the name in `data-app` (if it repeats a secret, the page is shown by its host instead), and property names and values at any depth. [Issues](./error-grouping.md) are built from the redacted event.
 
 ### The value is removed, not only the URL
 
@@ -175,7 +208,7 @@ The statements use the default schema; adapt them to your own schema and naming 
 `window.warp.beforeSend` sees every event before it is sent. Return the event, changed or not, to send it. Anything else (`null`, or no return value) drops it, and so does a hook that throws.
 
 ```html
-<script src="https://shop.example.com/warp/ingest/client.js" data-key="pk_live_abc123"></script>
+<script src="/warp/ingest/client.js" data-app="shop-web"></script>
 <script>
   window.warp.beforeSend = function (event) {
     if (event.type === 'error' && /ResizeObserver/.test(event.message)) { return null; }
@@ -199,15 +232,6 @@ An event has `type` (`error`, `vital`, `log`, `event` or `request`), `url`, `ts`
 
 All three are on by default. The option applies to every page the server serves the script to. With the first two off, the ingest endpoint also ignores request events and breadcrumbs, so an older cached script cannot add them. The attribute turns a feature off for one site when several share the endpoint; it cannot turn on what the server turned off.
 
-## The public endpoint (a hostile client)
-
-The ingest endpoint is browser-facing, so it's guarded accordingly:
-
-- **Auth is a public DSN key.** You can't hide a secret in a bundle, so the key is *write-only*: it identifies the app and authorizes writes, never reads. The endpoint maps the key to a **trusted** application name server-side — the browser can't spoof another app's identity. Unknown key → 401.
-- **CORS allowlist** — only configured origins may post; others get 403.
-- **In-memory rate limit** per caller **IP** (the DSN key is public, so IP is the meaningful abuse dimension), checked before the body is read; never DB-backed — a browser beacon must not touch the database on the request path — plus hard payload-size and batch-size caps. Over-limit is dropped, never queued.
-- **Lossy** — a full ingest buffer drops the event (and increments `warp.client.events.dropped`); the browser is never blocked or failed.
-
 ## Storage: bounded rows, durable trends
 
 Two tiers, so the database never grows unbounded:
@@ -221,11 +245,11 @@ Browser payloads are PII-dense, so capture is tiered and host-owned (§1.2): cal
 
 ## Sinks
 
-`o.Sink` selects where events go ([observability sinks](./observability-sinks.md)): `Database` (default) / `Both` write rows + the dashboard works; `Otel` skips the DB entirely and the always-on meters (`warp.client.events`, `warp.client.vitals`, `warp.client.events.dropped`) carry the data to your collector.
+`o.Sink` selects where events go ([observability sinks](./observability-sinks.md)): `Database` (default) / `Both` write rows + the dashboard works; `Otel` skips the DB entirely and the always-on meters (`warp.client.events`, `warp.client.vitals`, `warp.client.events.dropped`, `warp.client.requests.rejected`) carry the data to your collector.
 
 ## Multi-application
 
-Each ingest key maps to an application name, so a frontend app has a name of its own on the **Client** pages. It is not on the [Applications](./applications.md) roster: that lists running processes (servers, and other instances that send a heartbeat), and a browser is not one. Per-type event counts are sliced per app; vital percentiles and top-error lists are global in v1.
+A frontend has an application name of its own on the **Client** pages (`data-app`). It is not on the [Applications](./applications.md) roster: that lists running processes (servers, and other instances that send a heartbeat), and a browser is not one. Per-type event counts are sliced per app; vital percentiles and top-error lists are global in v1.
 
 ## Session correlation (client ↔ server)
 

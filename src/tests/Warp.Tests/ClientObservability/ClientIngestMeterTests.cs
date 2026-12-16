@@ -40,14 +40,15 @@ public sealed class ClientIngestMeterTests : IAsyncLifetime
         builder.Services.AddSingleton(TimeProvider.System);
         builder.Services.Configure<WarpClientObservabilityOptions>(o =>
         {
-            o.AddIngestKey(_application, "pk_test");
-            o.AllowedOrigins.Add(Origin);
+            o.AllowOrigin(Origin);
             o.MaxEventsPerBatch = 10;
             o.RateLimitPerMinute = 100;
         });
         builder.Services.AddSingleton(x => new ClientIngestRateLimiter(
             x.GetRequiredService<IOptions<WarpClientObservabilityOptions>>().Value.RateLimitPerMinute,
             x.GetRequiredService<TimeProvider>()));
+        builder.Services.AddSingleton<ClientFrontends>();
+        builder.Services.AddSingleton<ClientIngestRejections>();
 
         // Deliberately NO IClientEventRecorder — the Otel-only shape.
         _app = builder.Build();
@@ -73,6 +74,7 @@ public sealed class ClientIngestMeterTests : IAsyncLifetime
 
         await PostAsync(new
         {
+            app = _application,
             events = new object[]
             {
                 new { type = "error", name = "TypeError", message = "boom" },
@@ -92,7 +94,6 @@ public sealed class ClientIngestMeterTests : IAsyncLifetime
     private async Task PostAsync(object payload)
     {
         var request = new HttpRequestMessage(HttpMethod.Post, Path) { Content = JsonContent.Create(payload) };
-        request.Headers.Add("x-warp-key", "pk_test");
         request.Headers.Add("Origin", Origin);
 
         (await _client.SendAsync(request, Xunit.TestContext.Current.CancellationToken)).EnsureSuccessStatusCode();

@@ -69,7 +69,7 @@ public class WarpDashboardOptions
     /// <summary>Shows the <b>Endpoints</b> nav item regardless of whether <c>AddEndpointObservability()</c> ran here.</summary>
     public WarpDashboardOptions ShowEndpoints(bool show = true) => Declare(x => x.Endpoints = show);
 
-    /// <summary>Shows the <b>Client</b> nav item regardless of whether <c>AddClientObservability()</c> ran here.</summary>
+    /// <summary>Shows the <b>Client</b> nav item regardless of whether this process maps the ingest endpoint.</summary>
     public WarpDashboardOptions ShowClient(bool show = true) => Declare(x => x.Client = show);
 
     /// <summary>Shows the <b>SLOs</b> nav item regardless of whether <c>AddSlo()</c> ran in this process.</summary>

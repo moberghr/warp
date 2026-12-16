@@ -176,12 +176,11 @@ builder.Services.AddWarp<TestContext>(options =>
     });
 
     // === Client (frontend) observability — errors / logs / web-vitals / custom events from the demo SPA ===
-    // The demo page at /client-demo loads the shipped client.js with this DSN key; the key maps to its own
-    // application ("warp-demo-spa"), so the browser shows as a third app on the Applications + Client pages.
-    // The page is served same-origin, so no AllowedOrigins entry is needed.
+    // The demo page at /client-demo loads the shipped client.js with data-app="warp-demo-spa", so the browser
+    // shows as a third app on the Applications + Client pages.
+    // The page is on the endpoint's own origin, so MapWarpClientObservability() is enough; this call only sets an option.
     options.AddClientObservability(o =>
     {
-        o.AddIngestKey("warp-demo-spa", "pk_demo_spa");
         o.CaptureRemoteIp = true;   // demo: surface the caller IP in the event drawer (PII — opt-in, §1.2)
     });
 });
