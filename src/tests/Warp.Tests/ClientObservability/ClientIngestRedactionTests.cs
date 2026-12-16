@@ -1,3 +1,4 @@
+using System.Diagnostics.Metrics;
 using System.Net;
 using System.Text.Json;
 using Shouldly;
@@ -95,6 +96,75 @@ public sealed class ClientIngestRedactionTests
 
         Crumbs(host).ShouldBe(["[unreadable]", "/success/{key}"]);
         host.Records[0].Properties!.ShouldContain("yes");
+    }
+
+    [Theory]
+    [InlineData("""{"type":"\ud83d","data":"/success/SECRET"}""")]
+    [InlineData("""{"ty\ud83d":"x","data":"/success/SECRET"}""")]
+    public async Task Post_UnpairedSurrogateInABreadcrumbTypeOrName_DoesNotFailTheBatch(string crumb)
+    {
+        await using var host = await ClientIngestTestHost.StartAsync(x => x.RedactUrl("/success/{key}"));
+
+        await host.PostAsync($$"""{"events":[{"type":"error","breadcrumbs":[{{crumb}}]}]}""");
+
+        Crumbs(host).ShouldBe(["/success/{key}"]);
+    }
+
+    [Fact]
+    public async Task Post_OneEventCannotBeRead_IsDroppedAndCountedAndTheRestIsKept()
+    {
+        var dropped = 0L;
+        using var listener = new MeterListener
+        {
+            InstrumentPublished = (instrument, meterListener) =>
+            {
+                if (string.Equals(instrument.Name, "warp.client.events.dropped", StringComparison.Ordinal))
+                {
+                    meterListener.EnableMeasurementEvents(instrument);
+                }
+            },
+        };
+        listener.SetMeasurementEventCallback<long>((_, value, _, _) => Interlocked.Add(ref dropped, value));
+        listener.Start();
+        await using var host = await ClientIngestTestHost.StartAsync(x => x.RedactUrl("/success/{key}"));
+
+        await host.PostAsync("""{"events":[{"type":"log","message":"first"},null,{"type":"log","message":"last"}]}""");
+
+        host.Records.Select(x => x.Message).ShouldBe(["first", "last"]);
+        dropped.ShouldBeGreaterThanOrEqualTo(1);
+    }
+
+    [Fact]
+    public async Task Post_UserAgentHoldsAUrl_IsRedacted()
+    {
+        await using var host = await ClientIngestTestHost.StartAsync(x => x.RedactUrl("/success/{key}"));
+        host.Client.DefaultRequestHeaders.TryAddWithoutValidation("User-Agent", "App/1.0 (https://shop.example/success/SECRET)");
+
+        await host.PostAsync("""{"events":[{"type":"log","message":"x"}]}""");
+
+        host.Records.ShouldHaveSingleItem().UserAgent.ShouldBe("App/1.0 (https://shop.example/success/{key}");
+    }
+
+    [Fact]
+    public async Task Post_RelativeFetchBreadcrumbFromAnOlderScript_IsCoveredByAPatternForTheEndOfThePath()
+    {
+        await using var host = await ClientIngestTestHost.StartAsync(x => x.RedactUrl("/api/orders/public/{key}").RedactUrl("/public/{key}"));
+
+        await host.PostAsync("""{"events":[{"type":"error","breadcrumbs":[{"type":"fetch","data":"GET public/SECRET -> 200"}]}]}""");
+
+        Crumbs(host).ShouldBe(["GET public/{key} -> 200"]);
+    }
+
+    [Fact]
+    public async Task Post_RequestsSwitchedOff_LeavesFetchBreadcrumbsOut()
+    {
+        await using var host = await ClientIngestTestHost.StartAsync(x => x.CaptureRequests = false);
+
+        await host.PostAsync("""
+            {"events":[{"type":"error","breadcrumbs":[{"type":"fetch","data":"GET /api/orders -> 200"},{"type":"click","data":"A#x"}]}]}
+            """);
+
+        Crumbs(host).ShouldBe(["A#x"]);
     }
 
     [Fact]

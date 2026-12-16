@@ -11,31 +11,31 @@
   "rules": [
     {
       "template": "/api/orders/public/{key}/{**rest}",
-      "expression": "(?:\\\\?/|%(?:25)*2F)(?:a|%(?:25)*61|%(?:25)*41)(?:p|%(?:25)*70|%(?:25)*50)(?:i|%(?:25)*69|%(?:25)*49)(?:\\\\?/|%(?:25)*2F)+(?:o|%(?:25)*6F|%(?:25)*4F)(?:r|%(?:25)*72|%(?:25)*52)(?:d|%(?:25)*64|%(?:25)*44)(?:e|%(?:25)*65|%(?:25)*45)(?:r|%(?:25)*72|%(?:25)*52)(?:s|%(?:25)*73|%(?:25)*53)(?:\\\\?/|%(?:25)*2F)+(?:p|%(?:25)*70|%(?:25)*50)(?:u|%(?:25)*75|%(?:25)*55)(?:b|%(?:25)*62|%(?:25)*42)(?:l|%(?:25)*6C|%(?:25)*4C)(?:i|%(?:25)*69|%(?:25)*49)(?:c|%(?:25)*63|%(?:25)*43)(?:\\\\?/|%(?:25)*2F)+[^/?#\\x00-\\x20\"<>`]+(?:(?:\\\\?/|%(?:25)*2F)+[^?#\\x00-\\x20\"<>`]*)?"
+      "expression": "(?:\\\\?/|\\\\u002F|%(?:25)*2F)(?:a|%(?:25)*61|%(?:25)*41)(?:p|%(?:25)*70|%(?:25)*50)(?:i|%(?:25)*69|%(?:25)*49)(?:\\\\?/|\\\\u002F|%(?:25)*2F)+(?:o|%(?:25)*6F|%(?:25)*4F)(?:r|%(?:25)*72|%(?:25)*52)(?:d|%(?:25)*64|%(?:25)*44)(?:e|%(?:25)*65|%(?:25)*45)(?:r|%(?:25)*72|%(?:25)*52)(?:s|%(?:25)*73|%(?:25)*53)(?:\\\\?/|\\\\u002F|%(?:25)*2F)+(?:p|%(?:25)*70|%(?:25)*50)(?:u|%(?:25)*75|%(?:25)*55)(?:b|%(?:25)*62|%(?:25)*42)(?:l|%(?:25)*6C|%(?:25)*4C)(?:i|%(?:25)*69|%(?:25)*49)(?:c|%(?:25)*63|%(?:25)*43)(?:\\\\?/|\\\\u002F|%(?:25)*2F)+[^/?#\\x00-\\x20\"<>`]+(?:(?:\\\\?/|\\\\u002F|%(?:25)*2F)+[^?#\\x00-\\x20\"<>`]*)?"
     },
     {
       "template": "/invites/{team}/join/{code}",
-      "expression": "(?:\\\\?/|%(?:25)*2F)(?:i|%(?:25)*69|%(?:25)*49)(?:n|%(?:25)*6E|%(?:25)*4E)(?:v|%(?:25)*76|%(?:25)*56)(?:i|%(?:25)*69|%(?:25)*49)(?:t|%(?:25)*74|%(?:25)*54)(?:e|%(?:25)*65|%(?:25)*45)(?:s|%(?:25)*73|%(?:25)*53)(?:\\\\?/|%(?:25)*2F)+[^/?#\\x00-\\x20\"<>`]+(?:\\\\?/|%(?:25)*2F)+(?:j|%(?:25)*6A|%(?:25)*4A)(?:o|%(?:25)*6F|%(?:25)*4F)(?:i|%(?:25)*69|%(?:25)*49)(?:n|%(?:25)*6E|%(?:25)*4E)(?:\\\\?/|%(?:25)*2F)+[^/?#\\x00-\\x20\"<>`]+"
+      "expression": "(?:\\\\?/|\\\\u002F|%(?:25)*2F)(?:i|%(?:25)*69|%(?:25)*49)(?:n|%(?:25)*6E|%(?:25)*4E)(?:v|%(?:25)*76|%(?:25)*56)(?:i|%(?:25)*69|%(?:25)*49)(?:t|%(?:25)*74|%(?:25)*54)(?:e|%(?:25)*65|%(?:25)*45)(?:s|%(?:25)*73|%(?:25)*53)(?:\\\\?/|\\\\u002F|%(?:25)*2F)+[^/?#\\x00-\\x20\"<>`]+(?:\\\\?/|\\\\u002F|%(?:25)*2F)+(?:j|%(?:25)*6A|%(?:25)*4A)(?:o|%(?:25)*6F|%(?:25)*4F)(?:i|%(?:25)*69|%(?:25)*49)(?:n|%(?:25)*6E|%(?:25)*4E)(?:\\\\?/|\\\\u002F|%(?:25)*2F)+[^/?#\\x00-\\x20\"<>`]+"
     },
     {
       "template": "/files/archive/{token}",
-      "expression": "(?:\\\\?/|%(?:25)*2F)(?:f|%(?:25)*66|%(?:25)*46)(?:i|%(?:25)*69|%(?:25)*49)(?:l|%(?:25)*6C|%(?:25)*4C)(?:e|%(?:25)*65|%(?:25)*45)(?:s|%(?:25)*73|%(?:25)*53)(?:\\\\?/|%(?:25)*2F)+(?:a|%(?:25)*61|%(?:25)*41)(?:r|%(?:25)*72|%(?:25)*52)(?:c|%(?:25)*63|%(?:25)*43)(?:h|%(?:25)*68|%(?:25)*48)(?:i|%(?:25)*69|%(?:25)*49)(?:v|%(?:25)*76|%(?:25)*56)(?:e|%(?:25)*65|%(?:25)*45)(?:\\\\?/|%(?:25)*2F)+[^/?#\\x00-\\x20\"<>`]+"
+      "expression": "(?:\\\\?/|\\\\u002F|%(?:25)*2F)(?:f|%(?:25)*66|%(?:25)*46)(?:i|%(?:25)*69|%(?:25)*49)(?:l|%(?:25)*6C|%(?:25)*4C)(?:e|%(?:25)*65|%(?:25)*45)(?:s|%(?:25)*73|%(?:25)*53)(?:\\\\?/|\\\\u002F|%(?:25)*2F)+(?:a|%(?:25)*61|%(?:25)*41)(?:r|%(?:25)*72|%(?:25)*52)(?:c|%(?:25)*63|%(?:25)*43)(?:h|%(?:25)*68|%(?:25)*48)(?:i|%(?:25)*69|%(?:25)*49)(?:v|%(?:25)*76|%(?:25)*56)(?:e|%(?:25)*65|%(?:25)*45)(?:\\\\?/|\\\\u002F|%(?:25)*2F)+[^/?#\\x00-\\x20\"<>`]+"
     },
     {
       "template": "/success/{key}",
-      "expression": "(?:\\\\?/|%(?:25)*2F)(?:s|%(?:25)*73|%(?:25)*53)(?:u|%(?:25)*75|%(?:25)*55)(?:c|%(?:25)*63|%(?:25)*43)(?:c|%(?:25)*63|%(?:25)*43)(?:e|%(?:25)*65|%(?:25)*45)(?:s|%(?:25)*73|%(?:25)*53)(?:s|%(?:25)*73|%(?:25)*53)(?:\\\\?/|%(?:25)*2F)+[^/?#\\x00-\\x20\"<>`]+"
+      "expression": "(?:\\\\?/|\\\\u002F|%(?:25)*2F)(?:s|%(?:25)*73|%(?:25)*53)(?:u|%(?:25)*75|%(?:25)*55)(?:c|%(?:25)*63|%(?:25)*43)(?:c|%(?:25)*63|%(?:25)*43)(?:e|%(?:25)*65|%(?:25)*45)(?:s|%(?:25)*73|%(?:25)*53)(?:s|%(?:25)*73|%(?:25)*53)(?:\\\\?/|\\\\u002F|%(?:25)*2F)+[^/?#\\x00-\\x20\"<>`]+"
     },
     {
       "template": "/share/{**path}",
-      "expression": "(?:\\\\?/|%(?:25)*2F)(?:s|%(?:25)*73|%(?:25)*53)(?:h|%(?:25)*68|%(?:25)*48)(?:a|%(?:25)*61|%(?:25)*41)(?:r|%(?:25)*72|%(?:25)*52)(?:e|%(?:25)*65|%(?:25)*45)(?:\\\\?/|%(?:25)*2F)+[^?#\\x00-\\x20\"<>`]*"
+      "expression": "(?:\\\\?/|\\\\u002F|%(?:25)*2F)(?:s|%(?:25)*73|%(?:25)*53)(?:h|%(?:25)*68|%(?:25)*48)(?:a|%(?:25)*61|%(?:25)*41)(?:r|%(?:25)*72|%(?:25)*52)(?:e|%(?:25)*65|%(?:25)*45)(?:\\\\?/|\\\\u002F|%(?:25)*2F)+[^?#\\x00-\\x20\"<>`]*"
     },
     {
       "template": "/files/{id}",
-      "expression": "(?:\\\\?/|%(?:25)*2F)(?:f|%(?:25)*66|%(?:25)*46)(?:i|%(?:25)*69|%(?:25)*49)(?:l|%(?:25)*6C|%(?:25)*4C)(?:e|%(?:25)*65|%(?:25)*45)(?:s|%(?:25)*73|%(?:25)*53)(?:\\\\?/|%(?:25)*2F)+[^/?#\\x00-\\x20\"<>`]+"
+      "expression": "(?:\\\\?/|\\\\u002F|%(?:25)*2F)(?:f|%(?:25)*66|%(?:25)*46)(?:i|%(?:25)*69|%(?:25)*49)(?:l|%(?:25)*6C|%(?:25)*4C)(?:e|%(?:25)*65|%(?:25)*45)(?:s|%(?:25)*73|%(?:25)*53)(?:\\\\?/|\\\\u002F|%(?:25)*2F)+[^/?#\\x00-\\x20\"<>`]+"
     },
     {
       "template": "/café%20menu/{key}",
-      "expression": "(?:\\\\?/|%(?:25)*2F)(?:c|%(?:25)*63|%(?:25)*43)(?:a|%(?:25)*61|%(?:25)*41)(?:f|%(?:25)*66|%(?:25)*46)(?:\\u00E9|%(?:25)*C3%(?:25)*A9|%(?:25)*C3%(?:25)*89)(?:\\u0020|%(?:25)*20)(?:m|%(?:25)*6D|%(?:25)*4D)(?:e|%(?:25)*65|%(?:25)*45)(?:n|%(?:25)*6E|%(?:25)*4E)(?:u|%(?:25)*75|%(?:25)*55)(?:\\\\?/|%(?:25)*2F)+[^/?#\\x00-\\x20\"<>`]+"
+      "expression": "(?:\\\\?/|\\\\u002F|%(?:25)*2F)(?:c|%(?:25)*63|%(?:25)*43)(?:a|%(?:25)*61|%(?:25)*41)(?:f|%(?:25)*66|%(?:25)*46)(?:\\u00E9|%(?:25)*C3%(?:25)*A9|\\\\u00E9|%(?:25)*C3%(?:25)*89|\\\\u00C9)(?:\\u0020|%(?:25)*20|\\\\u0020)(?:m|%(?:25)*6D|%(?:25)*4D)(?:e|%(?:25)*65|%(?:25)*45)(?:n|%(?:25)*6E|%(?:25)*4E)(?:u|%(?:25)*75|%(?:25)*55)(?:\\\\?/|\\\\u002F|%(?:25)*2F)+[^/?#\\x00-\\x20\"<>`]+"
     }
   ],
   "urlInputs": [
@@ -193,43 +193,73 @@
       "name": "no match: literal is a longer word",
       "input": "/successful/5",
       "expected": "/successful/5"
+    },
+    {
+      "name": "dot segment",
+      "input": "/success/./SECRET",
+      "expected": "/success/{key}"
+    },
+    {
+      "name": "encoded dot segment",
+      "input": "/success/%2e/SECRET",
+      "expected": "/success/{key}"
+    },
+    {
+      "name": "parent segment",
+      "input": "/success/x/../SECRET",
+      "expected": "/success/{key}"
+    },
+    {
+      "name": "parent segment before the match",
+      "input": "https://shop.example/x/%2E%2e/success/SECRET?x=SECRET",
+      "expected": "https://shop.example/success/{key}"
+    },
+    {
+      "name": "parent segment that removes the secret",
+      "input": "/success/SECRET/../../orders",
+      "expected": "/success/{key}/../../orders"
+    },
+    {
+      "name": "dot segments without a match",
+      "input": "/orders/./5/../6",
+      "expected": "/orders/./5/../6"
     }
   ],
   "textInputs": [
     {
       "name": "message",
       "input": "Failed to load /success/SECRET: 404",
-      "expected": "Failed to load /success/{key}: 404"
+      "expected": "Failed to load /success/{key} 404"
     },
     {
       "name": "quoted",
       "input": "Failed to parse URL from '/success/SECRET'.",
-      "expected": "Failed to parse URL from '/success/{key}'."
+      "expected": "Failed to parse URL from '/success/{key}"
     },
     {
       "name": "Chrome stack line",
       "input": "    at pay (https://shop.example/success/SECRET:12:34)",
-      "expected": "    at pay (https://shop.example/success/{key}:12:34)"
+      "expected": "    at pay (https://shop.example/success/{key}"
     },
     {
       "name": "Firefox stack line",
       "input": "pay@https://shop.example/success/SECRET:12:34",
-      "expected": "pay@https://shop.example/success/{key}:12:34"
+      "expected": "pay@https://shop.example/success/{key}"
     },
     {
       "name": "stack line with a query",
       "input": "    at https://shop.example/success/SECRET?x=SECRET:12:34",
-      "expected": "    at https://shop.example/success/{key}:12:34"
+      "expected": "    at https://shop.example/success/{key}"
     },
     {
       "name": "several secrets",
       "input": "GET /success/SECRET then /api/orders/public/SECRET/items, then https://shop.example/success/SECRET?x=SECRET",
-      "expected": "GET /success/{key} then /api/orders/public/{key}/{**rest}, then https://shop.example/success/{key}"
+      "expected": "GET /success/{key} then /api/orders/public/{key}/{**rest} then https://shop.example/success/{key}"
     },
     {
       "name": "several secrets without a space",
       "input": "['/success/SECRET','/success/SECRET']",
-      "expected": "['/success/{key}/success/{key}']"
+      "expected": "['/success/{key}/success/{key}"
     },
     {
       "name": "JSON in a message",
@@ -239,7 +269,7 @@
     {
       "name": "escaped JSON in a message",
       "input": "\"{\\\"url\\\":\\\"/success/SECRET\\\"}\"",
-      "expected": "\"{\\\"url\\\":\\\"/success/{key}\\\"}\""
+      "expected": "\"{\\\"url\\\":\\\"/success/{key}\"}\""
     },
     {
       "name": "multiple lines",
@@ -259,7 +289,37 @@
     {
       "name": "fold is idempotent",
       "input": "at /success/{key}:1:2",
-      "expected": "at /success/{key}:1:2"
+      "expected": "at /success/{key}"
+    },
+    {
+      "name": "a secret that looks like a position",
+      "input": "at /success/2026-12-16T10:20:30 x",
+      "expected": "at /success/{key} x"
+    },
+    {
+      "name": "a secret that ends in punctuation",
+      "input": "open /success/SECRET!) now",
+      "expected": "open /success/{key} now"
+    },
+    {
+      "name": "a secret of punctuation only",
+      "input": "open /success/)]',;:.! now",
+      "expected": "open /success/{key} now"
+    },
+    {
+      "name": "the position after a longer path stays",
+      "input": "at https://shop.example/success/SECRET/app.js:12:34",
+      "expected": "at https://shop.example/success/{key}/app.js:12:34"
+    },
+    {
+      "name": "JSON with the separator as a Unicode escape",
+      "input": "{\"url\":\"\\u002fsuccess\\u002FSECRET\"}",
+      "expected": "{\"url\":\"/success/{key}\"}"
+    },
+    {
+      "name": "JSON with a literal as a Unicode escape",
+      "input": "{\"url\":\"/caf\\u00e9%20menu/SECRET\"}",
+      "expected": "{\"url\":\"/café%20menu/{key}\"}"
     }
   ]
 }

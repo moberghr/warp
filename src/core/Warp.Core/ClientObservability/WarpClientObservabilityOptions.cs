@@ -31,7 +31,7 @@ public sealed class WarpClientObservabilityOptions
     /// <summary>
     /// Record the API requests the page makes. Off: the browser script leaves <c>fetch</c> alone, so there are no
     /// request events, no fetch breadcrumbs and no trace or session headers on the page's calls; the ingest
-    /// endpoint ignores request events from an older script.
+    /// endpoint ignores request events and fetch breadcrumbs from an older script.
     /// </summary>
     public bool CaptureRequests { get; set; } = true;
 
@@ -77,8 +77,10 @@ public sealed class WarpClientObservabilityOptions
     /// <para>
     /// Segments are literal text (case ignored), <c>{name}</c> for one whole segment, or a last <c>{**name}</c> for
     /// all that follows. The pattern matches anywhere in a path and a longer path matches too, its extra segments
-    /// kept. The query string and fragment of a matched URL are dropped. Constraints, optional parameters, default
-    /// values and a parameter inside a segment are not supported, and the first segment must be literal.
+    /// kept. In free text a match runs to the next slash, whitespace or double quote, so it takes a stack frame's line
+    /// and column with it. The query string and fragment of a matched URL are dropped. Constraints, optional parameters, default
+    /// values and a parameter inside a segment are not supported, the first segment must be literal, and a pattern
+    /// has at most 256 characters.
     /// </para>
     /// </summary>
     /// <exception cref="ArgumentException">The pattern is not valid.</exception>

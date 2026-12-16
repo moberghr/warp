@@ -68,6 +68,22 @@ public sealed class ClientUrlRedactorTests
         error.Message.ShouldContain(pattern);
     }
 
+    [Theory]
+    [InlineData('a')]
+    [InlineData('é')]
+    public void RedactUrl_VeryLongPattern_ThrowsArgumentException(char character)
+    {
+        var longest = "/" + new string(character, 249) + "/{key}";
+
+        // The longest one accepted still compiles; a longer one would reach the engine's own limit.
+        new WarpClientObservabilityOptions().RedactUrl(longest).UrlRedactor.Rules.ShouldHaveSingleItem();
+        Should.Throw<ArgumentException>(() => new WarpClientObservabilityOptions().RedactUrl("/" + new string(character, 1000) + "/{key}"));
+    }
+
+    [Fact]
+    public void Rule_HostSetsADefaultRegexTimeout_IsNotTakenOver()
+        => Redactor(["/success/{key}"]).Rules[0].Regex.MatchTimeout.ShouldBe(System.Text.RegularExpressions.Regex.InfiniteMatchTimeout);
+
     [Fact]
     public void RedactUrl_SamePatternTwice_IsRegisteredOnce()
     {

@@ -106,9 +106,26 @@ describe('URL patterns', () => {
     expect(events.map(x => x.type)).toEqual(['request', 'error', 'event']);
     expect(page.posts.map(x => x.body).join()).not.toContain('SECRET');
     expect(events[0].url).toBe('/api/orders/public/{key}/{**rest}');
+    expect(events[1].stack).toBe('TypeError\n    at pay (https://shop.example/success/{key}');
     expect(events[1].breadcrumbs!.map(x => x.data)).toEqual([
       'GET /api/orders/public/{key}/{**rest} -> 200', '/success/{key}', '/success/{key}',
     ]);
+  });
+});
+
+describe('breadcrumb URLs with patterns set', () => {
+  it.each([
+    ['/success/./SECRET?x=1', '/success/{key}'],
+    ['/x/../success/SECRET', '/success/{key}'],
+    ['\\success\\SECRET', '/success/{key}'],
+    ['https://shop.example/./success/SECRET', 'https://shop.example/success/{key}'],
+    ['//cdn.example/lib.js?v=1', 'https://cdn.example/lib.js'],
+    ['/orders', '/orders'],
+  ])('are read as the browser reads them: %s', (url, expected) => {
+    const page = openPage({ config: patterns });
+    page.history.pushState(null, '', url);
+    page.fail('x');
+    expect(page.send()[0].breadcrumbs![0].data).toBe(expected);
   });
 });
 

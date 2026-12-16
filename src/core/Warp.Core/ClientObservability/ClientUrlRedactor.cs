@@ -15,7 +15,8 @@ public sealed class ClientUrlRedactor
     private static readonly SearchValues<char> Terminators = SearchValues.Create(
         string.Concat(Enumerable.Range(0, 0x21).Select(x => (char)x)) + "\"<>`");
 
-    private static readonly SearchValues<char> PathMarks = SearchValues.Create("/%");
+    // Every spelling of a path separator starts with one of these.
+    private static readonly SearchValues<char> PathMarks = SearchValues.Create("/%\\");
 
     private readonly List<ClientUrlRule> _rules = [];
 
@@ -39,9 +40,10 @@ public sealed class ClientUrlRedactor
     }
 
     /// <summary>
-    /// Redacts every matching URL in free text. The <c>:line:column</c> and the punctuation after a URL are kept,
-    /// so a stack frame stays readable. With <paramref name="hasRelativeUrls"/>, a path without a leading slash
-    /// matches too, which in prose would hit ordinary words.
+    /// Redacts every matching URL in free text. A URL runs to the next whitespace, double quote, backtick or angle
+    /// bracket, so punctuation and a stack frame's line and column right after a redacted segment go with it: they
+    /// cannot be told from the end of the secret. With <paramref name="hasRelativeUrls"/>, a path without a leading
+    /// slash matches too, which in prose would hit ordinary words.
     /// </summary>
     public string? RedactText(string? value, bool hasRelativeUrls = false)
     {
@@ -90,14 +92,22 @@ public sealed class ClientUrlRedactor
     // Null when no pattern matches, so the caller keeps the original.
     private string? RedactToken(string token, bool isUrl)
     {
-        var bodyLength = isUrl ? token.Length : LengthWithoutPosition(token);
         var isRelative = isUrl && token[0] != '/';
-        var body = isRelative ? "/" + token : token[..bodyLength];
-        var isMatch = false;
+        var url = isRelative ? $"/{token}" : token;
+        var resolved = ResolveDotSegments(url);
 
+        // The URL as written too: /success/SECRET/../x resolves to a path without the secret, but still shows it.
+        var redacted = Apply(resolved) ?? (ReferenceEquals(resolved, url) ? null : Apply(url));
+
+        return isRelative ? redacted?[1..] : redacted;
+    }
+
+    private string? Apply(string url)
+    {
+        var isMatch = false;
         foreach (var rule in _rules)
         {
-            var match = rule.Regex.Match(body);
+            var match = rule.Regex.Match(url);
             if (!match.Success)
             {
                 continue;
@@ -106,47 +116,46 @@ public sealed class ClientUrlRedactor
             isMatch = true;
 
             // The query string and fragment of a matched URL go too: they often repeat the secret.
-            var query = body.AsSpan(match.Index).IndexOfAny('?', '#');
+            var query = url.AsSpan(match.Index).IndexOfAny('?', '#');
             if (query >= 0)
             {
-                body = body[..(match.Index + query)];
+                url = url[..(match.Index + query)];
             }
 
-            body = rule.Regex.Replace(body, _ => rule.Template);
+            url = rule.Regex.Replace(url, _ => rule.Template);
         }
 
-        if (!isMatch)
-        {
-            return null;
-        }
-
-        return isRelative ? body[1..] : string.Concat(body, token.AsSpan(bodyLength));
+        return isMatch ? url : null;
     }
 
-    // Leaves out a trailing ":12:34" (a stack frame's line and column) and closing punctuation.
-    private static int LengthWithoutPosition(string token)
+    // /success/./SECRET and /success/x/../SECRET are /success/SECRET to the server that answers them. Only a plain
+    // '/' needs this: a parameter that starts after an encoded separator takes all that follows.
+    private static string ResolveDotSegments(string url)
     {
-        var end = token.Length;
-        while (end > 0 && ")]'\\,;:.!".Contains(token[end - 1], StringComparison.Ordinal))
+        if (!url.Contains("/.", StringComparison.Ordinal) && !url.Contains("/%", StringComparison.Ordinal))
         {
-            end--;
+            return url;
         }
 
-        var column = StartOfNumber(token, end);
-        var line = column < 0 ? -1 : StartOfNumber(token, column);
-
-        return line < 0 ? end : line;
-    }
-
-    // The index of the ':' before the 1 to 7 digits that end at `end`, or -1.
-    private static int StartOfNumber(string token, int end)
-    {
-        var start = end;
-        while (start > 0 && end - start < 7 && char.IsAsciiDigit(token[start - 1]))
+        var kept = new List<string>();
+        var isChanged = false;
+        foreach (var segment in url.Split('/'))
         {
-            start--;
+            var name = segment.Replace("%2E", ".", StringComparison.OrdinalIgnoreCase).TrimEnd('\\');
+            if (name is not ("." or ".."))
+            {
+                kept.Add(segment);
+
+                continue;
+            }
+
+            isChanged = true;
+            if (name.Length == 2 && kept.Count > 1)
+            {
+                kept.RemoveAt(kept.Count - 1);
+            }
         }
 
-        return start < end && start > 0 && token[start - 1] == ':' ? start - 1 : -1;
+        return isChanged ? string.Join('/', kept) : url;
     }
 }

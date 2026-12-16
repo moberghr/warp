@@ -12,9 +12,11 @@ namespace Warp.Core.ClientObservability;
 /// </summary>
 public sealed class ClientUrlRule
 {
-    // A path separator: plain, JSON-escaped (\/), or percent-encoded at any depth (%2F, %252F), because a URL
-    // is often carried inside another URL's query string.
-    private const string Separator = @"(?:\\?/|%(?:25)*2F)";
+    private const int MaxLength = 256;
+
+    // A path separator: plain, JSON-escaped (\/ or \u002F), or percent-encoded at any depth (%2F, %252F), because
+    // a URL is often carried inside a JSON text or another URL's query string.
+    private const string Separator = @"(?:\\?/|\\u002F|%(?:25)*2F)";
 
     // A parameter takes everything up to the next separator, query, fragment or end of the URL.
     private const string Parameter = """[^/?#\x00-\x20"<>`]+""";
@@ -27,8 +29,9 @@ public sealed class ClientUrlRule
         SegmentCount = segmentCount;
         Expression = expression;
 
-        // Non-backtracking: this runs on a public endpoint over caller-supplied strings, so it must stay linear.
-        Regex = new Regex(expression, RegexOptions.NonBacktracking | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        // Non-backtracking: this runs on a public endpoint over caller-supplied strings, so it must stay linear. That
+        // also makes a timeout pointless, so a host's REGEX_DEFAULT_MATCH_TIMEOUT is not taken over.
+        Regex = new Regex(expression, RegexOptions.NonBacktracking | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, Regex.InfiniteMatchTimeout);
     }
 
     /// <summary>The pattern as registered; a matching value is stored as this text.</summary>
@@ -44,6 +47,11 @@ public sealed class ClientUrlRule
     internal static ClientUrlRule Parse(string pattern)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(pattern);
+
+        if (pattern.Length > MaxLength)
+        {
+            throw Invalid(pattern, string.Create(CultureInfo.InvariantCulture, $"it is longer than {MaxLength} characters"));
+        }
 
         if (pattern[0] != '/')
         {
@@ -132,7 +140,7 @@ public sealed class ClientUrlRule
         {
             var encoded = new[] { Rune.ToLowerInvariant(rune), Rune.ToUpperInvariant(rune) }
                 .Distinct()
-                .Select(PercentEncoded);
+                .SelectMany(Encoded);
 
             expression
                 .Append("(?:")
@@ -140,6 +148,17 @@ public sealed class ClientUrlRule
                 .Append('|')
                 .AppendJoin('|', encoded)
                 .Append(')');
+        }
+    }
+
+    private static IEnumerable<string> Encoded(Rune rune)
+    {
+        yield return PercentEncoded(rune);
+
+        // A JSON writer may spell anything but plain letters and digits as \uXXXX.
+        if (!rune.IsAscii || !Rune.IsLetterOrDigit(rune))
+        {
+            yield return string.Concat(rune.ToString().Select(x => string.Create(CultureInfo.InvariantCulture, $@"\\u{(int)x:X4}")));
         }
     }
 

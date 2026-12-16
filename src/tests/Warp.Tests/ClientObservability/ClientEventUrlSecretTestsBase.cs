@@ -54,7 +54,7 @@ public abstract class ClientEventUrlSecretTestsBase : IAsyncLifetime
         var error = rows.Single(x => x.Type == ClientEventType.Error);
         error.Url.ShouldBe("/success/{key}");
         error.Message.ShouldBe("Uncaught TypeError: cannot read https://shop.example/api/orders/public/{key}/{**rest}");
-        error.Stack.ShouldBe("TypeError: x\n    at pay (https://shop.example/success/{key}:12:34)\n    at https://shop.example/app.js:1:2");
+        error.Stack.ShouldBe("TypeError: x\n    at pay (https://shop.example/success/{key}\n    at https://shop.example/app.js:1:2");
         error.Breadcrumbs.ShouldBe("""[{"t":1,"type":"fetch","data":"GET /api/orders/public/{key}/{**rest} -> 200"},{"t":2,"type":"navigation","data":"/success/{key}"},{"t":3,"type":"click","data":"BUTTON#pay"}]""");
     }
 

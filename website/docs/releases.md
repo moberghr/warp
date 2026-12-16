@@ -45,12 +45,13 @@ sidebar_position: 6
 - **`window.warp.beforeSend`** changes or drops an event in the browser.
 - **`CaptureRequests`, `CaptureBreadcrumbs` and `PersistSessionId`** (all on by default) turn those parts off for a public site, for the whole server or per page with a `data-` attribute on the script tag.
 - **`client.js` is served with `Cache-Control: no-cache` and an `ETag`**, so a changed pattern reaches browsers at their next page load.
+- **One unreadable event no longer costs its batch.** An event the ingest endpoint cannot process is dropped and counted, and the rest of the batch is kept.
 - **Rows stored before you add a pattern keep their raw URLs** until they expire: by default client events for 7 days, and client issues for 30 days after they were last seen. If they hold secrets, [delete them](./features/client-observability.md#rows-stored-before-you-added-a-pattern) after the upgrade.
 - **API, additive:** `WarpClientObservabilityOptions.RedactUrl`, `UrlRedactor`, `CaptureRequests`, `CaptureBreadcrumbs`, `PersistSessionId`; `ClientUrlRedactor`, `ClientUrlRule`. No migration.
 
 **Docs fix:** the client observability page said a frontend app appears on the Applications roster. It does not: the roster lists running processes. A frontend app's name shows on the Client pages.
 
-**Fix: API requests the browser reports were counted as `unknown`.** A request event of [client observability](./features/client-observability.md) had no name of its own in the counters, so `clientevent:total:unknown:count` (with its hourly history and the per-application total) was really the number of requests, and so was the `unknown` value of the `warp.client.events` meter's `type` tag. They are counted under `request` from this release on. Stored counts are not rewritten: requests counted before the upgrade stay under `unknown`, and a chart or alert that reads the `unknown` value should read `request` instead.
+**Fix: API requests the browser reports were counted as `unknown`.** A request event of [client observability](./features/client-observability.md) had no name of its own in the counters, so `clientevent:total:unknown:count` (with its hourly history and the per-application total) was really the number of requests, and so was the `unknown` value of the `warp.client.events` meter's `type` tag. They are counted under `request` from this release on. Stored counts are not rewritten: requests counted before the upgrade stay under `unknown`, and a chart or alert that reads the `unknown` value should read `request` instead. The Client page now has a **Requests** tile, and the summary API has `requestCount` and an hourly `requests` (additive). The error rate still leaves requests out, so it does not change.
 
 ## 9.1.0
 

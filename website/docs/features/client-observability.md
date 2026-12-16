@@ -102,15 +102,20 @@ How they match:
 - **Anywhere in the path.** `https://shop.example.com/success/Zk3x9` and `/shop/success/Zk3x9` (an app under a path base) both match, and so does a URL inside another URL's query string, encoded or not.
 - **A longer path matches too**, with its extra segments kept: `/success/Zk3x9/print` becomes `/success/{key}/print`. If what follows is also secret, or the value can hold a `/` of its own, add `{**rest}`.
 - **The query string and fragment of a match are dropped.** They often repeat the secret.
-- **The line and column of a stack frame are kept**: `(https://shop.example.com/success/{key}:12:34)`.
+- **In a message or stack a secret runs to the next `/`, whitespace, double quote, backtick or angle bracket.** Punctuation right after it goes too, and so do the line and column of a stack frame that ends in a redacted segment: `(https://shop.example.com/success/Zk3x9:12:34)` becomes `(https://shop.example.com/success/{key}`. They cannot be told from the end of the secret. A frame in a script file keeps its position.
+- **`.` and `..` segments are resolved first**: `/success/./Zk3x9` is stored as `/success/{key}`.
 - **Every pattern that matches applies, the longest first.** The order you register them in does not matter.
 - When in doubt more is removed, not less: `/blog/success/stories` also becomes `/blog/success/{key}`.
 
-A pattern is checked when you register it, and an invalid one throws at startup. It must start with `/` and a literal segment, and have at least one parameter. Not supported: `/{key}` (it would match every path), constraints (`{id:guid}`), optional parameters (`{key?}`), default values, a single-star `{*rest}`, a parameter inside a segment (`order-{key}`), and a scheme, host or query string.
+A pattern is checked when you register it, and an invalid one throws at startup. It must start with `/` and a literal segment, and have at least one parameter, in at most 256 characters. Not supported: `/{key}` (it would match every path), constraints (`{id:guid}`), optional parameters (`{key?}`), default values, a single-star `{*rest}`, a parameter inside a segment (`order-{key}`), and a scheme, host or query string.
 
 The patterns are part of the public script, so write the parameter's name, never a real value.
 
-The limits: a URL that no pattern covers is stored as it is, and a secret outside a URL (a message that says `order Zk3x9 not found`) is not recognised. Use [`beforeSend`](#change-or-drop-an-event) for those. Warp also controls only what it records itself: your web server's access log has the same URLs.
+The limits: a URL that no pattern covers is stored as it is, and a secret outside a URL (a message that says `order Zk3x9 not found`) is not recognised. Use [`beforeSend`](#change-or-drop-an-event) for those.
+
+A script cached from before the upgrade can also send a breadcrumb with a relative path, such as `GET public/Zk3x9 -> 200` for a call made from `/api/orders/`. The server does not know the page it was relative to, so `/api/orders/public/{key}` does not match it. If your pages call relative URLs, also register the end of the path (`o.RedactUrl("/public/{key}")`), which does match, or set `CaptureRequests` or `CaptureBreadcrumbs` to `false`: both are enforced at ingest. The current script sends the full path.
+
+Warp also controls only what it records itself: your web server's access log has the same URLs.
 
 ### Query strings
 

@@ -152,7 +152,7 @@ public static class WarpClientObservabilityEndpoints
         var now = time.GetUtcNow().UtcDateTime;
 
         var remoteIp = options.CaptureRemoteIp ? ctx.Connection.RemoteIpAddress?.ToString() : null;
-        var userAgent = options.CaptureUserAgent ? Truncate(ctx.Request.Headers.UserAgent.ToString(), 1024) : null;
+        var userAgent = options.CaptureUserAgent ? Truncate(options.UrlRedactor.RedactText(ctx.Request.Headers.UserAgent.ToString()), 1024) : null;
 
         var accepted = Math.Min(events.Count, options.MaxEventsPerBatch);
         if (events.Count > accepted)
@@ -165,10 +165,10 @@ public static class WarpClientObservabilityEndpoints
 
         for (var i = 0; i < accepted; i++)
         {
-            var record = BuildRecord(events[i], batch!, application, remoteIp, userAgent, options, now);
+            var record = TryBuildRecord(events[i], batch!, application, remoteIp, userAgent, options, now);
             if (record is null)
             {
-                // Unrecognized event type — dropped, but counted so it isn't silent (mirrors the buffer-full drop).
+                // Unrecognized event type or an event that could not be read — dropped, but counted so it isn't silent (mirrors the buffer-full drop).
                 WarpTelemetry.ClientEventsDropped.Add(1);
                 DroppedRecordCounters.Track(DropPipeline.Client, 1);
 
@@ -199,6 +199,27 @@ public static class WarpClientObservabilityEndpoints
         }
 
         return Results.NoContent();
+    }
+
+    // One event a client got wrong must not cost the rest of the batch. It is dropped whole: storing what could not
+    // be redacted is the one thing not to fall back to.
+    private static ClientEventRecord? TryBuildRecord(
+        ClientIngestEvent evt,
+        ClientIngestBatch batch,
+        string application,
+        string? remoteIp,
+        string? userAgent,
+        WarpClientObservabilityOptions options,
+        DateTime now)
+    {
+        try
+        {
+            return BuildRecord(evt, batch, application, remoteIp, userAgent, options, now);
+        }
+        catch (Exception)
+        {
+            return null;
+        }
     }
 
     private static ClientEventRecord? BuildRecord(
@@ -237,7 +258,7 @@ public static class WarpClientObservabilityEndpoints
             UserAgent = userAgent,
             RemoteIp = remoteIp,
             Properties = RedactAndSerialize(evt.Props, options, max),
-            Breadcrumbs = options.CaptureBreadcrumbs ? Truncate(SerializeBreadcrumbs(evt.Breadcrumbs, urls), max) : null,
+            Breadcrumbs = options.CaptureBreadcrumbs ? Truncate(SerializeBreadcrumbs(evt.Breadcrumbs, options), max) : null,
             Timestamp = ClampTimestamp(evt.Ts, now),
         };
     }
@@ -336,22 +357,22 @@ public static class WarpClientObservabilityEndpoints
         return element;
     }
 
-    private static string? SerializeBreadcrumbs(JsonElement? element, ClientUrlRedactor urls)
+    private static string? SerializeBreadcrumbs(JsonElement? element, WarpClientObservabilityOptions options)
         => element is null || element.Value.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined
             ? null
-            : JsonSerializer.Serialize(CleanBreadcrumb(element.Value, urls, isClick: false), BreadcrumbJsonOptions);
+            : JsonSerializer.Serialize(CleanBreadcrumb(element.Value, options, isClick: false), BreadcrumbJsonOptions);
 
     // Works on the parsed strings, never on the raw JSON text, where an escape (\/ or \u002f) would hide a URL.
-    private static object? CleanBreadcrumb(JsonElement element, ClientUrlRedactor urls, bool isClick)
+    private static object? CleanBreadcrumb(JsonElement element, WarpClientObservabilityOptions options, bool isClick)
     {
         if (element.ValueKind == JsonValueKind.Object)
         {
             // A click crumb is TAG#id: its '#' is not a URL fragment.
-            var isClickCrumb = element.TryGetProperty("type", out var type) && type.ValueKind == JsonValueKind.String && type.ValueEquals("click");
+            var isClickCrumb = IsBreadcrumbOfType(element, "click");
             var map = new Dictionary<string, object?>(StringComparer.Ordinal);
             foreach (var property in element.EnumerateObject())
             {
-                map[urls.RedactText(ReadText(() => property.Name))!] = CleanBreadcrumb(property.Value, urls, isClickCrumb);
+                map[options.UrlRedactor.RedactText(ReadText(() => property.Name))!] = CleanBreadcrumb(property.Value, options, isClickCrumb);
             }
 
             return map;
@@ -359,18 +380,30 @@ public static class WarpClientObservabilityEndpoints
 
         if (element.ValueKind == JsonValueKind.Array)
         {
-            return element.EnumerateArray().Select(x => CleanBreadcrumb(x, urls, isClick)).ToList();
+            // An older cached script keeps fetch breadcrumbs whatever the server's switch says.
+            return element.EnumerateArray()
+                .Where(x => options.CaptureRequests || !IsBreadcrumbOfType(x, "fetch"))
+                .Select(x => CleanBreadcrumb(x, options, isClick))
+                .ToList();
         }
 
         if (element.ValueKind == JsonValueKind.String)
         {
             var text = ReadText(element.GetString);
 
-            return urls.RedactText(isClick ? text : WithoutQuery(text), hasRelativeUrls: true);
+            return options.UrlRedactor.RedactText(isClick ? text : WithoutQuery(text), hasRelativeUrls: true);
         }
 
         return element;
     }
+
+    // Not TryGetProperty / ValueEquals: they throw on half a surrogate pair, in any name of the object.
+    private static bool IsBreadcrumbOfType(JsonElement element, string type)
+        => element.ValueKind == JsonValueKind.Object
+            && element.EnumerateObject().Any(x =>
+                x.Value.ValueKind == JsonValueKind.String
+                && string.Equals(ReadText(() => x.Name), "type", StringComparison.Ordinal)
+                && string.Equals(ReadText(x.Value.GetString), type, StringComparison.Ordinal));
 
     // "GET /orders?x=1#top -> 200" becomes "GET /orders -> 200"; a navigation crumb is the URL alone.
     private static string WithoutQuery(string crumb)

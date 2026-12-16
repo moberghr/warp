@@ -40,23 +40,35 @@ public static class WarpClientScript
   // URL patterns: a matching URL is replaced by its pattern before anything leaves the browser. The server applies
   // the same expressions again (ClientUrlRedactor, which this mirrors).
   var urlRules = (config.urls || []).map(function (r) { return { find: new RegExp(r.expression, 'i'), all: new RegExp(r.expression, 'gi'), template: r.template }; });
-  function redactToken(token, isUrl) {
-    var tail = isUrl ? '' : /(?::\d{1,7}:\d{1,7})?[)\]'\\,;:.!]*$/.exec(token)[0];
-    var relative = isUrl && token.charAt(0) !== '/';
-    var body = (relative ? '/' : '') + token.slice(0, token.length - tail.length);
+  // /success/./SECRET is /success/SECRET to the server that answers it.
+  function resolveDots(url) {
+    var kept = [];
+    url.split('/').forEach(function (segment) {
+      var name = segment.replace(/%2e/gi, '.').replace(/\\+$/, '');
+      if (name === '..' && kept.length > 1) { kept.pop(); }
+      if (name !== '.' && name !== '..') { kept.push(segment); }
+    });
+    return kept.join('/');
+  }
+  function applyRules(url) {
     var matched = false;
     urlRules.forEach(function (rule) {
-      var at = body.search(rule.find);
+      var at = url.search(rule.find);
       if (at < 0) { return; }
       matched = true;
-      var query = body.slice(at).search(/[?#]/);
-      if (query >= 0) { body = body.slice(0, at + query); }
-      body = body.replace(rule.all, function () { return rule.template; });
+      var query = url.slice(at).search(/[?#]/);
+      if (query >= 0) { url = url.slice(0, at + query); }
+      url = url.replace(rule.all, function () { return rule.template; });
     });
-    if (!matched) { return token; }
-    return (relative ? body.slice(1) : body) + tail;
+    return matched ? url : null;
   }
-  function redactText(text, hasRelativeUrls) { return text.replace(/[^\x00-\x20"<>`]+/g, function (token) { return /[\/%]/.test(token) ? redactToken(token, hasRelativeUrls) : token; }); }
+  function redactToken(token, isUrl) {
+    var relative = isUrl && token.charAt(0) !== '/';
+    var url = (relative ? '/' : '') + token;
+    var redacted = applyRules(resolveDots(url)) || applyRules(url);
+    return redacted === null ? token : (relative ? redacted.slice(1) : redacted);
+  }
+  function redactText(text, hasRelativeUrls) { return text.replace(/[^\x00-\x20"<>`]+/g, function (token) { return /[\/%\\]/.test(token) ? redactToken(token, hasRelativeUrls) : token; }); }
   function redactUrl(url) {
     var escaped = url.replace(/[\x00-\x20"<>`]/g, '%20');
     var redacted = redactToken(escaped, true);
@@ -85,8 +97,16 @@ public static class WarpClientScript
   function crumbUrl(url) {
     if (url === undefined || url === null) { return url; }
     var path = String(url).split(/[?#]/)[0];
-    // A pattern can only match the full path.
-    if (urlRules.length && !/^(\/|[a-z][a-z\d+.\-]*:)/i.test(path)) { try { path = new URL(path || location.pathname, document.baseURI || location.href).pathname; } catch (e) { } }
+    // A pattern can only match the path the browser really asks for, so read the URL as the browser does.
+    if (urlRules.length) {
+      try {
+        var resolved = new URL(path || location.pathname, document.baseURI || location.href);
+        if (/^https?:$/.test(resolved.protocol)) {
+          var written = /^([a-z][a-z\d+.\-]*:|[\/\\]{2})/i.test(path);
+          path = (written || resolved.origin !== location.origin ? resolved.origin : '') + resolved.pathname;
+        }
+      } catch (e) { }
+    }
     return path || location.pathname;
   }
 
