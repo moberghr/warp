@@ -171,11 +171,20 @@ public abstract class WebhookLateAttemptTestsBase : IntegrationTestBase
             throw;
         }
 
-        await server.DisposeAsync();
-
-        if (whilePinnedAfterTheStop is not null)
+        try
         {
-            await whilePinnedAfterTheStop(deliveryId);
+            await server.DisposeAsync();
+            if (whilePinnedAfterTheStop is not null)
+            {
+                await whilePinnedAfterTheStop(deliveryId);
+            }
+        }
+        catch
+        {
+            // The pinned attempt waits without a token: let it go, or its worker outlives the test.
+            barrier.CanFinish.Release();
+
+            throw;
         }
 
         // Act
