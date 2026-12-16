@@ -291,16 +291,50 @@ public class JobCommandService<TContext> : IJobCommandService
 
         foreach (var chunk in uniqueIds.Chunk(chunkSize))
         {
-            // Lock the chunk's rows first, in id order (as BulkRequeueJobs does), and read their states under the
-            // lock: what is read is then exactly what the updates below change, so the counts, the log rows and the
-            // wake name only jobs this call changed. Read without a lock, a job another caller deleted in between
-            // was taken for one this call deleted. One global order, so concurrent bulk calls cannot deadlock.
+            // Pick what this call can change from a plain read, lock only that, in id order (as BulkRequeueJobs
+            // does), and read it again under the lock: every row counted, logged or updated below is then one this
+            // call holds. A job read without the lock could be deleted by another caller before the update and still
+            // be counted, logged and announced here; a job committed after the lock statement would be read without
+            // being locked. Rows this call cannot change (missing, already Deleted, a running message or batch) are
+            // never locked, so a parent left as it is does not join the lock order of its children: RequeueJob locks
+            // a child before its parent.
+            var seen = await _context.Set<Job>()
+                .AsNoTracking()
+                .Where(x => chunk.Contains(x.Id))
+                .Select(x =>
+                    new
+                    {
+                        x.Id,
+                        x.CurrentState,
+                        x.Kind,
+                    })
+                .ToListAsync();
+
+            // IDs missing from the DB count as Skipped (matches per-row ArgumentException behavior).
+            var found = seen.Select(x => x.Id).ToHashSet();
+            result.Skipped += TimesPassed(passed, chunk.Where(x => !found.Contains(x)));
+
+            // Already-Deleted matches the single-job no-op success path.
+            result.Succeeded += TimesPassed(passed, seen.Where(x => x.CurrentState == State.Deleted).Select(x => x.Id));
+            result.Skipped += TimesPassed(passed, seen.Where(x => IsRunningParent(x.CurrentState, x.Kind)).Select(x => x.Id));
+
+            var candidates = seen
+                .Where(x => x.CurrentState != State.Deleted)
+                .Where(x => !IsRunningParent(x.CurrentState, x.Kind))
+                .Select(x => x.Id)
+                .Order()
+                .ToList();
+            if (candidates.Count == 0)
+            {
+                continue;
+            }
+
             await using var transaction = await _context.Database.BeginTransactionAsync();
-            await _sqlQueries.LockJobsByIdWaitAsync(_context, [.. chunk.Order()], default);
+            await _sqlQueries.LockJobsByIdWaitAsync(_context, candidates, default);
 
             var snapshot = await _context.Set<Job>()
                 .AsNoTracking()
-                .Where(x => chunk.Contains(x.Id))
+                .Where(x => candidates.Contains(x.Id))
                 .Select(x =>
                     new
                     {
@@ -311,11 +345,10 @@ public class JobCommandService<TContext> : IJobCommandService
                     })
                 .ToListAsync();
 
-            // IDs missing from the DB count as Skipped (matches per-row ArgumentException behavior).
-            var found = snapshot.Select(x => x.Id).ToHashSet();
-            result.Skipped += TimesPassed(passed, chunk.Where(x => !found.Contains(x)));
-
-            // Already-Deleted matches the single-job no-op success path.
+            // Between the two reads a candidate can have been removed (skipped, as a missing id) or deleted by another
+            // caller (the no-op success).
+            var locked = snapshot.Select(x => x.Id).ToHashSet();
+            result.Skipped += TimesPassed(passed, candidates.Where(x => !locked.Contains(x)));
             result.Succeeded += TimesPassed(passed, snapshot.Where(x => x.CurrentState == State.Deleted).Select(x => x.Id));
 
             var groups = snapshot
@@ -337,10 +370,10 @@ public class JobCommandService<TContext> : IJobCommandService
                 var sourceState = group.Key;
 
                 // Processing jobs don't flip state here: we signal graceful cancellation and let RunningJobMonitor
-                // pick it up — same contract as the single-job path, which leaves a running message or batch to the
-                // Orchestrator (skipped here).
+                // pick it up — same contract as the single-job path. A message or batch that started running since
+                // the first read is skipped, as above.
                 var changed = group
-                    .Where(x => sourceState != State.Processing || x.Kind == JobKind.Job)
+                    .Where(x => !IsRunningParent(x.CurrentState, x.Kind))
                     .OrderBy(x => x.Id)
                     .ToList();
                 result.Skipped += TimesPassed(passed, group.Select(x => x.Id)) - TimesPassed(passed, changed.Select(x => x.Id));
@@ -866,6 +899,10 @@ public class JobCommandService<TContext> : IJobCommandService
 
         return result;
     }
+
+    // A running message or batch is the Orchestrator's to end, from its children: the bulk delete leaves it as it is
+    // (see DeleteJob).
+    private static bool IsRunningParent(State state, JobKind kind) => state == State.Processing && kind != JobKind.Job;
 
     // How many of the ids a bulk call was given these are, duplicates included.
     private static int TimesPassed(Dictionary<Guid, int> passed, IEnumerable<Guid> ids) => ids.Sum(x => passed[x]);

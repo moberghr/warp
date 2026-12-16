@@ -1,4 +1,5 @@
 using System.Data.Common;
+using System.Reflection;
 using System.Text.RegularExpressions;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
@@ -7,8 +8,10 @@ using Microsoft.Extensions.Options;
 using Shouldly;
 using Warp.Core;
 using Warp.Core.Data.Entities;
+using Warp.Core.Data.Queries;
 using Warp.Core.Entities;
 using Warp.Core.Enums;
+using Warp.Core.Events;
 using Warp.Core.Services;
 using Warp.Tests.Fixtures;
 
@@ -256,7 +259,7 @@ public abstract class CancellationModeTestsBase : IAsyncLifetime
     }
 
     // Another caller deletes one of the jobs while this bulk delete runs, just before its update. The bulk delete
-    // locks its rows before it reads them, so the other caller cannot get in between: the rows it read are the rows
+    // locks its rows and reads them again under the lock, so the other caller cannot get in between: the rows it read are the rows
     // it deletes, each counted, logged and announced once. Read without a lock, the job the other caller deleted was
     // counted, logged and announced as this call's too.
     [TimedFact]
@@ -268,13 +271,9 @@ public abstract class CancellationModeTestsBase : IAsyncLifetime
         var raceId = await InsertJobAsync(State.Failed);
         var otherId = await InsertJobAsync(State.Failed);
         var competitor = new DeleteBeforeTheFirstUpdate(_fixture, raceId);
-        await using var baseCtx = _fixture.CreateContext();
-        var options = new DbContextOptionsBuilder<TestContext>((DbContextOptions<TestContext>)baseCtx.GetService<IDbContextOptions>())
-            .AddInterceptors(competitor)
-            .Options;
 
         // Act
-        var svc = Warp.Tests.Helpers.TestTasks.CreateJobCommandService(new TestContext(options));
+        var svc = Warp.Tests.Helpers.TestTasks.CreateJobCommandService(CreateContextWith(competitor));
         var result = await svc.BulkDeleteJobs([raceId, otherId]);
 
         // Assert
@@ -300,6 +299,73 @@ public abstract class CancellationModeTestsBase : IAsyncLifetime
         result.Skipped.ShouldBe(2 - ours);
         deletedCounted.ShouldBe(ours);
         competitor.Deleted.ShouldBeFalse("the rows are locked before they are read");
+    }
+
+    // The bulk delete locks only the jobs it can change: not a parent it leaves as it is (already Deleted, or a
+    // running message or batch). RequeueJob locks a child before its parent, so a bulk delete that locked such a
+    // parent ahead of its child, in id order, could deadlock with it.
+    [TimedFact]
+    public async Task BulkDeleteJobs_WithParentsItLeavesAsTheyAre_LocksOnlyTheJobsItChanges()
+    {
+        // Arrange
+        var deletedParentId = await InsertJobAsync(State.Deleted, kind: JobKind.Batch);
+        var runningParentId = await InsertJobAsync(State.Processing, kind: JobKind.Message);
+        var firstChildId = await InsertJobAsync(State.Failed, parent: deletedParentId);
+        var secondChildId = await InsertJobAsync(State.Failed, parent: runningParentId);
+        var context = _fixture.CreateContext();
+        var queries = LockedIds.Wrap(Warp.Tests.Helpers.TestTasks.QueriesFor(context));
+        var svc = new JobCommandService<TestContext>(
+            context,
+            TimeProvider.System,
+            Options.Create(new WarpConfiguration()),
+            Warp.Tests.Helpers.TestTasks.NullTransport,
+            queries,
+            new ServerTaskSignals<TestContext>());
+
+        // Act
+        var result = await svc.BulkDeleteJobs([deletedParentId, runningParentId, firstChildId, secondChildId]);
+
+        // Assert
+        ((LockedIds)(object)queries).Locked.ShouldBe([firstChildId, secondChildId], ignoreOrder: true);
+        result.Succeeded.ShouldBe(3);
+        result.Skipped.ShouldBe(1);
+    }
+
+    // A job passed to the bulk delete is committed by a publisher only after the bulk delete's lock statement, and
+    // another caller deletes it before the bulk delete's update. The bulk delete locks only what it read before it
+    // locked, so it skips the job as missing: it does not count, log or announce the other caller's delete.
+    [TimedFact]
+    public async Task BulkDeleteJobs_AJobCommittedAfterTheLockAndDeletedByAnotherCaller_IsSkipped()
+    {
+        SqliteSkip.When(_fixture, "The bulk delete holds SQLite's one write lock for its whole transaction, so no other write can run inside it.");
+
+        // Arrange
+        var otherId = await InsertJobAsync(State.Failed);
+        var lateId = Guid.NewGuid();
+        var competitor = new DeleteBeforeTheFirstUpdate(_fixture, lateId, insertAfterTheLock: true);
+
+        // Act
+        var svc = Warp.Tests.Helpers.TestTasks.CreateJobCommandService(CreateContextWith(competitor));
+        var result = await svc.BulkDeleteJobs([lateId, otherId]);
+
+        // Assert
+        competitor.Deleted.ShouldBeTrue("the other caller did not delete the late job");
+        result.Succeeded.ShouldBe(1);
+        result.Skipped.ShouldBe(1);
+        var readCtx = _fixture.CreateContext();
+        var deletedLogs = await readCtx.Set<JobLog>()
+            .AsNoTracking()
+            .Where(x => x.EventType == "Deleted")
+            .GroupBy(x => x.JobId)
+            .Select(x => new { JobId = x.Key, Count = x.Count() })
+            .ToDictionaryAsync(x => x.JobId, x => x.Count, Xunit.TestContext.Current.CancellationToken);
+        deletedLogs[lateId].ShouldBe(1);
+        deletedLogs[otherId].ShouldBe(1);
+        var deletedCounted = await readCtx.Set<Counter>()
+            .AsNoTracking()
+            .Where(x => x.Key == "stats:deleted")
+            .SumAsync(x => (long)x.Value, Xunit.TestContext.Current.CancellationToken);
+        deletedCounted.ShouldBe(1);
     }
 
     // Delete after Cancel, while the job is still running: the delete wins, so the job ends Deleted.
@@ -391,6 +457,16 @@ public abstract class CancellationModeTestsBase : IAsyncLifetime
         (await readCtx.Set<Counter>().CountAsync(Xunit.TestContext.Current.CancellationToken)).ShouldBe(0);
     }
 
+    private TestContext CreateContextWith(IInterceptor interceptor)
+    {
+        using var baseCtx = _fixture.CreateContext();
+        var options = new DbContextOptionsBuilder<TestContext>((DbContextOptions<TestContext>)baseCtx.GetService<IDbContextOptions>())
+            .AddInterceptors(interceptor)
+            .Options;
+
+        return new TestContext(options);
+    }
+
     private async Task<Guid> InsertJobAsync(State state, CancellationMode mode = CancellationMode.None, JobKind kind = JobKind.Job, Guid? parent = null)
     {
         var ctx = _fixture.CreateContext();
@@ -418,14 +494,20 @@ public abstract class CancellationModeTestsBase : IAsyncLifetime
     {
         // SQL Server's update starts with SET NOCOUNT OFF.
         private static readonly Regex UpdateStatement = new(@"^\s*(SET NOCOUNT OFF;\s*)?UPDATE\b", RegexOptions.IgnoreCase | RegexOptions.ExplicitCapture, TimeSpan.FromSeconds(1));
+
+        // The providers' row-lock statements (PostgreSQL, SQL Server).
+        private static readonly Regex LockStatement = new(@"FOR NO KEY UPDATE|UPDLOCK", RegexOptions.IgnoreCase | RegexOptions.ExplicitCapture, TimeSpan.FromSeconds(1));
         private readonly IDatabaseFixture _fixture;
         private readonly Guid _jobId;
+        private readonly bool _insertAfterTheLock;
+        private int _inserted;
         private int _tried;
 
-        public DeleteBeforeTheFirstUpdate(IDatabaseFixture fixture, Guid jobId)
+        public DeleteBeforeTheFirstUpdate(IDatabaseFixture fixture, Guid jobId, bool insertAfterTheLock = false)
         {
             _fixture = fixture;
             _jobId = jobId;
+            _insertAfterTheLock = insertAfterTheLock;
         }
 
         public bool Tried => Volatile.Read(ref _tried) == 1;
@@ -437,6 +519,27 @@ public abstract class CancellationModeTestsBase : IAsyncLifetime
             if (UpdateStatement.IsMatch(command.CommandText) && Interlocked.Exchange(ref _tried, 1) == 0)
             {
                 Deleted = await TryDeleteAsync(cancellationToken);
+            }
+
+            return result;
+        }
+
+        // A publisher commits the job just after the bulk delete's lock statement, which therefore did not lock it.
+        public override async ValueTask<int> NonQueryExecutedAsync(DbCommand command, CommandExecutedEventData eventData, int result, CancellationToken cancellationToken = default)
+        {
+            if (_insertAfterTheLock && LockStatement.IsMatch(command.CommandText) && Interlocked.Exchange(ref _inserted, 1) == 0)
+            {
+                await using var ctx = _fixture.CreateContext();
+                ctx.Set<Job>().Add(new Job
+                {
+                    Id = _jobId,
+                    Kind = JobKind.Job,
+                    CurrentState = State.Failed,
+                    CreateTime = DateTime.UtcNow,
+                    ScheduleTime = DateTime.UtcNow,
+                    Queue = "default",
+                });
+                await ctx.SaveChangesAsync(cancellationToken);
             }
 
             return result;
@@ -479,6 +582,45 @@ public abstract class CancellationModeTestsBase : IAsyncLifetime
             await transaction.CommitAsync(cancellationToken);
 
             return true;
+        }
+    }
+
+    // Records the ids every LockJobsByIdWaitAsync call locks, and forwards each call.
+    internal class LockedIds : DispatchProxy
+    {
+        private readonly System.Collections.Concurrent.ConcurrentQueue<Guid> _locked = new();
+        private IWarpSqlQueries<TestContext> _target = null!;
+
+        public IReadOnlyCollection<Guid> Locked => [.. _locked];
+
+        public static IWarpSqlQueries<TestContext> Wrap(IWarpSqlQueries<TestContext> target)
+        {
+            var proxy = Create<IWarpSqlQueries<TestContext>, LockedIds>();
+            ((LockedIds)(object)proxy)._target = target;
+
+            return proxy;
+        }
+
+        protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
+        {
+            ArgumentNullException.ThrowIfNull(targetMethod);
+            if (string.Equals(targetMethod.Name, nameof(IWarpSqlQueries<TestContext>.LockJobsByIdWaitAsync), StringComparison.Ordinal))
+            {
+                foreach (var id in (IReadOnlyList<Guid>)args![1]!)
+                {
+                    _locked.Enqueue(id);
+                }
+            }
+
+            try
+            {
+                return targetMethod.Invoke(_target, args);
+            }
+            catch (TargetInvocationException ex) when (ex.InnerException != null)
+            {
+                System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(ex.InnerException).Throw();
+                throw;
+            }
         }
     }
 }
