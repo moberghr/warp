@@ -44,6 +44,8 @@ export default function IssueDetailPage() {
 
   const clientApplication = searchParams.get('application') || data.application;
   const affectedJobs = affectedJobsLink(data);
+  // An older API process in a rolling upgrade sends no releases.
+  const releases = data.releases ?? [];
 
   return (
     <div>
@@ -141,12 +143,12 @@ export default function IssueDetailPage() {
         </div>
       )}
 
-      {data.releases.length > 0 && (
+      {releases.length > 0 && (
         <div className="mb-4">
           <h2 className="text-sm font-semibold text-muted-foreground uppercase mb-2">First seen per release</h2>
           <Card>
             <CardContent className="p-0 divide-y">
-              {data.releases.map((x) => (
+              {releases.map((x) => (
                 <div key={`${x.application}|${x.release}`} className="flex flex-wrap items-center gap-x-4 gap-y-1 px-4 py-2 text-sm">
                   <span className="font-mono break-all">{x.release}</span>
                   {x.application && <span className="text-muted-foreground"><ClientAppName application={x.application} /></span>}

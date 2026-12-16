@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from 'vitest';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import type { InternalAxiosRequestConfig } from 'axios';
@@ -30,8 +30,7 @@ function serve(overview?: Partial<ClientApplicationOverview>) {
 
 beforeEach(() => serve());
 
-function renderAt(path: string) {
-  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+function renderAt(path: string, qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })) {
 
   return render(
     <QueryClientProvider client={qc}>
@@ -48,6 +47,11 @@ function renderAt(path: string) {
 
 const detail = `/applications/${encodeAppId(APP)}`;
 const hrefs = () => screen.getAllByRole('link').map((x) => x.getAttribute('href'));
+/** The Releases table's cells, row by row, without the release column. */
+const releaseCells = () => within(screen.getByText('New issues').closest('table')!)
+  .getAllByRole('row')
+  .slice(1)
+  .map((x) => within(x).getAllByRole('cell').slice(1, 4).map((y) => y.textContent));
 
 describe("a frontend's page", () => {
   it('opens from its card and asks for that application', async () => {
@@ -100,6 +104,23 @@ describe("a frontend's page", () => {
     expect(hrefs()).toEqual(expect.arrayContaining(['/jobs/detail/j1', '/trace/t1', '/issues/f1', '/client/sessions/s1']));
   });
 
+  it('says the overview is the last read when a refresh fails', async () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    renderAt(detail, qc);
+    await screen.findByText('Error-free sessions');
+    expect(screen.queryByText('Unable to refresh: showing the last read')).toBeNull();
+
+    api.defaults.adapter = async (config) => {
+      if (config.url === '/client/overview') throw new Error('boom');
+
+      return demo(config);
+    };
+    await act(() => qc.refetchQueries({ queryKey: ['client', 'overview', APP] }));
+
+    expect((await screen.findByRole('alert')).textContent).toBe('Unable to refresh: showing the last read');
+    expect(screen.getByText('Error-free sessions')).toBeTruthy();
+  });
+
   it('says there is nothing to compare with instead of showing a change', async () => {
     serve({ previous: null });
     renderAt(detail);
@@ -133,6 +154,43 @@ describe('a capped read', () => {
     expect(screen.getByText('10+ of 100')).toBeTruthy();
     expect(screen.getByText(/Counted from the latest errors only/)).toBeTruthy();
   });
+
+  it('shows capped release error and session counts as bounds, a zero included', async () => {
+    const [current] = getClientOverviewDemo(APP).releases;
+    serve({ errorCountsAreCapped: true, releases: [{ ...current, errorCount: 71, sessionsWithErrors: 0 }] });
+    renderAt(detail);
+    await screen.findByText('New issues');
+
+    expect(releaseCells()).toEqual([['1', '71+', '0+']]);
+    expect(screen.getByText('Errors and sessions cover the latest stored errors only.')).toBeTruthy();
+  });
+
+  it('shows new issues per release as bounds when more issues are unresolved than listed', async () => {
+    serve({ issueCount: 60 });
+    renderAt(detail);
+    await screen.findByText('New issues');
+
+    expect(releaseCells().map((x) => x[0])).toEqual(['1+', '0+']);
+    expect(screen.getByText('New issues').getAttribute('title')).toBe('Among the 2 latest unresolved issues');
+    expect(screen.getByText('New issues are counted among the 2 latest unresolved issues only.')).toBeTruthy();
+  });
+
+  it('counts new issues per release exactly when every unresolved issue is listed', async () => {
+    renderAt(detail);
+    await screen.findByText('New issues');
+
+    expect(releaseCells()).toEqual([['1', '71', '41'], ['0', '96', '48']]);
+    expect(screen.queryByText(/latest unresolved issues only/)).toBeNull();
+  });
+
+  it('says the error sessions cover the latest stored errors only', async () => {
+    serve({ errorsAreCapped: true });
+    renderAt(detail);
+    await screen.findByText('Recent sessions with errors');
+
+    const sessions = screen.getByText('Recent sessions with errors').closest<HTMLElement>('[data-slot="card"]')!;
+    expect(within(sessions).getByText('Sessions cover the latest stored errors only.')).toBeTruthy();
+  });
 });
 
 describe('a browser issue', () => {
@@ -144,6 +202,24 @@ describe('a browser issue', () => {
     expect(requests.find((x) => x.url?.startsWith('/client/issues/'))?.params.application).toBe('admin-web');
     expect(screen.getByText('First seen per release').parentElement?.textContent).toMatch(/1\.5\.0.*1\.4\.2/);
     expect(screen.getAllByRole('link', { name: 'possibly related trace →' })[0].getAttribute('href')).toBe('/trace/4bf92f3577b34da6a3ce929d0e0e4736');
+  });
+
+  it('renders without releases from an older server', async () => {
+    api.defaults.adapter = async (config) => {
+      const response = await demo(config);
+      if (config.url === '/issues/client-typeerror-checkout') {
+        const data = { ...(response.data as { releases?: unknown }) };
+        delete data.releases;
+
+        return { ...response, data };
+      }
+
+      return response;
+    };
+    renderAt('/issues/client-typeerror-checkout?application=admin-web');
+
+    expect(await screen.findByText('Browser events in admin-web')).toBeTruthy();
+    expect(screen.queryByText('First seen per release')).toBeNull();
   });
 
   it('is not asked for on an issue from another source', async () => {

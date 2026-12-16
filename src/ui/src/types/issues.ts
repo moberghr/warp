@@ -66,8 +66,8 @@ export interface ErrorGroupDetail extends ErrorGroupSummary {
   trend: ErrorGroupTrendPoint[];
   firstSeenVersion: string | null;
   lastSeenVersion: string | null;
-  /** When it was first seen in each release, newest first, at most 50. */
-  releases: ErrorGroupRelease[];
+  /** When it was first seen in each release, newest first, at most 50; absent from older servers. */
+  releases?: ErrorGroupRelease[];
   environment: string | null;
   recentSamples: ErrorSample[];
 }

@@ -33,6 +33,8 @@ export function ClientOverviewSection({ application }: { application: string }) 
 
   return (
     <div className="space-y-4 mt-4">
+      {/* React Query keeps the last data on a failed refetch: say it is no longer current. */}
+      {isError && <p role="alert" className="text-sm text-destructive">Unable to refresh: showing the last read</p>}
       <Health data={data} />
       <Issues data={data} />
       <Releases data={data} />
@@ -229,13 +231,19 @@ function Sparkline({ values, total }: { values: number[]; total: number }) {
 function Releases({ data }: { data: ClientApplicationOverview }) {
   if (data.releases.length === 0) return null;
 
+  // New issues are counted among the issues listed above only; errors and sessions from a capped read of the newest
+  // errors. Either way there are at least this many, so a zero gets the plus as well.
+  const newPlus = data.issueCount > data.issues.length ? '+' : '';
+  const plus = data.errorCountsAreCapped ? '+' : '';
+  const newTitle = newPlus ? `Among the ${number(data.issues.length)} latest unresolved issues` : undefined;
+
   return (
     <Section title="Releases" note="Errors in the last 48 hours.">
       <Table>
         <TableHeader>
           <TableRow>
             <TableHead>Release</TableHead>
-            <TableHead className="w-24 text-right">New issues</TableHead>
+            <TableHead className="w-24 text-right" title={newTitle}>New issues</TableHead>
             <TableHead className="w-20 text-right">Errors</TableHead>
             <TableHead className="hidden sm:table-cell w-44 text-right">Sessions with errors</TableHead>
             <TableHead className="hidden sm:table-cell w-28">Last event</TableHead>
@@ -248,14 +256,16 @@ function Releases({ data }: { data: ClientApplicationOverview }) {
                 {x.release}
                 {x.isCurrent && <span className="ml-2 font-sans text-xs text-muted-foreground">current</span>}
               </TableCell>
-              <TableCell className={`text-right tabular-nums ${x.newIssueCount > 0 ? 'text-destructive font-medium' : ''}`}>{number(x.newIssueCount)}</TableCell>
-              <TableCell className="text-right tabular-nums">{number(x.errorCount)}</TableCell>
-              <TableCell className="hidden sm:table-cell text-right tabular-nums">{number(x.sessionsWithErrors)}</TableCell>
+              <TableCell className={`text-right tabular-nums ${x.newIssueCount > 0 ? 'text-destructive font-medium' : ''}`}>{number(x.newIssueCount)}{newPlus}</TableCell>
+              <TableCell className="text-right tabular-nums">{number(x.errorCount)}{plus}</TableCell>
+              <TableCell className="hidden sm:table-cell text-right tabular-nums">{number(x.sessionsWithErrors)}{plus}</TableCell>
               <TableCell className="hidden sm:table-cell text-sm text-muted-foreground"><RelativeTime date={x.lastSeenAt} display="relative" /></TableCell>
             </TableRow>
           ))}
         </TableBody>
       </Table>
+      {newPlus && <Note>New issues are counted among the {number(data.issues.length)} latest unresolved issues only.</Note>}
+      {plus && <Note>Errors and sessions cover the latest stored errors only.</Note>}
     </Section>
   );
 }
@@ -336,6 +346,7 @@ function ErrorSessions({ data }: { data: ClientApplicationOverview }) {
           </Link>
         ))}
       </div>
+      {data.errorsAreCapped && <Note>Sessions cover the latest stored errors only.</Note>}
     </Section>
   );
 }
