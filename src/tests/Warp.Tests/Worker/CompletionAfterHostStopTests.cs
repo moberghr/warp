@@ -5,12 +5,16 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Shouldly;
+using Warp.Core;
 using Warp.Core.CircuitBreaker;
+using Warp.Core.Concurrency;
 using Warp.Core.Data.Entities;
 using Warp.Core.Entities;
 using Warp.Core.Enums;
+using Warp.Core.Handlers;
 using Warp.Core.Helper;
 using Warp.Core.Notifications;
+using Warp.Core.RateLimit;
 using Warp.Core.Retry;
 using Warp.Tests.Fixtures;
 using Warp.Tests.Observability;
@@ -452,6 +456,65 @@ public abstract class CompletionAfterHostStopTestsBase : IntegrationTestBase
         (await StateOfAsync(jobId)).ShouldBe(State.Deleted);
     }
 
+    // The same for a limit in Wait mode: the rate limiter reserved a slot (Scheduled), or the mutex requeued the job
+    // (Enqueued), before the outer behaviour threw. Left Processing, the slot is lost and recovery runs the job again.
+    [TimedTheory]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    public async Task GivenAWaitModeLimitHeldTheJobBack_WhenThePipelineThenThrowsAfterTheHostIsGone_ThenItsDecisionStands(bool rateLimit, bool useDispatcher)
+    {
+        var ct = Xunit.TestContext.Current.CancellationToken;
+        var barrier = new BarrierSignal();
+        using var release = new ReleaseAtEnd(barrier);
+        var logs = new CapturingLoggerProvider();
+        var server = await StartAsync(useDispatcher, workers: 1, prefetch: 0, barrier, new RecordingTransport(), logs);
+
+        Guid jobId;
+        IAsyncDisposable? held = null;
+        try
+        {
+            var publisher = server.CreatePublisher();
+            var parameters = new JobParameters().WithRetry(0);
+            if (rateLimit)
+            {
+                parameters = parameters.WithRateLimit("late-limit", 1, TimeSpan.FromHours(1), RateLimitMode.Wait, RateLimitStyle.Sliding);
+                var admitted = await publisher.Enqueue(new HeldBackAfterStopRequest(), parameters);
+                await publisher.SaveChangesAsync(ct);
+                await server.WaitForJobState(admitted, State.Completed);
+            }
+            else
+            {
+                parameters = parameters.WithMutex("late-mutex", ConcurrencyMode.Wait);
+                held = await server.GetService<IWarpSemaphoreProvider>().TryAcquireAsync(ConcurrencyLockName.For("late-mutex", 1), 1, TimeSpan.Zero, ct);
+                held.ShouldNotBeNull();
+            }
+
+            jobId = await publisher.Enqueue(new HeldBackAfterStopRequest(), parameters);
+            await publisher.SaveChangesAsync(ct);
+            (await barrier.Running.WaitAsync(TimeSpan.FromSeconds(5), ct)).ShouldBeTrue("the limit never held the job back");
+        }
+        finally
+        {
+            if (held is not null)
+            {
+                await held.DisposeAsync();
+            }
+
+            await server.DisposeAsync();
+        }
+
+        // Act
+        barrier.CanFinish.Release();
+        (await server.WaitForWorkToEndAsync(TimeSpan.FromSeconds(5))).ShouldBeTrue("the orphaned worker did not finish");
+
+        // Assert
+        (await StateOfAsync(jobId)).ShouldBe(rateLimit ? State.Scheduled : State.Enqueued);
+        (await CountedAsync(rateLimit ? "stats:requeued-ratelimit" : "stats:requeued-concurrency")).ShouldBe(1);
+        (await CountedAsync("stats:failed")).ShouldBe(0);
+    }
+
     // The circuit breaker writes its group's row after the handler: on a failure when the row does not exist yet
     // (an insert), on a success after earlier failures (a reset), and to settle a probe. Late, none of those writes
     // may take the place of what the handler did.
@@ -561,6 +624,9 @@ public abstract class CompletionAfterHostStopTestsBase : IntegrationTestBase
                 config.UseDispatcher = useDispatcher;
                 config.WorkerCount = workers;
                 config.PrefetchCount = prefetch;
+
+                // Before Warp's own behaviours are added, so it wraps them.
+                config.Services.AddTransient<IPipelineBehavior<HeldBackAfterStopRequest, Unit>, ThrowAfterADecisionBehaviour>();
                 if (checkInterval is { } interval)
                 {
                     config.CancellationCheckInterval = interval;

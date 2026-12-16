@@ -88,3 +88,44 @@ public sealed class SkipThenThrowBehaviour : IPipelineBehavior<SkippedThenThrows
         return Unit.Value;
     }
 }
+
+/// <summary>A job a limit holds back (Wait mode), whose outer behaviour then fails because the host has gone.</summary>
+public class HeldBackAfterStopRequest : IJob;
+
+public class HeldBackAfterStopCommand : IJobHandler<HeldBackAfterStopRequest>
+{
+    public Task HandleAsync(HeldBackAfterStopRequest message, CancellationToken cancellationToken) => Task.CompletedTask;
+}
+
+/// <summary>
+/// Registered outside Warp's own behaviours. Once one of them has decided the job without its handler, holds on a
+/// <see cref="BarrierSignal"/> while the host goes, then throws <see cref="ObjectDisposedException"/>. A job that is let
+/// through passes untouched.
+/// </summary>
+public sealed class ThrowAfterADecisionBehaviour : IPipelineBehavior<HeldBackAfterStopRequest, Unit>
+{
+    private readonly BarrierSignal _signal;
+    private readonly JobContext _jobContext;
+
+    public ThrowAfterADecisionBehaviour(BarrierSignal signal, JobContext jobContext)
+    {
+        _signal = signal;
+        _jobContext = jobContext;
+    }
+
+    public async Task<Unit> HandleAsync(HeldBackAfterStopRequest request, RequestHandlerDelegate<HeldBackAfterStopRequest, Unit> next, CancellationToken cancellationToken)
+    {
+        var response = await next(request, cancellationToken);
+        if (_jobContext.Outcome is null)
+        {
+            return response;
+        }
+
+        _signal.Running.Release();
+        await _signal.CanFinish.WaitAsync(CancellationToken.None);
+        _signal.CanFinish.Release();
+        ObjectDisposedException.ThrowIf(true, typeof(IServiceProvider));
+
+        return response;
+    }
+}
