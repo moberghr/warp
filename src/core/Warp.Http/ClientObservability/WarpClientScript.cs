@@ -96,7 +96,10 @@ public static class WarpClientScript
         traceId = hex(32);
         try {
           var headers = new Headers(init.headers || (typeof input !== 'string' && input.headers) || undefined);
-          if (!headers.has('traceparent')) { headers.set('traceparent', '00-' + traceId + '-' + hex(16) + '-01'); }
+          // A page with tracing of its own keeps its header: the server follows that trace, so that id is the one to report.
+          var own = headers.get('traceparent');
+          if (own) { traceId = (/^[0-9a-f]{2}-(?!0{32})([0-9a-f]{32})-/.exec(own) || [])[1] || null; }
+          else { headers.set('traceparent', '00-' + traceId + '-' + hex(16) + '-01'); }
           // Propagate the session id as W3C baggage (OTel session.id) so the server stamps it on the request
           // and on every job it spawns — the session threads all the way down.
           if (!headers.has('baggage')) { headers.set('baggage', 'session.id=' + encodeURIComponent(session)); }

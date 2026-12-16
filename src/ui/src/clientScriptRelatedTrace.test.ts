@@ -48,9 +48,9 @@ function openPage() {
   return {
     clock,
     flush,
-    call: async (url: string, answer: Answer) => {
+    call: async (url: string, answer: Answer, headers?: Record<string, string>) => {
       answers[url] = answer;
-      await page.fetch(url, {}).catch(() => undefined);
+      await page.fetch(url, { headers }).catch(() => undefined);
     },
     /** Throws an error in the page and returns the two events the server gets: the last request and the error. */
     fail: async () => {
@@ -66,6 +66,28 @@ function openPage() {
     failIngest: (status: number) => { answers[ENDPOINT] = status; },
   };
 }
+
+describe('the trace id of a request whose page set its own traceparent', () => {
+  it('is the one in that header, for the request and the error after it', async () => {
+    const page = openPage();
+    const own = '4bf92f3577b34da6a3ce929d0e0e4736';
+    await page.call('/api/checkout', 500, { traceparent: `00-${own}-00f067aa0ba902b7-01` });
+
+    const { request, error } = await page.fail();
+    expect(request!.traceId).toBe(own);
+    expect(error.traceId).toBe(own);
+  });
+
+  it.each(['not-a-trace', `00-${'0'.repeat(32)}-00f067aa0ba902b7-01`])('is not reported when the header is invalid: %s', async (traceparent) => {
+    const page = openPage();
+    await page.call('/api/checkout', 500, { traceparent });
+
+    const { request, error } = await page.fail();
+    expect(request).toBeDefined();
+    expect(request!.traceId).toBeUndefined();
+    expect(error.traceId).toBeUndefined();
+  });
+});
 
 describe('the trace an error is possibly related to', () => {
   it('is the one of the request that just failed', async () => {
