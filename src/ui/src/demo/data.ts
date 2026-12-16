@@ -966,44 +966,62 @@ export const recurringJobs: RecurringJobModel[] = [
     type: 'Acme.Reports.GenerateReportRequest',
     nextExecution: future(3600), lastExecution: ago(82800), createdAt: ago(86400 * 30),
     disabledAt: null,
-    hasLastRun: true, lastJobId: uid(901), lastState: State.Completed, lastRunCleanedUp: false,
+    hasLastRun: true, lastRunAt: ago(82800),
+    lastJobId: uid(901), lastState: State.Completed, lastRunCleanedUp: false,
   },
   {
     id: 2, name: 'Inventory Sync', cron: '*/15 * * * *',
     type: 'Acme.Inventory.SyncInventoryRequest',
     nextExecution: future(600), lastExecution: ago(300), createdAt: ago(86400 * 60),
     disabledAt: null,
-    hasLastRun: true, lastJobId: uid(902), lastState: State.Processing, lastRunCleanedUp: false,
+    hasLastRun: true, lastRunAt: ago(300),
+    lastJobId: uid(902), lastState: State.Processing, lastRunCleanedUp: false,
   },
   {
     id: 3, name: 'Email Digest', cron: '0 18 * * 1-5',
     type: 'Acme.Notifications.SendEmailRequest',
     nextExecution: future(86400), lastExecution: ago(86400), createdAt: ago(86400 * 90),
     disabledAt: ago(3600),
-    hasLastRun: true, lastJobId: uid(903), lastState: State.Failed, lastRunCleanedUp: false,
+    hasLastRun: true, lastRunAt: ago(86400),
+    lastJobId: uid(903), lastState: State.Failed, lastRunCleanedUp: false,
   },
   {
     id: 4, name: 'Tax Calculation', cron: '0 0 1 * *',
     type: 'Acme.Billing.CalculateTaxRequest',
     nextExecution: future(86400 * 15), lastExecution: ago(86400 * 15), createdAt: ago(86400 * 180),
     disabledAt: null,
-    hasLastRun: true, lastJobId: null, lastState: State.Completed, lastRunCleanedUp: true,
+    hasLastRun: true, lastRunAt: ago(86400 * 15),
+    lastJobId: null, lastState: State.Completed, lastRunCleanedUp: true,
   },
   {
     // A deliberately verbose schedule: its plain-English reading is far longer than the fixed
     // Schedule column, so this row is what exercises the truncate-plus-full-text-in-the-hint path.
     id: 6, name: 'Business Hours Sync', cron: '5 9-17 * * 1-5',
     type: 'Acme.Inventory.SyncInventoryRequest',
+    // The schedule fired an hour ago, then someone triggered it by hand: the last run is the manual
+    // one, while lastExecution still names the scheduled occurrence.
     nextExecution: future(1800), lastExecution: ago(3600), createdAt: ago(86400 * 12),
     disabledAt: null,
-    hasLastRun: true, lastJobId: uid(906), lastState: State.Completed, lastRunCleanedUp: false,
+    hasLastRun: true, lastRunAt: ago(1200),
+    lastJobId: uid(906), lastState: State.Completed, lastRunCleanedUp: false,
+  },
+  {
+    // Only ever started with Trigger (issue #472): the scheduler never fired it, so lastExecution is
+    // null, yet it has a last run with a time and a result.
+    id: 7, name: 'Nightly Summary', cron: '0 2 * * *',
+    type: 'Acme.Reports.NightlySummaryJob',
+    nextExecution: future(43200), lastExecution: null, createdAt: ago(86400 * 2),
+    disabledAt: ago(86400),
+    hasLastRun: true, lastRunAt: ago(900),
+    lastJobId: uid(907), lastState: State.Completed, lastRunCleanedUp: false,
   },
   {
     id: 5, name: 'Order Cleanup', cron: '0 3 * * *',
     type: 'Acme.Orders.ProcessOrderRequest',
     nextExecution: future(28800), lastExecution: ago(57600), createdAt: ago(86400 * 7),
     disabledAt: null,
-    hasLastRun: true, lastJobId: null, lastState: null, lastRunCleanedUp: true,
+    hasLastRun: true, lastRunAt: ago(57600),
+    lastJobId: null, lastState: null, lastRunCleanedUp: true,
   },
 ];
 
@@ -1021,9 +1039,13 @@ export function getRecurringDetail(name: string): RecurringJobDetailModel {
 export function getRecurringHistory(name: string): RecurringJobHistoryModel[] {
   const rj = recurringJobs.find((r) => r.name === name);
   const seed = rj?.id ?? 1;
-  return Array.from({ length: 15 }, (_, i) => ({
-    jobId: i < 12 ? uid(8000 + seed * 100 + i) : null,
-    createdAt: ago(i * 86400 + seed * 3600),
+  // When the definition's last run was a manual trigger, the newest row IS that run — the same job at
+  // the same instant the list and the Details card report. Only a manual run leaves lastRunAt apart
+  // from the scheduler's lastExecution in these fixtures.
+  const lastRunAt = rj && rj.lastRunAt !== rj.lastExecution ? rj.lastRunAt : null;
+  const rows = Array.from({ length: 15 }, (_, i): RecurringJobHistoryModel => ({
+    jobId: i === 0 && lastRunAt ? (rj?.lastJobId ?? null) : i < 12 ? uid(8000 + seed * 100 + i) : null,
+    createdAt: i === 0 && lastRunAt ? lastRunAt : ago(i * 86400 + seed * 3600),
     jobExists: i < 12,
     type: rj?.type ?? null,
     // i < 12: live job row. i 12-13: skipped (nothing ran). i 14: the job row was swept but
@@ -1031,6 +1053,9 @@ export function getRecurringHistory(name: string): RecurringJobHistoryModel[] {
     currentState: i < 12 ? (i === 3 ? State.Failed : State.Completed) : i === 14 ? State.Completed : null,
     skipped: i >= 12 && i < 14,
   }));
+
+  // A definition the scheduler never fired (lastExecution is null) has only its few manual runs.
+  return rj && rj.lastExecution === null ? rows.slice(0, 2) : rows;
 }
 
 // ============================================================

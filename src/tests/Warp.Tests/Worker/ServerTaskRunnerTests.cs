@@ -14,8 +14,7 @@ using Warp.Worker.Services;
 namespace Warp.Tests.Worker;
 
 // Pins how ServerTaskRunner executes a task (rule 6.23): a task that LocksWithTransaction runs in one
-// transaction and its post-commit hook runs after the commit; a throw rolls back and skips the hook; and
-// under the rolling-deploy lock (LegacyTaskLock), a caller that finds the lock held skips the body.
+// transaction and its post-commit hook runs after the commit; a throw rolls back and skips the hook.
 [GenerateDatabaseTests]
 public abstract class ServerTaskRunnerTestsBase : IAsyncLifetime
 {
@@ -59,57 +58,12 @@ public abstract class ServerTaskRunnerTestsBase : IAsyncLifetime
             },
         };
 
-        await BuildRunner(stub).RunAsync(ServerTaskInfo.From(stub), underLegacyLock: false, CancellationToken.None);
+        await BuildRunner(stub).RunAsync(ServerTaskInfo.From(stub), CancellationToken.None);
 
         sawAmbientTransaction.ShouldBeTrue("a task that LocksWithTransaction must run inside a transaction");
 
         await using var readCtx = _fixture.CreateContext();
         (await readCtx.Set<Job>().AsNoTracking().AnyAsync(j => j.Id == jobId)).ShouldBeTrue();
-    }
-
-    [TimedFact]
-    public async Task RunAsync_UnderTheLegacyLockHeldByAnother_SkipsTheBody()
-    {
-        // During a rolling deploy each run also takes the task's old lock. The holder parks inside its body
-        // to keep that lock open; a second caller on the same key must not run its body.
-        var lockKey = "warp:test:routing-contended-" + Guid.NewGuid().ToString("N");
-        var holderInside = new TaskCompletionSource();
-        var holderRelease = new TaskCompletionSource();
-        var contenderRan = false;
-
-        var holder = new StubTask
-        {
-            LockKey = lockKey,
-            LocksWithTransaction = true,
-            Body = async (_, _) =>
-            {
-                holderInside.SetResult();
-                await holderRelease.Task;
-            },
-        };
-        var contender = new StubTask
-        {
-            LockKey = lockKey,
-            LocksWithTransaction = true,
-            Body = (_, _) =>
-            {
-                contenderRan = true;
-
-                return Task.CompletedTask;
-            },
-        };
-
-        var holderTask = Task.Run(() => BuildRunner(holder).RunAsync(ServerTaskInfo.From(holder), underLegacyLock: true, CancellationToken.None));
-
-        await holderInside.Task;
-
-        var (ran, _) = await BuildRunner(contender).RunAsync(ServerTaskInfo.From(contender), underLegacyLock: true, CancellationToken.None);
-
-        ran.ShouldBeFalse();
-        contenderRan.ShouldBeFalse("a caller that finds the legacy lock held must skip the body");
-
-        holderRelease.SetResult();
-        await holderTask;
     }
 
     [TimedFact]
@@ -149,7 +103,7 @@ public abstract class ServerTaskRunnerTestsBase : IAsyncLifetime
             },
         };
 
-        await BuildRunner(stub).RunAsync(ServerTaskInfo.From(stub), underLegacyLock: false, CancellationToken.None);
+        await BuildRunner(stub).RunAsync(ServerTaskInfo.From(stub), CancellationToken.None);
 
         visibleAtHook.ShouldBeTrue("OnCommittedAsync must run after the task's work is committed and visible");
     }
@@ -173,7 +127,7 @@ public abstract class ServerTaskRunnerTestsBase : IAsyncLifetime
         };
 
         await Should.ThrowAsync<InvalidOperationException>(
-            () => BuildRunner(stub).RunAsync(ServerTaskInfo.From(stub), underLegacyLock: false, CancellationToken.None));
+            () => BuildRunner(stub).RunAsync(ServerTaskInfo.From(stub), CancellationToken.None));
 
         hookCalled.ShouldBeFalse("a rolled-back iteration must not run the post-commit hook");
     }
@@ -187,11 +141,11 @@ public abstract class ServerTaskRunnerTestsBase : IAsyncLifetime
         var parent = Guid.NewGuid();
         var signals = SignalsNamingAParent(parent);
         await using var provider = OrchestratorServices(signals, failAfterExecute: true);
-        var runner = new ServerTaskRunner<TestContext>(provider.GetRequiredService<IServiceScopeFactory>(), new NoopLockProvider());
+        var runner = new ServerTaskRunner<TestContext>(provider.GetRequiredService<IServiceScopeFactory>());
 
         // Act
         await Should.ThrowAsync<InvalidOperationException>(
-            () => runner.RunAsync(OrchestratorInfo<FailsAfterTheOrchestrator>(), underLegacyLock: false, Xunit.TestContext.Current.CancellationToken));
+            () => runner.RunAsync(OrchestratorInfo<FailsAfterTheOrchestrator>(), Xunit.TestContext.Current.CancellationToken));
 
         // Assert
         signals.TakeFinalizedParents(TimeSpan.FromDays(1)).Parents.ShouldBe([parent]);
@@ -202,10 +156,10 @@ public abstract class ServerTaskRunnerTestsBase : IAsyncLifetime
     {
         var signals = SignalsNamingAParent(Guid.NewGuid());
         await using var provider = OrchestratorServices(signals, failAfterExecute: false);
-        var runner = new ServerTaskRunner<TestContext>(provider.GetRequiredService<IServiceScopeFactory>(), new NoopLockProvider());
+        var runner = new ServerTaskRunner<TestContext>(provider.GetRequiredService<IServiceScopeFactory>());
 
         // Act
-        await runner.RunAsync(OrchestratorInfo<Orchestrator<TestContext>>(), underLegacyLock: false, Xunit.TestContext.Current.CancellationToken);
+        await runner.RunAsync(OrchestratorInfo<Orchestrator<TestContext>>(), Xunit.TestContext.Current.CancellationToken);
 
         // Assert
         var (parents, sweep) = signals.TakeFinalizedParents(TimeSpan.FromDays(1));
@@ -250,7 +204,7 @@ public abstract class ServerTaskRunnerTestsBase : IAsyncLifetime
     }
 
     private ServerTaskRunner<TestContext> BuildRunner(StubTask stub) =>
-        new(new TaskAwareScopeFactory(_fixture, stub), new NoopLockProvider());
+        new(new TaskAwareScopeFactory(_fixture, stub));
 
     // Runs the Orchestrator's pass to its end and then fails, as a failed commit does: by then the
     // Orchestrator's own ExecuteAsync has returned.
@@ -319,17 +273,6 @@ public abstract class ServerTaskRunnerTestsBase : IAsyncLifetime
         {
             get => _current.Value;
             set => _current.Value = value;
-        }
-    }
-
-    private sealed class NoopLockProvider : IWarpLockProvider
-    {
-        public Task<IAsyncDisposable?> TryAcquireAsync(string name, TimeSpan timeout, CancellationToken ct) =>
-            Task.FromResult<IAsyncDisposable?>(new NoopHandle());
-
-        private sealed class NoopHandle : IAsyncDisposable
-        {
-            public ValueTask DisposeAsync() => ValueTask.CompletedTask;
         }
     }
 

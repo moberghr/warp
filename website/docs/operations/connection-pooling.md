@@ -21,14 +21,16 @@ Warp takes two different kinds of database lock, and only one of them survives t
 
 | Kind | Primitive | Released by | Used for |
 | --- | --- | --- | --- |
-| **Transaction-scoped** | `pg_try_advisory_xact_lock` / `sp_getapplock` in a transaction | `COMMIT` | Most server tasks — `Heartbeat`, `Orchestrator`, `ScheduledJobActivation`, `RecurringJobScheduler`, `StaleJobRecovery`, `CounterAggregator`, `ServerCleanup`, `ExpirationCleanup`, `ErrorGroupAggregator`, `StatisticRollup` |
-| **Session-scoped** | `pg_advisory_lock` / `sp_getapplock` at session scope | An explicit unlock on the **same** backend session | Work spanning more than one transaction: recurring-job registration, `MessageRouter`, sagas, rate limiting, concurrency slots |
+| **Transaction-scoped** | `pg_try_advisory_xact_lock` / `sp_getapplock` in a transaction | `COMMIT` | Work that fits in one transaction, such as saving a metric board or seeding SLOs |
+| **Session-scoped** | `pg_advisory_lock` / `sp_getapplock` at session scope | An explicit unlock on the **same** backend session | Work spanning more than one transaction: recurring-job registration, sagas, rate limiting, concurrency slots |
+
+Server tasks take neither: a lease row in the database decides which server runs each one.
 
 A transaction-scoped lock is acquired, held and released inside one transaction, so it is safe through any pooling mode. A session-scoped lock is not: it must be released on the same backend session that took it.
 
 A pooler in **transaction mode** hands your client a different backend session per transaction. The acquire lands on one backend and the release on another, so the unlock reports that the lock was never held — and, more importantly, **the acquire never provided mutual exclusion in the first place**. The exception is the symptom; the missing mutual exclusion is the actual bug.
 
-This asymmetry is why a transaction-pooled deployment can look *mostly* healthy. Jobs run, the heartbeat ticks, the dashboard populates — while message routing quietly stops and sagas requeue forever.
+This asymmetry is why a transaction-pooled deployment can look *mostly* healthy. Jobs run, the heartbeat ticks, the dashboard populates — while sagas requeue forever.
 
 Transaction pooling also breaks `UseDatabasePush()` on Postgres, which needs session-scoped `LISTEN`/`NOTIFY`.
 
@@ -73,7 +75,6 @@ A stranded lock degrades whichever site owned it, and most of the failure modes 
 | Lock | Acquire timeout | Effect while stranded |
 | --- | --- | --- |
 | `warp:recurring:{name}` | 15s | `AddOrUpdateRecurringJob` throws `TimeoutException` — usually at startup, so it is loud |
-| `warp:message-routing` (`MessageRouter`) | 0 | The task silently skips every tick — **messages stop fanning out to child jobs, cluster-wide, with no error** |
 | `warp:saga:{type}:{key}` | 0 | That correlation key's messages requeue forever with jitter |
 | `warp:ratelimit:{key}` | 5s | Jobs on that key reschedule repeatedly instead of running |
 | `warp:concurrency-semaphore:{key}` slot | 0 | The slot is consumed permanently, so the effective limit drops by one |

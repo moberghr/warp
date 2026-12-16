@@ -94,7 +94,7 @@ public abstract class BackgroundServiceLogCollectorStopTestsBase : IAsyncLifetim
         var logs = new CapturingLoggerProvider();
         var collector = CreateCollector(Guid.NewGuid(), logs);
         collector.Enqueue(BackgroundServiceLogSource.User, LogLevel.Information, "stopping line", null);
-        collector.MarkStopping();
+        await collector.MarkStopping();
 
         await collector.FlushAsync(Xunit.TestContext.Current.CancellationToken);
 

@@ -2,6 +2,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 using Warp.Core;
+using Warp.Core.Data;
 using Warp.Core.Data.Entities;
 using Warp.Core.Entities;
 using Warp.Core.Enums;
@@ -440,8 +441,6 @@ public sealed class Orchestrator<TContext> : IServerTask, IScheduledRunAware, ID
             return 0;
         }
 
-        settled.AddRange(readyParents.Select(x => x.Id));
-
         // The children's states come from ChildStatesOfQuery, read by parent id alone. They were read here by
         // a statement that also named kind = Job and the settled states, which let PostgreSQL walk every
         // finished job in the table to find them (1,239 pages a call on the message-routing benchmark).
@@ -496,9 +495,59 @@ public sealed class Orchestrator<TContext> : IServerTask, IScheduledRunAware, ID
             parent.ExpireAt = now.Add(jobExpirationTimeout);
         }
 
-        await _context.SaveChangesAsync(ct);
+        var saved = await SaveUnchangedParentsAsync(readyParents, ct);
+        settled.AddRange(saved.Select(x => x.Id));
 
+        // All of them, a postponed one included: it counts as work, so the pass is re-run at once and takes it up.
         return readyParents.Count;
+    }
+
+    // The parents are read without a lock, and the cancellation mode is a concurrency token (#490): a message
+    // deleted since the read makes EF refuse the save. That parent alone is left for the next pass, which reads
+    // the mark; the others are saved now. The re-read costs a statement only after such a conflict, and each
+    // round drops at least one parent, so the loop ends. A conflict it cannot explain is thrown as before.
+    private async Task<List<Job>> SaveUnchangedParentsAsync(List<Job> parents, CancellationToken ct)
+    {
+        while (true)
+        {
+            try
+            {
+                await _context.SaveChangesAsync(ct);
+
+                return parents;
+            }
+            catch (DbUpdateConcurrencyException ex) when (ConcurrencyConflicts.IsRowConflict(ex))
+            {
+                var ids = parents.ConvertAll(x => x.Id);
+                var modes = await _context.Set<Job>()
+                    .AsNoTracking()
+                    .Where(x => ids.Contains(x.Id))
+                    .Select(x =>
+                        new
+                        {
+                            x.Id,
+                            x.CancellationMode,
+                        })
+                    .ToDictionaryAsync(x => x.Id, x => x.CancellationMode, ct);
+
+                // A parent whose row is gone is dropped too; the next pass finds nothing under its id.
+                var changed = parents
+                    .Where(x => !modes.TryGetValue(x.Id, out var mode) || mode != x.CancellationMode)
+                    .ToList();
+                if (changed.Count == 0)
+                {
+                    throw;
+                }
+
+                foreach (var parent in changed)
+                {
+                    _context.Entry(parent).State = EntityState.Detached;
+                }
+
+                _signals.NoteFinalized(changed.ConvertAll(x => x.Id), []);
+                parents = [.. parents.Except(changed)];
+            }
+        }
     }
 
     private async Task<int> ActivateContinuationsAsync(List<Guid> readyParents, CancellationToken ct)

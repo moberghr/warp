@@ -496,6 +496,13 @@ public abstract class MultiServerTestsBase : IntegrationTestBase
             .Select(x => x.Id)
             .ToListAsync(Xunit.TestContext.Current.CancellationToken);
 
+        // A "Processing" row can land just after its job's completion (rule 6.14), and one read too early would
+        // leave its worker out of the check below.
+        foreach (var jobId in jobIds)
+        {
+            await server2.WaitForJobLogCount(jobId, "Processing", 1);
+        }
+
         var processingWorkerIds = await ctx.Set<JobLog>()
             .Where(x => jobIds.Contains(x.JobId))
             .Where(x => x.EventType == "Processing")

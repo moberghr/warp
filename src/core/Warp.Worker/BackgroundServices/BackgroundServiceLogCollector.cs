@@ -42,6 +42,12 @@ public sealed class BackgroundServiceLogCollector : IBackgroundServiceLogCollect
     private Task? _loopTask;
     private volatile bool _stopping;
 
+    // The host is stopping: nothing is written any more, and the writes already running are waited for.
+    private readonly Lock _writeGate = new();
+    private bool _writesClosed;
+    private int _writesInFlight;
+    private TaskCompletionSource? _writesEnded;
+
     public BackgroundServiceLogCollector(
         string serviceName,
         Guid serverId,
@@ -133,14 +139,14 @@ public sealed class BackgroundServiceLogCollector : IBackgroundServiceLogCollect
     /// <summary>
     /// Drains the in-memory queue and inserts all pending entries in a single batched write.
     /// Opens a scope per flush to avoid DbContext lifetime issues. Never throws: a failed write is
-    /// logged and its entries dropped. At stop the host has already deleted the instance row (the
-    /// failover lever), so the final flush of entries produced while stopping fails its FK: that is
-    /// expected and logged at Debug; any other failure is a Warning.
+    /// logged and its entries dropped. Once the host is stopping (<see cref="MarkStopping"/>) the
+    /// entries are dropped unwritten. A final flush that fails because the instance row is already
+    /// gone is expected and logged at Debug; any other failure is a Warning.
     /// </summary>
     public async Task FlushAsync(CancellationToken ct)
     {
         var entries = Drain();
-        if (entries.Count == 0)
+        if (entries.Count == 0 || !TryBeginWrite())
         {
             return;
         }
@@ -178,11 +184,32 @@ public sealed class BackgroundServiceLogCollector : IBackgroundServiceLogCollect
 
             _collectorLogger.LogWarning(ex, "BackgroundServiceLogCollector: flush failed for service {ServiceName}", _serviceName);
         }
+        finally
+        {
+            EndWrite();
+        }
     }
 
-    // The host calls this before it deletes the instance rows at stop, so a flush that fails from then on (the
-    // periodic one while the service is still stopping, or the final one) may be the expected FK violation.
-    internal void MarkStopping() => _stopping = true;
+    // The host calls this at stop and awaits the result before it deletes the instance rows. No write starts from
+    // here on: the delete cascades to the log rows, so it would be lost anyway, and beside the delete it deadlocks
+    // on SQL Server (the insert holds its log row and checks the instance row, the delete holds the instance row
+    // and scans the log rows), which held up the shutdown for the seconds the deadlock monitor took to find it.
+    internal Task MarkStopping()
+    {
+        lock (_writeGate)
+        {
+            _stopping = true;
+            _writesClosed = true;
+            if (_writesInFlight == 0)
+            {
+                return Task.CompletedTask;
+            }
+
+            _writesEnded ??= new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            return _writesEnded.Task;
+        }
+    }
 
     /// <summary>
     /// Starts the background flush loop. Must be called exactly once before log entries are
@@ -278,6 +305,33 @@ public sealed class BackgroundServiceLogCollector : IBackgroundServiceLogCollect
         catch (Exception)
         {
             return true;
+        }
+    }
+
+    private bool TryBeginWrite()
+    {
+        lock (_writeGate)
+        {
+            if (_writesClosed)
+            {
+                return false;
+            }
+
+            _writesInFlight++;
+
+            return true;
+        }
+    }
+
+    private void EndWrite()
+    {
+        lock (_writeGate)
+        {
+            _writesInFlight--;
+            if (_writesInFlight == 0)
+            {
+                _writesEnded?.TrySetResult();
+            }
         }
     }
 

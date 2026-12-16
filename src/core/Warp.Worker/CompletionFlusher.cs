@@ -60,6 +60,12 @@ internal sealed class CompletionFlusher<TContext> : IDisposable
     private readonly Lock _stopGate = new();
     private bool _stopped;
 
+    // Opened by StopAsync when the workers stopped with a job still running: where that job's completion is
+    // written (#446). One write at a time, since they share one context.
+    private CompletionBatch? _lateBatch;
+    private IDisposable? _lateScope;
+    private readonly SemaphoreSlim _lateWrites = new(1, 1);
+
     public CompletionFlusher(
         CompletionBatch batch,
         DispatcherWorkerAvailability availability,
@@ -87,12 +93,18 @@ internal sealed class CompletionFlusher<TContext> : IDisposable
         _loop = Task.Run(RunAsync, CancellationToken.None);
     }
 
-    public void Dispose() => _lifetime.Dispose();
+    // _lateWrites is not disposed (rule 2.22). Called once every worker loop has ended.
+    public void Dispose()
+    {
+        _lifetime.Dispose();
+        _lateScope?.Dispose();
+    }
 
     /// <summary>
     /// Buffers a finished job; the first completion of a buffer starts its timer. After
     /// <see cref="StopAsync"/> has made its final flush (a handler that outlived the shutdown), the
-    /// completion is written at once instead, since nothing would write the buffer any more.
+    /// completion is written at once instead, since nothing would write the buffer any more, and under no
+    /// token: the flusher's own may have fired at shutdown.
     /// <para>
     /// Backpressure (#348): when the group already holds <see cref="CompletionBatch.BackpressureThreshold"/>
     /// unwritten completions, the worker waits for the write in flight to end before it takes its next
@@ -117,10 +129,27 @@ internal sealed class CompletionFlusher<TContext> : IDisposable
                     : WaitForWriteAsync(writeEnded, cancellationToken);
             }
 
-            _batch.Add(completion, out _);
+            (_lateBatch ?? _batch).Add(completion, out _);
         }
 
-        return new ValueTask(FlushSafelyAsync());
+        return new ValueTask(_lateBatch is { } late ? WriteLateAsync(late) : FlushSafelyAsync(_batch, CancellationToken.None));
+    }
+
+    private async Task WriteLateAsync(CompletionBatch late)
+    {
+        await _lateWrites.WaitAsync(CancellationToken.None).ConfigureAwait(false);
+        try
+        {
+            // The write before this one may have taken this completion too.
+            if (late.Count > 0)
+            {
+                await FlushSafelyAsync(late, CancellationToken.None).ConfigureAwait(false);
+            }
+        }
+        finally
+        {
+            _lateWrites.Release();
+        }
     }
 
     private static TaskCompletionSource NewWriteEnded() => new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -183,10 +212,17 @@ internal sealed class CompletionFlusher<TContext> : IDisposable
     /// Ends the loop and writes whatever is still buffered, waiting no longer than the host's shutdown
     /// token: a write still running when it fires is cancelled, and its jobs stay Processing for
     /// StaleJobRecovery, the same as a crash in that window. Called once every worker of the group has
-    /// stopped; a completion added after it is written inline (<see cref="AddAsync"/>).
+    /// stopped; a completion added after it is written inline (<see cref="AddAsync"/>). A job still
+    /// outstanding then may finish once the host has disposed its services, when no scope can be created, so
+    /// the context its completion needs is opened here.
     /// </summary>
     public async Task StopAsync(CancellationToken cancellationToken)
     {
+        if (_availability.Outstanding > 0)
+        {
+            _lateBatch = _batch.OpenForLateCompletions(out _lateScope);
+        }
+
         lock (_stopGate)
         {
             _stopped = true;
@@ -290,7 +326,7 @@ internal sealed class CompletionFlusher<TContext> : IDisposable
             // Several buffers may be due back to back: one filled while the last was being written.
             while (_batch.Count > 0 && IsDue())
             {
-                await FlushSafelyAsync().ConfigureAwait(false);
+                await FlushSafelyAsync(_batch, _lifetimeToken).ConfigureAwait(false);
             }
         }
     }
@@ -308,7 +344,7 @@ internal sealed class CompletionFlusher<TContext> : IDisposable
         }
     }
 
-    private async Task FlushSafelyAsync()
+    private async Task FlushSafelyAsync(CompletionBatch batch, CancellationToken cancellationToken)
     {
         try
         {
@@ -319,20 +355,20 @@ internal sealed class CompletionFlusher<TContext> : IDisposable
                 // Opt-in timings (DispatcherDiagnostics). Read before the drain; a completion added in
                 // between lands in this flush and is counted with it.
                 start = Stopwatch.GetTimestamp();
-                DispatcherDiagnostics.FlushSize.Record(_batch.Count, _diagnosticsTag);
+                DispatcherDiagnostics.FlushSize.Record(batch.Count, _diagnosticsTag);
                 if (Interlocked.Exchange(ref _bufferStartedAt, 0) is var startedAt && startedAt != 0)
                 {
                     DispatcherDiagnostics.FlushAge.Record(DispatcherDiagnostics.Since(startedAt), _diagnosticsTag);
                 }
             }
 
-            var flushed = await _batch.FlushAsync(_lifetimeToken);
+            var flushed = await batch.FlushAsync(cancellationToken);
             if (timed)
             {
                 DispatcherDiagnostics.FlushDuration.Record(DispatcherDiagnostics.Since(start), _diagnosticsTag);
             }
 
-            await AnnounceAsync(flushed, _lifetimeToken);
+            await AnnounceAsync(flushed, cancellationToken);
         }
         catch (Exception ex)
         {

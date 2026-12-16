@@ -1,6 +1,33 @@
 import { describe, it, expect } from 'vitest';
-import { lastRunHref, isLastRunCleanedUp, isLastRunOutcomeUnknown, describeCron } from './recurringModel';
+import {
+  lastRunHref,
+  lastRunTime,
+  isLastRunCleanedUp,
+  isLastRunOutcomeUnknown,
+  describeCron,
+} from './recurringModel';
 import { State } from '@/types';
+
+describe('lastRunTime', () => {
+  it('is the last run, not the scheduler bookkeeping, when a manual trigger came later', () => {
+    expect(
+      lastRunTime({ lastRunAt: '2026-11-03T09:41:00Z', lastExecution: '2026-11-03T02:00:00Z' }),
+    ).toBe('2026-11-03T09:41:00Z');
+  });
+
+  it('reports a definition only ever triggered manually, which the scheduler never fired', () => {
+    // Issue #472: lastExecution is null here, and reading it made the page say "Never".
+    expect(lastRunTime({ lastRunAt: '2026-11-03T09:41:00Z', lastExecution: null })).toBe('2026-11-03T09:41:00Z');
+  });
+
+  it('falls back to the scheduler bookkeeping when the history no longer holds a run', () => {
+    expect(lastRunTime({ lastRunAt: null, lastExecution: '2026-11-03T02:00:00Z' })).toBe('2026-11-03T02:00:00Z');
+  });
+
+  it('is null when the definition never ran', () => {
+    expect(lastRunTime({ lastRunAt: null, lastExecution: null })).toBeNull();
+  });
+});
 
 describe('lastRunHref', () => {
   it('links to the job detail while the job row is live', () => {

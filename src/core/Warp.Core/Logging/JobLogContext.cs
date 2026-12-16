@@ -58,15 +58,6 @@ internal class JobLogCollector
         return list;
     }
 
-    // Lines a failed save took, for the next drain. Their timestamps keep their order in the table.
-    public void Requeue(IEnumerable<JobLog> lines)
-    {
-        foreach (var line in lines)
-        {
-            Entries.Enqueue(line);
-        }
-    }
-
     private ConcurrentQueue<JobLog> Entries => LazyInitializer.EnsureInitialized(ref _entries);
 
     /// <summary>
