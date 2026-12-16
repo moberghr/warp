@@ -130,16 +130,16 @@ Nothing is required of you, and there is no setting to get wrong: configure JSON
 
 ## Dashboard
 
-The main dashboard shows what needs attention and live graphs. The job, message and batch counts are on the nav bar, beside each page's name.
+The main dashboard shows what needs attention and live graphs. The count tiles it used to open with are gone: the nav bar shows the enqueued and failed job counts beside **Jobs**, the message and batch counts are summed on the **Workloads** trigger and shown beside each page in its panel, and the per-state counts (Processing and Scheduled among them) are in the Jobs page's sidebar.
 
 ### Open issues and health
 
 At the top of the dashboard, two cards say whether something needs attention:
 
 - **Open issues** lists the five unresolved [issues](./health/issues.md) with the most recent activity: exception type, title, a **new** or **regressed** mark, application, source, event count and last seen. A row opens the issue, **View all issues** opens the list, and the number beside the title is the count of all open issues. It reads **No open issues** when there are none.
-- **Health** lists the [applications](./health/applications.md) with fewer live instances than registered ones (`1/2 live`) and, when SLOs are enabled, the [objectives](./health/slo.md) that are **Breaching** or **Warning**, worst first with the error budget left. A deployment that reports no applications gets its servers instead: the ones whose heartbeat has stopped (a paused server is not counted). Each section shows at most four rows and links to its page. When nothing is wrong it is one quiet line per section (`All instances live`, `Nothing burning or breached`).
+- **Health** lists the [applications](./health/applications.md) with fewer live instances than registered ones (`1/2 live`) and, when SLOs are enabled, the [objectives](./health/slo.md) that are **Breaching** or **Warning**, worst first with the error budget left. A deployment that reports no applications gets its servers instead: the ones whose heartbeat has stopped (a paused server is not counted). When some applications are named, the servers that name none get a section of their own, **Servers without an application**, shown only when there are such servers. Each section shows at most four rows and links to its page. When nothing is wrong it is one quiet line per section (`All instances live`, `Nothing burning or breached`).
 
-Both cards use the same rules as the pages they link to, so a row here is a row there. They refresh on their own (issues and SLOs every 30 seconds, applications and servers every 15), and a card that cannot load says so without affecting the rest of the page.
+Both cards use the same rules as the pages they link to, so a row here is a row there. They refresh on their own (issues and SLOs every 30 seconds, applications and servers every 15), and a card that cannot load says so without affecting the rest of the page. When a refresh fails after a card has loaded, the rows that name a problem stay, marked **Unable to refresh: showing the last read**, and a quiet line such as `All instances live` is replaced by **Unable to load ...**: the card does not vouch for a state it can no longer read.
 
 ### Graphs
 
