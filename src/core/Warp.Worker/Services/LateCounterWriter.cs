@@ -2,7 +2,6 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
-using Warp.Core;
 using Warp.Core.Services;
 
 namespace Warp.Worker.Services;
@@ -35,8 +34,7 @@ internal static class LateCounterWriter
         try
         {
             // Before the first await, so within the host's stop.
-            using var scope = scopeFactory.CreateScope();
-            var context = scope.ServiceProvider.GetRequiredService<IWarpServerContext>().Context;
+            using var scope = LateWriteContext.Open(scopeFactory, out var context);
             while (running.Count > 0)
             {
                 running.Remove(await Task.WhenAny(running).ConfigureAwait(false));
