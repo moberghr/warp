@@ -1,6 +1,7 @@
 import { useMemo } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
+import { ClientAppName } from '@/components/ClientAppName';
 import { Card, CardContent } from '@/components/ui/card';
 import { LoadingState, ErrorState } from '@/components/PageState';
 import { RelativeTime } from '@/components/RelativeTime';
@@ -34,7 +35,7 @@ export default function ClientSessionPage() {
         <h1 className="text-2xl font-bold mt-1">Session timeline</h1>
         <p className="text-sm text-muted-foreground mt-1">
           <span className="font-mono">{data.sessionId}</span>
-          {data.application && <> · {data.application}</>}
+          {data.application && <> · <ClientAppName application={data.application} /></>}
           {' · '}client events and the server calls they triggered, in order.
         </p>
         {data.isTruncated && (

@@ -1,6 +1,7 @@
-import { useMemo } from 'react';
+import { useMemo, type ReactNode } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
+import { ClientAppName } from '@/components/ClientAppName';
 import { Card, CardContent } from '@/components/ui/card';
 import { LoadingState, ErrorState } from '@/components/PageState';
 import { RelativeTime } from '@/components/RelativeTime';
@@ -38,7 +39,7 @@ export default function ClientEventDetailPage() {
 
       <Card className="mb-4">
         <CardContent className="p-4 grid grid-cols-1 md:grid-cols-2 gap-x-8 gap-y-2 text-sm">
-          <Field label="Application" value={data.application} />
+          <Field label="Application" value={data.application && <ClientAppName application={data.application} />} />
           <Field label="Level" value={data.level} />
           <Field label="Value" value={data.value != null ? String(data.value) : null} />
           <Field label="Page" value={data.url} />
@@ -78,11 +79,11 @@ const TYPE_LABELS: Record<number, string> = {
   [ClientEventType.Request]: 'request',
 };
 
-function Field({ label, value, relative }: { label: string; value: string | null | undefined; relative?: boolean }) {
+function Field({ label, value, relative }: { label: string; value: ReactNode; relative?: boolean }) {
   return (
     <div className="flex gap-2">
       <span className="text-muted-foreground w-28 shrink-0">{label}</span>
-      {value ? (relative ? <RelativeTime date={value} /> : <span className="break-all">{value}</span>) : <span>—</span>}
+      {value ? (relative && typeof value === 'string' ? <RelativeTime date={value} /> : <span className="break-all">{value}</span>) : <span>—</span>}
     </div>
   );
 }

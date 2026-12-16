@@ -52,7 +52,7 @@ Stale instances (a process that crashed without deregistering) are swept by `Exp
 
 ### Frontend applications
 
-A frontend that reports through [client observability](./client-observability.md) is listed too, under the application name its ingest key maps to. It needs no `ApplicationName` anywhere: the list is built from the stored client events, so any process that serves the dashboard shows it, also one that does not know the ingest keys.
+A frontend that reports through [client observability](./client-observability.md) is listed too, under the name its page gives itself (`data-app`). A page that gives none is listed by the host it is served from, marked **Unnamed**. It needs no `ApplicationName` anywhere: the list is built from the stored client events, so any process that serves the dashboard shows it, also one that does not receive them.
 
 A browser has no instance, heartbeat, CPU or memory, so a frontend shows what its events say instead:
 
@@ -62,7 +62,7 @@ A browser has no instance, heartbeat, CPU or memory, so a frontend shows what it
 - The releases (`data-release`) in its latest events, at most five. The browser sends them, so they are not deploys.
 - A link to the Client page, narrowed to this application.
 
-**When it is listed.** From its first stored event until its last one is removed by retention (`ClientEventLogRetention`, 7 days by default). An ingest key that never received an event is not listed, and with `o.Sink = Otel` nothing is stored, so no frontend is.
+**When it is listed.** From its first stored event until its last one is removed by retention (`ClientEventLogRetention`, 7 days by default). A frontend that never sent an event is not listed, and with `o.Sink = Otel` nothing is stored, so no frontend is.
 
 #### A frontend's page
 
@@ -80,7 +80,7 @@ Issue counts and trends come from the error groups, so they outlive the events. 
 
 An issue belongs to every application that has the error, but its total count is for all of them together; the hourly trend is this frontend's own.
 
-**A name used by both a backend and an ingest key** is one application with one card. The frontend is a separate row in it, marked **Client**, and is not counted in the card's instances, CPU, memory or versions. Give the frontend a name of its own (`shop-web` beside `shop-api`) to get two cards.
+**A name used by both a backend and a frontend** is one application with one card. The frontend is a separate row in it, marked **Client**, and is not counted in the card's instances, CPU, memory or versions. Give the frontend a name of its own (`shop-web` beside `shop-api`) to get two cards.
 
 **Deploys, verdict and alerts.** A frontend records no [deploy](#deploy-history) and so gets no [verdict](#post-deploy-verdict); its detail page leaves both out. Its events change no verdict, it is never an offline instance, and going quiet sends no `InstanceDown` notification.
 

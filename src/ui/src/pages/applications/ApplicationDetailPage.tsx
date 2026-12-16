@@ -2,6 +2,7 @@ import { useMemo } from 'react';
 import { useParams, Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import axios from 'axios';
+import { ClientAppName } from '@/components/ClientAppName';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { LoadingState, ErrorState } from '@/components/PageState';
 import * as api from '@/api';
@@ -118,7 +119,7 @@ export default function ApplicationDetailPage() {
     <div>
       <div className="mb-4">
         <Link to="/applications" className="text-sm text-muted-foreground hover:underline">← Applications</Link>
-        <h1 className="flex items-center gap-2 text-2xl font-bold mt-1">{detail.name}{clientOnly && <ClientBadge />}</h1>
+        <h1 className="flex items-center gap-2 text-2xl font-bold mt-1">{clientOnly ? <><ClientAppName application={detail.name} /><ClientBadge /></> : detail.name}</h1>
         <div className="flex flex-wrap items-center gap-x-4 gap-y-1 mt-1">
           {!clientOnly && (
             <span className="text-sm text-muted-foreground">{liveCount}/{detail.instances.length} live instances</span>

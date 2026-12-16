@@ -1,6 +1,7 @@
 import { useMemo } from 'react';
 import { Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
+import { ClientAppName } from '@/components/ClientAppName';
 import { Card, CardContent, CardHeader } from '@/components/ui/card';
 import { LoadingState, ErrorState } from '@/components/PageState';
 import * as api from '@/api';
@@ -60,7 +61,7 @@ function ClientApplicationCard({ app }: { app: ApplicationSummaryModel }) {
         <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
           <div className="flex items-center gap-2">
             <Link to={`/applications/${encodeURIComponent(encodeAppId(app.name))}`} className="text-base font-semibold text-primary hover:underline after:absolute after:inset-0">
-              {app.name}
+              <ClientAppName application={app.name} />
             </Link>
             <ClientBadge />
           </div>

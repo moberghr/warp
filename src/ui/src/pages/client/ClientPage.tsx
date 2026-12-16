@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import type { ColumnDef } from '@tanstack/react-table';
+import { ClientAppName } from '@/components/ClientAppName';
 import { Card, CardContent } from '@/components/ui/card';
 import { LoadingState, ErrorState } from '@/components/PageState';
 import { DataTable } from '@/components/DataTable';
@@ -101,7 +102,7 @@ export default function ClientPage() {
         <p className="text-sm text-muted-foreground mt-1">Errors, logs, web vitals and custom events reported by your frontend apps.</p>
         {application && (
           <p className="text-sm mt-1">
-            Application <span className="font-mono">{application}</span>
+            Application <span className="font-mono"><ClientAppName application={application} /></span>
             {' · '}
             <Link to="/client" className="text-primary hover:underline">Show all</Link>
           </p>
