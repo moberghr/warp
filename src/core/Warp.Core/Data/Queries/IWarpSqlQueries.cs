@@ -1,6 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 using Warp.Core.Data.Entities;
 using Warp.Core.Entities;
+using Warp.Core.Enums;
 
 namespace Warp.Core.Data.Queries;
 
@@ -206,9 +207,10 @@ public interface IWarpSqlQueries<TContext>
     /// cannot finish the new run's row.
     /// </para>
     /// <para>
-    /// A job whose row asks for cancellation is written only as <c>Completed</c> or <c>Deleted</c>: a failed or
-    /// requeued completion of a job deleted while it ran is skipped too, and the caller sends it again as
-    /// <c>Deleted</c>.
+    /// A job whose row asks for cancellation is written only as <c>Completed</c> or <c>Deleted</c>, or as
+    /// <c>Failed</c> when the row's <c>CancellationMode</c> is <see cref="CancellationMode.GracefulFail"/> (a
+    /// cancel): any other completion of a job deleted or cancelled while it ran is skipped too, and the caller
+    /// sends it again as the request asks.
     /// </para>
     /// <para>
     /// Through the change tracker the same flush is one UPDATE and one INSERT per row. Runs on the
@@ -230,6 +232,28 @@ public interface IWarpSqlQueries<TContext>
         IReadOnlyList<JobRunOwner> runs,
         DateTime now,
         CancellationToken ct);
+
+    /// <summary>
+    /// <see cref="RenewRunningJobsAsync"/>, returning with each job to cancel the <c>CancellationMode</c> its
+    /// row carries, which says how the job ends once its handler has stopped: deleted, or failed without a
+    /// retry. This is the form the worker calls; it is still one statement.
+    /// <para>
+    /// The default implementation is for a provider written before this member existed: it calls
+    /// <see cref="RenewRunningJobsAsync"/> and reports every cancellation as
+    /// <see cref="CancellationMode.Graceful"/>, so on such a provider a cancelled job still stops but ends
+    /// <c>Deleted</c>, as it did before the two were told apart. Implement it to return the stored mode.
+    /// </para>
+    /// </summary>
+    async Task<IReadOnlyCollection<RunningJobCancellation>> RenewRunningJobsWithModeAsync(
+        DbContext context,
+        IReadOnlyList<JobRunOwner> runs,
+        DateTime now,
+        CancellationToken ct)
+    {
+        var cancelled = await RenewRunningJobsAsync(context, runs, now, ct);
+
+        return [.. cancelled.Select(x => new RunningJobCancellation(x, CancellationMode.Graceful))];
+    }
 
     /// <summary>
     /// Claims, in one statement, every task of <paramref name="names"/> that is due (or asked for by a

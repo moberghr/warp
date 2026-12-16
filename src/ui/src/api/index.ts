@@ -138,6 +138,8 @@ export const getJobProgress = (jobId: string) =>
 
 export const requeueJob = (jobId: string) => api.post(`/jobs/${jobId}/requeue`);
 export const deleteJob = (jobId: string) => api.post(`/jobs/${jobId}/delete`);
+// Stops a running job and leaves it Failed (not retried). Deleting a running job stops it and leaves it Deleted.
+export const cancelJob = (jobId: string) => api.post(`/jobs/${jobId}/cancel`);
 
 // Messages
 export const getMessages = (page = 0, pageSize = 20, state?: string) =>

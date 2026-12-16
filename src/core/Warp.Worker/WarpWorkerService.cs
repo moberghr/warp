@@ -81,7 +81,7 @@ public class WarpWorkerService<TContext> : IWarpWorkerService
     // The host passes the worker group's monitor (rule 6.14); built on its own, a worker watches its jobs alone.
     internal WarpWorkerService(Guid workerId, IServiceScopeFactory serviceScopeFactory, ILogger<WarpWorkerService<TContext>> logger, IOptions<WarpServerConfiguration> configuration, WorkerGroupConfiguration groupConfiguration, TimeProvider timeProvider, IWarpSqlQueries<TContext> sqlQueries, IWarpNotificationTransport notificationTransport, ServerTaskSignals<TContext> signals, WarpCounterBuffer counterBuffer, RunningJobMonitor? monitor)
     {
-        _monitor = monitor ?? new RunningJobMonitor(serviceScopeFactory, timeProvider, configuration.Value, sqlQueries.RenewRunningJobsAsync, logger);
+        _monitor = monitor ?? new RunningJobMonitor(serviceScopeFactory, timeProvider, configuration.Value, sqlQueries.RenewRunningJobsWithModeAsync, logger);
         _workerId = workerId;
         _serviceScopeFactory = serviceScopeFactory;
         _logger = logger;
@@ -206,6 +206,10 @@ public class WarpWorkerService<TContext> : IWarpWorkerService
         JobContext? jobContext = null;
         DateTime? totalDeadlineUtc = null;
         var incomingAttempts = 0L;
+
+        // Set once the handler has returned: from then on an exception is the worker's own (its finalizing
+        // write), never part of a cancellation, even when the job's token was cancelled meanwhile.
+        var handlerReturned = false;
         try
         {
             PerfTrace.Mark(PerfTrace.ExecuteHandler);
@@ -263,6 +267,7 @@ public class WarpWorkerService<TContext> : IWarpWorkerService
             handlerStopwatch = Stopwatch.StartNew();
             await ExecuteJob(job, handlerScope.ServiceProvider, jobCts.Token);
             handlerStopwatch.Stop();
+            handlerReturned = true;
 
             // The handler owns its DbContext and commits its own work (rule 6.17): the worker never
             // resolves or saves it.
@@ -314,7 +319,7 @@ public class WarpWorkerService<TContext> : IWarpWorkerService
             PendingCancellation? ifCancelled = null;
             if (successOutcome != null)
             {
-                if (PendingCancellation.Overrides(successOutcome.State))
+                if (PendingCancellation.CanBeOverridden(successOutcome.State))
                 {
                     ifCancelled = new PendingCancellation(job.ScheduleTime, job.HandlerType, incomingAttempts, durationMs, _workerId, _configuration.JobExpirationTimeout);
                 }
@@ -346,11 +351,17 @@ public class WarpWorkerService<TContext> : IWarpWorkerService
             PerfTrace.Mark(PerfTrace.SaveCompleted);
             written = await CommitFinalizationAsync(workerContext, endTransaction, job, ifCancelled);
         }
-        catch (OperationCanceledException) when (jobCts.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+        catch (Exception e) when (!handlerReturned && jobCts.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
         {
+            // Decided by the token, not by the exception's type (#477): only the monitor cancels the job's
+            // token, and only for a user's cancel or delete (the host stopping does not), so whatever the
+            // handler threw once it was cancelled is part of the cancellation. Handlers and the libraries under
+            // them wrap the OperationCanceledException, or report the cancel as an error of their own. Only
+            // while the handler runs: a failed finalizing write after it returned goes to the arm below, with
+            // its exception in the job's log, as it did before.
             MarkHandlerFailed();
 
-            // Job was cancelled (deleted while running) — dispose handler scope first
+            // Job was cancelled or deleted while running — dispose handler scope first
             handlerScope?.Dispose();
             handlerScope = null;
 
@@ -361,16 +372,31 @@ public class WarpWorkerService<TContext> : IWarpWorkerService
             JobLogContext.Current = null;
             JobExecutionContext.Current = null;
             _logger.LogInformation("Job {id} was cancelled", job.Id);
+            if (e is not OperationCanceledException)
+            {
+                _logger.LogDebug(e, "Job {id} threw {exceptionType} after its cancellation was requested; treated as cancelled", job.Id, e.GetType().Name);
+            }
+
+            // Read before letting go of the registration: Cancel fails the job, Delete deletes it (§8.5).
+            var requested = monitoring.RequestedCancellation;
             monitoring.Dispose();
 
             var cancelNow = _timeProvider.GetUtcNow().UtcDateTime;
+            var cancelDurationMs = handlerStopwatch?.Elapsed.TotalMilliseconds;
+            var cancelled = CancelledFinalization.Build(requested, job.Id, _workerId, cancelNow, _configuration.JobExpirationTimeout, cancelDurationMs);
+
+            // A delete that replaced the cancel after the monitor had read it ends the job Deleted all the same.
+            var ifReplaced = new PendingCancellation(job.ScheduleTime, job.HandlerType, incomingAttempts, cancelDurationMs, _workerId, _configuration.JobExpirationTimeout)
+            {
+                Replaces = cancelled.Log,
+            };
             await using var endTransaction = await BeginFinalizingTransactionAsync(workerContext, job);
-            job.CurrentState = State.Deleted;
-            job.ExpireAt = cancelNow.Add(_configuration.JobExpirationTimeout);
+            job.CurrentState = cancelled.State;
+            job.ExpireAt = cancelled.ExpireAt;
             ClearCancellationMode(workerContext, job);
 
             // The monitor read the mark off the row, so this write expects it there.
-            CancellationModeOf(workerContext, job).OriginalValue = CancellationMode.Graceful;
+            CancellationModeOf(workerContext, job).OriginalValue = requested;
             job.CurrentWorkerId = null;
             job.LastKeepAlive = null;
             job.RunId = null;
@@ -385,19 +411,15 @@ public class WarpWorkerService<TContext> : IWarpWorkerService
 
             // Match FinalizeJobState (and the dispatcher's cancel arm): emit the hourly bucket alongside the
             // lifetime row, or a cancellation is invisible on the Counters chart and the lifetime total stops
-            // reconciling with the sum of its own buckets.
-            var cancelHourSuffix = cancelNow.ToString("yyyy-MM-dd-HH", CultureInfo.InvariantCulture);
-            AddCounters("stats:deleted", $"stats:deleted:{cancelHourSuffix}");
-            workerContext.Set<JobLog>().Add(new JobLog
+            // reconciling with the sum of its own buckets. The keys and the final log row come from
+            // CancelledFinalization, shared with the dispatcher's cancel arm (§8.33 lockstep).
+            foreach (var key in cancelled.CounterKeys)
             {
-                JobId = job.Id,
-                EventType = "Cancelled",
-                Timestamp = cancelNow,
-                Level = "Information",
-                Message = "Job was cancelled by user",
-                DurationMs = handlerStopwatch?.Elapsed.TotalMilliseconds,
-                WorkerId = _workerId,
-            });
+                EmitCounter(key, 1);
+            }
+
+            workerContext.Set<JobLog>().Add(cancelled.Log);
+            _finalizationLogs.Add(cancelled.Log);
             if (_configuration.EnableHandlerLogging)
             {
                 await SaveJobLogs(workerContext, logCollector);
@@ -405,7 +427,7 @@ public class WarpWorkerService<TContext> : IWarpWorkerService
 
             await SaveProgressRows(workerContext, progressCollector);
 
-            written = await CommitFinalizationAsync(workerContext, endTransaction, job, ifCancelled: null);
+            written = await CommitFinalizationAsync(workerContext, endTransaction, job, ifReplaced);
         }
         catch (Exception e)
         {
@@ -415,7 +437,7 @@ public class WarpWorkerService<TContext> : IWarpWorkerService
 
             // Read pipeline outcome from handler scope before disposing
             var outcome = jobContext?.Outcome;
-            var ifCancelled = PendingCancellation.Overrides(outcome?.State ?? State.Failed)
+            var ifCancelled = PendingCancellation.CanBeOverridden(outcome?.State ?? State.Failed)
                 ? new PendingCancellation(job.ScheduleTime, job.HandlerType, incomingAttempts, errorDurationMs, _workerId, _configuration.JobExpirationTimeout)
                 : null;
             if (outcome != null)
@@ -548,17 +570,24 @@ public class WarpWorkerService<TContext> : IWarpWorkerService
     /// conflict, as it does for a row deleted while the job ran. Nothing of this attempt is then written or
     /// counted: the row belongs to the new run, or to nobody.
     /// <para>
-    /// The cancellation mode is a token too (#490), so a job deleted while it ran, which the attempt does not
-    /// know, is a conflict as well. The first conflict is therefore answered by one more save that expects the
-    /// mark, with a failed or requeued attempt turned into a deletion (<paramref name="ifCancelled"/>); only a
-    /// second one means the row is not this run's. An attempt nobody cancelled sends what it always sent.
+    /// The cancellation mode is a token too (#490), so a job cancelled or deleted while it ran, which the attempt
+    /// does not know, is a conflict as well. A conflict is therefore answered by reading the mode the row now
+    /// carries, while it is still this run's, and saving once more expecting it, with a failed or requeued
+    /// attempt turned into what the request asks (<paramref name="ifCancelled"/>, rule 8.5). The read happens
+    /// only after a conflict: an attempt nobody cancelled sends what it always sent. Each further try expects a
+    /// mode the row did not have at the last one, and there are three, so this ends.
     /// </para>
     /// </summary>
     private async Task<bool> CommitFinalizationAsync(DbContext workerContext, IDbContextTransaction transaction, Job job, PendingCancellation? ifCancelled)
     {
-        if (ifCancelled != null && CancellationModeOf(workerContext, job).OriginalValue != CancellationMode.None)
+        var mode = CancellationModeOf(workerContext, job);
+        if (ifCancelled != null && PendingCancellation.Overrides(job.CurrentState, mode.OriginalValue))
         {
-            FinalizeAsCancelled(workerContext, job, ifCancelled);
+            FinalizeAsCancelled(workerContext, job, ifCancelled, mode.OriginalValue);
+
+            // Applied once: should the request change again before the save, the job ends as this one said,
+            // as when the worker has already stopped the handler for it.
+            ifCancelled = null;
         }
 
         try
@@ -567,14 +596,14 @@ public class WarpWorkerService<TContext> : IWarpWorkerService
         }
         catch (DbUpdateConcurrencyException ex) when (ConcurrencyConflicts.IsRowConflict(ex))
         {
-            var mode = CancellationModeOf(workerContext, job);
-            if (mode.OriginalValue == CancellationMode.None)
+            // The log rows may have gone out in the same command as the refused update, so this transaction is
+            // given up and, if the row is still this run's, everything is sent again.
+            await transaction.RollbackAsync(default);
+            await using var second = await workerContext.Database.BeginTransactionAsync(default);
+            var stored = await StoredCancellationModeAsync(workerContext, job);
+            if (stored is { } requested && requested != mode.OriginalValue)
             {
-                // The log rows may have gone out in the same command as the refused update, so this
-                // transaction is given up and everything is sent again.
-                await transaction.RollbackAsync(default);
-                mode.OriginalValue = CancellationMode.Graceful;
-                await using var second = await workerContext.Database.BeginTransactionAsync(default);
+                mode.OriginalValue = requested;
 
                 return await CommitFinalizationAsync(workerContext, second, job, ifCancelled);
             }
@@ -594,24 +623,42 @@ public class WarpWorkerService<TContext> : IWarpWorkerService
         return true;
     }
 
+    // The cancellation mode of the job's row while it is still Processing and still this run's; null once it is
+    // not. Read only after a refused finalizing write.
+    private async Task<CancellationMode?> StoredCancellationModeAsync(DbContext workerContext, Job job)
+    {
+        var runId = _claimedRunId;
+
+        return await workerContext.Set<Job>()
+            .AsNoTracking()
+            .Where(x => x.Id == job.Id)
+            .Where(x => x.CurrentState == State.Processing)
+            .Where(x => x.RunId == runId)
+            .Select(x => (CancellationMode?)x.CancellationMode)
+            .FirstOrDefaultAsync(default);
+    }
+
     // The single-worker half of what CompletionBatch does with a refused completion: the two move together.
     // The failure's own log row and its error occurrence stay, since the handler did throw.
-    private void FinalizeAsCancelled(DbContext context, Job job, PendingCancellation ifCancelled)
+    private void FinalizeAsCancelled(DbContext context, Job job, PendingCancellation ifCancelled, CancellationMode mode)
     {
         var now = _timeProvider.GetUtcNow().UtcDateTime;
-        foreach (var log in _finalizationLogs.Where(PendingCancellation.IsNextAttempt))
+        foreach (var log in _finalizationLogs.Where(ifCancelled.IsReplaced))
         {
             context.Entry(log).State = EntityState.Detached;
         }
 
-        _finalizationLogs.RemoveAll(PendingCancellation.IsNextAttempt);
+        _finalizationLogs.RemoveAll(ifCancelled.IsReplaced);
 
-        var cancelled = ifCancelled.Apply(job, now);
-        context.Set<JobLog>().Add(cancelled);
-        _finalizationLogs.Add(cancelled);
+        var cancelled = ifCancelled.Apply(job, mode, now);
+        context.Set<JobLog>().Add(cancelled.Log);
+        _finalizationLogs.Add(cancelled.Log);
 
         ClearStaged();
-        AddCounters("stats:deleted", $"stats:deleted:{now.ToString("yyyy-MM-dd-HH", CultureInfo.InvariantCulture)}");
+        foreach (var key in cancelled.CounterKeys)
+        {
+            EmitCounter(key, 1);
+        }
     }
 
     private static async Task ExecuteJob(Job job, IServiceProvider provider, CancellationToken cancellationToken)

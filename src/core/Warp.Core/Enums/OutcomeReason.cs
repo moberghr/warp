@@ -47,4 +47,10 @@ public enum OutcomeReason
 
     /// <summary>The retry decision (<c>RetryOptions.Decide</c>) chose to fail with retry budget left.</summary>
     NonRetryable = 10,
+
+    /// <summary>
+    /// An operator cancelled the running job (<c>IJobCommandService.CancelJob</c>): it failed without being
+    /// retried. Not set via <c>JobOutcome</c>.
+    /// </summary>
+    Cancelled = 11,
 }

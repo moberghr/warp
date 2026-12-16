@@ -147,6 +147,9 @@ public static class WarpEndpoints
 
         apiGroup.MapPost("jobs/{jobId}/requeue", async ([FromServices] IJobCommandService jobCommandService, Guid jobId) => await jobCommandService.RequeueJob(jobId));
 
+        // Cancel stops a running job and leaves it Failed (never retried); delete stops it and deletes it (§8.5).
+        apiGroup.MapPost("jobs/{jobId}/cancel", async ([FromServices] IJobCommandService jobCommandService, Guid jobId) => await jobCommandService.CancelJob(jobId));
+
         apiGroup.MapPost("jobs/{jobId}/delete", async ([FromServices] IJobCommandService jobCommandService, Guid jobId) => await jobCommandService.DeleteJob(jobId));
 
         apiGroup.MapPost("jobs/bulk/delete", async ([FromServices] IJobCommandService jobCommandService, [FromBody] BulkJobRequest request) => await jobCommandService.BulkDeleteJobs(request.JobIds));
