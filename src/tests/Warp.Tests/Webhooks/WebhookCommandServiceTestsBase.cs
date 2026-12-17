@@ -119,7 +119,14 @@ public abstract class WebhookCommandServiceTestsBase : IntegrationTestBase
         var expiries = new List<DateTime> { await ExpireAtAsync() };
         for (var i = 0; i < 2; i++)
         {
-            var command = new WebhookCommandService<TestContext>(Fixture.CreateContext(), new FakeTimeProvider(now), Options.Create(configuration), [new NoOpRedeliveryEnqueuer()]);
+            var command = new WebhookCommandService<TestContext>(
+                Fixture.CreateContext(),
+                new FakeTimeProvider(now),
+                Options.Create(configuration),
+                [new NoOpRedeliveryEnqueuer()],
+                signals: null,
+                notificationTransport: null,
+                behavior: null);
             (await command.Redeliver(deliveryId, Ct)).ShouldBe(WebhookRedeliveryResult.Enqueued);
             expiries.Add(await ExpireAtAsync());
             await Fixture.CreateContext().Set<WebhookDelivery>()

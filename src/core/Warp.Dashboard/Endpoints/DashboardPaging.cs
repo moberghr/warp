@@ -7,10 +7,9 @@ namespace Warp.Dashboard.Endpoints;
 /// Bounds the paging the dashboard API accepts from the query string.
 /// </summary>
 /// <remarks>
-/// Applied at the API boundary rather than inside <see cref="PagedListExtensions.ToPagedListAsync{T}"/>:
-/// that helper and <see cref="BaseListRequest"/> are public and host code may page its own queries with
-/// them, so capping there would silently change a host's results. Here it only bounds what an HTTP caller
-/// can ask for: <c>?pageSize=1000000</c> would otherwise return a whole table, <c>pageSize=0</c> divides
+/// Applied at the API boundary rather than inside Core's paging helper: the dashboard services take a
+/// <see cref="BaseListRequest"/> from their public interfaces, so capping inside them would change what a
+/// host calling those interfaces gets back. Here it only bounds what an HTTP caller can ask for: <c>?pageSize=1000000</c> would otherwise return a whole table, <c>pageSize=0</c> divides
 /// by zero in the page count, and a negative page is a negative <c>Skip</c> that EF rejects with a 500.
 /// </remarks>
 internal static class DashboardPaging

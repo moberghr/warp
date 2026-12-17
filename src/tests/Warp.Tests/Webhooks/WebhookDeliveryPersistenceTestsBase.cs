@@ -205,7 +205,7 @@ public abstract class WebhookDeliveryPersistenceTestsBase : IAsyncLifetime
         await InsertAttemptedAsync(createdAt: since.AddMinutes(5), lastAttemptAt: since.AddHours(3), status: WebhookDeliveryStatus.Delivered);
         await InsertFilterRowAsync(createdAt: since.AddMinutes(1));
 
-        var results = await new WebhookQueryService<TestContext>(_fixture.CreateContext())
+        var results = await new WebhookQueryService<TestContext>(_fixture.CreateContext(), TimeProvider.System)
             .GetDeliveries(new WebhookDeliveryFilter { Status = WebhookDeliveryStatus.Exhausted, LastAttemptSince = since }, Xunit.TestContext.Current.CancellationToken);
 
         results.Items.Select(x => x.Id).ShouldBe([gaveUpLatest, createdLongBefore, createdInWindow]);
@@ -218,7 +218,7 @@ public abstract class WebhookDeliveryPersistenceTestsBase : IAsyncLifetime
         var before = await InsertAttemptedAsync(createdAt: until.AddDays(-1), lastAttemptAt: until.AddMinutes(-1));
         await InsertAttemptedAsync(createdAt: until.AddDays(-1), lastAttemptAt: until.AddMinutes(1));
 
-        var results = await new WebhookQueryService<TestContext>(_fixture.CreateContext())
+        var results = await new WebhookQueryService<TestContext>(_fixture.CreateContext(), TimeProvider.System)
             .GetDeliveries(new WebhookDeliveryFilter { LastAttemptUntil = until }, Xunit.TestContext.Current.CancellationToken);
 
         results.Items.ShouldHaveSingleItem().Id.ShouldBe(before);
