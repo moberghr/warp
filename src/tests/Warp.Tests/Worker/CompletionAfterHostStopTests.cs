@@ -13,12 +13,15 @@ using Warp.Core.Entities;
 using Warp.Core.Enums;
 using Warp.Core.Handlers;
 using Warp.Core.Helper;
+using Warp.Core.Logging;
+using Warp.Core.NoRestart;
 using Warp.Core.Notifications;
 using Warp.Core.RateLimit;
 using Warp.Core.Retry;
 using Warp.Tests.Fixtures;
 using Warp.Tests.Observability;
 using Warp.Tests.TestData.Handlers;
+using Warp.Worker;
 
 namespace Warp.Tests.Worker;
 
@@ -150,10 +153,10 @@ public abstract class CompletionAfterHostStopTestsBase : IntegrationTestBase
     }
 
     [TimedFact]
-    public async Task GivenAJobPrefetchedBehindTheHandler_WhenTheHandlerFinishesAfterTheHostIsGone_ThenThatJobIsLeftForRecovery()
+    public async Task GivenAJobPrefetchedBehindTheHandler_WhenTheHandlerFinishesAfterTheHostIsGone_ThenThatJobGoesBackToTheQueue()
     {
         // Dispatcher mode only: the worker goes on to the job waiting in its channel, whose handler cannot be
-        // built any more. It never ran, so it must not be written as Failed.
+        // built any more. It never ran, so it must not be written as Failed: it is handed back.
         var ct = Xunit.TestContext.Current.CancellationToken;
         var barrier = new BarrierSignal();
         using var release = new ReleaseAtEnd(barrier);
@@ -185,7 +188,7 @@ public abstract class CompletionAfterHostStopTestsBase : IntegrationTestBase
 
         // Assert
         (await StateOfAsync(running)).ShouldBe(State.Completed);
-        (await StateOfAsync(prefetched)).ShouldBe(State.Processing);
+        (await StateOfAsync(prefetched)).ShouldBe(State.Enqueued);
         WorkerWarnings(logs, loggedBefore).ShouldBeEmpty();
     }
 
@@ -307,23 +310,26 @@ public abstract class CompletionAfterHostStopTestsBase : IntegrationTestBase
     }
 
     // The host disposes its services while a behaviour before the handler still needs them (a policy store's read):
-    // the handler never ran, so the job is left for recovery as one that never started, not failed or retried.
+    // the handler never ran, so the job goes back to the queue at once, counted nowhere and announced. Not left
+    // Processing, where recovery would fail it for its NoRestart policy although nothing ran. The retry the outer
+    // Retry behaviour planned in answer to the exception is not spent. A new host then runs it.
     [TimedTheory]
     [InlineData(true)]
     [InlineData(false)]
-    public async Task GivenABehaviourBeforeTheHandler_WhenTheHostIsGoneBeforeTheHandlerIsEntered_ThenTheJobIsLeftForRecovery(bool useDispatcher)
+    public async Task GivenABehaviourBeforeTheHandler_WhenTheHostIsGoneBeforeTheHandlerIsEntered_ThenTheNoRestartJobGoesBackToTheQueueAndLaterCompletes(bool useDispatcher)
     {
         var ct = Xunit.TestContext.Current.CancellationToken;
         var barrier = new BarrierSignal();
         using var release = new ReleaseAtEnd(barrier);
+        var transport = new RecordingTransport();
         var logs = new CapturingLoggerProvider();
-        var server = await StartAsync(useDispatcher, workers: 1, prefetch: 0, barrier, new RecordingTransport(), logs);
+        var server = await StartAsync(useDispatcher, workers: 1, prefetch: 0, barrier, transport, logs);
 
         Guid jobId;
         try
         {
             var publisher = server.CreatePublisher();
-            jobId = await publisher.Enqueue(new ScopeBeforeHandlerRequest());
+            jobId = await publisher.Enqueue(new ScopeBeforeHandlerRequest(), new JobParameters().WithRestart(false).WithRetry(3, [3600]));
             await publisher.SaveChangesAsync(ct);
             (await barrier.Running.WaitAsync(TimeSpan.FromSeconds(5), ct)).ShouldBeTrue("the behaviour never started");
         }
@@ -334,25 +340,110 @@ public abstract class CompletionAfterHostStopTestsBase : IntegrationTestBase
 
         // Act
         var loggedBefore = logs.Logs.Count;
+        var announcedBefore = transport.Enqueued.Count;
         barrier.CanFinish.Release();
         (await server.WaitForWorkToEndAsync(TimeSpan.FromSeconds(5))).ShouldBeTrue("the orphaned worker did not finish");
 
         // Assert
-        (await StateOfAsync(jobId)).ShouldBe(State.Processing);
-        await using var context = Fixture.CreateContext();
-        (await context.Set<JobLog>().Where(x => x.JobId == jobId).Where(x => x.Exception != null).CountAsync(ct)).ShouldBe(0);
-        (await context.Set<ErrorOccurrence>().CountAsync(ct)).ShouldBe(0);
+        await using (var context = Fixture.CreateContext())
+        {
+            var job = await context.Set<Job>()
+                .AsNoTracking()
+                .Where(x => x.Id == jobId)
+                .SingleAsync(ct);
+            job.CurrentState.ShouldBe(State.Enqueued);
+            job.RunId.ShouldBeNull();
+            job.CurrentWorkerId.ShouldBeNull();
+            job.LastKeepAlive.ShouldBeNull();
+            job.HandlerType.ShouldBeNull();
+            job.Metadata.ShouldNotBeNull().ShouldNotContain(WarpTelemetryAttributes.RetryMetadataRetriedTimesKey);
+            (await context.Set<JobLog>().Where(x => x.JobId == jobId).Where(x => x.Exception != null).CountAsync(ct)).ShouldBe(0);
+            (await context.Set<JobLog>().Where(x => x.JobId == jobId).Where(x => x.Message == NeverStartedHandBack.Message).CountAsync(ct)).ShouldBe(1);
+            (await context.Set<ErrorOccurrence>().CountAsync(ct)).ShouldBe(0);
+        }
+
+        (await CountedWithPrefixAsync("stats:")).ShouldBe(0);
+        transport.Enqueued.Skip(announcedBefore).ShouldContain("default");
+        WorkerWarnings(logs, loggedBefore).ShouldBeEmpty();
+
+        // A new host runs it. Stopped before counting: the worker's counters are written in the background.
+        var next = await StartAsync(useDispatcher, workers: 1, prefetch: 0, barrier, new RecordingTransport(), new CapturingLoggerProvider());
+        try
+        {
+            await next.WaitForJobState(jobId, State.Completed, TimeSpan.FromSeconds(5));
+        }
+        finally
+        {
+            await next.DisposeAsync();
+        }
+
+        (await CountedAsync("stats:succeeded")).ShouldBe(1);
         (await CountedAsync("stats:failed")).ShouldBe(0);
         (await CountedAsync("stats:requeued")).ShouldBe(0);
+    }
+
+    // The same job with a cancel or a delete requested while it was held before its handler: the request wins over the
+    // hand-back (rule 8.5), and the job is neither put back nor announced. The check interval is far beyond the test,
+    // so the monitor does not cancel the attempt: only the hand-back's own write meets the request.
+    [TimedTheory]
+    [InlineData(CancellationMode.Graceful, true)]
+    [InlineData(CancellationMode.Graceful, false)]
+    [InlineData(CancellationMode.GracefulFail, true)]
+    [InlineData(CancellationMode.GracefulFail, false)]
+    public async Task GivenADeleteOrCancelPending_WhenTheHostIsGoneBeforeTheHandlerIsEntered_ThenTheRequestWinsOverTheHandBack(CancellationMode requested, bool useDispatcher)
+    {
+        var ct = Xunit.TestContext.Current.CancellationToken;
+        var barrier = new BarrierSignal();
+        using var release = new ReleaseAtEnd(barrier);
+        var transport = new RecordingTransport();
+        var logs = new CapturingLoggerProvider();
+        var server = await StartAsync(useDispatcher, workers: 1, prefetch: 0, barrier, transport, logs, checkInterval: TimeSpan.FromMinutes(10));
+
+        Guid jobId;
+        try
+        {
+            var publisher = server.CreatePublisher();
+            jobId = await publisher.Enqueue(new ScopeBeforeHandlerRequest(), new JobParameters().WithRestart(false));
+            await publisher.SaveChangesAsync(ct);
+            (await barrier.Running.WaitAsync(TimeSpan.FromSeconds(5), ct)).ShouldBeTrue("the behaviour never started");
+
+            var commands = server.CreateCommandService();
+            await (requested == CancellationMode.GracefulFail ? commands.CancelJob(jobId) : commands.DeleteJob(jobId));
+        }
+        finally
+        {
+            await server.DisposeAsync();
+        }
+
+        // Act
+        var loggedBefore = logs.Logs.Count;
+        var announcedBefore = transport.Enqueued.Count;
+        barrier.CanFinish.Release();
+        (await server.WaitForWorkToEndAsync(TimeSpan.FromSeconds(5))).ShouldBeTrue("the orphaned worker did not finish");
+
+        // Assert
+        await using var context = Fixture.CreateContext();
+        var job = await context.Set<Job>()
+            .AsNoTracking()
+            .Where(x => x.Id == jobId)
+            .SingleAsync(ct);
+        var cancelled = requested == CancellationMode.GracefulFail;
+        job.CurrentState.ShouldBe(cancelled ? State.Failed : State.Deleted);
+        job.CancellationMode.ShouldBe(CancellationMode.None);
+        job.RunId.ShouldBeNull();
+        (await context.Set<JobLog>().Where(x => x.JobId == jobId).Where(x => x.Message == NeverStartedHandBack.Message).CountAsync(ct)).ShouldBe(0);
+        (await CountedAsync(cancelled ? "stats:failed-cancelled" : "stats:deleted")).ShouldBe(1);
+        (await CountedAsync("stats:requeued")).ShouldBe(0);
+        transport.Enqueued.Skip(announcedBefore).ShouldBeEmpty();
         WorkerWarnings(logs, loggedBefore).ShouldBeEmpty();
     }
 
     // The host disposes its services while the worker is still building the handler, before the dispatch began: the
-    // handler never ran, so the job is left for recovery, as when a behaviour before the handler failed.
+    // handler never ran, so the job goes back to the queue, as when a behaviour before the handler failed.
     [TimedTheory]
     [InlineData(true)]
     [InlineData(false)]
-    public async Task GivenAHandlerStillBeingBuilt_WhenTheHostIsGoneBeforeTheDispatch_ThenTheJobIsLeftForRecovery(bool useDispatcher)
+    public async Task GivenAHandlerStillBeingBuilt_WhenTheHostIsGoneBeforeTheDispatch_ThenTheJobGoesBackToTheQueue(bool useDispatcher)
     {
         var ct = Xunit.TestContext.Current.CancellationToken;
         var barrier = new BarrierSignal();
@@ -379,11 +470,11 @@ public abstract class CompletionAfterHostStopTestsBase : IntegrationTestBase
         (await server.WaitForWorkToEndAsync(TimeSpan.FromSeconds(5))).ShouldBeTrue("the orphaned worker did not finish");
 
         // Assert
-        (await StateOfAsync(jobId)).ShouldBe(State.Processing);
+        (await StateOfAsync(jobId)).ShouldBe(State.Enqueued);
         await using var context = Fixture.CreateContext();
         (await context.Set<JobLog>().Where(x => x.JobId == jobId).Where(x => x.Exception != null).CountAsync(ct)).ShouldBe(0);
         (await context.Set<ErrorOccurrence>().CountAsync(ct)).ShouldBe(0);
-        (await CountedAsync("stats:failed")).ShouldBe(0);
+        (await CountedWithPrefixAsync("stats:")).ShouldBe(0);
         WorkerWarnings(logs, loggedBefore).ShouldBeEmpty();
     }
 
@@ -703,11 +794,23 @@ public abstract class CompletionAfterHostStopTestsBase : IntegrationTestBase
         return rows + folded;
     }
 
+    private async Task<long> CountedWithPrefixAsync(string prefix)
+    {
+        var ct = Xunit.TestContext.Current.CancellationToken;
+        await using var context = Fixture.CreateContext();
+        var rows = await context.Set<Counter>().Where(x => x.Key.StartsWith(prefix)).SumAsync(x => (long)x.Value, ct);
+        var folded = await context.Set<Statistic>().Where(x => x.Key.StartsWith(prefix)).SumAsync(x => x.Value, ct);
+
+        return rows + folded;
+    }
+
     private sealed class RecordingTransport : IWarpNotificationTransport
     {
         private readonly ConcurrentQueue<string?> _finalized = new();
 
         public IReadOnlyCollection<string?> Finalized => _finalized;
+
+        public ConcurrentQueue<string?> Enqueued { get; } = new();
 
         public Task ListenerReady => Task.CompletedTask;
 
@@ -718,6 +821,11 @@ public abstract class CompletionAfterHostStopTestsBase : IntegrationTestBase
             if (kind == NotificationKind.JobFinalized)
             {
                 _finalized.Enqueue(queue);
+            }
+
+            if (kind == NotificationKind.JobEnqueued)
+            {
+                Enqueued.Enqueue(queue);
             }
 
             return Task.CompletedTask;

@@ -19,6 +19,8 @@ namespace Warp.Worker;
 /// the counters to insert, and the log entries to insert (final state log + any drained handler logs). The
 /// per-type / per-handler statistics travel as one <see cref="JobStatSample"/>, expanded into keys at the flush.
 /// <c>IfCancelled</c> is set on a failed or requeued completion: how it ends if its job was cancelled or deleted meanwhile.
+/// <c>HandedBack</c> marks a job whose handler never started, put back on its queue (<see cref="NeverStartedHandBack"/>):
+/// once written it is announced as an enqueue.
 /// </summary>
 internal readonly record struct PendingCompletion(
     Job Job,
@@ -27,13 +29,15 @@ internal readonly record struct PendingCompletion(
     IReadOnlyList<JobLog> Logs,
     ErrorOccurrence? Occurrence = null,
     JobStatSample? Stats = null,
-    PendingCancellation? IfCancelled = null);
+    PendingCancellation? IfCancelled = null,
+    bool HandedBack = false);
 
 /// <summary>
 /// What a flush took, for the wake that follows it (rule 6.11): the distinct parents of the flushed
-/// jobs, and the flushed jobs that reached a terminal state.
+/// jobs, the flushed jobs that reached a terminal state, and the queues of the jobs it handed back
+/// (rule 6.3; empty unless the host is stopping).
 /// </summary>
-internal readonly record struct FlushedJobs(IReadOnlyCollection<Guid> Parents, IReadOnlyCollection<Guid> Settled);
+internal readonly record struct FlushedJobs(IReadOnlyCollection<Guid> Parents, IReadOnlyCollection<Guid> Settled, IReadOnlyCollection<string>? HandedBackQueues = null);
 
 /// <summary>
 /// The buffer of pending completions of one dispatcher worker GROUP (rule 6.13). Flushes all buffered
@@ -252,13 +256,15 @@ internal sealed class CompletionBatch
             return new FlushedJobs([], []);
         }
 
+        // Only while the host stops does a worker hand a job back, so nothing is allocated for this otherwise.
+        var handedBack = Array.Exists(pending, x => x.HandedBack) ? new HashSet<string>(StringComparer.Ordinal) : null;
         var perStatement = MaxBuffersPerStatement * _batchSize;
         for (var start = 0; start < pending.Length; start += perStatement)
         {
-            await FlushRangeAsync(pending, start, Math.Min(perStatement, pending.Length - start), cancellationToken);
+            await FlushRangeAsync(pending, start, Math.Min(perStatement, pending.Length - start), handedBack, cancellationToken);
         }
 
-        return new FlushedJobs((IReadOnlyCollection<Guid>?)ParentsOf(pending) ?? [], SettledOf(pending));
+        return new FlushedJobs((IReadOnlyCollection<Guid>?)ParentsOf(pending) ?? [], SettledOf(pending), handedBack);
     }
 
     // The flushed jobs that reached a terminal state (not the requeued ones): a continuation may wait
@@ -290,7 +296,7 @@ internal sealed class CompletionBatch
         return parents;
     }
 
-    private async Task FlushRangeAsync(PendingCompletion[] entries, int start, int count, CancellationToken cancellationToken)
+    private async Task FlushRangeAsync(PendingCompletion[] entries, int start, int count, HashSet<string>? handedBack, CancellationToken cancellationToken)
     {
         if (count == 0)
         {
@@ -382,6 +388,12 @@ internal sealed class CompletionBatch
                         continue;
                     }
 
+                    // Written as handed back (a request meanwhile was refused above): announced once committed.
+                    if (entries[i].HandedBack)
+                    {
+                        handedBack?.Add(NeverStartedHandBack.Announcement(entries[i].Job).Queue!);
+                    }
+
                     foreach (var counter in entries[i].Counters)
                     {
                         totals[counter.Key] = totals.GetValueOrDefault(counter.Key) + counter.Value;
@@ -428,8 +440,8 @@ internal sealed class CompletionBatch
                 }
 
                 var mid = count / 2;
-                await FlushRangeAsync(entries, start, mid, cancellationToken);
-                await FlushRangeAsync(entries, start + mid, count - mid, cancellationToken);
+                await FlushRangeAsync(entries, start, mid, handedBack, cancellationToken);
+                await FlushRangeAsync(entries, start + mid, count - mid, handedBack, cancellationToken);
 
                 return;
             }
@@ -441,7 +453,7 @@ internal sealed class CompletionBatch
         // deleted job is never refused for its mode, so this ends.
         if (refused != null && await AsCancelledAsync(refused, cancellationToken) is { Length: > 0 } resend)
         {
-            await FlushRangeAsync(resend, 0, resend.Length, cancellationToken);
+            await FlushRangeAsync(resend, 0, resend.Length, handedBack, cancellationToken);
         }
     }
 
