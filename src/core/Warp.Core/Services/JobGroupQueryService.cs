@@ -17,15 +17,10 @@ public interface IJobGroupQueryService
     Task<Dictionary<string, int>> GetJobGroupJobCounts(Guid id);
 }
 
-public class JobGroupQueryService<TContext> : IJobGroupQueryService
+internal sealed class JobGroupQueryService<TContext> : IJobGroupQueryService
     where TContext : DbContext
 {
     private readonly DbContext _context;
-
-    public JobGroupQueryService(TContext context)
-        : this((DbContext)context)
-    {
-    }
 
     // The Warp context (rule 2.14): AddWarp passes IWarpContext.Context, which is not a TContext.
     internal JobGroupQueryService(DbContext context)

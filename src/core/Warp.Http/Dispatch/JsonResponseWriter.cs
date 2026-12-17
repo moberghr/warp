@@ -13,7 +13,7 @@ namespace Warp.Http.Dispatch;
 /// generated code in consumer assemblies must call into them; treat as
 /// implementation detail.
 /// </summary>
-public static class JsonResponseWriter
+internal static class JsonResponseWriter
 {
     /// <summary>Writes <paramref name="value"/> as JSON with status 200.</summary>
     public static async Task WriteAsync<TResponse>(HttpContext context, TResponse value, CancellationToken cancellationToken)

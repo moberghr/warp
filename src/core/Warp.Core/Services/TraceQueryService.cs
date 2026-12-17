@@ -19,7 +19,7 @@ public interface ITraceQueryService
     Task<TraceOverviewModel?> GetTrace(Guid traceId, CancellationToken ct);
 }
 
-public sealed class TraceQueryService<TContext> : ITraceQueryService
+internal sealed class TraceQueryService<TContext> : ITraceQueryService
     where TContext : DbContext
 {
     // A trace's rows are unbounded (a batch/message fans out to N children sharing one TraceId). Cap each
@@ -28,11 +28,6 @@ public sealed class TraceQueryService<TContext> : ITraceQueryService
     private const int MaxSpansPerSource = 500;
 
     private readonly DbContext _context;
-
-    public TraceQueryService(TContext context)
-        : this((DbContext)context)
-    {
-    }
 
     // The Warp context (rule 2.14): AddWarp passes IWarpContext.Context, which is not a TContext.
     internal TraceQueryService(DbContext context) => _context = context;

@@ -11,7 +11,7 @@ namespace Warp.Core.Diagnostics;
 /// <c>Process.WorkingSet64</c> / <c>TotalProcessorTime</c>, without building a <c>Process</c> on every beat (on
 /// Linux that also read every thread's <c>/proc</c> stat file).
 /// </summary>
-public sealed class ProcessCpuTracker
+internal sealed class ProcessCpuTracker
 {
     private TimeSpan? _previousCpuTime;
     private DateTime _previousWallTime;

@@ -7,4 +7,4 @@ namespace Warp.Dashboard.Push;
 /// </summary>
 public interface IDashboardPushMarker;
 
-public sealed class DashboardPushMarker : IDashboardPushMarker;
+internal sealed class DashboardPushMarker : IDashboardPushMarker;

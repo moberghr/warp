@@ -25,7 +25,7 @@ namespace Warp.Worker.Services;
 /// hourly → daily sources are disjoint from their targets (fine retention ≪ hourly retention ≪ daily).
 /// </para>
 /// </summary>
-public sealed class StatisticRollup<TContext> : IServerTask
+internal sealed class StatisticRollup<TContext> : IServerTask
     where TContext : DbContext
 {
     // Cap on the rows ONE tick may roll, for the reason recorded against

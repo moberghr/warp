@@ -4,7 +4,7 @@ namespace Warp.Worker.Services;
 /// Whether this server's clock was last seen past <c>ClockSkewWarningThreshold</c> (#350). A singleton: the
 /// heartbeat is scoped, and a skew is reported once per excursion, not on every beat.
 /// </summary>
-public sealed class ClockSkewState
+internal sealed class ClockSkewState
 {
     private int _skewed;
 

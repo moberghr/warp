@@ -26,7 +26,7 @@ namespace Warp.Worker.Services;
 /// host's lock transaction, so a dispatch there would wake workers onto rows that are not committed yet.
 /// </para>
 /// </summary>
-public sealed class RecurringJobScheduler<TContext> : IServerTask
+internal sealed class RecurringJobScheduler<TContext> : IServerTask
     where TContext : DbContext
 {
     private readonly DbContext _context;

@@ -1,6 +1,6 @@
 namespace Warp.Core.Models;
 
-public class ServerModel
+public sealed class ServerModel
 {
     public Guid Id { get; set; }
 
@@ -27,7 +27,7 @@ public class ServerModel
     public List<WorkerModel> Workers { get; set; } = [];
 }
 
-public class WorkerModel
+public sealed class WorkerModel
 {
     public Guid WorkerId { get; set; }
 

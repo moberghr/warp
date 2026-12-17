@@ -15,7 +15,7 @@ namespace Warp.Core.Services;
 /// still marks a healthy server live, so one window keeps the projection simple). Frontend applications come from
 /// the stored client events through <see cref="ClientApplicationReader"/>.
 /// </summary>
-public class ApplicationQueryService<TContext> : IApplicationQueryService, IApplicationDeployQueryService
+internal sealed class ApplicationQueryService<TContext> : IApplicationQueryService, IApplicationDeployQueryService
     where TContext : DbContext
 {
     // Cap the per-instance lifecycle timeline so the detail page stays bounded; older rows remain within
@@ -25,11 +25,6 @@ public class ApplicationQueryService<TContext> : IApplicationQueryService, IAppl
     private readonly DbContext _context;
     private readonly TimeProvider _timeProvider;
     private readonly TimeSpan _liveThreshold;
-
-    public ApplicationQueryService(TContext context, TimeProvider timeProvider, IOptions<WarpConfiguration> configuration)
-        : this((DbContext)context, timeProvider, configuration)
-    {
-    }
 
     // The Warp context (rule 2.14): AddWarp passes IWarpContext.Context, which is not a TContext.
     internal ApplicationQueryService(DbContext context, TimeProvider timeProvider, IOptions<WarpConfiguration> configuration)

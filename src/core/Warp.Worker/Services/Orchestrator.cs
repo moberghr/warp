@@ -32,7 +32,7 @@ namespace Warp.Worker.Services;
 /// in five batch-and-continuation pairs took ~22 s against ~3 s for the same jobs published directly.
 /// </para>
 /// </summary>
-public sealed class Orchestrator<TContext> : IServerTask, IScheduledRunAware, IDisposable
+internal sealed class Orchestrator<TContext> : IServerTask, IScheduledRunAware, IDisposable
     where TContext : DbContext
 {
     private readonly DbContext _context;

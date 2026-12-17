@@ -1,6 +1,6 @@
 namespace Warp.Core.Handlers;
 
-public class Mediator : IMediator
+internal sealed class Mediator : IMediator
 {
     private readonly IServiceProvider _provider;
 

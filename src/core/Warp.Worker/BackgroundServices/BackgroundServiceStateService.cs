@@ -12,7 +12,7 @@ namespace Warp.Worker.BackgroundServices;
 /// Manages <c>BackgroundServiceDefinition</c> and <c>BackgroundServiceInstance</c> rows for
 /// services running on this server.
 /// </summary>
-public sealed class BackgroundServiceStateService<TContext> : IBackgroundServiceStateService
+internal sealed class BackgroundServiceStateService<TContext> : IBackgroundServiceStateService
     where TContext : DbContext
 {
     private const int MaxErrorLength = 4096;

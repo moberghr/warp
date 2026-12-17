@@ -4,7 +4,7 @@ namespace Warp.Dashboard.Extensions;
 /// Describes what a UI extension adds to the Warp dashboard.
 /// Returned by GET /api/extensions and consumed by the SPA extension loader.
 /// </summary>
-public class DashboardExtensionManifest
+public sealed class DashboardExtensionManifest
 {
     /// <summary>
     /// Extension name (matches IWarpDashboardExtension.Name).
@@ -26,7 +26,7 @@ public class DashboardExtensionManifest
 /// <summary>
 /// A page added by an extension. Creates a new route in the SPA and optionally a nav item.
 /// </summary>
-public class DashboardExtensionPage
+public sealed class DashboardExtensionPage
 {
     /// <summary>
     /// Route path (e.g., "/retry"). Must start with /.

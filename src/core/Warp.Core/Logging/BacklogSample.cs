@@ -10,7 +10,7 @@ namespace Warp.Core.Logging;
 /// executor-attributed at claim). Only one sampler runs cluster-wide (a shared lock), so the snapshot is the
 /// whole cluster's per-queue backlog regardless of which server produced it.
 /// </summary>
-public sealed record BacklogSample(string Queue, long Depth, double OldestAgeSeconds)
+internal sealed record BacklogSample(string Queue, long Depth, double OldestAgeSeconds)
 {
     /// <summary>Meter tags for this sample: queue only (backlog is not application-attributable).</summary>
     public KeyValuePair<string, object?>[] Tags() =>

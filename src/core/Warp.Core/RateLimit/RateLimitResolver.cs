@@ -10,7 +10,7 @@ namespace Warp.Core.RateLimit;
 /// for the lifetime of one job execution scope. Cross-scope staleness is intentional: admin updates take
 /// effect at the next pickup. Mirrors <see cref="Warp.Core.Concurrency.ConcurrencyLimitResolver"/>.
 /// </summary>
-public sealed class RateLimitResolver
+internal sealed class RateLimitResolver
 {
     private readonly Func<string, CancellationToken, Task<RateLimitInfo?>> _lookup;
 

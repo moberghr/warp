@@ -13,7 +13,7 @@ namespace Warp.Core.Services;
 /// raw-row cleanup (§8.22). <c>IsNew</c> / <c>IsRegressed</c> are computed here off the injected
 /// <see cref="TimeProvider"/>.
 /// </summary>
-public sealed class ErrorGroupQueryService<TContext> : IErrorGroupQueryService
+internal sealed class ErrorGroupQueryService<TContext> : IErrorGroupQueryService
     where TContext : DbContext
 {
     private const int TrendHours = 24;
@@ -21,11 +21,6 @@ public sealed class ErrorGroupQueryService<TContext> : IErrorGroupQueryService
     private readonly DbContext _context;
     private readonly TimeProvider _timeProvider;
     private readonly List<string> _inAppDenylist;
-
-    public ErrorGroupQueryService(TContext context, TimeProvider timeProvider)
-        : this(context, timeProvider, new WarpConfiguration())
-    {
-    }
 
     // The Warp context (rule 2.14): AddWarp passes IWarpContext.Context, which is not a TContext.
     internal ErrorGroupQueryService(DbContext context, TimeProvider timeProvider, WarpConfiguration configuration)

@@ -8,7 +8,7 @@ namespace Warp.Core.ErrorGrouping;
 /// truncation centralized so every append point stays within the schema. The caller adds the row to its own
 /// context (jobs in the finalization save; the endpoint middleware / adapter+client flushers off the hot path).
 /// </summary>
-public static class ErrorOccurrenceFactory
+internal static class ErrorOccurrenceFactory
 {
     private const int TypeMax = 512;
     private const int MessageMax = 4096;

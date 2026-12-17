@@ -25,7 +25,7 @@ namespace Warp.Core.Notifiers;
 /// Hosts should not resolve or call it directly.
 /// </para>
 /// </summary>
-public sealed class WarpNotifierDispatcher
+internal sealed class WarpNotifierDispatcher
 {
     private readonly IReadOnlyList<IWarpNotifier> _notifiers;
     private readonly ILogger<WarpNotifierDispatcher> _logger;

@@ -1,6 +1,6 @@
 namespace Warp.Core.Models;
 
-public class DashboardStatistics
+public sealed class DashboardStatistics
 {
     public int Total { get; set; }
 

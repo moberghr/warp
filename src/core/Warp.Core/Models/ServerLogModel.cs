@@ -1,6 +1,6 @@
 namespace Warp.Core.Models;
 
-public class ServerTaskSummary
+public sealed class ServerTaskSummary
 {
     public string TaskName { get; set; } = string.Empty;
 
@@ -27,7 +27,7 @@ public class ServerTaskSummary
     public Guid? RunningOn { get; set; }
 }
 
-public class ServerLogModel
+public sealed class ServerLogModel
 {
     public int Id { get; set; }
 

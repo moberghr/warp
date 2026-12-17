@@ -206,7 +206,7 @@ public abstract class WebhookCancelDedupeTestsBase : IntegrationTestBase
         var id = await SendAsync(server, "evt-1");
         await WaitForStatusAsync(server, id, WebhookDeliveryStatus.Delivered);
 
-        var query = new WebhookQueryService<TestContext>(Fixture.CreateContext());
+        var query = new WebhookQueryService<TestContext>(Fixture.CreateContext(), TimeProvider.System);
         var detail = (await query.GetDeliveryDetail(id, Ct)).ShouldNotBeNull();
         var item = (await query.GetDeliveries(new WebhookDeliveryFilter(), Ct)).Items.ShouldHaveSingleItem();
 
@@ -255,7 +255,7 @@ public abstract class WebhookCancelDedupeTestsBase : IntegrationTestBase
     }
 
     private WebhookCommandService<TestContext> CreateCommandService()
-        => new(Fixture.CreateContext(), TimeProvider.System, Options.Create(new WarpConfiguration()), [new NoOpRedeliveryEnqueuer()]);
+        => new(Fixture.CreateContext(), TimeProvider.System, Options.Create(new WarpConfiguration()), [new NoOpRedeliveryEnqueuer()], signals: null, notificationTransport: null, behavior: null);
 
     private Task<WarpTestServer> StartServerAsync(HttpMessageHandler receiver, bool worker, bool dedupe = false)
     {

@@ -24,7 +24,7 @@ namespace Warp.Worker.Services;
 /// transaction, so a dispatch there sends workers querying for rows that are not committed yet.
 /// </para>
 /// </summary>
-public sealed class ScheduledJobActivation<TContext> : IServerTask
+internal sealed class ScheduledJobActivation<TContext> : IServerTask
     where TContext : DbContext
 {
     private readonly DbContext _context;

@@ -694,7 +694,7 @@ public abstract class MetricAnnotationTestsBase : IAsyncLifetime
         return new MetricAnnotationCommandService<TestContext>(_fixture.CreateContext(), new FakeTimeProvider(new DateTimeOffset(Now)), logger);
     }
 
-    private MetricQueryService<TestContext> Metrics() => new(_fixture.CreateContext(), Options.Create(new WarpConfiguration()));
+    private MetricQueryService<TestContext> Metrics() => new(_fixture.CreateContext(), Options.Create(new WarpConfiguration()), TimeProvider.System);
 
     private MetricBoardQueryService<TestContext> Board()
         => new(_fixture.CreateContext(), Options.Create(new WarpConfiguration()), new FakeTimeProvider(new DateTimeOffset(Now)));

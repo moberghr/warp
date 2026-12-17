@@ -1,6 +1,6 @@
 namespace Warp.Core.Models;
 
-public class WorkerDetailModel
+public sealed class WorkerDetailModel
 {
     public Guid WorkerId { get; set; }
 

@@ -14,7 +14,7 @@ namespace Warp.Worker.Services;
 /// table. Counter writes happen on the hot path (every completed / failed job); this task
 /// folds them into the Statistic totals on a short interval and clears the Counter rows.
 /// </summary>
-public sealed class CounterAggregator<TContext> : IServerTask
+internal sealed class CounterAggregator<TContext> : IServerTask
     where TContext : DbContext
 {
     private readonly DbContext _context;

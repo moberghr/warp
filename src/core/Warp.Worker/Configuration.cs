@@ -2,7 +2,7 @@ using Warp.Core;
 
 namespace Warp.Worker;
 
-public class WorkerGroupConfiguration
+public sealed class WorkerGroupConfiguration
 {
     public int WorkerCount { get; set; } = Math.Min(Environment.ProcessorCount * 5, 20);
 

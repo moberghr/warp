@@ -8,6 +8,10 @@
 		<Description>Real-time web dashboard for Warp job monitoring and management</Description>
 	</PropertyGroup>
 
+	<ItemGroup>
+		<InternalsVisibleTo Include="Warp.Tests" />
+	</ItemGroup>
+
 	<!-- Rebuild the React UI (src/ui) into dist/ before embedding it. dist/ is build output and is not committed,
 	     so a fresh clone needs Node.js 26 to build this project. node_modules is bootstrapped on first build so
 	     checking out the repo + building doesn't need a separate npm install step. Inside Visual Studio the UI

@@ -12,7 +12,7 @@ namespace Warp.Core.Services;
 /// <c>RecordCalls</c> setting; average latency and last-failure timestamps are read from the retained
 /// <see cref="AdapterCallLog"/> rows. Counter keys follow the <see cref="AdapterCounterKeys"/> layout.
 /// </summary>
-public class AdapterQueryService<TContext> : IAdapterQueryService
+internal sealed class AdapterQueryService<TContext> : IAdapterQueryService
     where TContext : DbContext
 {
     // Cap the recent-calls list so a hot adapter's detail page stays bounded; older rows remain
@@ -20,11 +20,6 @@ public class AdapterQueryService<TContext> : IAdapterQueryService
     private const int RecentCallsLimit = 100;
 
     private readonly DbContext _context;
-
-    public AdapterQueryService(TContext context)
-        : this((DbContext)context)
-    {
-    }
 
     // The Warp context (rule 2.14): AddWarp passes IWarpContext.Context, which is not a TContext.
     internal AdapterQueryService(DbContext context)

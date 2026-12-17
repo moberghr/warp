@@ -15,7 +15,7 @@ namespace Warp.Worker;
 /// released exactly once, when the job is finished with or handed back.
 /// </para>
 /// </summary>
-public sealed class DispatcherWorkerAvailability : IDisposable
+internal sealed class DispatcherWorkerAvailability : IDisposable
 {
     // Released when the group goes from no free slot to one: the dispatcher of a full group waits on it
     // instead of polling (rule 6.19). At most one pending release; a stale one costs one extra check.

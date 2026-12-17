@@ -3,7 +3,7 @@ using Warp.Core.Handlers;
 
 namespace Warp.Core.Helper;
 
-public class JobParameters
+public sealed class JobParameters
 {
     internal string? Message { get; set; }
 

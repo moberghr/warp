@@ -165,12 +165,15 @@ public abstract class WebhookEndpointHealthRouteTestsBase : IAsyncLifetime
         builder.WebHost.UseDefaultServiceProvider(o => o.ValidateScopes = true);
 
         var fixture = _fixture;
-        builder.Services.AddScoped<IWebhookQueryService>(_ => new WebhookQueryService<TestContext>(fixture.CreateContext()));
+        builder.Services.AddScoped<IWebhookQueryService>(_ => new WebhookQueryService<TestContext>(fixture.CreateContext(), TimeProvider.System));
         builder.Services.AddScoped<IWebhookCommandService>(_ => new WebhookCommandService<TestContext>(
             fixture.CreateContext(),
             TimeProvider.System,
             Options.Create(new WarpConfiguration()),
-            [new NoOpRedeliveryEnqueuer()]));
+            [new NoOpRedeliveryEnqueuer()],
+            signals: null,
+            notificationTransport: null,
+            behavior: null));
 
         var app = builder.Build();
         app.MapWarpApiEndpoints(new WarpDashboardOptions(), []);

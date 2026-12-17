@@ -1,6 +1,6 @@
 namespace Warp.Core.Models;
 
-public class BulkResultModel
+public sealed class BulkResultModel
 {
     public int Succeeded { get; set; }
 

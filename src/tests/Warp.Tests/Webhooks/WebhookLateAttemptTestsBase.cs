@@ -133,7 +133,10 @@ public abstract class WebhookLateAttemptTestsBase : IntegrationTestBase
                     Fixture.CreateContext(),
                     TimeProvider.System,
                     Options.Create(new WarpConfiguration()),
-                    [new NoOpRedeliveryEnqueuer()]);
+                    [new NoOpRedeliveryEnqueuer()],
+                    signals: null,
+                    notificationTransport: null,
+                    behavior: null);
                 (await commands.Cancel(deliveryId, Ct)).ShouldBe(WebhookCancelResult.Cancelled);
                 (await commands.Redeliver(deliveryId, Ct)).ShouldBe(WebhookRedeliveryResult.Enqueued);
 

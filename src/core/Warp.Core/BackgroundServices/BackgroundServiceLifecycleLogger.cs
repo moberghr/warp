@@ -8,7 +8,7 @@ namespace Warp.Core.BackgroundServices;
 /// Called by the supervisor at well-known transition points so operators can see
 /// <c>Started</c>, <c>Faulted</c>, <c>Restarting</c>, etc. in the dashboard log tail.
 /// </summary>
-public sealed class BackgroundServiceLifecycleLogger
+internal sealed class BackgroundServiceLifecycleLogger
 {
     private readonly IBackgroundServiceLogCollector _collector;
 

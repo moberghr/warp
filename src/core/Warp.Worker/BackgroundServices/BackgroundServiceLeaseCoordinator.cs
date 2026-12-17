@@ -11,7 +11,7 @@ namespace Warp.Worker.BackgroundServices;
 /// <summary>
 /// Manages <c>BackgroundServiceLease</c> rows for singleton service coordination.
 /// </summary>
-public sealed class BackgroundServiceLeaseCoordinator<TContext> : IBackgroundServiceLeaseCoordinator
+internal sealed class BackgroundServiceLeaseCoordinator<TContext> : IBackgroundServiceLeaseCoordinator
     where TContext : DbContext
 {
     private readonly DbContext _context;

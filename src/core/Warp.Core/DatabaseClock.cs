@@ -45,7 +45,7 @@ public sealed class DatabaseClock : TimeProvider
     /// <summary>
     /// Initializes a new instance of the <see cref="DatabaseClock"/> class over the process's own clock.
     /// </summary>
-    public DatabaseClock(TimeProvider local)
+    internal DatabaseClock(TimeProvider local)
     {
         ArgumentNullException.ThrowIfNull(local);
         Local = local;

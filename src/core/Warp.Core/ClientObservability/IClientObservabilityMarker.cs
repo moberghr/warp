@@ -7,4 +7,4 @@ namespace Warp.Core.ClientObservability;
 /// </summary>
 public interface IClientObservabilityMarker;
 
-public sealed class ClientObservabilityMarker : IClientObservabilityMarker;
+internal sealed class ClientObservabilityMarker : IClientObservabilityMarker;

@@ -8,7 +8,7 @@ namespace Warp.Worker;
 /// Lightweight per-job profiler. Uses AsyncLocal to track a long[] of timestamps
 /// across async continuations. When disabled, Mark() is a single volatile bool check.
 /// </summary>
-public static class PerfTrace
+internal static class PerfTrace
 {
     private static readonly AsyncLocal<long[]?> CurrentTicks = new();
     private static readonly ConcurrentQueue<long[]> Traces = new();

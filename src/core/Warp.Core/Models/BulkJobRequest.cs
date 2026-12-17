@@ -1,6 +1,6 @@
 namespace Warp.Core.Models;
 
-public class BulkJobRequest
+public sealed class BulkJobRequest
 {
     public Guid[] JobIds { get; set; } = [];
 }

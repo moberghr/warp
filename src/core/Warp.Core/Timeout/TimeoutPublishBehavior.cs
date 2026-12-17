@@ -10,7 +10,7 @@ namespace Warp.Core.Timeout;
 /// declaration can win; a <see cref="TimeoutScope.Total"/> budget cannot, because its deadline is
 /// wall-clock from enqueue and is read pre-execution by the workers and the SLO attainment counter.
 /// </summary>
-public class TimeoutPublishBehavior<T> : IPublishPipelineBehavior<T>
+internal sealed class TimeoutPublishBehavior<T> : IPublishPipelineBehavior<T>
 {
     private static readonly ConcurrentDictionary<Type, TimeoutAttribute?> AttributeCache = new();
 

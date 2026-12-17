@@ -1,6 +1,6 @@
 namespace Warp.Core.Models;
 
-public class SagaListItemModel
+public sealed class SagaListItemModel
 {
     public Guid Id { get; set; }
 
@@ -13,7 +13,7 @@ public class SagaListItemModel
     public DateTime UpdatedAt { get; set; }
 }
 
-public class SagaDetailModel
+public sealed class SagaDetailModel
 {
     public Guid Id { get; set; }
 
@@ -30,7 +30,7 @@ public class SagaDetailModel
     public Guid Version { get; set; }
 }
 
-public class SagaActivityEntryModel
+public sealed class SagaActivityEntryModel
 {
     public Guid JobId { get; set; }
 
@@ -43,7 +43,7 @@ public class SagaActivityEntryModel
     public List<JobLogModel> Logs { get; set; } = [];
 }
 
-public class SagaActivityResponseModel
+public sealed class SagaActivityResponseModel
 {
     public List<SagaActivityEntryModel> Entries { get; set; } = [];
 
@@ -54,7 +54,7 @@ public class SagaActivityResponseModel
     public bool IsTruncated { get; set; }
 }
 
-public class SagaStatsModel
+public sealed class SagaStatsModel
 {
     public long LiveSagas { get; set; }
 

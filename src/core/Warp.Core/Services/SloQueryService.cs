@@ -18,15 +18,10 @@ public interface ISloQueryService
 /// <see cref="SloDefinition"/> to its one-to-one <see cref="SloEvaluation"/> status row (which the
 /// <c>SloEvaluator</c> upserts each tick). Registered by <c>AddWarp</c> itself so any dashboard host resolves it.
 /// </summary>
-public sealed class SloQueryService<TContext> : ISloQueryService
+internal sealed class SloQueryService<TContext> : ISloQueryService
     where TContext : DbContext
 {
     private readonly DbContext _context;
-
-    public SloQueryService(TContext context)
-        : this((DbContext)context)
-    {
-    }
 
     // The Warp context (rule 2.14): AddWarp passes IWarpContext.Context, which is not a TContext.
     internal SloQueryService(DbContext context) => _context = context;

@@ -111,7 +111,7 @@ public class MetricCollapseCountingTests
         }
 
         await using var context = new TestContext(options);
-        var service = new MetricQueryService<TestContext>(context, Options.Create(new WarpConfiguration()));
+        var service = new MetricQueryService<TestContext>(context, Options.Create(new WarpConfiguration()), TimeProvider.System);
 
         var result = await service.GetSeries(
             name,

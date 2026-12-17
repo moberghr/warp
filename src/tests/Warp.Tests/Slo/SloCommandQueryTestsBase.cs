@@ -677,7 +677,7 @@ public abstract class SloCommandQueryTestsBase : IAsyncLifetime
         var services = new ServiceCollection();
         services.AddScoped(_ => _fixture.CreateContext());
         services.AddTestWarpContext<TestContext>();
-        services.AddScoped<IMetricQueryService>(_ => new MetricQueryService<TestContext>(_fixture.CreateContext(), Options.Create(new WarpConfiguration())));
+        services.AddScoped<IMetricQueryService>(_ => new MetricQueryService<TestContext>(_fixture.CreateContext(), Options.Create(new WarpConfiguration()), TimeProvider.System));
         services.AddSingleton(TestTasks.QueriesFor(_fixture.CreateContext()));
         await using var provider = services.BuildServiceProvider();
         var logger = logs is null
@@ -717,7 +717,7 @@ public abstract class SloCommandQueryTestsBase : IAsyncLifetime
         builder.WebHost.UseTestServer();
         builder.WebHost.UseDefaultServiceProvider(o => o.ValidateScopes = true);
         builder.Services.AddSingleton(Options.Create(new WarpConfiguration { HourlyStatisticsRetention = TimeSpan.FromDays(7) }));
-        builder.Services.AddScoped<IMetricQueryService>(_ => new MetricQueryService<TestContext>(_fixture.CreateContext(), Options.Create(new WarpConfiguration())));
+        builder.Services.AddScoped<IMetricQueryService>(_ => new MetricQueryService<TestContext>(_fixture.CreateContext(), Options.Create(new WarpConfiguration()), TimeProvider.System));
         builder.Services.AddScoped<ISloCommandService>(_ => Command());
 
         await using var app = builder.Build();
