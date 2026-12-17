@@ -7,7 +7,7 @@ namespace Warp.Dashboard.Extensions.Retry;
 /// Built-in UI extension for the Retry addon.
 /// Shows retry configuration and status on the job detail page.
 /// </summary>
-public class RetryDashboardExtension : IWarpDashboardExtension
+public sealed class RetryDashboardExtension : IWarpDashboardExtension
 {
     public string Name => "retry";
 

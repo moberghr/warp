@@ -18,7 +18,7 @@ namespace Warp.Worker;
 /// before assuming workers are quiesced.
 /// </para>
 /// </summary>
-public class PauseStateHolder
+internal class PauseStateHolder
 {
     private sealed record PauseSnapshot(bool ServerPaused, Dictionary<Guid, bool> GroupPaused);
 

@@ -13,7 +13,7 @@ namespace Warp.Http.Dispatch;
 /// Public only because source-generated <see cref="RequestDelegate"/> code in
 /// consumer assemblies must call it.
 /// </summary>
-public static class SseResponseWriter
+internal static class SseResponseWriter
 {
     public static async Task WriteAsync<T>(HttpContext context, IAsyncEnumerable<T> stream, CancellationToken cancellationToken)
     {

@@ -973,24 +973,6 @@ if (bridge is not null)
     app.MapBridgeSeeds(bridge);
 }
 
-app.MapPost("/perf-trace/enable", () =>
-{
-    Warp.Worker.PerfTrace.Enable();
-    return Results.Ok("Perf tracing enabled");
-});
-
-app.MapPost("/perf-trace/disable", () =>
-{
-    Warp.Worker.PerfTrace.Disable();
-    return Results.Ok("Perf tracing disabled");
-});
-
-app.MapGet("/perf-trace/dump", () =>
-{
-    var result = Warp.Worker.PerfTrace.Dump();
-    return Results.Text(result);
-});
-
 await app.RunAsync();
 
 async Task RegisterShopRecurringJobs()

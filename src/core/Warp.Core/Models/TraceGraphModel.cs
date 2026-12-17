@@ -7,7 +7,7 @@ namespace Warp.Core.Models;
 /// A batch of 100,000 jobs shares one trace id, and the dashboard lays every job out as a graph node,
 /// so an uncapped read froze the browser. The graph shows the earliest jobs, which include the root.
 /// </remarks>
-public class TraceGraphModel
+public sealed class TraceGraphModel
 {
     /// <summary>
     /// The most jobs the graph returns. Matches the unified trace view's per-source cap.

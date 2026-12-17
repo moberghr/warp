@@ -482,7 +482,7 @@ public abstract class MetricChartTileTestsBase : IAsyncLifetime
         var services = new ServiceCollection();
         services.AddScoped(_ => _fixture.CreateContext());
         services.AddTestWarpContext<TestContext>();
-        services.AddScoped<IMetricQueryService>(_ => new MetricQueryService<TestContext>(_fixture.CreateContext(), Options.Create(new WarpConfiguration())));
+        services.AddScoped<IMetricQueryService>(_ => new MetricQueryService<TestContext>(_fixture.CreateContext(), Options.Create(new WarpConfiguration()), TimeProvider.System));
         services.AddSingleton(TestTasks.QueriesFor(_fixture.CreateContext()));
         await using var provider = services.BuildServiceProvider();
         var logger = logs is null
@@ -498,7 +498,7 @@ public abstract class MetricChartTileTestsBase : IAsyncLifetime
         var builder = WebApplication.CreateBuilder();
         builder.WebHost.UseTestServer();
         builder.WebHost.UseDefaultServiceProvider(o => o.ValidateScopes = true);
-        builder.Services.AddScoped<IMetricQueryService>(_ => new MetricQueryService<TestContext>(_fixture.CreateContext(), Options.Create(new WarpConfiguration())));
+        builder.Services.AddScoped<IMetricQueryService>(_ => new MetricQueryService<TestContext>(_fixture.CreateContext(), Options.Create(new WarpConfiguration()), TimeProvider.System));
         builder.Services.AddScoped<IMetricBoardQueryService>(_ => Query());
         builder.Services.AddScoped<IMetricBoardCommandService>(_ => Command());
         builder.Services.AddScoped<ISloQueryService>(_ => new SloQueryService<TestContext>(_fixture.CreateContext()));

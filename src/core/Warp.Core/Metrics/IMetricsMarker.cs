@@ -6,4 +6,4 @@ namespace Warp.Core.Metrics;
 /// </summary>
 public interface IMetricsMarker;
 
-public sealed class MetricsMarker : IMetricsMarker;
+internal sealed class MetricsMarker : IMetricsMarker;

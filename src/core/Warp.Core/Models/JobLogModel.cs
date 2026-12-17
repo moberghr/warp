@@ -1,6 +1,6 @@
 namespace Warp.Core.Models;
 
-public class JobLogModel
+public sealed class JobLogModel
 {
     public Guid Id { get; set; }
 

@@ -4,7 +4,7 @@ namespace Warp.Core.Webhooks;
 /// The webhook settings this process resolved from its <c>AddWebhooks</c> calls. Read by Warp's own components (the
 /// dispatcher and the server tasks that enqueue executor jobs); set only through <see cref="WarpWebhookOptions"/>.
 /// </summary>
-public sealed class WebhookSendBehavior
+internal sealed class WebhookSendBehavior
 {
     /// <summary>
     /// This process's webhook queue (<see cref="WarpWebhookOptions.Queue"/>); <c>null</c> means <c>DefaultQueue</c>.

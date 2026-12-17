@@ -7,7 +7,7 @@ namespace Warp.Core.Notifications;
 /// listen blocks until cancelled and yields nothing. Keeps the publish-side hot path free
 /// of branching — callers always just <c>await transport.PublishAsync(...)</c>.
 /// </summary>
-public sealed class NullNotificationTransport : IWarpNotificationTransport
+internal sealed class NullNotificationTransport : IWarpNotificationTransport
 {
     public Task PublishAsync(NotificationKind kind, string? queue, CancellationToken ct) => Task.CompletedTask;
 

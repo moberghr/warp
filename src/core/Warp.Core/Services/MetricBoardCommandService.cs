@@ -67,7 +67,7 @@ public interface IMetricBoardCommandService
 /// under the transaction-scoped board lock it shares with the config seeder: two inserts at once cannot both pass a cap,
 /// a tile cannot land on a board being deleted, and two creators cannot both create the Default board.
 /// </summary>
-public sealed class MetricBoardCommandService<TContext> : IMetricBoardCommandService
+internal sealed class MetricBoardCommandService<TContext> : IMetricBoardCommandService
     where TContext : DbContext
 {
     private readonly DbContext _context;
@@ -77,11 +77,6 @@ public sealed class MetricBoardCommandService<TContext> : IMetricBoardCommandSer
 
     // sqlQueries: the provider's queries, for the board lock; absent in a host without a provider (the writes then run
     // unguarded, as before).
-    public MetricBoardCommandService(TContext context, TimeProvider timeProvider, ILogger<MetricBoardCommandService<TContext>> logger, IWarpSqlQueries<TContext>? sqlQueries = null)
-        : this((DbContext)context, timeProvider, logger, sqlQueries)
-    {
-    }
-
     // The Warp context (rule 2.14): AddWarp passes IWarpContext.Context, which is not a TContext.
     internal MetricBoardCommandService(DbContext context, TimeProvider timeProvider, ILogger<MetricBoardCommandService<TContext>> logger, IWarpSqlQueries<TContext>? sqlQueries = null)
     {

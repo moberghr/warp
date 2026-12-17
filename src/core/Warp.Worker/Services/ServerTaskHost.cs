@@ -20,7 +20,7 @@ namespace Warp.Worker.Services;
 /// A task whose <see cref="IServerTask.DefaultInterval"/> is null is not run; it stays in DI so other code
 /// can still resolve it.
 /// </summary>
-public sealed class ServerTaskHost<TContext> : BackgroundService
+internal sealed class ServerTaskHost<TContext> : BackgroundService
     where TContext : DbContext
 {
     private readonly Dictionary<Type, ServerTaskInfo> _tasks = [];

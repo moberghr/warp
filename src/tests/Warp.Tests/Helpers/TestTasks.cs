@@ -32,7 +32,7 @@ public static class TestTasks
     /// Statistic rows must drain the buffer first rather than race that interval.
     /// </para>
     /// </summary>
-    public static async Task FlushCountersAsync(WarpCounterBuffer buffer, DbContext context, CancellationToken ct = default)
+    internal static async Task FlushCountersAsync(WarpCounterBuffer buffer, DbContext context, CancellationToken ct = default)
     {
         await CreateCounterBufferFlusher(buffer, context).FlushOnceAsync(ct);
     }
@@ -127,7 +127,7 @@ public static class TestTasks
             ClassifierFor(context));
     }
 
-    public static MessageRouter<TContext> CreateMessageRouter<TContext>(
+    internal static MessageRouter<TContext> CreateMessageRouter<TContext>(
         TContext context,
         IServiceScopeFactory scopeFactory,
         TimeProvider timeProvider)
@@ -143,7 +143,7 @@ public static class TestTasks
             Options.Create(new WarpServerConfiguration()));
     }
 
-    public static StaleJobRecovery<TContext> CreateStaleJobRecovery<TContext>(
+    internal static StaleJobRecovery<TContext> CreateStaleJobRecovery<TContext>(
         TContext context,
         TimeProvider timeProvider,
         TimeSpan invisibilityTimeout,
@@ -171,7 +171,7 @@ public static class TestTasks
             signals ?? new ServerTaskSignals<TContext>());
     }
 
-    public static CounterAggregator<TContext> CreateCounterAggregator<TContext>(TContext context)
+    internal static CounterAggregator<TContext> CreateCounterAggregator<TContext>(TContext context)
         where TContext : DbContext
     {
         return new CounterAggregator<TContext>(
@@ -181,7 +181,7 @@ public static class TestTasks
             ClassifierFor(context));
     }
 
-    public static ScheduledJobActivation<TContext> CreateScheduledJobActivation<TContext>(
+    internal static ScheduledJobActivation<TContext> CreateScheduledJobActivation<TContext>(
         TContext context,
         TimeProvider timeProvider,
         IWarpNotificationTransport? transport = null,
@@ -197,7 +197,7 @@ public static class TestTasks
             signals ?? new ServerTaskSignals<TContext>());
     }
 
-    public static Orchestrator<TContext> CreateOrchestrator<TContext>(
+    internal static Orchestrator<TContext> CreateOrchestrator<TContext>(
         TContext context,
         TimeProvider timeProvider,
         TimeSpan jobExpirationTimeout,
@@ -230,7 +230,7 @@ public static class TestTasks
             signals ?? new ServerTaskSignals<TContext>());
     }
 
-    public static RecurringJobScheduler<TContext> CreateRecurringJobScheduler<TContext>(
+    internal static RecurringJobScheduler<TContext> CreateRecurringJobScheduler<TContext>(
         TContext context,
         TimeProvider timeProvider,
         ServerTaskSignals<TContext>? signals = null,
@@ -245,7 +245,7 @@ public static class TestTasks
             Options.Create(new WarpServerConfiguration()));
     }
 
-    public static ExpirationCleanup<TContext> CreateExpirationCleanup<TContext>(
+    internal static ExpirationCleanup<TContext> CreateExpirationCleanup<TContext>(
         TContext context,
         TimeProvider timeProvider,
         int batchSize = 1000)
@@ -258,7 +258,7 @@ public static class TestTasks
             TestNotifiers.EmptyDispatcher());
     }
 
-    public static ServerCleanup<TContext> CreateServerCleanup<TContext>(
+    internal static ServerCleanup<TContext> CreateServerCleanup<TContext>(
         TContext context,
         TimeProvider timeProvider,
         TimeSpan healthCheckTimeout)

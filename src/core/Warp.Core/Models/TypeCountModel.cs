@@ -1,6 +1,6 @@
 namespace Warp.Core.Models;
 
-public class TypeCountModel
+public sealed class TypeCountModel
 {
     public string Type { get; set; } = string.Empty;
 

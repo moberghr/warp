@@ -12,7 +12,7 @@ namespace Warp.Worker;
 /// explicitly to surface the mistake loudly rather than silently diverge.
 /// </para>
 /// </summary>
-public sealed class ServerRegistrationState
+internal sealed class ServerRegistrationState
 {
     private volatile IReadOnlyList<GroupRegistration> _groups = [];
 

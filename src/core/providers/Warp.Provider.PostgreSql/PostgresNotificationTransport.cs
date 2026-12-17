@@ -14,7 +14,7 @@ namespace Warp.Provider.PostgreSql;
 /// terminates on connection failure or cancellation, and the hosting listener task wraps
 /// it in an outer reconnect loop.
 /// </summary>
-public sealed class PostgresNotificationTransport : IWarpNotificationTransport
+internal sealed class PostgresNotificationTransport : IWarpNotificationTransport
 {
     private readonly NpgsqlDataSource? _dataSource;
     private readonly string? _connectionString;

@@ -4,7 +4,7 @@ namespace Warp.Core.Bridging;
 /// The default wire name of a job type, shared by the send side (<see cref="BridgeSendOptions"/>) and the receive side
 /// (<see cref="BridgeTypeAttributeMapper.Map{T}()"/>, <see cref="BridgeMappers.OneType{T}"/>), so the two cannot drift.
 /// </summary>
-public static class BridgeTypeNames
+internal static class BridgeTypeNames
 {
     /// <summary>
     /// The type's simple name (<c>Shop.Orders.OrderPlaced</c> ⇒ <c>OrderPlaced</c>). A generic type has no default: its

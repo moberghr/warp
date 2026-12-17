@@ -39,7 +39,7 @@ namespace Warp.Core.Handlers;
 /// and <see cref="State.Scheduled"/> based on the target time.
 /// </para>
 /// </remarks>
-public class JobOutcome
+public sealed class JobOutcome
 {
     /// <summary>
     /// Terminal state for the job. Common values: <see cref="State.Completed"/>,

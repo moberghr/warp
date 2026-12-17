@@ -17,7 +17,7 @@ namespace Warp.Core.Services;
 /// (§5.2), id lists chunked under SQL Server's parameter limit.
 /// </summary>
 /// <typeparam name="TContext">The application's context type.</typeparam>
-public sealed partial class TopologyQueryService<TContext> : ITopologyQueryService
+internal sealed partial class TopologyQueryService<TContext> : ITopologyQueryService
     where TContext : DbContext
 {
     public const int DefaultMaxJobRows = 20_000;
@@ -39,11 +39,6 @@ public sealed partial class TopologyQueryService<TContext> : ITopologyQueryServi
     internal IReadOnlyCollection<BridgeSendEndpoint> BridgeSends { get; init; } = [];
 
     internal IReadOnlyCollection<BridgeListenerRegistration> BridgeListeners { get; init; } = [];
-
-    public TopologyQueryService(TContext context, TimeProvider timeProvider, IOptions<WarpConfiguration> configuration)
-        : this(context, timeProvider, configuration.Value, new TopologyCache(timeProvider), DefaultMaxJobRows, DefaultMaxAdapterRows)
-    {
-    }
 
     // The Warp context (rule 2.14): AddWarp passes IWarpContext.Context and the process-wide cache.
     internal TopologyQueryService(DbContext context, TimeProvider timeProvider, WarpConfiguration configuration, TopologyCache cache, int maxJobRows, int maxAdapterRows)

@@ -1,6 +1,6 @@
 namespace Warp.Core.Models;
 
-public class StatsHistoryPoint
+public sealed class StatsHistoryPoint
 {
     public DateTime Hour { get; set; }
 

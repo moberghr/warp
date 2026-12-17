@@ -4,7 +4,7 @@ namespace Warp.Core.Handlers;
 
 public delegate Task PublishDelegate();
 
-public class PublishContext<T>
+public sealed class PublishContext<T>
 {
     public required T Job { get; init; }
 

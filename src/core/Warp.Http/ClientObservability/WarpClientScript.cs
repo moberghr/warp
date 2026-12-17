@@ -14,7 +14,7 @@ namespace Warp.Http.ClientObservability;
 /// <c>data-capture-breadcrumbs</c> and <c>data-persist-session</c> set to <c>false</c> turn a feature off for one
 /// page. <c>window.warp.beforeSend = function (event) { ... }</c> changes or drops an event.
 /// </summary>
-public static class WarpClientScript
+internal static class WarpClientScript
 {
     // Replaced by the server's options when the script is served.
     private const string ConfigPlaceholder = "/*warp-config*/{}";

@@ -3,7 +3,7 @@ namespace Warp.Core.Models;
 /// <summary>
 /// The current value of one progress bar a handler reported through <c>IJobContext.ReportProgress</c>.
 /// </summary>
-public class JobProgressModel
+public sealed class JobProgressModel
 {
     /// <summary>
     /// The bar's name; empty for the unnamed <c>ReportProgress(int)</c> bar.

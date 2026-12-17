@@ -48,7 +48,7 @@ public interface IMetricBoardQueryService
 }
 
 /// <summary><see cref="IMetricBoardQueryService"/> over the user's <typeparamref name="TContext"/> (§2.14 stays-on-TContext).</summary>
-public sealed class MetricBoardQueryService<TContext> : IMetricBoardQueryService, IMetricBoardVerdictReader
+internal sealed class MetricBoardQueryService<TContext> : IMetricBoardQueryService, IMetricBoardVerdictReader
     where TContext : DbContext
 {
     private readonly DbContext _context;
@@ -57,11 +57,6 @@ public sealed class MetricBoardQueryService<TContext> : IMetricBoardQueryService
     private readonly ISloQueryService _objectives;
 
     // The objective read is optional for direct construction (tests); AddWarp registers ISloQueryService, so DI passes it.
-    public MetricBoardQueryService(TContext context, IOptions<WarpConfiguration> options, TimeProvider timeProvider, ISloQueryService? objectives = null)
-        : this((DbContext)context, options, timeProvider, objectives)
-    {
-    }
-
     // The Warp context (rule 2.14): AddWarp passes IWarpContext.Context, which is not a TContext.
     internal MetricBoardQueryService(DbContext context, IOptions<WarpConfiguration> options, TimeProvider timeProvider, ISloQueryService? objectives = null)
     {

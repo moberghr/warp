@@ -5,7 +5,7 @@ namespace Warp.Core.Models;
 /// <c>Statistic</c> aggregates (folded from the <c>jobstat:</c> / <c>jobstat-app:</c> counter family), so
 /// they survive Job-row cleanup. Optionally scoped to a single executor application.
 /// </summary>
-public class JobExecutionMetricsModel
+public sealed class JobExecutionMetricsModel
 {
     /// <summary>Metrics grouped by job <c>Type</c> (assembly-qualified name).</summary>
     public IReadOnlyList<JobExecutionStatModel> ByType { get; init; } = [];
@@ -20,7 +20,7 @@ public class JobExecutionMetricsModel
 /// count aggregate. Percentiles are populated for the app-agnostic (unfiltered) read; they are 0 for a
 /// per-application slice (the app family carries no latency histogram, to bound counter volume).
 /// </summary>
-public class JobExecutionStatModel
+public sealed class JobExecutionStatModel
 {
     /// <summary>The job <c>Type</c> or <c>HandlerType</c> assembly-qualified name this row aggregates.</summary>
     public string Identifier { get; init; } = string.Empty;

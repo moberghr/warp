@@ -31,7 +31,7 @@ public interface IBatchPublisher
     Task SaveChangesAsync(CancellationToken cancellationToken = default);
 }
 
-public sealed class BatchPublisher<TContext> : IBatchPublisher, IDisposable
+internal sealed class BatchPublisher<TContext> : IBatchPublisher, IDisposable
     where TContext : DbContext
 {
     private readonly TContext _context;

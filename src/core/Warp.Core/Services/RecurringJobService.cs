@@ -33,18 +33,13 @@ public interface IRecurringJobService
     Task DisableRecurringJob(string name);
 }
 
-public class RecurringJobService<TContext> : IRecurringJobService
+internal sealed class RecurringJobService<TContext> : IRecurringJobService
     where TContext : DbContext
 {
     private readonly DbContext _context;
     private readonly TimeProvider _timeProvider;
     private readonly IWarpNotificationTransport _notificationTransport;
     private readonly ServerTaskSignals<TContext> _signals;
-
-    public RecurringJobService(TContext context, TimeProvider timeProvider, IWarpNotificationTransport notificationTransport, ServerTaskSignals<TContext> signals)
-        : this((DbContext)context, timeProvider, notificationTransport, signals)
-    {
-    }
 
     // The Warp context (rule 2.14): AddWarp passes IWarpContext.Context, which is not a TContext.
     internal RecurringJobService(DbContext context, TimeProvider timeProvider, IWarpNotificationTransport notificationTransport, ServerTaskSignals<TContext> signals)

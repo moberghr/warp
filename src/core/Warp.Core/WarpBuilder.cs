@@ -34,7 +34,7 @@ public interface IWarpBuilder<TContext> : IWarpBuilder
 public sealed class WarpBuilder<TContext> : WarpConfiguration, IWarpBuilder<TContext>
     where TContext : DbContext
 {
-    public WarpBuilder(IServiceCollection services)
+    internal WarpBuilder(IServiceCollection services)
     {
         Services = services;
     }

@@ -12,7 +12,7 @@ namespace Warp.Core.Sagas;
 /// Mirrors <c>JobDispatcher</c>'s per-type cache pattern. Per-message cost after the first
 /// lookup is one dictionary read.
 /// </remarks>
-public sealed class SagaCorrelationCache
+internal sealed class SagaCorrelationCache
 {
     private readonly ConcurrentDictionary<Type, PropertyInfo> _properties = new();
 

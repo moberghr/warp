@@ -5,7 +5,7 @@ namespace Warp.Core.Models;
 /// survives Job-row cleanup) merged with the latest backlog gauge (<c>qbacklog:</c> Statistic upserted by the
 /// BacklogSampler). Optionally scoped to a single executor application.
 /// </summary>
-public class QueueMetricsModel
+public sealed class QueueMetricsModel
 {
     public IReadOnlyList<QueueMetricModel> Queues { get; init; } = [];
 }
@@ -15,7 +15,7 @@ public class QueueMetricsModel
 /// (claim − ScheduleTime); percentiles are populated for the app-agnostic read and 0 for a per-application
 /// slice (the app family carries no histogram, to bound counter volume). Backlog is the most recent sample.
 /// </summary>
-public class QueueMetricModel
+public sealed class QueueMetricModel
 {
     public string Queue { get; init; } = string.Empty;
 

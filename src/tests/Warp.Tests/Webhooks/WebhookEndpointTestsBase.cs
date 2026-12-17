@@ -323,12 +323,15 @@ public abstract class WebhookEndpointTestsBase : IAsyncLifetime
         var enqueuers = registerEnqueuer
             ? new[] { Mock.Of<IWebhookRedeliveryEnqueuer>() }
             : [];
-        builder.Services.AddScoped<IWebhookQueryService>(_ => new WebhookQueryService<TestContext>(fixture.CreateContext()));
+        builder.Services.AddScoped<IWebhookQueryService>(_ => new WebhookQueryService<TestContext>(fixture.CreateContext(), TimeProvider.System));
         builder.Services.AddScoped<IWebhookCommandService>(_ => new WebhookCommandService<TestContext>(
             fixture.CreateContext(),
             TimeProvider.System,
             Options.Create(new WarpConfiguration()),
-            enqueuers));
+            enqueuers,
+            signals: null,
+            notificationTransport: null,
+            behavior: null));
 
         var app = builder.Build();
         app.MapWarpApiEndpoints(new WarpDashboardOptions(), []);

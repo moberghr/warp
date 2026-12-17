@@ -11,7 +11,7 @@ namespace Warp.Worker.Services;
 /// per tick (no lock is required for the task itself), but defensive locking keeps the class
 /// honest if the registration ever changes.
 /// </remarks>
-public sealed class HeartbeatLeaseTracker
+internal sealed class HeartbeatLeaseTracker
 {
     private readonly Lock _gate = new();
 

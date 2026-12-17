@@ -3,7 +3,7 @@ using System.Reflection;
 
 namespace Warp.Core.Handlers;
 
-public static class MetadataFactory
+internal static class MetadataFactory
 {
     private static readonly ConcurrentDictionary<Type, Func<Dictionary<string, object>, object>> Factories = new();
 

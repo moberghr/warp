@@ -27,7 +27,7 @@ namespace Warp.Core.Services;
 /// not already bound.
 /// </para>
 /// </summary>
-public sealed class WarpCounterBuffer
+internal sealed class WarpCounterBuffer
 {
     private readonly ConcurrentDictionary<string, long> _pending = new(StringComparer.Ordinal);
 

@@ -3,16 +3,11 @@ using Warp.Core.Data.Entities;
 
 namespace Warp.Core.RateLimit;
 
-public class RateLimitManager<TContext> : IRateLimitManager
+internal sealed class RateLimitManager<TContext> : IRateLimitManager
     where TContext : DbContext
 {
     private readonly DbContext _context;
     private readonly TimeProvider _timeProvider;
-
-    public RateLimitManager(TContext context, TimeProvider timeProvider)
-        : this((DbContext)context, timeProvider)
-    {
-    }
 
     // The Warp context (rule 2.14): AddWarp passes IWarpContext.Context, which is not a TContext.
     internal RateLimitManager(DbContext context, TimeProvider timeProvider)

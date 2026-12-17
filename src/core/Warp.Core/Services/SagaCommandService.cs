@@ -40,22 +40,13 @@ internal static class SagaCommandServiceConstants
     public static readonly TimeSpan ForceCompleteMutexTimeout = TimeSpan.FromSeconds(5);
 }
 
-public class SagaCommandService<TContext> : ISagaCommandService
+internal sealed class SagaCommandService<TContext> : ISagaCommandService
     where TContext : DbContext
 {
     private readonly DbContext _context;
     private readonly IWarpLockProvider _lockProvider;
     private readonly WarpNotifierDispatcher _notifier;
     private readonly ILogger<SagaCommandService<TContext>> _logger;
-
-    public SagaCommandService(
-        TContext context,
-        IWarpLockProvider lockProvider,
-        WarpNotifierDispatcher notifier,
-        ILogger<SagaCommandService<TContext>> logger)
-        : this((DbContext)context, lockProvider, notifier, logger)
-    {
-    }
 
     // The Warp context (rule 2.14): AddWarp passes IWarpContext.Context, which is not a TContext.
     internal SagaCommandService(DbContext context, IWarpLockProvider lockProvider, WarpNotifierDispatcher notifier, ILogger<SagaCommandService<TContext>> logger)

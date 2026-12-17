@@ -16,7 +16,7 @@ namespace Warp.Worker;
 public sealed class WarpServerBuilder<TContext> : WarpServerConfiguration, IWarpBuilder<TContext>
     where TContext : DbContext
 {
-    public WarpServerBuilder(IServiceCollection services)
+    internal WarpServerBuilder(IServiceCollection services)
     {
         Services = services;
     }

@@ -1164,7 +1164,7 @@ public abstract class MetricQueryServiceTestsBase : IAsyncLifetime
     public async Task GetSeries_ConfiguredFineResolution_GivesThatBucketLength()
     {
         await SeedAsync([Instrument("c", MetricKind.Counter)], [Point("c", Now.AddMinutes(-3), sum: 10)]);
-        var service = new MetricQueryService<TestContext>(_fixture.CreateContext(), Options.Create(new WarpConfiguration { FineResolutionMinutes = 1 }));
+        var service = new MetricQueryService<TestContext>(_fixture.CreateContext(), Options.Create(new WarpConfiguration { FineResolutionMinutes = 1 }), TimeProvider.System);
 
         var result = await service.GetSeries("c", Query(Now.AddHours(-1), Now), Ct);
 
@@ -1270,7 +1270,7 @@ public abstract class MetricQueryServiceTestsBase : IAsyncLifetime
     }
 
     private MetricQueryService<TestContext> CreateService()
-        => new(_fixture.CreateContext(), Options.Create(new WarpConfiguration()));
+        => new(_fixture.CreateContext(), Options.Create(new WarpConfiguration()), TimeProvider.System);
 
     private MetricQueryService<TestContext> CreateService(DateTime now)
         => new(_fixture.CreateContext(), Options.Create(new WarpConfiguration()), new FakeTimeProvider(new DateTimeOffset(now)));

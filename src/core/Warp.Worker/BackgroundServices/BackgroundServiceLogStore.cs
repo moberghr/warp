@@ -9,7 +9,7 @@ namespace Warp.Worker.BackgroundServices;
 /// EF Core implementation of <see cref="IBackgroundServiceLogStore"/>. Inserts all entries
 /// in a single <c>AddRange</c> + <c>SaveChangesAsync</c> call — one transaction per flush.
 /// </summary>
-public sealed class BackgroundServiceLogStore<TContext> : IBackgroundServiceLogStore
+internal sealed class BackgroundServiceLogStore<TContext> : IBackgroundServiceLogStore
     where TContext : DbContext
 {
     private readonly DbContext _context;

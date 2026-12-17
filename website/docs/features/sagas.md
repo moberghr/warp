@@ -133,7 +133,7 @@ There is no `IsCompleted` setter — completion is a one-way transition initiate
 
 ## Timeouts (`ITimeoutMessage`)
 
-A common saga pattern: "if no payment arrives within 10 minutes, cancel the order." Warp ships this as `ITimeoutMessage` — a marker on the message class that tells `Publisher.Publish` to **schedule the message** at `now + Delay` instead of delivering it immediately.
+A common saga pattern: "if no payment arrives within 10 minutes, cancel the order." Warp ships this as `ITimeoutMessage` — a marker on the message class that tells `IPublisher.Publish` to **schedule the message** at `now + Delay` instead of delivering it immediately.
 
 ```csharp
 public class OrderTimeout : ITimeoutMessage
@@ -212,7 +212,7 @@ Optimistic concurrency on the `Version` column is a defense-in-depth backstop. A
 | You need… | Use |
 |---|---|
 | Run B after A finishes | Job continuation (`Enqueue(b, parentJobId: a.Id)`) |
-| Run N jobs in parallel, finalize when all done | `BatchPublisher.StartNew` |
+| Run N jobs in parallel, finalize when all done | `IBatchPublisher.StartNew` |
 | Run a fixed deterministic sequence A → B → C | Job continuations (`parentJobId` chain). Sagas add mutex + state-row overhead with no benefit when you control all the timing. |
 | Run something on a cron schedule | `AddOrUpdateRecurringJob` |
 | Handle one event independently | Plain `IMessageHandler<T>` |
@@ -273,7 +273,7 @@ The saga subclass is serialized with default `System.Text.Json.JsonSerializer` o
 
 ### Saga property renames are tolerated; removals lose data
 
-`SagaStore.Load` deserializes with `UnmappedMemberHandling = Skip`, so a saga subclass that renames or removes a property loads existing rows with default values for the absent field. This avoids breaking every persisted saga on a property rename, but it means **removed properties silently lose data**. If you rename a saga property, add a [data migration step][1] or accept that in-flight sagas will reset their renamed-away field to its default until they receive their next message. Same applies to property removals — known trade-off, documented here so it doesn't surprise you in production.
+`ISagaStore.Load` deserializes with `UnmappedMemberHandling = Skip`, so a saga subclass that renames or removes a property loads existing rows with default values for the absent field. This avoids breaking every persisted saga on a property rename, but it means **removed properties silently lose data**. If you rename a saga property, add a [data migration step][1] or accept that in-flight sagas will reset their renamed-away field to its default until they receive their next message. Same applies to property removals — known trade-off, documented here so it doesn't surprise you in production.
 
 [1]: https://learn.microsoft.com/en-us/ef/core/managing-schemas/migrations/
 
@@ -454,7 +454,7 @@ The dashboard's force-complete button calls `DELETE /api/sagas/{id}`. If the sag
 
 ### Worker crash mid-handler — idempotency contract
 
-If a worker dies after the saga handler returns but before `SagaStore.SaveChangesAsync` commits, all of the handler's state changes are lost. The distributed lock (Postgres advisory lock or SQL Server `SqlDistributedSemaphore`) releases automatically when the worker's connection drops. `StaleJobRecovery` requeues the routed message; the next worker re-runs the handler from the **pre-crash saga state**.
+If a worker dies after the saga handler returns but before `ISagaStore.SaveChangesAsync` commits, all of the handler's state changes are lost. The distributed lock (Postgres advisory lock or SQL Server `SqlDistributedSemaphore`) releases automatically when the worker's connection drops. `StaleJobRecovery` requeues the routed message; the next worker re-runs the handler from the **pre-crash saga state**.
 
 This means saga handlers must be safe to **replay from old state**. Practical implications:
 

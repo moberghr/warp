@@ -12,7 +12,7 @@ namespace Warp.Core.Slo;
 /// latency objectives get an explicit default percentile (95) instead of a silent one, and non-latency objectives
 /// have their percentile cleared.
 /// </summary>
-public static class SloValidation
+internal static class SloValidation
 {
     /// <summary>The default percentile applied to a latency objective that leaves <c>Percentile</c> unset.</summary>
     public const int DefaultLatencyPercentile = 95;

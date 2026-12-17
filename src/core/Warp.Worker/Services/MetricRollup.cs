@@ -39,7 +39,7 @@ namespace Warp.Worker.Services;
 /// naming only the row id and instrument. The same holds when a summed CSV would not fit the column.
 /// </para>
 /// </summary>
-public sealed class MetricRollup<TContext> : IServerTask
+internal sealed class MetricRollup<TContext> : IServerTask
     where TContext : DbContext
 {
     // The bound on source rows ONE tick may consume, shared by all three passes, for the reason recorded against

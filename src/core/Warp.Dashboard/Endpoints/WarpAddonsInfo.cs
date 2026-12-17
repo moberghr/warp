@@ -2,7 +2,7 @@ namespace Warp.Dashboard.Endpoints;
 
 // Reported by GET /api/addons so the dashboard can discover all opt-in addons in a single
 // 200 round-trip instead of probing each per-addon route and treating the 404 as the signal.
-public sealed class WarpAddonsInfo
+internal sealed class WarpAddonsInfo
 {
     /// <summary>
     /// The Jobs section's Retrying tab. The only flag here with no DI marker behind it: retrying jobs are

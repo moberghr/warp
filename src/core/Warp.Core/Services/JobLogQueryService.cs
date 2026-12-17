@@ -27,7 +27,7 @@ public interface IJobLogQueryService
     Task<List<JobProgressModel>> GetProgress(Guid jobId);
 }
 
-public class JobLogQueryService<TContext> : IJobLogQueryService
+internal sealed class JobLogQueryService<TContext> : IJobLogQueryService
     where TContext : DbContext
 {
     /// <summary>
@@ -45,11 +45,6 @@ public class JobLogQueryService<TContext> : IJobLogQueryService
     /// Initializes a new instance of the <see cref="JobLogQueryService{TContext}"/> class over the host's
     /// <typeparamref name="TContext"/>.
     /// </summary>
-    public JobLogQueryService(TContext context)
-        : this((DbContext)context)
-    {
-    }
-
     // The Warp context (rule 2.14): AddWarp passes IWarpContext.Context, which is not a TContext.
     internal JobLogQueryService(DbContext context)
     {

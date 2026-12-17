@@ -14,7 +14,7 @@ namespace Warp.Dashboard.Push;
 /// request and the WebSocket upgrade alike, before either reaches SignalR. The hub itself only manages
 /// connection-count telemetry.
 /// </remarks>
-public sealed class WarpDashboardHub : Hub
+internal sealed class WarpDashboardHub : Hub
 {
     /// <summary>
     /// This process's connected-client count, read by the broadcaster to skip work nobody would see.

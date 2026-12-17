@@ -14,7 +14,7 @@ namespace Warp.Worker;
 /// queue wakes only the groups that drain it.
 /// </para>
 /// </summary>
-public sealed class DispatcherRegistry : IDispatcherWake
+internal sealed class DispatcherRegistry : IDispatcherWake
 {
     private readonly List<Registration> _registrations = [];
     private readonly Lock _lock = new();

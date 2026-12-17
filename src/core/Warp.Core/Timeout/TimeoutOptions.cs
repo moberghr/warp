@@ -1,6 +1,6 @@
 namespace Warp.Core.Timeout;
 
-public class TimeoutOptions
+public sealed class TimeoutOptions
 {
     public TimeSpan? Default { get; set; }
 

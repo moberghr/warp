@@ -45,7 +45,7 @@ public class RecurringJobModel
     public bool LastRunCleanedUp { get; set; }
 }
 
-public class RecurringJobDetailModel : RecurringJobModel
+public sealed class RecurringJobDetailModel : RecurringJobModel
 {
     public string? Message { get; set; }
 

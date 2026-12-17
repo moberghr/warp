@@ -15,7 +15,7 @@ namespace Warp.Core.Slo;
 public interface ISloMarker;
 
 /// <inheritdoc cref="ISloMarker"/>
-public sealed class SloMarker : ISloMarker;
+internal sealed class SloMarker : ISloMarker;
 
 /// <summary>
 /// Objectives seeded from config via <c>opt.AddSlo(o =&gt; o.AddObjective(...))</c> (§8.31). Seeding is

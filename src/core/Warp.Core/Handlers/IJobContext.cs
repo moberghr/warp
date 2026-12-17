@@ -22,7 +22,7 @@ public interface IJobContext
     void ReportProgress(int percent);
 }
 
-public class JobContext : IJobContext
+public sealed class JobContext : IJobContext
 {
     public Guid JobId { get; set; }
 
