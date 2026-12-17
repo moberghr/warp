@@ -90,6 +90,16 @@ NoRestart has two moving parts:
 
 `Failed` jobs are never auto-deleted (per the project-wide rule); they stay visible in the dashboard for operator review until explicitly cleaned up.
 
+### A job that never started
+
+NoRestart is about a handler that may have run. A job that a worker took but whose handler it knows never started is not a crash: when the server stops at that moment (its services were already gone when the handler was built or the pipeline began, or the job still waited in the dispatcher's buffer), the worker puts the job straight back to `Enqueued` instead of leaving it `Processing` for `StaleJobRecovery`. That holds for a `[NoRestart]` job too, which recovery would otherwise mark `Failed` although nothing ran.
+
+- The job keeps its place in the queue and gets a log row `"Handed back to the queue: the server stopped before the handler started"`; other servers are woken for it.
+- Nothing is counted: no `stats:failed`, `stats:requeued` or `stats:succeeded`, no retry used, no error occurrence.
+- A cancel or delete requested while the job was held ends it as usual (`Failed` as cancelled, or `Deleted`).
+- Only while the server stops, so a job is put back at most once per stop and cannot loop. If even that write fails (the database connection is gone too), the job stays `Processing` and recovery decides as above.
+- A job whose handler cannot be found at all (type missing, no handler registered) is not affected: it fails on its first attempt.
+
 ## Dashboard
 
 Jobs failed by crash recovery appear in the `Failed` tab with an error-level log `"Failed by crash recovery — job opted out of restart"`. The task activity log shows the per-sweep breakdown: `"Recovered 3 stale jobs (2 requeued, 1 failed, 0 deleted)"`.

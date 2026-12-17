@@ -1,3 +1,4 @@
+using System.Data.Common;
 using System.Diagnostics;
 using System.Globalization;
 using System.Text.Json;
@@ -356,11 +357,14 @@ internal sealed class WarpWorkerService<TContext> : IWarpWorkerService
         catch (ObjectDisposedException) when (!handlerReturned && cancellationToken.IsCancellationRequested && execution is { HandlerMayHaveRun: false } && !NeverRunDecision.Stands(jobContext?.Outcome))
         {
             // The host stopped and disposed its services while a behaviour before the handler still needed them
-            // (#446): the handler never ran, so this is not a failure. The row stays Processing, as the dispatcher
-            // leaves a job it could not start (lockstep, rule 8.33).
+            // (#446): the handler never ran, so this is not a failure. The job is handed back to the queue, as the
+            // dispatcher hands back a job it could not start (NeverStartedHandBack, lockstep, rule 8.33). Should that
+            // write fail too, the row stays Processing for stale job recovery.
             // Not when a behaviour had already decided the job before an outer one threw (a skip, a rate limit's slot, a
             // mutex's requeue): the failure arm writes that, as on a running host. Retry's answer to this exception is no such decision.
-            _logger.LogInformation("Not running job {id}: the host has stopped; stale job recovery requeues it", job.Id);
+            _logger.LogInformation("Not running job {id}: the host has stopped; it goes back to the queue", job.Id);
+            monitoring.Dispose();
+            written = await HandBackAsync(workerContext, job, logCollector, progressCollector);
         }
         catch (Exception e) when (!handlerReturned && jobCts.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
         {
@@ -670,6 +674,46 @@ internal sealed class WarpWorkerService<TContext> : IWarpWorkerService
         }
 
         return ifCancelled.After(cancelled);
+    }
+
+    // The single-worker half of the dispatcher's hand-back (NeverStartedHandBack, rule 8.33): the job goes back to the
+    // queue, counted nowhere, and is announced once committed. A write that fails leaves it Processing for stale job
+    // recovery, as before there was a hand-back.
+    private async Task<bool> HandBackAsync(DbContext workerContext, Job job, JobLogCollector logCollector, JobProgressCollector progressCollector)
+    {
+        try
+        {
+            await using var endTransaction = await BeginFinalizingTransactionAsync(workerContext, job);
+            var handBack = NeverStartedHandBack.Apply(job, _workerId, _timeProvider.GetUtcNow().UtcDateTime, _configuration.JobExpirationTimeout);
+            ClearCancellationMode(workerContext, job);
+            workerContext.Set<JobLog>().Add(handBack.Log);
+            _finalizationLogs.Add(handBack.Log);
+            if (_configuration.EnableHandlerLogging)
+            {
+                await SaveJobLogs(workerContext, logCollector);
+            }
+
+            await SaveProgressRows(workerContext, progressCollector);
+
+            if (!await CommitFinalizationAsync(workerContext, endTransaction, job, handBack.IfCancelled))
+            {
+                return false;
+            }
+        }
+        catch (Exception ex) when (ex is DbException or DbUpdateException or InvalidOperationException or ObjectDisposedException)
+        {
+            ClearStaged();
+            _logger.LogWarning(ex, "Could not hand job {id} back to the queue; stale job recovery takes it over", job.Id);
+
+            return false;
+        }
+
+        if (job.CurrentState == State.Enqueued)
+        {
+            await NotificationDispatch.DispatchAsync([NeverStartedHandBack.Announcement(job)], _signals, _notificationTransport, CancellationToken.None);
+        }
+
+        return true;
     }
 
     private static async Task ExecuteJob(Job job, IServiceProvider provider, CancellationToken cancellationToken)
