@@ -445,10 +445,10 @@ public static class ServiceConfiguration
     // Warp's own context (rule 2.14), registered in every AddWarp process and pooled. A server leases it as
     // IWarpServerContext (AddServerHostCore); the dashboard query, command and admin services and the background
     // writers (#344, #376) lease their own as IWarpContext, never the application's TContext (whose interceptors,
-    // logging, retry strategy and pool are the application's). Its connection comes from the provider, or, when no
-    // provider runs on TContext's database (an application's tests on EF in-memory or SQLite, #359), from TContext's own
-    // provider options: a separate change tracker on the same store (WarpContextOptions.Configure). Nothing connects or
-    // builds a model until a service is first used.
+    // logging, retry strategy and pool are the application's). Only a registered Warp provider configures it: without
+    // one that runs on TContext's database, the first lease throws (WarpContextOptions.Configure), never registration,
+    // so a publisher-only process starts and publishes on TContext. Nothing connects or builds a model until a service
+    // is first used.
     private static void AddWarpContext<TContext>(IServiceCollection services)
         where TContext : DbContext
     {
@@ -461,22 +461,11 @@ public static class ServiceConfiguration
             services,
             (sp, options) =>
             {
-                // A server's claims, completions and server tasks run the provider's SQL: only an AddWarp-only process
-                // borrows TContext's provider options without one.
-                var configurator = sp.GetService<IWarpServerContextConfigurator>();
-                if (configurator is null && sp.GetService<IWarpServerPresence>() is not null)
-                {
-                    throw new InvalidOperationException(
-                        "AddWarpServer requires a Warp provider — call opt.UsePostgreSql(), "
-                        + "opt.UseSqlServer() or opt.UseSqlite() so the server context can open against the same database "
-                        + "as your DbContext.");
-                }
-
                 var logging = sp.GetService<WarpCommandLogging>();
                 WarpContextOptions.Configure(
                     options,
                     sp,
-                    configurator,
+                    sp.GetService<IWarpServerContextConfigurator>(),
                     sp.GetRequiredService<WarpDatabaseConnection<TContext>>().Options,
                     demoteCommandLogging: logging is null || !logging.Enabled);
             });

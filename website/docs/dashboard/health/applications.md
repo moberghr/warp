@@ -30,6 +30,7 @@ Set the identity a process reports:
 ```csharp
 builder.Services.AddWarp<AppDbContext>(options =>
 {
+    options.UsePostgreSql();                    // or UseSqlServer() / UseSqlite(): the heartbeat needs it
     options.ApplicationName = "orders-api";     // cluster-wide identity; groups instances together
     options.ApplicationVersion = "1.4.2";       // per-instance, may differ mid rolling-deploy
     options.ApplicationEnvironment = "prod";

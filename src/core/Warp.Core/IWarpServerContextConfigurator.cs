@@ -6,7 +6,8 @@ namespace Warp.Core;
 /// Points the Warp server context at the same database as the user's <c>TContext</c>. Implemented
 /// by the provider package and registered by <c>opt.UsePostgreSql()</c> / <c>opt.UseSqlServer()</c> / <c>opt.UseSqlite()</c>.
 /// The server context is provider-agnostic; the provider supplies the connection (string or data
-/// source) pulled from <c>TContext</c>'s registered options, plus any provider tuning.
+/// source) pulled from <c>TContext</c>'s options, plus any provider tuning. It is the only way Warp's own context
+/// gets a database.
 /// </summary>
 public interface IWarpServerContextConfigurator
 {
@@ -14,9 +15,9 @@ public interface IWarpServerContextConfigurator
 
     /// <summary>
     /// Whether the application context configured with <paramref name="applicationOptions"/> runs on this
-    /// provider: false when it runs on another one, for example EF Core in-memory in the application's tests.
-    /// Warp's own context is then configured from the application context's provider options, on the same
-    /// store, and <see cref="Configure"/> is not called. The default is <see langword="true"/>.
+    /// provider: false when it runs on another one, for example EF Core in-memory. Warp's own context is opened only
+    /// by a provider that supports the application's options; otherwise every service that uses it throws at first
+    /// use, naming the providers. The default is <see langword="true"/>.
     /// </summary>
     /// <param name="applicationOptions">The application context's options as the application configured them.</param>
     /// <returns><see langword="true"/> when the application context runs on this provider.</returns>

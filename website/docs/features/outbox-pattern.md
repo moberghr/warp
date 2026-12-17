@@ -71,7 +71,7 @@ builder.Services.AddDbContext<AppDbContext>(options =>
 
 When the publisher calls `Enqueue()`, it writes a `Job` entity to the same `DbContext` your controller/service is using. A single `SaveChangesAsync()` commits everything.
 
-The publisher follows the scope: if your `AddDbContext` picks the database per scope (a database per tenant), jobs are staged in that scope's database. Warp's own work does not: its dashboard query and command services, admin managers, background writers and server run on Warp's own context, which uses one database per host, taken from the first scope. A database per tenant is therefore not supported for Warp's own services.
+The publisher follows the scope: if your `AddDbContext` picks the database per scope (a database per tenant), jobs are staged in that scope's database. Warp's own work does not: its dashboard query and command services, admin managers, background writers and server run on Warp's own context, which uses one database per host: the one its provider (`UsePostgreSql()`, `UseSqlServer()` or `UseSqlite()`) resolves once from your context's options. A database per tenant is therefore not supported for Warp's own services. Publishing needs no Warp provider; Warp's own services do.
 
 ## Contexts From `IDbContextFactory`
 

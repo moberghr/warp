@@ -17,6 +17,7 @@ using Warp.Core.Services;
 using Warp.Dashboard;
 using Warp.Dashboard.Endpoints;
 using Warp.Dashboard.Push;
+using Warp.Provider.Sqlite;
 using Warp.Tests.Helpers;
 
 namespace Warp.Tests.Admin;
@@ -41,6 +42,12 @@ public class AddonsEndpointTests
         var dashboardOptions = new WarpDashboardOptions();
         configureDashboard?.Invoke(dashboardOptions);
         app.MapWarpApiEndpoints(dashboardOptions, []);
+
+        // The real AddWarp registration (AddWarp below) reads Warp's tables at startup.
+        if (app.Services.GetService<SqliteMemoryDatabase>() is not null)
+        {
+            await SqliteMemoryDatabase.CreateAsync<TestContext>(app.Services);
+        }
 
         await app.StartAsync(CancellationToken.None);
         return (app, app.GetTestClient());
@@ -401,12 +408,14 @@ public class AddonsEndpointTests
         }
     }
 
-    // The real AddWarp registration over an in-memory context, as a dashboard-only host would run it.
+    // The real AddWarp registration on SQLite in memory with its provider, as a dashboard-only host's test would run it.
     private static void AddWarp(IServiceCollection services, Action<WarpBuilder<TestContext>> configure)
     {
-        services.AddDbContext<TestContext>(x => x.UseSharedInMemoryDatabase($"addons-{Guid.NewGuid():N}"));
-        services.AddSingleton(Mock.Of<IWarpSqlQueries<TestContext>>());
-        services.AddSingleton(Mock.Of<IWarpLockProvider>());
-        services.AddWarp<TestContext>(configure);
+        services.AddSqliteMemoryDbContext<TestContext>();
+        services.AddWarp<TestContext>(x =>
+        {
+            x.UseSqlite();
+            configure(x);
+        });
     }
 }

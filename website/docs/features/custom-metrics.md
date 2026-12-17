@@ -186,6 +186,7 @@ During a rolling deploy two versions of an application emit at once and their me
 ```csharp
 builder.Services.AddWarp<AppDbContext>(opt =>
 {
+    opt.UsePostgreSql();
     opt.ApplicationName = "checkout-api";
     opt.ApplicationVersion = typeof(Program).Assembly.GetName().Version?.ToString();
     opt.AddMetrics(m => m.CollectAspNetCoreHttp().ByVersion());
@@ -266,6 +267,7 @@ Tiles are stored in the `metric_board_tile` table and edited on the board (**Add
 ```csharp
 builder.Services.AddWarp<AppDbContext>(opt =>
 {
+    opt.UsePostgreSql();
     opt.AddMetricBoard(b => b
         .Ratio("Payment success", "payment.results", ratioTag: "result", goodValues: "ok", badValues: "declined,error",
             check: MetricTileCheck.Deviation(0.02, baselineDays: 7, direction: MetricDeviationDirection.Drop))
@@ -318,6 +320,7 @@ The **Default** board always exists. It is created once, the first time anything
 ```csharp
 builder.Services.AddWarp<AppDbContext>(opt =>
 {
+    opt.UsePostgreSql();
     opt.AddMetricBoard("Checkout", b => b
         .Ratio("Checkout success", "shop.checkout.completed", "outcome", "ok", "error,declined",
             application: "shop-api", check: MetricTileCheck.AtLeast(0.98))
@@ -357,6 +360,7 @@ A value or ratio tile is one number with a status. Two more kinds put the chart 
 ```csharp
 builder.Services.AddWarp<AppDbContext>(opt =>
 {
+    opt.UsePostgreSql();
     opt.AddSlo(o => o.AddMetricRatio(
         "Checkout success", "shop.checkout.completed",
         ratioTag: "outcome", goodValues: "ok", badValues: "error,declined",

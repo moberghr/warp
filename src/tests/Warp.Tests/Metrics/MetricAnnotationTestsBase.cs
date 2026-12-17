@@ -588,7 +588,7 @@ public abstract class MetricAnnotationTestsBase : IAsyncLifetime
                 x.UseSqlServer(connectionString);
             }
         });
-        builder.Services.AddWarp<TestContext>(_ => { });
+        builder.Services.AddWarp<TestContext>(x => x.UseProviderOf(probe));
         await using var app = builder.Build();
         app.MapWarpApiEndpoints(new WarpDashboardOptions(), []);
         await app.StartAsync(Ct);

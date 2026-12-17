@@ -5,7 +5,6 @@ using Moq;
 using Shouldly;
 using Warp.Core;
 using Warp.Core.Data.Queries;
-using Warp.Tests.Helpers;
 using Warp.Worker;
 
 namespace Warp.Tests.Worker;
@@ -20,7 +19,7 @@ public class ServerContextOptionsTests
         // pass; its options are built once for the process, not again for each context (several KB each).
         var services = new ServiceCollection();
         services.AddLogging();
-        services.AddDbContext<TestContext>(x => x.UseSharedInMemoryDatabase($"server-options-{Guid.NewGuid():N}"));
+        services.AddDbContext<TestContext>(x => x.UseInMemoryDatabase($"server-options-{Guid.NewGuid():N}"));
         services.AddSingleton(Mock.Of<IWarpSqlQueries<TestContext>>());
         services.AddSingleton(Mock.Of<IWarpLockProvider>());
         services.AddSingleton<IWarpServerContextConfigurator>(new InMemoryConfigurator());
@@ -43,8 +42,7 @@ public class ServerContextOptionsTests
 
         public void Configure(DbContextOptionsBuilder optionsBuilder, IServiceProvider applicationServices)
         {
-            // The suite's one root, as Warp's context on an application's in-memory store uses: one cached EF shape.
-            optionsBuilder.UseInMemoryDatabase(_database, TestInMemoryRoot.Instance);
+            optionsBuilder.UseInMemoryDatabase(_database);
         }
     }
 }

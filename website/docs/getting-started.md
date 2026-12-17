@@ -109,7 +109,7 @@ Warp automatically registers `TimeProvider.System` if one is not already registe
 :::
 
 :::tip[Adapters don't need a worker]
-The outbound [adapter pipeline](./features/adapters.md) and the other observability addons register on `AddWarp` — `opt.AddAdapter("vendor", …)`, `opt.AddEndpointObservability(…)` and `opt.AddClientObservability(…)` all work in a publisher-only, API-only or dashboard-only process. The split between `AddWarp` and `AddWarpServer` is job execution, not observability.
+The outbound [adapter pipeline](./features/adapters.md) and the other observability addons register on `AddWarp` — `opt.AddAdapter("vendor", …)`, `opt.AddEndpointObservability(…)` and `opt.AddClientObservability(…)` all work in a publisher-only, API-only or dashboard-only process, with its Warp provider registered (`opt.UsePostgreSql()` and the like): they record and read on Warp's own context. The split between `AddWarp` and `AddWarpServer` is job execution, not observability.
 :::
 
 ### 4. Add a worker (optional)

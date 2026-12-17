@@ -962,7 +962,7 @@ public abstract class MetricBoardTestsBase : IAsyncLifetime
                 x.UseSqlServer(connectionString);
             }
         });
-        builder.Services.AddWarp<TestContext>(x => x.AddMetricBoard(b => b.Value("Volume", "c", check: MetricTileCheck.AtMost(10))));
+        builder.Services.AddWarp<TestContext>(x => x.UseProviderOf(probe).AddMetricBoard(b => b.Value("Volume", "c", check: MetricTileCheck.AtMost(10))));
         await using var app = builder.Build();
         app.MapWarpApiEndpoints(new WarpDashboardOptions(), []);
         await app.StartAsync(Ct);

@@ -20,6 +20,7 @@ using Warp.Core.Services;
 using Warp.Dashboard;
 using Warp.Dashboard.Endpoints;
 using Warp.Tests.Fixtures;
+using Warp.Tests.Helpers;
 
 namespace Warp.Tests.Applications;
 
@@ -788,7 +789,7 @@ public abstract class DeployVerdictTestsBase : IAsyncLifetime
                 x.UseSqlServer(connectionString);
             }
         });
-        builder.Services.AddWarp<TestContext>(_ => { });
+        builder.Services.AddWarp<TestContext>(x => x.UseProviderOf(probe));
         await using var app = builder.Build();
         app.MapWarpApiEndpoints(new WarpDashboardOptions(), []);
         await app.StartAsync(Ct);

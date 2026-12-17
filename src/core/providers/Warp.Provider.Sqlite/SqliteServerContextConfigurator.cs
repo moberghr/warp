@@ -18,7 +18,7 @@ internal sealed class SqliteServerContextConfigurator<TContext> : IWarpServerCon
     private bool _resolved;
 
     // Any SQLite context. Another provider (EF in-memory in an application's tests) is not this provider's: Warp's
-    // context then takes that provider's options from TContext (WarpContextOptions).
+    // services then throw at first use, naming the providers (WarpContextOptions).
     public bool Supports(DbContextOptions applicationOptions) =>
         applicationOptions.Extensions.OfType<Microsoft.EntityFrameworkCore.Sqlite.Infrastructure.Internal.SqliteOptionsExtension>().Any();
 

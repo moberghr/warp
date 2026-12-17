@@ -25,6 +25,7 @@ using Warp.Core.Services;
 using Warp.Core.Testing;
 using Warp.Core.Webhooks;
 using Warp.Provider.PostgreSql;
+using Warp.Provider.Sqlite;
 using Warp.Provider.SqlServer;
 using Warp.Tests.Helpers;
 using Warp.Tests.TestData.Handlers;
@@ -34,9 +35,9 @@ namespace Warp.Tests.Core;
 
 /// <summary>
 /// #344, rule 2.14: <c>AddWarp</c> registers Warp's own context for the dashboard query, command and admin
-/// services, always, never the application's context. When no provider runs on the application's context (an
-/// application's tests on EF in-memory, #359), Warp's context takes that context's provider options: a separate change
-/// tracker on the same store. Nothing here opens a connection.
+/// services, always, never the application's context. Only a registered Warp provider that runs on the application's
+/// database opens it; otherwise those services throw one error at first use, and publishing still works. Nothing here
+/// opens a connection.
 /// </summary>
 [Trait("Category", "NoDb")]
 public sealed class WarpContextSelectionTests
@@ -120,20 +121,6 @@ public sealed class WarpContextSelectionTests
         new NpgsqlConnectionStringBuilder(context.Database.GetConnectionString()).Host.ShouldBe("unreachable.invalid");
     }
 
-    // Copied provider options lose the application's execution strategy: a retrying strategy refuses the transactions
-    // Warp's commands open themselves. Read from the options, so no context (and no EF service provider) is built.
-    [TimedFact]
-    public void WarpContext_ApplicationRetriesOnFailureOnAnotherProvider_KeepsTheProvidersDefaultStrategy()
-    {
-        using var sp = AddWarpOnly(x => x.UseSqlServer("Server=unreachable.invalid;Database=app", y => y.EnableRetryOnFailure()), x => x.UsePostgreSql()).BuildServiceProvider();
-        sp.GetRequiredService<DbContextOptions<TestContext>>().Extensions.OfType<RelationalOptionsExtension>().Single().ExecutionStrategyFactory.ShouldNotBeNull();
-
-        var warp = sp.GetRequiredService<DbContextOptions<WarpContext<TestContext>>>().Extensions.OfType<RelationalOptionsExtension>().Single();
-
-        warp.GetType().Name.ShouldBe("SqlServerOptionsExtension");
-        warp.ExecutionStrategyFactory.ShouldBeNull();
-    }
-
     [TimedFact]
     public void MovedServices_AddWarpOnlyOnSqlServer_HoldTheWarpContext()
     {
@@ -147,93 +134,14 @@ public sealed class WarpContextSelectionTests
         }
     }
 
-    // The application's tests keep UsePostgreSql from Program.cs and swap the context to EF in-memory (#359): the
-    // provider does not run on it, and the services still hold Warp's own context, on the application's store.
-    [TimedFact]
-    public void MovedServices_ApplicationContextOnInMemory_HoldTheWarpContext()
-    {
-        var services = AddWarpOnly(x => x.UseSharedInMemoryDatabase($"selection-{Guid.NewGuid():N}"), x => x.UsePostgreSql());
-
-        // The provider's IWarpSqlQueries and lock provider read relational names and the connection (before #344 too).
-        services.Replace(ServiceDescriptor.Singleton(Mock.Of<IWarpSqlQueries<TestContext>>()));
-        services.Replace(ServiceDescriptor.Singleton(Mock.Of<IWarpLockProvider>()));
-        using var sp = services.BuildServiceProvider();
-        using var scope = sp.CreateScope();
-
-        var warpContext = scope.ServiceProvider.GetRequiredService<IWarpContext>().Context.ShouldBeOfType<WarpContext<TestContext>>();
-        foreach (var serviceType in MovedServices)
-        {
-            ContextOf(scope.ServiceProvider.GetRequiredService(serviceType)).ShouldBeSameAs(warpContext, serviceType.Name);
-        }
-    }
-
-    [TimedFact]
-    public async Task WarpContext_NoProviderRegistered_ReadsWhatTheApplicationContextSaved()
-    {
-        var database = $"selection-{Guid.NewGuid():N}";
-        var services = new ServiceCollection();
-        services.AddSingleton(Mock.Of<IWarpLockProvider>());
-        services.AddLogging();
-        services.AddDbContext<TestContext>(x => x.UseSharedInMemoryDatabase(database));
-        services.AddWarp<TestContext>();
-        await using var sp = services.BuildServiceProvider();
-        await using var scope = sp.CreateAsyncScope();
-        var application = scope.ServiceProvider.GetRequiredService<TestContext>();
-        var job = new Job { Id = Guid.NewGuid(), Kind = JobKind.Job, CurrentState = State.Failed, Queue = "default" };
-        application.Set<Job>().Add(job);
-        await application.SaveChangesAsync(Ct);
-
-        var warpContext = scope.ServiceProvider.GetRequiredService<IWarpContext>().Context;
-
-        warpContext.ShouldBeOfType<WarpContext<TestContext>>();
-        (await warpContext.Set<Job>().AnyAsync(x => x.Id == job.Id, Ct)).ShouldBeTrue();
-    }
-
-    // No Warp provider, and the database is picked in OnConfiguring, which the registered options never show: Warp's
-    // context takes the provider from a live application context and reads what it saved.
-    [TimedFact]
-    public async Task WarpContext_NoProviderRegisteredAndTheDatabaseSetInOnConfiguring_ReadsWhatTheApplicationContextSaved()
-    {
-        var services = new ServiceCollection();
-        services.AddSingleton(Mock.Of<IWarpLockProvider>());
-        services.AddLogging();
-        services.AddDbContext<InMemoryOnConfiguringContext>(x => x.Uncached());
-        services.AddWarp<InMemoryOnConfiguringContext>();
-        await using var sp = services.BuildServiceProvider();
-        await using var scope = sp.CreateAsyncScope();
-        var application = scope.ServiceProvider.GetRequiredService<InMemoryOnConfiguringContext>();
-        var job = new Job { Id = Guid.NewGuid(), Kind = JobKind.Job, CurrentState = State.Failed, Queue = "default" };
-        application.Set<Job>().Add(job);
-        await application.SaveChangesAsync(Ct);
-
-        var warpContext = scope.ServiceProvider.GetRequiredService<IWarpContext>().Context;
-
-        warpContext.ShouldBeOfType<WarpContext<InMemoryOnConfiguringContext>>();
-        (await warpContext.Set<Job>().AnyAsync(x => x.Id == job.Id, Ct)).ShouldBeTrue();
-    }
-
-    // Without a root EF keeps one in-memory store per internal service provider, and Warp's context has its own: it would
-    // read an empty store. Refused, naming the fix.
-    [TimedFact]
-    public void WarpContext_InMemoryWithoutARoot_ThrowsNamingTheRoot()
-    {
-        var services = AddWarpOnly(x => x.UseInMemoryDatabase($"selection-{Guid.NewGuid():N}"), x => x.UsePostgreSql());
-        services.Replace(ServiceDescriptor.Singleton(Mock.Of<IWarpLockProvider>()));
-        using var sp = services.BuildServiceProvider();
-        using var scope = sp.CreateScope();
-
-        var thrown = Should.Throw<InvalidOperationException>(() => scope.ServiceProvider.GetRequiredService<IWarpContext>());
-
-        thrown.Message.ShouldContain("UseInMemoryDatabase(name, root)");
-    }
-
-    // A server's work runs the provider's SQL: only an AddWarp-only process borrows the application's provider options.
+    // AddWarpServer without a provider registers (the provider may come from a later AddWarp) and fails at the first
+    // lease with the provider error.
     [TimedFact]
     public void ServerContext_NoProviderRegistered_ThrowsNamingTheProviders()
     {
         var services = new ServiceCollection();
         services.AddLogging();
-        services.AddDbContext<TestContext>(x => x.UseSharedInMemoryDatabase($"selection-{Guid.NewGuid():N}"));
+        services.AddDbContext<TestContext>(x => x.UseInMemoryDatabase($"selection-{Guid.NewGuid():N}").Uncached());
         services.AddSingleton(Mock.Of<IWarpSqlQueries<TestContext>>());
         services.AddSingleton(Mock.Of<IWarpLockProvider>());
         services.AddWarpServer<TestContext>();
@@ -242,7 +150,47 @@ public sealed class WarpContextSelectionTests
 
         var thrown = Should.Throw<InvalidOperationException>(() => scope.ServiceProvider.GetRequiredService<IWarpServerContext>());
 
-        thrown.Message.ShouldContain("opt.UsePostgreSql()");
+        ShouldBeTheProviderError(thrown, "No Warp provider is registered.");
+    }
+
+    // A publisher-only process needs no Warp provider: it starts, and IPublisher stages the job on the application's
+    // context. Only the services that lease Warp's context fail, at first use, with the provider error.
+    [TimedFact]
+    public async Task JobServices_NoProviderRegistered_ThrowTheProviderErrorWhilePublishingWorks()
+    {
+        var builder = Host.CreateEmptyApplicationBuilder(new HostApplicationBuilderSettings());
+        builder.Services.AddLogging();
+        builder.Services.AddDbContext<TestContext>(x => x.UseInMemoryDatabase($"selection-{Guid.NewGuid():N}").Uncached());
+        builder.Services.AddWarp<TestContext>();
+        using var host = builder.Build();
+        await host.StartAsync(Ct);
+        await using var scope = host.Services.CreateAsyncScope();
+        var application = scope.ServiceProvider.GetRequiredService<TestContext>();
+
+        await scope.ServiceProvider.GetRequiredService<IPublisher>().Enqueue(new UnitRequest());
+        await application.SaveChangesAsync(Ct);
+
+        (await application.Set<Job>().CountAsync(Ct)).ShouldBe(1);
+        ShouldBeTheProviderError(Should.Throw<InvalidOperationException>(() => scope.ServiceProvider.GetRequiredService<IJobQueryService>()), "No Warp provider is registered.");
+        ShouldBeTheProviderError(Should.Throw<InvalidOperationException>(() => scope.ServiceProvider.GetRequiredService<IJobCommandService>()), "No Warp provider is registered.");
+        await host.StopAsync(CancellationToken.None);
+    }
+
+    // The registered provider does not run on the application's database (SQLite registered, the context on EF
+    // in-memory): the same error, at first use.
+    [TimedFact]
+    public void JobQueryService_ProviderDoesNotRunOnTheApplicationsDatabase_ThrowsTheProviderError()
+    {
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddDbContext<TestContext>(x => x.UseInMemoryDatabase($"selection-{Guid.NewGuid():N}").Uncached());
+        services.AddWarp<TestContext>(x => x.UseSqlite());
+        using var sp = services.BuildServiceProvider();
+        using var scope = sp.CreateScope();
+
+        var thrown = Should.Throw<InvalidOperationException>(() => scope.ServiceProvider.GetRequiredService<IJobQueryService>());
+
+        ShouldBeTheProviderError(thrown, "The registered Warp provider does not run on TestContext's database.");
     }
 
     // Resolving a moved service never builds the application's context: only the Warp context's model reads its
@@ -273,39 +221,6 @@ public sealed class WarpContextSelectionTests
         }
     }
 
-    // The documented #359 setup end to end: Program.cs on PostgreSQL, the test swaps the context to EF in-memory and
-    // removes Warp's hosted services. A published job reads back through the dashboard query service.
-    [TimedFact]
-    public async Task GetJobsList_AppTestOnAnInMemoryContext_ReadsWhatThePublisherStaged()
-    {
-        var database = $"app-tests-{Guid.NewGuid():N}";
-        var builder = Host.CreateEmptyApplicationBuilder(new HostApplicationBuilderSettings());
-        builder.Services.AddLogging();
-        builder.Services.AddDbContext<TestContext>(x => x.UseNpgsql(Unreachable).UseSnakeCaseNamingConvention());
-        builder.Services.AddWarpServer<TestContext>(x => x.UsePostgreSql());
-        builder.Services.RemoveAll<DbContextOptions<TestContext>>();
-        builder.Services.RemoveAll<IDbContextOptionsConfiguration<TestContext>>();
-        builder.Services.AddDbContext<TestContext>(x => x.UseSharedInMemoryDatabase(database));
-        builder.Services.RemoveWarpHostedServices();
-        using var host = builder.Build();
-        await host.StartAsync(Ct);
-
-        await using (var scope = host.Services.CreateAsyncScope())
-        {
-            await scope.ServiceProvider.GetRequiredService<IPublisher>().Enqueue(new UnitRequest());
-            await scope.ServiceProvider.GetRequiredService<TestContext>().SaveChangesAsync(Ct);
-        }
-
-        await using (var scope = host.Services.CreateAsyncScope())
-        {
-            var jobs = await scope.ServiceProvider.GetRequiredService<IJobQueryService>()
-                .GetJobsList(new BaseListRequest { PageSize = 10 }, State.Enqueued);
-            jobs.Items.ShouldHaveSingleItem();
-        }
-
-        await host.StopAsync(CancellationToken.None);
-    }
-
     // #376: the AddWarp-only metric sink writes on the Warp context. Resolving it opens nothing.
     [TimedFact]
     public void MetricPointSink_AddWarpOnlyOnPostgreSql_HoldsTheWarpContext()
@@ -316,55 +231,6 @@ public sealed class WarpContextSelectionTests
         var sink = scope.ServiceProvider.GetRequiredService<IMetricPointSink>();
 
         ContextOf(sink).ShouldBeOfType<WarpContext<TestContext>>().ShouldBeSameAs(scope.ServiceProvider.GetRequiredService<IWarpContext>().Context);
-    }
-
-    // #376 with the #359 shape: the provider does not run on the application's in-memory context, so the background
-    // writers write on Warp's context on the same store, and an application's test reads back what they recorded.
-    [TimedFact]
-    public async Task EndpointCallFlusher_ApplicationContextOnInMemory_WritesWhatTheApplicationContextReads()
-    {
-        // One name for every scope: the options lambda runs per scope.
-        var database = $"writers-{Guid.NewGuid():N}";
-        var services = AddWarpOnly(x => x.UseSharedInMemoryDatabase(database), x => x.UsePostgreSql());
-        services.Replace(ServiceDescriptor.Singleton(Mock.Of<IWarpSqlQueries<TestContext>>()));
-        services.Replace(ServiceDescriptor.Singleton(Mock.Of<IWarpLockProvider>()));
-        await using var sp = services.BuildServiceProvider();
-        var recorder = new DbEndpointCallRecorder();
-        recorder.Record(new EndpointCallRecord
-        {
-            Method = "GET",
-            RouteTemplate = "/orders/{id}",
-            Operation = "Probe",
-            Timestamp = DateTime.UtcNow,
-            DurationMs = 1,
-            Outcome = AdapterCallOutcome.Success,
-            MachineName = "test-host",
-        });
-        var flusher = ActivatorUtilities.CreateInstance<EndpointCallFlusher<TestContext>>(sp, recorder);
-
-        await flusher.StopAsync(Ct);
-
-        await using var scope = sp.CreateAsyncScope();
-        var rows = await scope.ServiceProvider.GetRequiredService<TestContext>().Set<EndpointCallLog>().CountAsync(Ct);
-        rows.ShouldBe(1);
-    }
-
-    [TimedFact]
-    public async Task MetricPointSink_ApplicationContextOnInMemory_WritesWhatTheApplicationContextReads()
-    {
-        var database = $"sink-{Guid.NewGuid():N}";
-        var services = AddWarpOnly(x => x.UseSharedInMemoryDatabase(database), x => x.UsePostgreSql().AddMetrics(y => y.CollectMeter("shop")));
-        services.Replace(ServiceDescriptor.Singleton(Mock.Of<IWarpSqlQueries<TestContext>>()));
-        services.Replace(ServiceDescriptor.Singleton(Mock.Of<IWarpLockProvider>()));
-        await using var sp = services.BuildServiceProvider();
-        await using var scope = sp.CreateAsyncScope();
-
-        await scope.ServiceProvider.GetRequiredService<IMetricPointSink>().WritePointsAsync(
-            [new MetricPoint { Instrument = "orders.placed", Tier = MetricTier.Fine, BucketStart = DateTime.UtcNow.Date, Count = 1, Sum = 1 }],
-            Ct);
-
-        var rows = await scope.ServiceProvider.GetRequiredService<TestContext>().Set<MetricPoint>().CountAsync(Ct);
-        rows.ShouldBe(1);
     }
 
     // dotnet ef discovers contexts through the non-generic DbContextOptions forwarders: the Warp context's is removed.
@@ -541,6 +407,14 @@ public sealed class WarpContextSelectionTests
         return services;
     }
 
+    private static void ShouldBeTheProviderError(InvalidOperationException thrown, string reason)
+    {
+        thrown.Message.ShouldStartWith(reason);
+        thrown.Message.ShouldContain("opt.UsePostgreSql(), opt.UseSqlServer() or opt.UseSqlite()");
+        thrown.Message.ShouldContain("Publishing (IPublisher, IBatchPublisher) does not need one.");
+        thrown.Message.ShouldContain("docs/operations/testing-apps");
+    }
+
     private static DbContextOptions<TestContext> Options(Action<DbContextOptionsBuilder> configure)
     {
         var builder = new DbContextOptionsBuilder<TestContext>();
@@ -566,17 +440,6 @@ public sealed class WarpContextSelectionTests
             ?? throw new InvalidOperationException($"{service.GetType().Name} holds no context.");
 
         return ContextOf(inner.GetValue(service)!);
-    }
-
-    private sealed class InMemoryOnConfiguringContext(DbContextOptions<InMemoryOnConfiguringContext> options) : DbContext(options)
-    {
-        protected override void OnConfiguring(DbContextOptionsBuilder optionsBuilder)
-        {
-            if (!optionsBuilder.IsConfigured)
-            {
-                optionsBuilder.UseSharedInMemoryDatabase("selection-on-configuring");
-            }
-        }
     }
 
     private sealed class OnConfiguringContext(DbContextOptions<OnConfiguringContext> options) : DbContext(options)
