@@ -94,6 +94,29 @@ public abstract class CompiledHostModelTestsBase : IntegrationTestBase
         ex.Message.ShouldContain(nameof(CompiledModelLateRow));
     }
 
+    // A publisher-only process (#516): no Warp provider, the application's context on the real database with its
+    // compiled model. Startup never opens Warp's context (that would throw the provider error), so the comparison
+    // against Warp's model is skipped: the configurator entity the compiled model lacks, refused above with a
+    // provider, does not stop it here.
+    [TimedFact(60_000)]
+    public async Task CompiledModel_NoWarpProvider_StartsWithoutOpeningWarpsContext()
+    {
+        var model = CompiledModel<TestContext>();
+        await using var services = BuildServices(
+            model,
+            (WarpBuilder<TestContext> x) => x.EntityConfigurators.Add((builder, schema) => builder.Entity<CompiledModelLateRow>().ToTable("compiled_model_late_rows", schema)),
+            Provider(),
+            ConnectionString(),
+            warpProvider: "None");
+
+        var validation = services.GetServices<IHostedService>().OfType<WarpModelValidationService<TestContext>>().Single();
+
+        await Should.NotThrowAsync(() => validation.StartAsync(Ct));
+        await using var scope = services.CreateAsyncScope();
+        Should.Throw<InvalidOperationException>(() => scope.ServiceProvider.GetRequiredService<IWarpContext>())
+            .Message.ShouldStartWith("No Warp provider is registered.");
+    }
+
     // "PostgreSql", "Sqlite" or "SqlServer": the fixture's provider, which names the generated model's namespace too.
     private string Provider()
     {
@@ -136,9 +159,11 @@ public abstract class CompiledHostModelTestsBase : IntegrationTestBase
         return BuildServices(model, configure, Provider(), ConnectionString());
     }
 
-    private static ServiceProvider BuildServices<TContext>(IModel? model, Action<WarpBuilder<TContext>>? configure, string provider, string connectionString)
+    // warpProvider: the Warp provider to register, "None" for none; by default the context's own.
+    private static ServiceProvider BuildServices<TContext>(IModel? model, Action<WarpBuilder<TContext>>? configure, string provider, string connectionString, string? warpProvider = null)
         where TContext : DbContext
     {
+        warpProvider ??= provider;
         var services = new ServiceCollection();
         services.AddLogging(x => x.SetMinimumLevel(LogLevel.Warning));
         services.AddDbContext<TContext>(x =>
@@ -163,15 +188,15 @@ public abstract class CompiledHostModelTestsBase : IntegrationTestBase
         });
         services.AddWarp<TContext>(x =>
         {
-            if (string.Equals(provider, "PostgreSql", StringComparison.Ordinal))
+            if (string.Equals(warpProvider, "PostgreSql", StringComparison.Ordinal))
             {
                 x.UsePostgreSql();
             }
-            else if (string.Equals(provider, "Sqlite", StringComparison.Ordinal))
+            else if (string.Equals(warpProvider, "Sqlite", StringComparison.Ordinal))
             {
                 x.UseSqlite();
             }
-            else
+            else if (string.Equals(warpProvider, "SqlServer", StringComparison.Ordinal))
             {
                 x.UseSqlServer();
             }
