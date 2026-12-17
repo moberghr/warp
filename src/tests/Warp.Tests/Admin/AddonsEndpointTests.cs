@@ -17,6 +17,7 @@ using Warp.Core.Services;
 using Warp.Dashboard;
 using Warp.Dashboard.Endpoints;
 using Warp.Dashboard.Push;
+using Warp.Tests.Helpers;
 
 namespace Warp.Tests.Admin;
 
@@ -403,7 +404,7 @@ public class AddonsEndpointTests
     // The real AddWarp registration over an in-memory context, as a dashboard-only host would run it.
     private static void AddWarp(IServiceCollection services, Action<WarpBuilder<TestContext>> configure)
     {
-        services.AddDbContext<TestContext>(x => x.UseInMemoryDatabase($"addons-{Guid.NewGuid():N}"));
+        services.AddDbContext<TestContext>(x => x.UseSharedInMemoryDatabase($"addons-{Guid.NewGuid():N}"));
         services.AddSingleton(Mock.Of<IWarpSqlQueries<TestContext>>());
         services.AddSingleton(Mock.Of<IWarpLockProvider>());
         services.AddWarp<TestContext>(configure);

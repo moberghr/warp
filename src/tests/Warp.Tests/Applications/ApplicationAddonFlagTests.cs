@@ -17,6 +17,7 @@ using Warp.Core.Notifications;
 using Warp.Core.Services;
 using Warp.Dashboard;
 using Warp.Dashboard.Endpoints;
+using Warp.Tests.Helpers;
 
 namespace Warp.Tests.Applications;
 
@@ -92,7 +93,7 @@ public class ApplicationAddonFlagTests
         // and the request scope share the same InMemory store.
         var dbName = $"addonflag-app-{Guid.NewGuid():N}";
         builder.Services.AddLogging();
-        builder.Services.AddDbContext<TestContext>(o => o.UseInMemoryDatabase(dbName));
+        builder.Services.AddDbContext<TestContext>(o => o.UseSharedInMemoryDatabase(dbName));
         builder.Services.AddSingleton(Mock.Of<IWarpSqlQueries<TestContext>>());
         builder.Services.AddSingleton(Mock.Of<IWarpLockProvider>());
         builder.Services.AddWarp<TestContext>();
@@ -176,7 +177,7 @@ public class ApplicationAddonFlagTests
     private static void RegisterMinimalDependencies(IServiceCollection services)
     {
         services.AddLogging();
-        services.AddDbContext<TestContext>(o => o.UseInMemoryDatabase($"addonflag-{Guid.NewGuid():N}"));
+        services.AddDbContext<TestContext>(o => o.UseSharedInMemoryDatabase($"addonflag-{Guid.NewGuid():N}"));
         services.AddSingleton(Mock.Of<IWarpSqlQueries<TestContext>>());
         services.AddSingleton(Mock.Of<IWarpLockProvider>());
     }

@@ -46,7 +46,8 @@ public abstract class JobExpirationTimeoutTestsBase : IAsyncLifetime
             Options.Create(config),
             Warp.Tests.Helpers.TestTasks.NullTransport,
             Warp.Tests.Helpers.TestTasks.QueriesFor(ctxForSvc),
-            Warp.Tests.Helpers.TestTasks.NullSignals);
+            Warp.Tests.Helpers.TestTasks.NullSignals,
+            Warp.Tests.Helpers.TestTasks.ClassifierFor(ctxForSvc));
 
         // Act
         var before = DateTime.UtcNow;

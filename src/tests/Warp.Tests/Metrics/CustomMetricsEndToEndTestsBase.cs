@@ -18,6 +18,9 @@ using Warp.Core.Enums;
 using Warp.Core.Metrics;
 using Warp.Core.Notifiers;
 using Warp.Core.Services;
+using Warp.Provider.PostgreSql;
+using Warp.Provider.Sqlite;
+using Warp.Provider.SqlServer;
 using Warp.Tests.Fixtures;
 using Warp.Tests.Helpers;
 using Warp.Tests.TestData.Handlers;
@@ -128,15 +131,15 @@ public abstract class CustomMetricsEndToEndTestsBase : IntegrationTestBase
             Ct);
 
         // R2: the handler that emitted did no DB I/O, and nothing reached metric_point while the host ran. The
-        // interceptor below only sees the emitter's TContext; it counts commands on the request's async flow only, so
+        // interceptor below sees the emitter's TContext and Warp's own context; it counts commands on the request's async flow only, so
         // the application heartbeat (its own flow) does not muddy it.
         commands.InRequest.ShouldBe(0);
         (await PointsAsync()).ShouldBeEmpty();
 
-        // Graceful stop: the flusher's final drain writes the partial fine rows on TContext.
+        // Graceful stop: the flusher's final drain writes the partial fine rows on Warp's own context.
         await emitter.StopAsync(Ct);
         await emitter.DisposeAsync();
-        commands.Total.ShouldBeGreaterThan(0, "the flush went through the emitter's TContext, so the counter is live");
+        commands.Total.ShouldBeGreaterThan(0, "the flush went through the emitter's Warp context, so the counter is live");
 
         var flushed = await PointsAsync();
         flushed.ShouldNotBeEmpty();
@@ -257,7 +260,11 @@ public abstract class CustomMetricsEndToEndTestsBase : IntegrationTestBase
         {
             x.ApplicationName = Application;
             x.AddMetrics(y => y.CollectMeter(meterName).CollectAspNetCoreHttp());
+            UseProvider(x, kind);
         });
+
+        // The flush runs on Warp's own context (rule 2.14), which the counter must see too.
+        builder.Services.AddServerContextInterceptor(commands);
 
         var app = builder.Build();
 
@@ -282,6 +289,22 @@ public abstract class CustomMetricsEndToEndTestsBase : IntegrationTestBase
         await app.StartAsync(Ct);
 
         return app;
+    }
+
+    private static void UseProvider(IWarpBuilder<TestContext> builder, TestDatabaseKind kind)
+    {
+        if (kind == TestDatabaseKind.PostgreSql)
+        {
+            builder.UsePostgreSql();
+        }
+        else if (kind == TestDatabaseKind.Sqlite)
+        {
+            builder.UseSqlite();
+        }
+        else
+        {
+            builder.UseSqlServer();
+        }
     }
 
     private static void ConfigureContext(DbContextOptionsBuilder builder, RequestScopeCommandCounter commands, string connectionString, TestDatabaseKind kind)

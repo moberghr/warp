@@ -46,6 +46,11 @@ public sealed class BridgeListenerFaultTests : IAsyncLifetime
             opt.UseInProcessLock();
             opt.AddBridgeListener(InMemoryBridgeBroker.Kind, new BridgeListenerOptions(Address) { Mapper = BridgeMappers.TypeAttribute().Map<BridgePurchaseEvent>("PurchaseEvent") });
         });
+
+        // The Warp context over the test's own SQLite context too: Warp's own context on SQLite would be a new EF
+        // options shape, and EF throws past twenty cached internal service providers in the NoDb run (rule 2.14).
+        services.AddScoped<IWarpContext>(sp => new TestWarpContext(sp.GetRequiredService<HarnessContext>()));
+
         _provider = services.BuildServiceProvider(validateScopes: true);
 
         await using var scope = _provider.CreateAsyncScope();
