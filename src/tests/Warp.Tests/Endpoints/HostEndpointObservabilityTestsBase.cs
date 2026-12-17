@@ -380,7 +380,7 @@ public abstract class HostEndpointObservabilityTestsBase : IAsyncLifetime
             });
 
         builder.Services.AddWarpHttp();
-        builder.Services.AddWarp<TestContext>(opt => opt.AddEndpointObservability(o =>
+        builder.Services.AddWarp<TestContext>(opt => opt.UseProviderOf(probe).AddEndpointObservability(o =>
         {
             o.CaptureRequestBodies = CaptureMode.None;
             configure?.Invoke(o);

@@ -51,7 +51,7 @@ Warp does not trust any one server's clock for this:
 
 The correction is only as fresh as the last heartbeat, so still keep server clocks in sync with NTP. With the heartbeat disabled (`HealthCheckInterval = null`) nothing is measured and the local clock is used.
 
-**Processes without a server** (`AddWarp` only, with `ApplicationName` set) write the database's time on their application-instance heartbeat when a database provider (`UsePostgreSql()` / `UseSqlServer()`) is registered, so a process whose clock lags the database is not swept as stale while alive. Without a provider they write their own time.
+**Processes without a server** (`AddWarp` only, with `ApplicationName` set) write the database's time on their application-instance heartbeat, so a process whose clock lags the database is not swept as stale while alive. The heartbeat runs on Warp's own context, so such a process needs its Warp provider (`UsePostgreSql()`, `UseSqlServer()` or `UseSqlite()`).
 
 **Not covered:** a process that only publishes stamps its own clock on the jobs it schedules. A future `ScheduleTime` from a skewed publisher is honoured as written.
 

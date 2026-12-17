@@ -11,6 +11,7 @@ Used by the publisher side (`AddWarp<TContext>`):
 ```csharp
 builder.Services.AddWarp<AppDbContext>(options =>
 {
+    options.UsePostgreSql();     // or UseSqlServer() / UseSqlite(): Warp's own services need it, publishing does not
     options.Schema = "warp";      // Database schema for all Warp tables (default: "warp", null for default schema)
     options.DefaultQueue = "default"; // Queue name when none specified (default: "default")
     options.JobExpirationTimeout = TimeSpan.FromDays(1); // How long completed/deleted jobs kept (default: 1 day)

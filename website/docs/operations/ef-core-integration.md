@@ -12,7 +12,7 @@ The registration surface splits responsibilities across four calls. Knowing whic
 
 | Call | Contributes |
 |---|---|
-| `AddWarp<TContext>(opt => …)` | The mediator, publish-side services (`IPublisher`, query services), **and the EF Core model** (wires `WarpModelCustomizer` onto `DbContextOptions<TContext>`). Use it for dashboard-only / publisher-only processes. |
+| `AddWarp<TContext>(opt => …)` | The mediator, publish-side services (`IPublisher`, query services), **and the EF Core model** (wires `WarpModelCustomizer` onto `DbContextOptions<TContext>`). Use it for dashboard-only / publisher-only processes. Publishing needs nothing more; the dashboard, query and command services need the provider (`opt.UsePostgreSql()` / `UseSqlServer()` / `UseSqlite()`). |
 | `AddWarpServer<TContext>(opt => …)` | Everything `AddWarp` does **plus the job worker hosts and server tasks**. Calls `AddWarp` internally. (`opt.DisableWorker()` → service-only server.) |
 | `opt.UsePostgreSql()` / `opt.UseSqlServer()` | The **runtime job store and lock provider** for that database — the notification transport, row-lock SQL, `IWarpSqlQueries<TContext>`. It does **not** contribute the EF model; the model comes from `AddWarp`'s customizer regardless of provider. |
 | `AddWarpHttp()` / `MapWarpHttp()` | HTTP endpoint generation and mapping (the `[WarpHttpGet/Post/…]` surface). Independent of the model. |
