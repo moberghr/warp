@@ -20,7 +20,7 @@ internal static class WarpTestServiceCollectionExtensions
 
         // The admin managers' context (rule 2.14). AddWarp registers it; a harness that composes an addon by hand
         // without AddWarp needs it too.
-        services.TryAddScoped<IWarpContext>(x => new WarpContextHandle(x.GetRequiredService<TContext>()));
+        services.TryAddScoped<IWarpContext>(x => new TestWarpContext(x.GetRequiredService<TContext>()));
 
         return services;
     }
@@ -33,7 +33,7 @@ internal static class WarpTestServiceCollectionExtensions
     public static IServiceCollection AddTestWarpContext<TContext>(this IServiceCollection services)
         where TContext : DbContext
     {
-        services.TryAddScoped<IWarpContext>(x => new WarpContextHandle(x.GetRequiredService<TContext>()));
+        services.TryAddScoped<IWarpContext>(x => new TestWarpContext(x.GetRequiredService<TContext>()));
 
         return services;
     }

@@ -59,10 +59,11 @@ internal static class WarpContextOptions
     public static void Configure(
         DbContextOptionsBuilder options,
         IServiceProvider applicationServices,
-        IWarpServerContextConfigurator configurator,
+        IWarpServerContextConfigurator? configurator,
+        DbContextOptions applicationOptions,
         bool demoteCommandLogging)
     {
-        configurator.Configure(options, applicationServices);
+        UseDatabase(options, applicationServices, configurator, applicationOptions);
         options.AddWarpInterceptors();
         options.UseWarpServerModel(
             applicationServices.GetRequiredService<IOptions<WarpConfiguration>>().Value,
@@ -84,6 +85,54 @@ internal static class WarpContextOptions
             // drains. EF offers no per-query suppression, so the suppression is scoped to Warp's own context.
             x.Ignore(CoreEventId.RowLimitingOperationWithoutOrderByWarning);
         });
+    }
+
+    // The provider's connection. When the registered provider does not run on TContext's database (an application's
+    // tests swap TContext to EF in-memory or SQLite while Program.cs keeps UsePostgreSql, #359, or the process registers
+    // no provider), Warp's context takes TContext's provider options (connection, open connection or in-memory store):
+    // its own change tracker on the same store. TContext's interceptors, warnings and retry strategy stay TContext's.
+    private static void UseDatabase(
+        DbContextOptionsBuilder options,
+        IServiceProvider applicationServices,
+        IWarpServerContextConfigurator? configurator,
+        DbContextOptions applicationOptions)
+    {
+        // The application's options as its context runs with them, OnConfiguring included (WarpDatabaseConnection).
+        if (configurator is not null && configurator.Supports(applicationOptions))
+        {
+            configurator.Configure(options, applicationServices);
+
+            return;
+        }
+
+        var provider = applicationOptions.Extensions.SingleOrDefault(x => x.Info.IsDatabaseProvider)
+            ?? throw new InvalidOperationException(
+                "Warp's context has no database: the application's DbContext has no database provider. Configure it "
+                + "with one, or call opt.UsePostgreSql(), opt.UseSqlServer() or opt.UseSqlite().");
+
+        // EF in-memory keeps a store per internal service provider unless the options name a root, and Warp's context has
+        // its own service provider: without a shared root it would read and write an empty store of its own. EF's public
+        // extension info tells both (no internal type): the provider by its debug-info keys, the root by its log fragment.
+        // EF rewording either text fails WarpContextSelectionTests.WarpContext_NoProviderRegistered_ReadsWhatTheApplicationContextSaved / WarpContext_InMemoryWithoutARoot_ThrowsNamingTheRoot (both TFMs).
+        var debugInfo = new Dictionary<string, string>(StringComparer.Ordinal);
+        provider.Info.PopulateDebugInfo(debugInfo);
+        if (debugInfo.Keys.Any(x => x.StartsWith("InMemoryDatabase:", StringComparison.Ordinal))
+            && !provider.Info.LogFragment.Contains("DatabaseRoot=", StringComparison.Ordinal))
+        {
+            throw new InvalidOperationException(
+                "Warp's context cannot share an EF Core in-memory database without a root. Configure the application's "
+                + "DbContext with UseInMemoryDatabase(name, root), where root is one InMemoryDatabaseRoot instance "
+                + "(for example a static field, or a singleton registered for the test host).");
+        }
+
+        // The provider options carry the application's execution strategy (EnableRetryOnFailure): a retrying strategy
+        // refuses the transactions Warp opens itself, so Warp's context keeps the provider's default.
+        if (provider is RelationalOptionsExtension relational)
+        {
+            provider = relational.WithExecutionStrategyFactory(null);
+        }
+
+        ((IDbContextOptionsBuilderInfrastructure)options).AddOrUpdateExtension(provider);
     }
 
     // The application's command timeout: the one setting of TContext's that the dashboard's lease of Warp's context

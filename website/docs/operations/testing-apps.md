@@ -31,17 +31,21 @@ public sealed class AppFactory : WebApplicationFactory<Program>
 What that gives you:
 
 - **The app starts with no database at all.** The app's `DbContext` can stay on PostgreSQL or SQL Server with nothing listening: nothing in Warp connects at startup any more.
-- **Or with EF Core in-memory**, if the tests use the context. Swap it in the same `ConfigureTestServices`, removing both registrations EF Core keeps for the provider:
+- **Or with EF Core in-memory**, if the tests use the context. Swap it in the same `ConfigureTestServices`, removing both registrations EF Core keeps for the provider, and give the database an `InMemoryDatabaseRoot` (namespace `Microsoft.EntityFrameworkCore.Storage`):
 
   ```csharp
+  private static readonly InMemoryDatabaseRoot Root = new();
+
+  var database = $"tests-{Guid.NewGuid():N}";
   services.RemoveAll<DbContextOptions<AppDbContext>>();
   services.RemoveAll<IDbContextOptionsConfiguration<AppDbContext>>(); // Microsoft.EntityFrameworkCore.Infrastructure
-  services.AddDbContext<AppDbContext>(x => x.UseInMemoryDatabase($"tests-{Guid.NewGuid():N}"));
+  services.AddDbContext<AppDbContext>(x => x.UseInMemoryDatabase(database, Root));
   services.RemoveWarpHostedServices();
   ```
 
-  Without the second `RemoveAll`, EF Core fails with "Services for database providers ... have been registered". Compute the database name once, outside the lambda, if several scopes of one test should see the same data: the lambda runs per scope.
-- **Everything else Warp registered stays.** `IMediator` works as in production. Publishing still stages `Job` rows on whatever context the app uses and saves them with it (on in-memory you can read them back with `context.Set<Job>()`), but nothing runs them: no worker, no message routing, no scheduling. The dashboard's query and command services (`IJobQueryService`, `IJobCommandService` and the rest), the admin managers and Warp's background writers (call logs, metrics, seeders) normally run on Warp's own context, but on a context whose provider Warp does not support for its own (EF Core in-memory, SQLite) they use yours, so they see the same rows.
+  Without the second `RemoveAll`, EF Core fails with "Services for database providers ... have been registered". The root is required: Warp's services run on Warp's own context, and without a shared root EF Core gives that context an empty in-memory store of its own. Warp refuses to build its context then, with a message that says to call `UseInMemoryDatabase(name, root)`. Compute the database name once, outside the lambda, if several scopes of one test should see the same data: the lambda runs per scope.
+- **Everything else Warp registered stays.** `IMediator` works as in production. Publishing still stages `Job` rows on whatever context the app uses and saves them with it (on in-memory you can read them back with `context.Set<Job>()`), but nothing runs them: no worker, no message routing, no scheduling. The dashboard's query and command services (`IJobQueryService`, `IJobCommandService` and the rest), the admin managers and Warp's background writers (call logs, metrics, seeders) run on Warp's own context, never on yours. When your context runs on a provider other than the one `Program.cs` registers for Warp (EF Core in-memory, or SQLite in memory while the app says `UsePostgreSql()`), Warp's context takes your context's provider settings (the in-memory database and its root, or the SQLite connection) and so reads and writes the same rows, through a change tracker of its own. Your context's interceptors, warnings configuration and retry strategy do not apply to it, as in production. It uses one database for the whole host, taken from the first scope, so a test whose context picks a database per scope gets Warp's services on the first one.
+- **SQLite in memory** works on one open connection (`UseSqlite(connection)`, the connection opened by the test): Warp's context uses that connection, so it must live as long as the host (a field of the test, or a singleton), not come from a scope. A named shared-cache database (`Data Source=tests;Mode=Memory;Cache=Shared`) works too; give it as a connection string (or a connection, which Warp then opens again by its name), and Warp's context opens connections of its own to it. On both shapes Warp never joins your test's transaction: while the test holds one open, Warp's reads and commands fail (on a shared-cache database with SQLite's "database table is locked"), so commit first. A connection string to a database only its own connection sees (`Data Source=:memory:` without `Cache=Shared`, or an empty `Data Source`) would give Warp's context a new, empty database; Warp's SQLite provider refuses it with a message naming these two shapes. When `Program.cs` registers another provider (`UsePostgreSql()`) and the test swaps your context to SQLite, Warp copies your context's SQLite settings without that check, so such a string gives it an empty database.
 
 ### Or: let Warp start without the database
 

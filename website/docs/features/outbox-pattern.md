@@ -71,6 +71,8 @@ builder.Services.AddDbContext<AppDbContext>(options =>
 
 When the publisher calls `Enqueue()`, it writes a `Job` entity to the same `DbContext` your controller/service is using. A single `SaveChangesAsync()` commits everything.
 
+The publisher follows the scope: if your `AddDbContext` picks the database per scope (a database per tenant), jobs are staged in that scope's database. Warp's own work does not: its dashboard query and command services, admin managers, background writers and server run on Warp's own context, which uses one database per host, taken from the first scope. A database per tenant is therefore not supported for Warp's own services.
+
 ## Contexts From `IDbContextFactory`
 
 Sometimes the business write runs on a context that is not the scoped one. The usual case is Blazor Server: the DI scope lives as long as the circuit, so code there creates a short-lived context per operation with `IDbContextFactory<TContext>`. The scoped `IPublisher` stages onto the scoped context, so using it next to a factory-made context gives you two commits, and the second can fail after the first has landed.

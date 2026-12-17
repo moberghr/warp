@@ -8,6 +8,7 @@ using Warp.Core.Data;
 using Warp.Core.Data.Entities;
 using Warp.Core.Data.Queries;
 using Warp.Core.RateLimit;
+using Warp.Tests.Helpers;
 using Warp.Tests.TestData;
 
 namespace Warp.Tests.Features;
@@ -123,7 +124,7 @@ public class LimitManagerReplacementTests
     private static void AddWarp(IServiceCollection services, string databaseName)
     {
         services.AddLogging();
-        services.AddDbContext<TestContext>(o => o.UseInMemoryDatabase(databaseName));
+        services.AddDbContext<TestContext>(o => o.UseSharedInMemoryDatabase(databaseName));
         services.AddSingleton(Mock.Of<IWarpSqlQueries<TestContext>>());
         services.AddSingleton(Mock.Of<IWarpLockProvider>());
         services.AddSingleton(Mock.Of<IWarpSemaphoreProvider>());

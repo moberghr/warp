@@ -13,12 +13,12 @@ public interface IWarpServerContextConfigurator
     void Configure(DbContextOptionsBuilder optionsBuilder, IServiceProvider applicationServices);
 
     /// <summary>
-    /// Whether this provider can open Warp's own context for an application context configured with
-    /// <paramref name="applicationOptions"/>: false when the application's context runs on another provider,
-    /// for example EF Core in-memory in the application's tests. Warp's dashboard and admin services then run
-    /// on the application's context instead. The default is <see langword="true"/>.
+    /// Whether the application context configured with <paramref name="applicationOptions"/> runs on this
+    /// provider: false when it runs on another one, for example EF Core in-memory in the application's tests.
+    /// Warp's own context is then configured from the application context's provider options, on the same
+    /// store, and <see cref="Configure"/> is not called. The default is <see langword="true"/>.
     /// </summary>
     /// <param name="applicationOptions">The application context's options as the application configured them.</param>
-    /// <returns><see langword="true"/> when Warp's own context can use this provider.</returns>
+    /// <returns><see langword="true"/> when the application context runs on this provider.</returns>
     bool Supports(DbContextOptions applicationOptions) => true;
 }

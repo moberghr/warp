@@ -575,7 +575,7 @@ public abstract class AdapterRecorderTestsBase : IAsyncLifetime
             {
                 if (serviceType == typeof(IWarpContext))
                 {
-                    return new WarpContextHandle(_context);
+                    return new Warp.Tests.Helpers.TestWarpContext(_context);
                 }
 
                 return serviceType == typeof(TestContext) ? _context : null;

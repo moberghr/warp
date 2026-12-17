@@ -3,16 +3,18 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Shouldly;
 using Warp.Core;
+using Warp.Core.Entities;
+using Warp.Core.Enums;
 using Warp.Provider.Sqlite;
 
 namespace Warp.Tests.Providers.Sqlite;
 
 /// <summary>
-/// Which application contexts Warp's own contexts can follow on SQLite: only one on a database FILE, which the Warp
-/// contexts open with their own connections. Anything in memory keeps Warp's services on the application's context
-/// (#359): an application's tests on a private in-memory database still read back what they published. Nothing here
-/// opens a connection, but it builds SQLite contexts, whose EF service providers would take the NoDb process past EF's
-/// twenty, so it runs with the other SQLite tests.
+/// Where Warp's own context opens on SQLite: a database FILE with its own connections, an in-memory database on the
+/// application's open connection, a named shared-cache memory database by its connection string. Either way it shares
+/// the application's database (#359): an application's tests read back what Warp's services wrote, and the other way
+/// round. It builds SQLite contexts, whose EF service providers would take the NoDb process past EF's twenty, so it
+/// runs with the other SQLite tests.
 /// </summary>
 [Trait("Category", "Sqlite")]
 public sealed class SqliteServerContextConfiguratorTests
@@ -21,51 +23,23 @@ public sealed class SqliteServerContextConfiguratorTests
 
     private readonly SqliteServerContextConfigurator<TestContext> _configurator = new();
 
-    public static TheoryData<string> FileDatabases =>
+    public static TheoryData<string> SqliteDatabases =>
     [
         $"Data Source={FilePath}",
         "Data Source=relative.db",
         $"Data Source=file:{FilePath}?cache=private",
-        $"Data Source={FilePath};Mode=ReadWriteCreate",
-    ];
-
-    public static TheoryData<string> DatabasesWithoutAFile =>
-    [
         "Data Source=:memory:",
         "Data Source=shared;Mode=Memory;Cache=Shared",
-        "Data Source=file::memory:?cache=shared",
         "Data Source=file:shared?mode=memory&cache=shared",
-        "Data Source=",
     ];
 
+    private static CancellationToken Ct => Xunit.TestContext.Current.CancellationToken;
+
     [TimedTheory]
-    [MemberData(nameof(FileDatabases))]
-    public void Supports_FileDatabase_IsTrue(string connectionString)
+    [MemberData(nameof(SqliteDatabases))]
+    public void Supports_SqliteDatabase_IsTrue(string connectionString)
     {
         _configurator.Supports(Options(x => x.UseSqlite(connectionString))).ShouldBeTrue();
-    }
-
-    [TimedTheory]
-    [MemberData(nameof(DatabasesWithoutAFile))]
-    public void Supports_DatabaseWithoutAFile_IsFalse(string connectionString)
-    {
-        _configurator.Supports(Options(x => x.UseSqlite(connectionString))).ShouldBeFalse();
-    }
-
-    [TimedFact]
-    public void Supports_AnOpenInMemoryConnection_IsFalse()
-    {
-        using var connection = new SqliteConnection("Data Source=:memory:");
-
-        _configurator.Supports(Options(x => x.UseSqlite(connection))).ShouldBeFalse();
-    }
-
-    [TimedFact]
-    public void Supports_AConnectionOnAFile_IsTrue()
-    {
-        using var connection = new SqliteConnection($"Data Source={FilePath}");
-
-        _configurator.Supports(Options(x => x.UseSqlite(connection))).ShouldBeTrue();
     }
 
     [TimedFact]
@@ -74,22 +48,123 @@ public sealed class SqliteServerContextConfiguratorTests
         _configurator.Supports(Options(x => x.UseInMemoryDatabase("x"))).ShouldBeFalse();
     }
 
+    // An application's test on one open in-memory connection: a connection of Warp's own would open a new, empty
+    // database, so Warp's context runs on that connection.
     [TimedFact]
-    public void WarpContext_UseSqliteOnAnInMemoryDatabase_IsTheApplicationContext()
+    public async Task WarpContext_UseSqliteOnAnOpenInMemoryConnection_ReadsWhatTheApplicationContextSaved()
     {
-        using var provider = AddWarpOnly("Data Source=:memory:");
-        using var scope = provider.CreateScope();
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync(Ct);
+        await using var provider = AddWarpOnly(x => x.UseSqlite(connection));
 
-        scope.ServiceProvider.GetRequiredService<IWarpContext>().Context.ShouldBeOfType<TestContext>();
+        await ReadsWhatTheApplicationContextSavedAsync(provider);
     }
 
     [TimedFact]
-    public void WarpContext_UseSqliteOnAFile_IsWarpsOwnContext()
+    public async Task WarpContext_UseSqliteOnASharedCacheMemoryDatabase_ReadsWhatTheApplicationContextSaved()
     {
-        using var provider = AddWarpOnly($"Data Source={FilePath}");
+        var connectionString = $"Data Source=warp-{Guid.NewGuid():N};Mode=Memory;Cache=Shared";
+
+        // A shared-cache memory database lives while one connection to it is open: the test's own keeps it.
+        await using var keepAlive = new SqliteConnection(connectionString);
+        await keepAlive.OpenAsync(Ct);
+        await using var provider = AddWarpOnly(x => x.UseSqlite(connectionString));
+
+        await ReadsWhatTheApplicationContextSavedAsync(provider);
+    }
+
+    // The open connection set in OnConfiguring, which the registered options never show: Warp's context finds it in the
+    // options a live application context runs with, and uses that connection.
+    [TimedFact]
+    public async Task WarpContext_UseSqliteOnAnOpenConnectionInOnConfiguring_ReadsWhatTheApplicationContextSaved()
+    {
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync(Ct);
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton(connection);
+        services.AddDbContext<OnConfiguringContext>();
+        services.AddWarp<OnConfiguringContext>(x => x.UseSqlite());
+        await using var provider = services.BuildServiceProvider();
+        await using var scope = provider.CreateAsyncScope();
+        var application = scope.ServiceProvider.GetRequiredService<OnConfiguringContext>();
+        await application.Database.EnsureCreatedAsync(Ct);
+        var job = new Job { Id = Guid.NewGuid(), Kind = JobKind.Job, CurrentState = State.Failed, Queue = "default" };
+        application.Set<Job>().Add(job);
+        await application.SaveChangesAsync(Ct);
+
+        var warpContext = scope.ServiceProvider.GetRequiredService<IWarpContext>().Context;
+
+        warpContext.ShouldBeOfType<WarpContext<OnConfiguringContext>>();
+        (await warpContext.Set<Job>().AnyAsync(x => x.Id == job.Id, Ct)).ShouldBeTrue();
+    }
+
+    // A named shared-cache memory database handed over as a connection can be opened again by its name: Warp's leases get
+    // connections of their own instead of sharing the application's (one connection cannot hold two transactions).
+    [TimedFact]
+    public async Task WarpContext_UseSqliteOnAnOpenSharedCacheConnection_OpensItsOwnConnectionToTheSameDatabase()
+    {
+        await using var connection = new SqliteConnection($"Data Source=warp-{Guid.NewGuid():N};Mode=Memory;Cache=Shared");
+        await connection.OpenAsync(Ct);
+        await using var provider = AddWarpOnly(x => x.UseSqlite(connection));
+
+        await ReadsWhatTheApplicationContextSavedAsync(provider);
+        await using var scope = provider.CreateAsyncScope();
+        scope.ServiceProvider.GetRequiredService<IWarpContext>().Context.Database.GetDbConnection().ShouldNotBeSameAs(connection);
+    }
+
+    // A connection string of a database private to its connection: Warp's connection would open another, empty one.
+    [TimedTheory]
+    [InlineData("Data Source=:memory:")]
+    [InlineData("Data Source=private;Mode=Memory")]
+    [InlineData("Data Source=")]
+    public void WarpContext_UseSqliteOnAPrivateDatabaseByItsConnectionString_ThrowsNamingTheWorkingShapes(string connectionString)
+    {
+        using var provider = AddWarpOnly(x => x.UseSqlite(connectionString));
         using var scope = provider.CreateScope();
 
-        scope.ServiceProvider.GetRequiredService<IWarpContext>().Context.ShouldNotBeOfType<TestContext>();
+        var thrown = Should.Throw<InvalidOperationException>(() => scope.ServiceProvider.GetRequiredService<IWarpContext>());
+
+        thrown.Message.ShouldContain("UseSqlite(connection)");
+        thrown.Message.ShouldContain("Cache=Shared");
+    }
+
+    [TimedFact]
+    public void WarpContext_UseSqliteOnAFile_OpensItsOwnConnection()
+    {
+        using var provider = AddWarpOnly(x => x.UseSqlite($"Data Source={FilePath}"));
+        using var scope = provider.CreateScope();
+
+        var warpContext = scope.ServiceProvider.GetRequiredService<IWarpContext>().Context;
+
+        warpContext.ShouldNotBeOfType<TestContext>();
+        warpContext.Database.GetDbConnection().ShouldNotBeSameAs(scope.ServiceProvider.GetRequiredService<TestContext>().Database.GetDbConnection());
+    }
+
+    private static async Task ReadsWhatTheApplicationContextSavedAsync(ServiceProvider provider)
+    {
+        await using var scope = provider.CreateAsyncScope();
+        var application = scope.ServiceProvider.GetRequiredService<TestContext>();
+        await application.Database.EnsureCreatedAsync(Ct);
+        var job = new Job { Id = Guid.NewGuid(), Kind = JobKind.Job, CurrentState = State.Failed, Queue = "default" };
+        application.Set<Job>().Add(job);
+        await application.SaveChangesAsync(Ct);
+
+        var warpContext = scope.ServiceProvider.GetRequiredService<IWarpContext>().Context;
+
+        warpContext.ShouldNotBeOfType<TestContext>();
+        (await warpContext.Set<Job>().AnyAsync(x => x.Id == job.Id, Ct)).ShouldBeTrue();
+    }
+
+    private sealed class OnConfiguringContext(DbContextOptions<OnConfiguringContext> options, SqliteConnection connection) : DbContext(options)
+    {
+        protected override void OnConfiguring(DbContextOptionsBuilder optionsBuilder)
+        {
+            if (!optionsBuilder.IsConfigured)
+            {
+                optionsBuilder.UseSqlite(connection);
+            }
+        }
     }
 
     private static DbContextOptions<TestContext> Options(Action<DbContextOptionsBuilder> configure)
@@ -100,11 +175,11 @@ public sealed class SqliteServerContextConfiguratorTests
         return builder.Options;
     }
 
-    private static ServiceProvider AddWarpOnly(string connectionString)
+    private static ServiceProvider AddWarpOnly(Action<DbContextOptionsBuilder> configure)
     {
         var services = new ServiceCollection();
         services.AddLogging();
-        services.AddDbContext<TestContext>(x => x.UseSqlite(connectionString));
+        services.AddDbContext<TestContext>(configure);
         services.AddWarp<TestContext>(x => x.UseSqlite());
 
         return services.BuildServiceProvider();
