@@ -4,8 +4,6 @@ sidebar_position: 6
 
 # Releases
 
-## Unreleased
-
 ## 10.0.0
 
 *2026-12-17*
