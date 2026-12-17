@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.EntityFrameworkCore.Metadata;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
 using Microsoft.EntityFrameworkCore.Metadata.Conventions;
@@ -258,6 +259,7 @@ public class StorageTypeConventionTests
         var options = new DbContextOptionsBuilder<ConverterCopyContext>()
             .UseNpgsql(PostgresConnection)
             .EnableServiceProviderCaching(false)
+            .ConfigureWarnings(x => x.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning))
             .Options;
 
         using var context = new ConverterCopyContext(options, ConverterCopyContext.Copy.Exact);
@@ -272,6 +274,7 @@ public class StorageTypeConventionTests
         var options = new DbContextOptionsBuilder<ConverterCopyContext>()
             .UseNpgsql(PostgresConnection)
             .EnableServiceProviderCaching(false)
+            .ConfigureWarnings(x => x.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning))
             .Options;
 
         using var context = new ConverterCopyContext(options, ConverterCopyContext.Copy.LocalKindOnRead);
@@ -289,6 +292,7 @@ public class StorageTypeConventionTests
         var options = new DbContextOptionsBuilder<ConverterCopyContext>()
             .UseNpgsql(PostgresConnection)
             .EnableServiceProviderCaching(false)
+            .ConfigureWarnings(x => x.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning))
             .Options;
 
         using var context = new ConverterCopyContext(options, ConverterCopyContext.Copy.Subclass);
@@ -445,10 +449,13 @@ public class StorageTypeConventionTests
             return builder.UseSqlServer(SqlServerConnection);
         }
 
-        // Not cached: this NoDb process is near EF's twenty cached internal service providers, and SQLite would add a
-        // shape of its own.
+        // Not cached: this NoDb process is at EF's twenty cached internal service providers, and SQLite would add a
+        // shape of its own. An uncached build still raises EF's warning once twenty are cached, so it is ignored here
+        // (as at every uncached build in this class); otherwise the test order decides whether it throws.
         return string.Equals(provider, "Sqlite", StringComparison.Ordinal)
-            ? builder.UseSqlite(SqliteConnection).EnableServiceProviderCaching(false)
+            ? builder.UseSqlite(SqliteConnection)
+                .EnableServiceProviderCaching(false)
+                .ConfigureWarnings(x => x.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning))
             : builder.UseNpgsql(PostgresConnection);
     }
 

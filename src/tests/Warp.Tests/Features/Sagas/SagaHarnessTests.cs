@@ -7,6 +7,7 @@ using Warp.Core.Enums;
 using Warp.Core.Sagas;
 using Warp.Core.Sagas.Testing;
 using Warp.Tests.Fixtures;
+using Warp.Tests.Helpers;
 using Warp.Tests.TestData.Sagas;
 
 namespace Warp.Tests.Features.Sagas;
@@ -31,7 +32,14 @@ public class SagaHarnessTests : IAsyncLifetime
         await _connection.OpenAsync(CT);
         _harness = SagaTestHarness<HarnessContext>.Create(
             o => o.UseSqlite(_connection),
-            s => s.AddSagaHandler<OrderSagaHandler>());
+            s =>
+            {
+                s.AddSagaHandler<OrderSagaHandler>();
+
+                // The Warp context over the test's own SQLite context too: Warp's own context on SQLite would be a new EF
+                // options shape, and EF throws past twenty cached internal service providers in the NoDb run (rule 2.14).
+                s.AddScoped<IWarpContext>(x => new TestWarpContext(x.GetRequiredService<HarnessContext>()));
+            });
     }
 
     public async ValueTask DisposeAsync()
@@ -140,6 +148,10 @@ public class SagaHarnessTests : IAsyncLifetime
                 opt.AddSagas();
             });
             services.AddSagaHandler<OrderSagaHandler>();
+
+            // The Warp context over the test's own SQLite context too: Warp's own context on SQLite would be a new EF
+            // options shape, and EF throws past twenty cached internal service providers in the NoDb run (rule 2.14).
+            services.AddScoped<IWarpContext>(x => new TestWarpContext(x.GetRequiredService<HarnessContext>()));
             services.AddSingleton<Warp.Core.Data.IDatabaseExceptionClassifier, FakeExceptionClassifier>();
 
             await using var provider = services.BuildServiceProvider(validateScopes: true);

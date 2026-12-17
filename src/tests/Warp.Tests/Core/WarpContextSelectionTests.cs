@@ -2,7 +2,6 @@ using System.Reflection;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.EntityFrameworkCore.Infrastructure;
-using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
@@ -27,6 +26,7 @@ using Warp.Core.Testing;
 using Warp.Core.Webhooks;
 using Warp.Provider.PostgreSql;
 using Warp.Provider.SqlServer;
+using Warp.Tests.Helpers;
 using Warp.Tests.TestData.Handlers;
 using Warp.Worker;
 
@@ -42,9 +42,6 @@ namespace Warp.Tests.Core;
 public sealed class WarpContextSelectionTests
 {
     private const string Unreachable = "Host=unreachable.invalid;Database=app;Timeout=1";
-
-    // What an application's test shares between its context and Warp's on EF in-memory; each test names its database.
-    private static readonly InMemoryDatabaseRoot Root = new();
 
     // EF caches a context type's model once per process (per provider): every Npgsql TestContext here uses the
     // PostgreSQL fixture's snake_case naming, so a model built here is the one the PostgreSQL tests expect.
@@ -118,7 +115,7 @@ public sealed class WarpContextSelectionTests
     [TimedFact]
     public void MovedServices_ApplicationContextOnInMemory_HoldTheWarpContext()
     {
-        var services = AddWarpOnly(x => x.UseInMemoryDatabase($"selection-{Guid.NewGuid():N}", new InMemoryDatabaseRoot()), x => x.UsePostgreSql());
+        var services = AddWarpOnly(x => x.UseSharedInMemoryDatabase($"selection-{Guid.NewGuid():N}"), x => x.UsePostgreSql());
 
         // The provider's IWarpSqlQueries and lock provider read relational names and the connection (before #344 too).
         services.Replace(ServiceDescriptor.Singleton(Mock.Of<IWarpSqlQueries<TestContext>>()));
@@ -136,12 +133,11 @@ public sealed class WarpContextSelectionTests
     [TimedFact]
     public async Task WarpContext_NoProviderRegistered_ReadsWhatTheApplicationContextSaved()
     {
-        var root = new InMemoryDatabaseRoot();
         var database = $"selection-{Guid.NewGuid():N}";
         var services = new ServiceCollection();
         services.AddSingleton(Mock.Of<IWarpLockProvider>());
         services.AddLogging();
-        services.AddDbContext<TestContext>(x => x.UseInMemoryDatabase(database, root));
+        services.AddDbContext<TestContext>(x => x.UseSharedInMemoryDatabase(database));
         services.AddWarp<TestContext>();
         await using var sp = services.BuildServiceProvider();
         await using var scope = sp.CreateAsyncScope();
@@ -177,7 +173,7 @@ public sealed class WarpContextSelectionTests
     {
         var services = new ServiceCollection();
         services.AddLogging();
-        services.AddDbContext<TestContext>(x => x.UseInMemoryDatabase($"selection-{Guid.NewGuid():N}", Root));
+        services.AddDbContext<TestContext>(x => x.UseSharedInMemoryDatabase($"selection-{Guid.NewGuid():N}"));
         services.AddSingleton(Mock.Of<IWarpSqlQueries<TestContext>>());
         services.AddSingleton(Mock.Of<IWarpLockProvider>());
         services.AddWarpServer<TestContext>();
@@ -229,7 +225,7 @@ public sealed class WarpContextSelectionTests
         builder.Services.AddWarpServer<TestContext>(x => x.UsePostgreSql());
         builder.Services.RemoveAll<DbContextOptions<TestContext>>();
         builder.Services.RemoveAll<IDbContextOptionsConfiguration<TestContext>>();
-        builder.Services.AddDbContext<TestContext>(x => x.UseInMemoryDatabase(database, Root));
+        builder.Services.AddDbContext<TestContext>(x => x.UseSharedInMemoryDatabase(database));
         builder.Services.RemoveWarpHostedServices();
         using var host = builder.Build();
         await host.StartAsync(Ct);
@@ -269,7 +265,7 @@ public sealed class WarpContextSelectionTests
     {
         // One name for every scope: the options lambda runs per scope.
         var database = $"writers-{Guid.NewGuid():N}";
-        var services = AddWarpOnly(x => x.UseInMemoryDatabase(database, Root), x => x.UsePostgreSql());
+        var services = AddWarpOnly(x => x.UseSharedInMemoryDatabase(database), x => x.UsePostgreSql());
         services.Replace(ServiceDescriptor.Singleton(Mock.Of<IWarpSqlQueries<TestContext>>()));
         services.Replace(ServiceDescriptor.Singleton(Mock.Of<IWarpLockProvider>()));
         await using var sp = services.BuildServiceProvider();
@@ -297,7 +293,7 @@ public sealed class WarpContextSelectionTests
     public async Task MetricPointSink_ApplicationContextOnInMemory_WritesWhatTheApplicationContextReads()
     {
         var database = $"sink-{Guid.NewGuid():N}";
-        var services = AddWarpOnly(x => x.UseInMemoryDatabase(database, Root), x => x.UsePostgreSql().AddMetrics(y => y.CollectMeter("shop")));
+        var services = AddWarpOnly(x => x.UseSharedInMemoryDatabase(database), x => x.UsePostgreSql().AddMetrics(y => y.CollectMeter("shop")));
         services.Replace(ServiceDescriptor.Singleton(Mock.Of<IWarpSqlQueries<TestContext>>()));
         services.Replace(ServiceDescriptor.Singleton(Mock.Of<IWarpLockProvider>()));
         await using var sp = services.BuildServiceProvider();
