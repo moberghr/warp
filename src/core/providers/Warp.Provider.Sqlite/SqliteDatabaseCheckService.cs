@@ -68,7 +68,7 @@ internal sealed class SqliteDatabaseCheckService<TContext> : IHostedService
             }
 
             _logger.LogDebug(
-                "{Context} is on an in-memory SQLite database and no Warp server is registered; Warp's services use the application's context.",
+                "{Context} is on an in-memory SQLite database and no Warp server is registered; Warp's context shares that database.",
                 typeof(TContext).Name);
 
             return;

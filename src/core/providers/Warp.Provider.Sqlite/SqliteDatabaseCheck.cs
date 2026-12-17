@@ -22,7 +22,8 @@ internal static class SqliteDatabaseCheck
         return new InvalidOperationException(
             "A Warp server on SQLite needs a FILE database: an in-memory database is private to one connection, and Warp's " +
             "workers and server tasks open their own. Point the connection string at a file (\"Data Source=app.db\"). " +
-            "An application that only publishes (AddWarp) may use an in-memory database; Warp's services then use its context.");
+            "An application that only publishes (AddWarp) may use an in-memory database that Warp's context can share: one open " +
+            "connection (UseSqlite(connection)) or a named shared-cache database.");
     }
 
     public static InvalidOperationException ReadOnlyServer(string file)
