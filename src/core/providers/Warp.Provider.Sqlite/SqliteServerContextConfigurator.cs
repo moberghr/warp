@@ -69,14 +69,15 @@ internal sealed class SqliteServerContextConfigurator<TContext> : IWarpServerCon
 
     // An application's tests that keep an in-memory database on one open connection (UseSqlite(connection)): a new
     // connection would open a new, empty database, so Warp's context uses that connection too. A file, or a named
-    // shared-cache memory database, is opened by its connection string.
+    // shared-cache memory database (also one handed over as a connection), is opened by its connection string, so each
+    // of Warp's leases has a connection of its own.
     private static DbConnection? ApplicationConnectionOfAMemoryDatabase(IServiceProvider applicationServices)
     {
         var connection = applicationServices.GetRequiredService<WarpDatabaseConnection<TContext>>().Options
             .FindExtension<Microsoft.EntityFrameworkCore.Sqlite.Infrastructure.Internal.SqliteOptionsExtension>()
             ?.Connection;
 
-        return connection is not null && SqliteDatabaseFile.Resolve(connection.ConnectionString) is null ? connection : null;
+        return connection is not null && SqliteDatabaseFile.IsPrivateToItsConnection(connection.ConnectionString) ? connection : null;
     }
 }
 #pragma warning restore EF1001
