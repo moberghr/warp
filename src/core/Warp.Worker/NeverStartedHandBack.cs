@@ -32,8 +32,9 @@ internal readonly record struct NeverStartedHandBack(JobLog Log, PendingCancella
     public static NeverStartedHandBack Apply(Job job, Guid workerId, DateTime now, TimeSpan jobExpirationTimeout)
     {
         // A handler found by type for this attempt is not the job's routing decision: put back as every requeue
-        // does (rule 8.14), kept only for a routed message's child.
-        if (job.HandlerType != null && !IsMessage(job.Type))
+        // does (rule 8.14), kept only for a routed message's child. A type this host cannot resolve keeps it: it may
+        // be a routed child of a message this host does not know, and its handler type is then the routing decision.
+        if (job.HandlerType != null && IsPlainJob(job.Type))
         {
             job.HandlerType = null;
         }
@@ -69,8 +70,8 @@ internal readonly record struct NeverStartedHandBack(JobLog Log, PendingCancella
     public static Notification Announcement(Job job) =>
         new(NotificationKind.JobEnqueued, string.IsNullOrEmpty(job.Queue) ? "default" : job.Queue);
 
-    private static bool IsMessage(string? type) =>
-        type != null && JobTypes.Resolve(type) is { } resolved && typeof(IMessage).IsAssignableFrom(resolved);
+    private static bool IsPlainJob(string? type) =>
+        type != null && JobTypes.Resolve(type) is { } resolved && !typeof(IMessage).IsAssignableFrom(resolved);
 
     // As the claim read it: the attempt may not have got as far as reading it, and PendingCancellation writes it back.
     private static long RetriedTimes(string? metadata) =>
