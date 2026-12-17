@@ -8,10 +8,6 @@ sidebar_position: 6
 
 It is a single-host provider. Everything that makes Warp distributed (several machines sharing one queue) needs PostgreSQL or SQL Server.
 
-:::caution Preview
-The SQLite provider is a **preview** in its first release: every change to Warp's claim, completion, lease and lock SQL now lands in three providers instead of two, and that lockstep has not yet been through a release cycle.
-:::
-
 ## Setup
 
 ```csharp

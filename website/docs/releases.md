@@ -148,6 +148,10 @@ Versions 8.0 to 9.1 could run beside 7.7 servers. This release removes that brid
 - **Table columns no longer move while the times tick.** Time columns keep room for the longest relative label, and the instance tables on the Applications pages have fixed column widths, so the columns line up across applications; a long instance name, version or environment is cut off, with the full text on hover.
 - **The Disabled badge on a recurring job's page** has a space between "Disabled" and the time.
 
+### The SQLite provider is no longer a preview
+
+`Moberg.Warp.Provider.Sqlite` shipped as a preview in 9.1. It runs the same test suite as the PostgreSQL and SQL Server providers, on every pull request and in the release's full matrix, and it is what this release recommends for tests that use Warp's services. It stays a single-host provider: several machines sharing one queue need PostgreSQL or SQL Server. See [SQLite](./operations/sqlite.md).
+
 ### Dependencies
 
 Build-time only: the dashboard's and the docs site's npm lockfiles clear the open Dependabot alerts (semver, css-what, and vite 8.3.8 for the dashboard's development server), and building the dashboard from source now expects Node 26. The packaged dashboard bundle is not affected.
