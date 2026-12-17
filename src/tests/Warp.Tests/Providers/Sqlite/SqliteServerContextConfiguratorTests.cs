@@ -73,6 +73,22 @@ public sealed class SqliteServerContextConfiguratorTests
         await ReadsWhatTheApplicationContextSavedAsync(provider);
     }
 
+    // A connection string of a database private to its connection: Warp's connection would open another, empty one.
+    [TimedTheory]
+    [InlineData("Data Source=:memory:")]
+    [InlineData("Data Source=private;Mode=Memory")]
+    [InlineData("Data Source=")]
+    public void WarpContext_UseSqliteOnAPrivateDatabaseByItsConnectionString_ThrowsNamingTheWorkingShapes(string connectionString)
+    {
+        using var provider = AddWarpOnly(x => x.UseSqlite(connectionString));
+        using var scope = provider.CreateScope();
+
+        var thrown = Should.Throw<InvalidOperationException>(() => scope.ServiceProvider.GetRequiredService<IWarpContext>());
+
+        thrown.Message.ShouldContain("UseSqlite(connection)");
+        thrown.Message.ShouldContain("Cache=Shared");
+    }
+
     [TimedFact]
     public void WarpContext_UseSqliteOnAFile_OpensItsOwnConnection()
     {

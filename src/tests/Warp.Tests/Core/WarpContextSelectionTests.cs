@@ -98,6 +98,42 @@ public sealed class WarpContextSelectionTests
         }
     }
 
+    // An application that picks its provider in OnConfiguring registers options without one: Warp's context then opens
+    // through the registered provider, which reads the connection from a live application context.
+    [TimedFact]
+    public void WarpContext_ProviderSetInOnConfiguring_OpensThroughTheRegisteredProvider()
+    {
+        var services = new ServiceCollection();
+        services.AddLogging();
+
+        // Registered options with no provider, the shape under test; uncached, as EF builds a provider for them in the
+        // context's constructor, before OnConfiguring.
+        services.AddDbContext<OnConfiguringContext>(x => x.Uncached());
+        services.AddWarp<OnConfiguringContext>(x => x.UsePostgreSql());
+        using var sp = services.BuildServiceProvider();
+        using var scope = sp.CreateScope();
+
+        var context = scope.ServiceProvider.GetRequiredService<IWarpContext>().Context;
+
+        context.ShouldBeOfType<WarpContext<OnConfiguringContext>>();
+        context.Database.ProviderName.ShouldBe("Npgsql.EntityFrameworkCore.PostgreSQL");
+        new NpgsqlConnectionStringBuilder(context.Database.GetConnectionString()).Host.ShouldBe("unreachable.invalid");
+    }
+
+    // Copied provider options lose the application's execution strategy: a retrying strategy refuses the transactions
+    // Warp's commands open themselves. Read from the options, so no context (and no EF service provider) is built.
+    [TimedFact]
+    public void WarpContext_ApplicationRetriesOnFailureOnAnotherProvider_KeepsTheProvidersDefaultStrategy()
+    {
+        using var sp = AddWarpOnly(x => x.UseSqlServer("Server=unreachable.invalid;Database=app", y => y.EnableRetryOnFailure()), x => x.UsePostgreSql()).BuildServiceProvider();
+        sp.GetRequiredService<DbContextOptions<TestContext>>().Extensions.OfType<RelationalOptionsExtension>().Single().ExecutionStrategyFactory.ShouldNotBeNull();
+
+        var warp = sp.GetRequiredService<DbContextOptions<WarpContext<TestContext>>>().Extensions.OfType<RelationalOptionsExtension>().Single();
+
+        warp.GetType().Name.ShouldBe("SqlServerOptionsExtension");
+        warp.ExecutionStrategyFactory.ShouldBeNull();
+    }
+
     [TimedFact]
     public void MovedServices_AddWarpOnlyOnSqlServer_HoldTheWarpContext()
     {
@@ -507,5 +543,17 @@ public sealed class WarpContextSelectionTests
             ?? throw new InvalidOperationException($"{service.GetType().Name} holds no context.");
 
         return ContextOf(inner.GetValue(service)!);
+    }
+
+    private sealed class OnConfiguringContext(DbContextOptions<OnConfiguringContext> options) : DbContext(options)
+    {
+        protected override void OnConfiguring(DbContextOptionsBuilder optionsBuilder)
+        {
+            if (!optionsBuilder.IsConfigured)
+            {
+                // A test-only shape: kept out of EF's provider cache (EfServiceProviderCaching).
+                optionsBuilder.UseNpgsql(Unreachable).UseSnakeCaseNamingConvention().Uncached();
+            }
+        }
     }
 }

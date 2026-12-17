@@ -9,7 +9,6 @@ using Moq;
 using Shouldly;
 using Warp.Core;
 using Warp.Core.BackgroundServices;
-using Warp.Core.Data;
 using Warp.Core.Data.Queries;
 using Warp.Core.Entities;
 using Warp.Core.Handlers;
@@ -17,6 +16,7 @@ using Warp.Core.Notifications;
 using Warp.Core.Services;
 using Warp.Dashboard;
 using Warp.Dashboard.Endpoints;
+using Warp.Tests.Helpers;
 using Warp.Tests.TestData.BackgroundServices;
 using Warp.Tests.TestData.Handlers;
 using Warp.Worker;
@@ -52,10 +52,9 @@ public class DeploymentShapeTests
     private static void RegisterMinimalDependencies(IServiceCollection services)
     {
         services.AddLogging();
-        services.AddDbContext<TestContext>(o => o.UseInMemoryDatabase($"shape-{Guid.NewGuid():N}"));
+        services.AddDbContext<TestContext>(o => o.UseSharedInMemoryDatabase($"shape-{Guid.NewGuid():N}"));
         services.AddSingleton(Mock.Of<IWarpSqlQueries<TestContext>>());
         services.AddSingleton(Mock.Of<IWarpLockProvider>());
-        services.AddSingleton(Mock.Of<IDatabaseExceptionClassifier>());
 
         // Provider packages register IWarpServerContextConfigurator in production (UsePostgreSql /
         // UseSqlServer). For a NoDb shape test, point the server context at InMemory so AddWarpServer's
@@ -69,7 +68,8 @@ public class DeploymentShapeTests
 
         public void Configure(DbContextOptionsBuilder optionsBuilder, IServiceProvider applicationServices)
         {
-            optionsBuilder.UseInMemoryDatabase(_database);
+            // The suite's one root, as Warp's context on an application's in-memory store uses: one cached EF shape.
+            optionsBuilder.UseInMemoryDatabase(_database, TestInMemoryRoot.Instance);
         }
     }
 
@@ -179,7 +179,7 @@ public class DeploymentShapeTests
     {
         var services = new ServiceCollection();
         services.AddLogging();
-        services.AddDbContextFactory<TestContext>(o => o.UseInMemoryDatabase($"factory-{Guid.NewGuid():N}"));
+        services.AddDbContextFactory<TestContext>(o => o.UseSharedInMemoryDatabase($"factory-{Guid.NewGuid():N}"));
         services.AddWarp<TestContext>();
 
         await using var sp = services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true });

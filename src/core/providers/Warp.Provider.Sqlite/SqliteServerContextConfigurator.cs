@@ -32,6 +32,17 @@ internal sealed class SqliteServerContextConfigurator<TContext> : IWarpServerCon
             {
                 _connection = ApplicationConnectionOfAMemoryDatabase(applicationServices);
                 _connectionString = _connection is null ? SqliteServiceConfiguration.ResolveConnectionString<TContext>(applicationServices) : null;
+                if (_connectionString is not null && SqliteDatabaseFile.IsPrivateToItsConnection(_connectionString))
+                {
+                    throw new InvalidOperationException(
+                        "Warp's context cannot share the application's SQLite database: its connection string opens a "
+                        + "database private to one connection (in memory without a shared cache, or an empty Data Source), "
+                        + "so Warp's connection would open a new, empty one. Configure the application's DbContext with "
+                        + "UseSqlite(connection) on one open SqliteConnection that lives as long as the host, or with a "
+                        + "named shared-cache database (Data Source=name;Mode=Memory;Cache=Shared) that one open connection "
+                        + "keeps alive.");
+                }
+
                 _resolved = true;
             }
         }

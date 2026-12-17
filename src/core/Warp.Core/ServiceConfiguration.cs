@@ -161,7 +161,7 @@ public static class ServiceConfiguration
             x.GetRequiredService<IWarpNotificationTransport>(),
             x.GetRequiredService<IWarpSqlQueries<TContext>>(),
             x.GetRequiredService<ServerTaskSignals<TContext>>(),
-            x.GetRequiredService<IDatabaseExceptionClassifier>()));
+            x.GetService<IDatabaseExceptionClassifier>() ?? UnclassifiedDatabaseErrors.Instance));
         services.AddScoped<IJobGroupQueryService>(x => new JobGroupQueryService<TContext>(x.GetRequiredService<IWarpContext>().Context));
         services.AddScoped<IRecurringJobService>(x => new RecurringJobService<TContext>(x.GetRequiredService<IWarpContext>().Context, x.GetRequiredService<TimeProvider>(), x.GetRequiredService<IWarpNotificationTransport>(), x.GetRequiredService<ServerTaskSignals<TContext>>()));
         services.AddScoped<IDashboardStatsService>(x => new DashboardStatsService<TContext>(x.GetRequiredService<IWarpContext>().Context, x.GetRequiredService<TimeProvider>()));

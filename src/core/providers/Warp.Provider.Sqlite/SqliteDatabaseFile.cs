@@ -53,6 +53,30 @@ internal static class SqliteDatabaseFile
         return Path.GetFullPath(source);
     }
 
+    // A database only its own connection sees: in memory without a shared cache (":memory:", Mode=Memory, a "file:"
+    // URI with mode=memory), or the empty data source. A second connection with the same string opens a new, empty one.
+    public static bool IsPrivateToItsConnection(string? connectionString)
+    {
+        if (Resolve(connectionString) is not null)
+        {
+            return false;
+        }
+
+        var builder = new SqliteConnectionStringBuilder(connectionString ?? string.Empty);
+        var source = builder.DataSource;
+        if (string.IsNullOrEmpty(source))
+        {
+            return true;
+        }
+
+        var queryStart = source.IndexOf('?', StringComparison.Ordinal);
+        var sharedInUri = source.StartsWith(UriPrefix, StringComparison.OrdinalIgnoreCase)
+            && queryStart >= 0
+            && source[(queryStart + 1)..].Split('&').Any(x => string.Equals(x, "cache=shared", StringComparison.OrdinalIgnoreCase));
+
+        return builder.Cache != SqliteCacheMode.Shared && !sharedInUri;
+    }
+
     // Opened read-only: Mode=ReadOnly, or a "file:" URI with mode=ro. Warp's own contexts open with the same string, so
     // a server on it would fail at its first write.
     public static bool IsReadOnly(string connectionString)

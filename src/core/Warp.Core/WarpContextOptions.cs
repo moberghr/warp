@@ -87,28 +87,32 @@ internal static class WarpContextOptions
         });
     }
 
-    // The provider's connection. When no registered provider runs on TContext's database (an application's tests swap
-    // TContext to EF in-memory or SQLite while Program.cs keeps UsePostgreSql, #359, or the process registers no
-    // provider), Warp's context takes TContext's provider options as they are (connection, open connection or in-memory
-    // store): its own change tracker on the same store. TContext's interceptors, warnings and retry strategy stay
-    // TContext's.
+    // The provider's connection. When the registered provider does not run on TContext's database (an application's
+    // tests swap TContext to EF in-memory or SQLite while Program.cs keeps UsePostgreSql, #359, or the process registers
+    // no provider), Warp's context takes TContext's provider options (connection, open connection or in-memory store):
+    // its own change tracker on the same store. TContext's interceptors, warnings and retry strategy stay TContext's.
     private static void UseDatabase(
         DbContextOptionsBuilder options,
         IServiceProvider applicationServices,
         IWarpServerContextConfigurator? configurator,
         DbContextOptions applicationOptions)
     {
-        if (configurator is not null && configurator.Supports(applicationOptions))
+        // Options with no provider are an application that picks it in OnConfiguring, which the registered options never
+        // show: the provider package reads the connection from a live application context, so it opens Warp's context.
+        var provider = applicationOptions.Extensions.SingleOrDefault(x => x.Info.IsDatabaseProvider);
+        if (configurator is not null && (provider is null || configurator.Supports(applicationOptions)))
         {
             configurator.Configure(options, applicationServices);
 
             return;
         }
 
-        var provider = applicationOptions.Extensions
-            .SingleOrDefault(x => x.Info.IsDatabaseProvider)
-            ?? throw new InvalidOperationException(
-                "Warp's context has no database: the application's DbContext is configured without a database provider.");
+        if (provider is null)
+        {
+            throw new InvalidOperationException(
+                "Warp's context has no database: the application's DbContext is registered without a database provider "
+                + "and no Warp provider is registered. Call opt.UsePostgreSql(), opt.UseSqlServer() or opt.UseSqlite().");
+        }
 
         // EF in-memory keeps a store per internal service provider unless the options name a root, and Warp's context has
         // its own service provider: without a shared root it would read and write an empty store of its own. EF's public
@@ -123,6 +127,13 @@ internal static class WarpContextOptions
                 "Warp's context cannot share an EF Core in-memory database without a root. Configure the application's "
                 + "DbContext with UseInMemoryDatabase(name, root), where root is one InMemoryDatabaseRoot instance "
                 + "(for example a static field, or a singleton registered for the test host).");
+        }
+
+        // The provider options carry the application's execution strategy (EnableRetryOnFailure): a retrying strategy
+        // refuses the transactions Warp opens itself, so Warp's context keeps the provider's default.
+        if (provider is RelationalOptionsExtension relational)
+        {
+            provider = relational.WithExecutionStrategyFactory(null);
         }
 
         ((IDbContextOptionsBuilderInfrastructure)options).AddOrUpdateExtension(provider);
