@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Warp.Core;
@@ -32,9 +33,10 @@ public sealed class WarpDatabaseConnection<TContext>
     }
 
     /// <summary>The application's own options for <typeparamref name="TContext"/>, without Warp's
-    /// additions. Read provider extensions from them (for example the Npgsql data source); do not build
-    /// a context on them — they were built in a scope that has since been disposed, and EF resolves its
-    /// logger factory from that scope.</summary>
+    /// additions. When the registered options name no database provider (the context picks it in
+    /// <c>OnConfiguring</c>), the options a live context ends up with. Read provider extensions from them
+    /// (for example the Npgsql data source); do not build a context on them — they were built in a scope
+    /// that has since been disposed, and EF resolves its logger factory from that scope.</summary>
     public DbContextOptions<TContext> Options => _options.Value;
 
     /// <summary>The connection string <typeparamref name="TContext"/> uses. Taken from the options,
@@ -47,14 +49,25 @@ public sealed class WarpDatabaseConnection<TContext>
         // AddDbContext registers its options Scoped, so build them inside a scope even though the
         // result is kept: the options object holds no scoped state once built.
         using var scope = _scopeFactory.CreateScope();
+        var registered = _buildOptions(scope.ServiceProvider);
+        if (registered.Extensions.Any(x => x.Info.IsDatabaseProvider))
+        {
+            return registered;
+        }
 
-        return _buildOptions(scope.ServiceProvider);
+        // The provider is set in OnConfiguring, which the registered options never show: a context's own options are
+        // the registered ones plus what OnConfiguring added (EF runs it when the context's services are first used).
+        using var context = ActivatorUtilities.CreateInstance<TContext>(scope.ServiceProvider, registered);
+        var effective = context.GetService<IDbContextOptions>();
+
+        return effective as DbContextOptions<TContext>
+            ?? new DbContextOptions<TContext>(effective.Extensions.ToDictionary(x => x.GetType()));
     }
 
     private string ResolveConnectionString()
     {
         var fromOptions = Options.Extensions
-            .OfType<Microsoft.EntityFrameworkCore.Infrastructure.RelationalOptionsExtension>()
+            .OfType<RelationalOptionsExtension>()
             .FirstOrDefault()
             ?.ConnectionString;
 

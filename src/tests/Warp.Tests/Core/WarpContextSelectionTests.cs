@@ -189,6 +189,29 @@ public sealed class WarpContextSelectionTests
         (await warpContext.Set<Job>().AnyAsync(x => x.Id == job.Id, Ct)).ShouldBeTrue();
     }
 
+    // No Warp provider, and the database is picked in OnConfiguring, which the registered options never show: Warp's
+    // context takes the provider from a live application context and reads what it saved.
+    [TimedFact]
+    public async Task WarpContext_NoProviderRegisteredAndTheDatabaseSetInOnConfiguring_ReadsWhatTheApplicationContextSaved()
+    {
+        var services = new ServiceCollection();
+        services.AddSingleton(Mock.Of<IWarpLockProvider>());
+        services.AddLogging();
+        services.AddDbContext<InMemoryOnConfiguringContext>(x => x.Uncached());
+        services.AddWarp<InMemoryOnConfiguringContext>();
+        await using var sp = services.BuildServiceProvider();
+        await using var scope = sp.CreateAsyncScope();
+        var application = scope.ServiceProvider.GetRequiredService<InMemoryOnConfiguringContext>();
+        var job = new Job { Id = Guid.NewGuid(), Kind = JobKind.Job, CurrentState = State.Failed, Queue = "default" };
+        application.Set<Job>().Add(job);
+        await application.SaveChangesAsync(Ct);
+
+        var warpContext = scope.ServiceProvider.GetRequiredService<IWarpContext>().Context;
+
+        warpContext.ShouldBeOfType<WarpContext<InMemoryOnConfiguringContext>>();
+        (await warpContext.Set<Job>().AnyAsync(x => x.Id == job.Id, Ct)).ShouldBeTrue();
+    }
+
     // Without a root EF keeps one in-memory store per internal service provider, and Warp's context has its own: it would
     // read an empty store. Refused, naming the fix.
     [TimedFact]
@@ -543,6 +566,17 @@ public sealed class WarpContextSelectionTests
             ?? throw new InvalidOperationException($"{service.GetType().Name} holds no context.");
 
         return ContextOf(inner.GetValue(service)!);
+    }
+
+    private sealed class InMemoryOnConfiguringContext(DbContextOptions<InMemoryOnConfiguringContext> options) : DbContext(options)
+    {
+        protected override void OnConfiguring(DbContextOptionsBuilder optionsBuilder)
+        {
+            if (!optionsBuilder.IsConfigured)
+            {
+                optionsBuilder.UseSharedInMemoryDatabase("selection-on-configuring");
+            }
+        }
     }
 
     private sealed class OnConfiguringContext(DbContextOptions<OnConfiguringContext> options) : DbContext(options)

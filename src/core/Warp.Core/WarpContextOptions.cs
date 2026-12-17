@@ -97,22 +97,18 @@ internal static class WarpContextOptions
         IWarpServerContextConfigurator? configurator,
         DbContextOptions applicationOptions)
     {
-        // Options with no provider are an application that picks it in OnConfiguring, which the registered options never
-        // show: the provider package reads the connection from a live application context, so it opens Warp's context.
-        var provider = applicationOptions.Extensions.SingleOrDefault(x => x.Info.IsDatabaseProvider);
-        if (configurator is not null && (provider is null || configurator.Supports(applicationOptions)))
+        // The application's options as its context runs with them, OnConfiguring included (WarpDatabaseConnection).
+        if (configurator is not null && configurator.Supports(applicationOptions))
         {
             configurator.Configure(options, applicationServices);
 
             return;
         }
 
-        if (provider is null)
-        {
-            throw new InvalidOperationException(
-                "Warp's context has no database: the application's DbContext is registered without a database provider "
-                + "and no Warp provider is registered. Call opt.UsePostgreSql(), opt.UseSqlServer() or opt.UseSqlite().");
-        }
+        var provider = applicationOptions.Extensions.SingleOrDefault(x => x.Info.IsDatabaseProvider)
+            ?? throw new InvalidOperationException(
+                "Warp's context has no database: the application's DbContext has no database provider. Configure it "
+                + "with one, or call opt.UsePostgreSql(), opt.UseSqlServer() or opt.UseSqlite().");
 
         // EF in-memory keeps a store per internal service provider unless the options name a root, and Warp's context has
         // its own service provider: without a shared root it would read and write an empty store of its own. EF's public
