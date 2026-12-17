@@ -21,7 +21,7 @@ namespace Warp.Core.ClientObservability;
 /// and applies the <see cref="ClientEventCardinality"/> guard to the counter names (never the stored row). A
 /// failed flush degrades to per-record persistence; the caller never observes recording failures.
 /// </summary>
-public sealed class ClientEventFlusher<TContext> : DrainService<ClientEventRecord>
+internal sealed class ClientEventFlusher<TContext> : DrainService<ClientEventRecord>
     where TContext : DbContext
 {
     private readonly DbClientEventRecorder _recorder;

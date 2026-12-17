@@ -12,7 +12,7 @@ namespace Warp.Core.Webhooks;
 /// unconditional — the per-delivery <see cref="WebhookDelivery.Secret"/> value never leaves the service
 /// and the header denylist values are replaced with <c>***</c> (§1.2).
 /// </summary>
-public class WebhookQueryService<TContext> : IWebhookQueryService
+internal sealed class WebhookQueryService<TContext> : IWebhookQueryService
     where TContext : DbContext
 {
     // Bounds the deliveries list page so a large table can't return an unbounded result set.
@@ -24,16 +24,6 @@ public class WebhookQueryService<TContext> : IWebhookQueryService
 
     private readonly DbContext _context;
     private readonly TimeProvider _timeProvider;
-
-    public WebhookQueryService(TContext context)
-        : this(context, TimeProvider.System)
-    {
-    }
-
-    public WebhookQueryService(TContext context, TimeProvider timeProvider)
-        : this((DbContext)context, timeProvider)
-    {
-    }
 
     // The Warp context (rule 2.14): AddWarp passes IWarpContext.Context, which is not a TContext.
     internal WebhookQueryService(DbContext context, TimeProvider timeProvider)

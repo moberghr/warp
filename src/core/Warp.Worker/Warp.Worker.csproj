@@ -10,6 +10,8 @@
 
 	<ItemGroup>
 		<InternalsVisibleTo Include="Warp.Tests" />
+		<!-- The server benchmarks build a WarpWorkerService directly. No production consumer has this grant. -->
+		<InternalsVisibleTo Include="Warp.ServerBenchmarks" />
 	</ItemGroup>
 
 	<!-- net10.0 builds against the 10.x line, net11.0 against 11.x (EF Core, Npgsql EF and Microsoft.Extensions majors track the TFM). -->

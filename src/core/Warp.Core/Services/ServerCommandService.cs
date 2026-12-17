@@ -24,16 +24,11 @@ public interface IServerCommandService
     Task<bool> ResumeWorkerGroup(Guid workerGroupId);
 }
 
-public class ServerCommandService<TContext> : IServerCommandService
+internal sealed class ServerCommandService<TContext> : IServerCommandService
     where TContext : DbContext
 {
     private readonly DbContext _context;
     private readonly TimeProvider _timeProvider;
-
-    public ServerCommandService(TContext context, TimeProvider timeProvider)
-        : this((DbContext)context, timeProvider)
-    {
-    }
 
     // The Warp context (rule 2.14): AddWarp passes IWarpContext.Context, which is not a TContext.
     internal ServerCommandService(DbContext context, TimeProvider timeProvider)

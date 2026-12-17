@@ -11,7 +11,7 @@ namespace Warp.Core.Concurrency;
 /// invoked more than once for the same key. Cross-scope staleness is intentional: admin updates take
 /// effect at the next pickup.
 /// </summary>
-public sealed class ConcurrencyLimitResolver
+internal sealed class ConcurrencyLimitResolver
 {
     private readonly Func<string, CancellationToken, Task<int?>> _lookup;
 

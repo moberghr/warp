@@ -23,7 +23,7 @@ namespace Warp.Worker;
 /// starts; the loops start when it succeeds.
 /// </para>
 /// </summary>
-public class WarpServerRegistration<TContext> : IHostedService
+internal sealed class WarpServerRegistration<TContext> : IHostedService
     where TContext : DbContext
 {
     private readonly WarpServerConfiguration _configuration;

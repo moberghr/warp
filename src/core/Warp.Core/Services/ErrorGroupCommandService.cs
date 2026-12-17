@@ -11,17 +11,12 @@ namespace Warp.Core.Services;
 /// <c>LogInformation</c> audit records the operator action. No mutex — a low-contention admin action where an
 /// optimistic load-set-save is sufficient.
 /// </summary>
-public sealed class ErrorGroupCommandService<TContext> : IErrorGroupCommandService
+internal sealed class ErrorGroupCommandService<TContext> : IErrorGroupCommandService
     where TContext : DbContext
 {
     private readonly DbContext _context;
     private readonly TimeProvider _timeProvider;
     private readonly ILogger<ErrorGroupCommandService<TContext>> _logger;
-
-    public ErrorGroupCommandService(TContext context, TimeProvider timeProvider, ILogger<ErrorGroupCommandService<TContext>> logger)
-        : this((DbContext)context, timeProvider, logger)
-    {
-    }
 
     // The Warp context (rule 2.14): AddWarp passes IWarpContext.Context, which is not a TContext.
     internal ErrorGroupCommandService(DbContext context, TimeProvider timeProvider, ILogger<ErrorGroupCommandService<TContext>> logger)

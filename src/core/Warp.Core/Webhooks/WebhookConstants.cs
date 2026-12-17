@@ -6,7 +6,7 @@ namespace Warp.Core.Webhooks;
 /// never reference the executor addon — can still pin the adapter name. The addon's <c>WebhookDefaults</c>
 /// references <see cref="AdapterName"/> so there is a single source of truth.
 /// </summary>
-public static class WebhookConstants
+internal static class WebhookConstants
 {
     /// <summary>
     /// The adapter name every webhook attempt is recorded under (<c>AdapterCallLog.AdapterName</c>). Used to

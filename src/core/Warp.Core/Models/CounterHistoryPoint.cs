@@ -1,6 +1,6 @@
 namespace Warp.Core.Models;
 
-public class CounterHistoryPoint
+public sealed class CounterHistoryPoint
 {
     public DateTime Hour { get; set; }
 

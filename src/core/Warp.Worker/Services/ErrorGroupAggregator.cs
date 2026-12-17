@@ -19,7 +19,7 @@ namespace Warp.Worker.Services;
 /// regressions. Drain-and-delete is exactly-once by construction (no cursor). A regression fires
 /// <see cref="IssueRegressedEvent"/> from <see cref="OnCommittedAsync"/> so it's dispatched post-commit (§8.25).
 /// </summary>
-public sealed class ErrorGroupAggregator<TContext> : IServerTask
+internal sealed class ErrorGroupAggregator<TContext> : IServerTask
     where TContext : DbContext
 {
     private const int DrainBatchSize = 1000;

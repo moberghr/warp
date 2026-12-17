@@ -4,7 +4,7 @@ namespace Warp.Dashboard;
 /// Options for the built-in dashboard cookie login, configured through
 /// <c>AddWarpDashboard().AddBuiltInLogin&lt;TValidator&gt;(o =&gt; ...)</c>.
 /// </summary>
-public class WarpDashboardLoginOptions
+public sealed class WarpDashboardLoginOptions
 {
     /// <summary>
     /// How long a login lasts. Enforced server-side by the cookie handler — an expired ticket is

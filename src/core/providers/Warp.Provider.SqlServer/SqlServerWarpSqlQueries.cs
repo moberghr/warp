@@ -23,7 +23,7 @@ namespace Warp.Provider.SqlServer;
 /// <c>string.Join</c>.
 /// </para>
 /// </summary>
-public sealed class SqlServerWarpSqlQueries<TContext> : IWarpSqlQueries<TContext>
+internal sealed class SqlServerWarpSqlQueries<TContext> : IWarpSqlQueries<TContext>
     where TContext : DbContext
 {
     private readonly WarpJobTableNames _n;

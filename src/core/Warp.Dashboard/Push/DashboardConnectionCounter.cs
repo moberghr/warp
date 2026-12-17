@@ -9,7 +9,7 @@ namespace Warp.Dashboard.Push;
 /// reached through a SignalR backplane, are not counted, which is why the broadcaster still sends
 /// the event itself and only drops the snapshot.
 /// </remarks>
-public sealed class DashboardConnectionCounter
+internal sealed class DashboardConnectionCounter
 {
     /// <summary>
     /// Connected clients; written with <see cref="Interlocked"/> from the hub's connect/disconnect callbacks.

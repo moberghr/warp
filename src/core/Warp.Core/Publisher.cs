@@ -91,7 +91,7 @@ public interface IPublisher
     Task SaveChangesAsync(CancellationToken cancellationToken = default);
 }
 
-public sealed class Publisher<TContext> : IPublisher, IDisposable
+internal sealed class Publisher<TContext> : IPublisher, IDisposable
     where TContext : DbContext
 {
     private readonly TContext _context;

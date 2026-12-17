@@ -2,7 +2,7 @@ using Microsoft.Extensions.Logging;
 
 namespace Warp.Core.Logging;
 
-public class JobLoggerProvider : ILoggerProvider
+internal sealed class JobLoggerProvider : ILoggerProvider
 {
     public ILogger CreateLogger(string categoryName) => new JobLogger(categoryName);
 
@@ -12,7 +12,7 @@ public class JobLoggerProvider : ILoggerProvider
     }
 }
 
-public class JobLogger : ILogger
+internal sealed class JobLogger : ILogger
 {
     private readonly string _categoryName;
 

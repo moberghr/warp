@@ -6,7 +6,7 @@ namespace Warp.Core.Models;
 /// outbound calls those jobs made (<c>AdapterCallLog</c>). Each is already a span (trace id + start + duration
 /// + status); no separate span store. Powers the single-screen trace view.
 /// </summary>
-public class TraceOverviewModel
+public sealed class TraceOverviewModel
 {
     public Guid TraceId { get; init; }
 
@@ -36,7 +36,7 @@ public class TraceOverviewModel
 /// spawning job (<c>SpawnedByJobId</c>) for the DAG. <see cref="DurationMs"/> is null only when timing is
 /// unavailable (a job whose terminal <c>JobLog</c> has aged out or that hasn't finished — see spec).
 /// </summary>
-public class TraceSpanModel
+public sealed class TraceSpanModel
 {
     public string Source { get; init; } = string.Empty;
 

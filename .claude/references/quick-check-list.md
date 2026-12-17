@@ -13,3 +13,4 @@
 - [ ] Blank line before `return`; no double blank lines; private methods last in file
 - [ ] Tests added for every new/changed public method — one method per test, both PG + SQL Server subclasses
 - [ ] No secrets, connection strings, or PII in logged output
+- [ ] New types are `internal sealed` by default; `public` needs a reason (an application names it, generated code uses it, or another Warp package without `InternalsVisibleTo` needs it), and a public class not designed for inheritance is `sealed` (§2.4)

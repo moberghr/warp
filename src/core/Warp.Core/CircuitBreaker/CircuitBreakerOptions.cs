@@ -1,6 +1,6 @@
 namespace Warp.Core.CircuitBreaker;
 
-public class CircuitBreakerOptions
+public sealed class CircuitBreakerOptions
 {
     // Floor of the probe's lease, so a short Duration does not start a second probe beside a merely slow one.
     internal static readonly TimeSpan MinProbeLease = TimeSpan.FromMinutes(1);

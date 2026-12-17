@@ -21,15 +21,10 @@ public interface IMetricAnnotationQueryService
 }
 
 /// <summary><see cref="IMetricAnnotationQueryService"/> over the user's <typeparamref name="TContext"/> (§2.14 stays-on-TContext).</summary>
-public sealed class MetricAnnotationQueryService<TContext> : IMetricAnnotationQueryService
+internal sealed class MetricAnnotationQueryService<TContext> : IMetricAnnotationQueryService
     where TContext : DbContext
 {
     private readonly DbContext _context;
-
-    public MetricAnnotationQueryService(TContext context)
-        : this((DbContext)context)
-    {
-    }
 
     // The Warp context (rule 2.14): AddWarp passes IWarpContext.Context, which is not a TContext.
     internal MetricAnnotationQueryService(DbContext context)

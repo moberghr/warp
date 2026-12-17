@@ -2,7 +2,7 @@ using Warp.Core.Enums;
 
 namespace Warp.Core.Models;
 
-public class TraceJobModel
+public sealed class TraceJobModel
 {
     public Guid Id { get; set; }
 

@@ -16,7 +16,7 @@ namespace Warp.Core.BackgroundServices;
 /// All other categories receive <c>NullLogger.Instance</c> so unrelated framework logs are
 /// not accidentally captured into the service's log table.
 /// </remarks>
-public sealed class BackgroundServiceLoggerProvider : ILoggerProvider
+internal sealed class BackgroundServiceLoggerProvider : ILoggerProvider
 {
     private readonly string _serviceCategoryName;
     private readonly Dictionary<string, Route> _routes = new(StringComparer.Ordinal);

@@ -4,7 +4,7 @@ using Warp.Core.Enums;
 
 namespace Warp.Core.Models;
 
-public class UnifiedJobDetailModel
+public sealed class UnifiedJobDetailModel
 {
     /// <summary>
     /// How many continuations and spawned jobs the detail lists. A fan-out handler can spawn tens of

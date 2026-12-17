@@ -30,7 +30,7 @@ namespace Warp.Core.Webhooks;
 /// call returns <see cref="WebhookRedeliveryResult.Unavailable"/>.
 /// </para>
 /// </summary>
-public class WebhookCommandService<TContext> : IWebhookCommandService
+internal sealed class WebhookCommandService<TContext> : IWebhookCommandService
     where TContext : DbContext
 {
     private readonly DbContext _context;
@@ -40,15 +40,6 @@ public class WebhookCommandService<TContext> : IWebhookCommandService
     private readonly ServerTaskSignals<TContext>? _signals;
     private readonly IWarpNotificationTransport? _notificationTransport;
     private readonly WebhookSendBehavior _behavior;
-
-    public WebhookCommandService(
-        TContext context,
-        TimeProvider timeProvider,
-        IOptions<WarpConfiguration> configuration,
-        IEnumerable<IWebhookRedeliveryEnqueuer> redeliveryEnqueuers)
-        : this((DbContext)context, timeProvider, configuration, redeliveryEnqueuers, signals: null, notificationTransport: null, behavior: null)
-    {
-    }
 
     // The Warp context (rule 2.14): AddWarp passes IWarpContext.Context, which is not a TContext. With the signals
     // and the transport, Warp's own enqueuer stages the executor job on this context instead (StageOrEnqueueAsync).

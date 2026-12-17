@@ -34,7 +34,7 @@ namespace Warp.Worker;
 /// <c>CompletionBatch.BackpressureThreshold</c> unwritten completions (4 x CompletionBatchSize, never
 /// fewer than 200), it waits for the write in flight before taking its next job.
 /// </summary>
-public class WarpDispatcherWorker<TContext> : BackgroundService
+internal sealed class WarpDispatcherWorker<TContext> : BackgroundService
     where TContext : DbContext
 {
     private readonly Guid _workerId;

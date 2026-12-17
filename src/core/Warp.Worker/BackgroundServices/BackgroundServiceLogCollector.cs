@@ -14,7 +14,7 @@ namespace Warp.Worker.BackgroundServices;
 /// Enforces a level filter, a rate cap (100 entries/sec → 10s drop window), and message
 /// truncation at 4096 bytes.
 /// </summary>
-public sealed class BackgroundServiceLogCollector : IBackgroundServiceLogCollector, IAsyncDisposable, IDisposable
+internal sealed class BackgroundServiceLogCollector : IBackgroundServiceLogCollector, IAsyncDisposable, IDisposable
 {
     private const int MaxMessageBytes = 4096;
     private const string TruncationSuffix = "…[truncated]";

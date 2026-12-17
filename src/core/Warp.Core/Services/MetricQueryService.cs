@@ -20,22 +20,12 @@ namespace Warp.Core.Services;
 /// percentile walks and compare overlays run in memory on that set. Registered by <c>AddWarp</c> itself so any
 /// dashboard host resolves it.
 /// </summary>
-public sealed class MetricQueryService<TContext> : IMetricQueryService
+internal sealed class MetricQueryService<TContext> : IMetricQueryService
     where TContext : DbContext
 {
     private readonly DbContext _context;
     private readonly IOptions<WarpConfiguration> _options;
     private readonly TimeProvider _timeProvider;
-
-    public MetricQueryService(TContext context, IOptions<WarpConfiguration> options)
-        : this(context, options, TimeProvider.System)
-    {
-    }
-
-    public MetricQueryService(TContext context, IOptions<WarpConfiguration> options, TimeProvider timeProvider)
-        : this((DbContext)context, options, timeProvider)
-    {
-    }
 
     // The Warp context (rule 2.14): AddWarp passes IWarpContext.Context, which is not a TContext.
     internal MetricQueryService(DbContext context, IOptions<WarpConfiguration> options, TimeProvider timeProvider)

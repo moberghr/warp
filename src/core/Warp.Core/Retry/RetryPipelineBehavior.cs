@@ -7,7 +7,7 @@ using Warp.Core.Policies;
 
 namespace Warp.Core.Retry;
 
-public class RetryPipelineBehavior<TRequest, TResponse> : IPipelineBehavior<TRequest, TResponse>
+internal class RetryPipelineBehavior<TRequest, TResponse> : IPipelineBehavior<TRequest, TResponse>
     where TRequest : IRequest<TResponse>
 {
     private readonly IJobContext _jobContext;

@@ -78,7 +78,7 @@ public interface IJobQueryService
     Task<QueueMetricsModel> GetQueueMetrics(string? application = null);
 }
 
-public class JobQueryService<TContext> : IJobQueryService
+internal sealed class JobQueryService<TContext> : IJobQueryService
     where TContext : DbContext
 {
     /// <summary>
@@ -91,11 +91,6 @@ public class JobQueryService<TContext> : IJobQueryService
 
     private readonly DbContext _context;
     private readonly TimeProvider _timeProvider;
-
-    public JobQueryService(TContext context, TimeProvider timeProvider)
-        : this((DbContext)context, timeProvider)
-    {
-    }
 
     // The Warp context (rule 2.14): AddWarp passes IWarpContext.Context, which is not a TContext.
     internal JobQueryService(DbContext context, TimeProvider timeProvider)

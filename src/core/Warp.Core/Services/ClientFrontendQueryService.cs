@@ -11,7 +11,7 @@ public interface IClientFrontendQueryService
     Task<ClientFrontendSetupModel> GetSetup(CancellationToken ct = default);
 }
 
-public sealed class ClientFrontendQueryService<TContext> : IClientFrontendQueryService
+internal sealed class ClientFrontendQueryService<TContext> : IClientFrontendQueryService
     where TContext : DbContext
 {
     private const int MaxRejectionRows = 50;
@@ -20,11 +20,6 @@ public sealed class ClientFrontendQueryService<TContext> : IClientFrontendQueryS
     private readonly DbContext _context;
     private readonly TimeProvider _timeProvider;
     private readonly ClientFrontends _frontends;
-
-    public ClientFrontendQueryService(TContext context, TimeProvider timeProvider, ClientFrontends frontends)
-        : this((DbContext)context, timeProvider, frontends)
-    {
-    }
 
     // The Warp context (rule 2.14): AddWarp passes IWarpContext.Context, which is not a TContext.
     internal ClientFrontendQueryService(DbContext context, TimeProvider timeProvider, ClientFrontends frontends)

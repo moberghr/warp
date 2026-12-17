@@ -19,16 +19,11 @@ public interface ISagaQueryService
     Task<SagaStatsModel> GetStats();
 }
 
-public class SagaQueryService<TContext> : ISagaQueryService
+internal sealed class SagaQueryService<TContext> : ISagaQueryService
     where TContext : DbContext
 {
     private readonly DbContext _context;
     private readonly TimeProvider _timeProvider;
-
-    public SagaQueryService(TContext context, TimeProvider timeProvider)
-        : this((DbContext)context, timeProvider)
-    {
-    }
 
     // The Warp context (rule 2.14): AddWarp passes IWarpContext.Context, which is not a TContext.
     internal SagaQueryService(DbContext context, TimeProvider timeProvider)

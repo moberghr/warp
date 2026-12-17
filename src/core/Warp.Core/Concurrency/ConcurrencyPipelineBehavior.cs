@@ -5,7 +5,7 @@ using Warp.Core.Policies;
 
 namespace Warp.Core.Concurrency;
 
-public class ConcurrencyPipelineBehavior<TRequest, TResponse> : IPipelineBehavior<TRequest, TResponse>
+internal class ConcurrencyPipelineBehavior<TRequest, TResponse> : IPipelineBehavior<TRequest, TResponse>
     where TRequest : IRequest<TResponse>
 {
     private readonly IJobContext _jobContext;

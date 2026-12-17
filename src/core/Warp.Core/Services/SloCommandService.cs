@@ -37,7 +37,7 @@ public interface ISloCommandService
 /// actions — an optimistic load-set-save, with a structured <c>LogInformation</c> audit, mirroring
 /// <c>ErrorGroupCommandService</c>. Deleting an objective also removes its one-to-one evaluation row and its annotations (#333).
 /// </summary>
-public sealed class SloCommandService<TContext> : ISloCommandService
+internal sealed class SloCommandService<TContext> : ISloCommandService
     where TContext : DbContext
 {
     private readonly DbContext _context;
@@ -47,11 +47,6 @@ public sealed class SloCommandService<TContext> : ISloCommandService
 
     // sqlQueries: the provider's queries, for the board lock Delete takes; absent in a host without a provider (the delete
     // then runs unguarded, like the board commands).
-    public SloCommandService(TContext context, TimeProvider timeProvider, ILogger<SloCommandService<TContext>> logger, IWarpSqlQueries<TContext>? sqlQueries = null)
-        : this((DbContext)context, timeProvider, logger, sqlQueries)
-    {
-    }
-
     // The Warp context (rule 2.14): AddWarp passes IWarpContext.Context, which is not a TContext.
     internal SloCommandService(DbContext context, TimeProvider timeProvider, ILogger<SloCommandService<TContext>> logger, IWarpSqlQueries<TContext>? sqlQueries = null)
     {

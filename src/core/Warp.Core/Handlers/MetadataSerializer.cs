@@ -3,7 +3,7 @@ using System.Text.Json.Serialization;
 
 namespace Warp.Core.Handlers;
 
-public static class MetadataSerializer
+internal static class MetadataSerializer
 {
     private static readonly JsonSerializerOptions Options = new()
     {

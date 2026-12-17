@@ -69,7 +69,7 @@ public abstract partial class ClientApplicationMeasurementTestsBase : IAsyncLife
         {
             await MeasureAsync(report, $"GET client/overview ({app})", async x => (await new ClientApplicationQueryService(x, TimeProvider.System, options).GetOverview(app, Ct)).ShouldNotBeNull());
             await MeasureAsync(report, $"GET client/issues/fp/events ({app})", async x => (await new ClientApplicationQueryService(x, TimeProvider.System, options).GetIssueEvents(app, fingerprint, Ct)).ShouldNotBeEmpty());
-            await MeasureAsync(report, $"GET issues ({app})", async x => (await new ErrorGroupQueryService<TestContext>(x, TimeProvider.System).GetGroups(ErrorSource.Client, ErrorGroupStatus.Unresolved, app, kind: null, page: 1, pageSize: 20, Ct)).ShouldNotBeNull());
+            await MeasureAsync(report, $"GET issues ({app})", async x => (await new ErrorGroupQueryService<TestContext>(x, TimeProvider.System, new WarpConfiguration()).GetGroups(ErrorSource.Client, ErrorGroupStatus.Unresolved, app, kind: null, page: 1, pageSize: 20, Ct)).ShouldNotBeNull());
         }
 
         var occurrences = Enumerable.Range(0, 1_000)

@@ -114,7 +114,7 @@ RETURNING id, queue, schedule_time
 
 The backlog query above filters `kind = Job` and so rides the existing `(Kind, CurrentState, Queue, ScheduleTime)` index. The activation statement **cannot**, because it deliberately does not constrain `Kind`.
 
-`Publisher` parks a delayed `ITimeoutMessage` as `Kind = Message` in `State.Scheduled` — that is how [saga timeouts](./sagas.md) fire. Narrowing the activation predicate to `Kind = Job` so it could reuse the existing index would **strand every saga timeout forever**, with no error and no log line: the rows would sit in `Scheduled` and never activate. A `Kind IN (Job, Message)` variant would work today but re-breaks the moment any future path parks a third kind in `Scheduled`, and it measured roughly 10× slower than the dedicated index anyway.
+`IPublisher.Publish` parks a delayed `ITimeoutMessage` as `Kind = Message` in `State.Scheduled` — that is how [saga timeouts](./sagas.md) fire. Narrowing the activation predicate to `Kind = Job` so it could reuse the existing index would **strand every saga timeout forever**, with no error and no log line: the rows would sit in `Scheduled` and never activate. A `Kind IN (Job, Message)` variant would work today but re-breaks the moment any future path parks a third kind in `Scheduled`, and it measured roughly 10× slower than the dedicated index anyway.
 
 So the predicate stays broad — `CurrentState` and `ScheduleTime` only — and Warp carries an index shaped to it:
 

@@ -12,7 +12,7 @@ namespace Warp.Core.ErrorGrouping;
 /// both by <c>ErrorGroupAggregator</c> (off the hot path) and on-read by the source detail pages to link an
 /// occurrence back to its issue — the same deterministic function, so both agree.
 /// </summary>
-public static partial class ErrorFingerprint
+internal static partial class ErrorFingerprint
 {
     /// <summary>Frames whose symbol starts with one of these are framework/plumbing, not "in-app" (default; configurable).</summary>
     public static readonly IReadOnlyList<string> DefaultInAppDenylist =

@@ -16,7 +16,7 @@ namespace Warp.Worker.Services;
 /// ungraceful-shutdown cleanup path — <see cref="WarpServerRegistration{TContext}.StopAsync"/>
 /// handles the graceful case.
 /// </summary>
-public sealed class ServerCleanup<TContext> : IServerTask
+internal sealed class ServerCleanup<TContext> : IServerTask
     where TContext : DbContext
 {
     private readonly DbContext _context;

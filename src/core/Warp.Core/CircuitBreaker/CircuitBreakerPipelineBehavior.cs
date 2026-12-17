@@ -8,7 +8,7 @@ using Warp.Core.Policies;
 
 namespace Warp.Core.CircuitBreaker;
 
-public class CircuitBreakerPipelineBehavior<TRequest, TResponse> : IPipelineBehavior<TRequest, TResponse>
+internal class CircuitBreakerPipelineBehavior<TRequest, TResponse> : IPipelineBehavior<TRequest, TResponse>
     where TRequest : IRequest<TResponse>
 {
     private readonly IJobContext _jobContext;

@@ -23,7 +23,7 @@ namespace Warp.Provider.SqlServer;
 /// dedicated long-lived connection and loops <c>WAITFOR (RECEIVE ...)</c> with a 30s timeout heartbeat,
 /// ending each conversation it receives in the same batch.
 /// </summary>
-public sealed class SqlServerNotificationTransport : IWarpNotificationTransport
+internal sealed class SqlServerNotificationTransport : IWarpNotificationTransport
 {
     private readonly string _connectionString;
     private readonly string _channelName;

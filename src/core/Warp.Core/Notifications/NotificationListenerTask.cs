@@ -20,7 +20,7 @@ namespace Warp.Core.Notifications;
 /// behavior is identical to before the move.
 /// </para>
 /// </summary>
-public class NotificationListenerTask<TContext> : BackgroundService
+internal sealed class NotificationListenerTask<TContext> : BackgroundService
     where TContext : DbContext
 {
     private readonly IWarpNotificationTransport _transport;

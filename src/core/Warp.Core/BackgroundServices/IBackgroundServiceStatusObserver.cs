@@ -17,7 +17,7 @@ public interface IBackgroundServiceStatusObserver
 /// External consumers that want to explicitly pass a no-op instance can reference this type
 /// directly without relying on Warp internals.
 /// </summary>
-public sealed class NullBackgroundServiceStatusObserver : IBackgroundServiceStatusObserver
+internal sealed class NullBackgroundServiceStatusObserver : IBackgroundServiceStatusObserver
 {
     public void OnStatusChanged(string serviceName, BackgroundServiceStatus status)
     {

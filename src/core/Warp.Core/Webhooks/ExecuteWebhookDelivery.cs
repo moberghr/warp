@@ -33,7 +33,7 @@ namespace Warp.Core.Webhooks;
 /// </para>
 /// </summary>
 [Restart]
-public sealed class ExecuteWebhookDelivery : IJob
+internal sealed class ExecuteWebhookDelivery : IJob
 {
     public Guid DeliveryId { get; set; }
 }
