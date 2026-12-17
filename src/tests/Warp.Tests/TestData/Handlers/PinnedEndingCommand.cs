@@ -12,6 +12,7 @@ public enum PinnedEnding
     RequeueNow = 4,
     RescheduleLater = 5,
     DeleteByTimeout = 6,
+    ThrowDisposed = 7,
 }
 
 /// <summary>Holds its handler on a <see cref="BarrierSignal"/>, then ends it the way <see cref="Ending"/> says.</summary>
@@ -43,6 +44,10 @@ public class PinnedEndingCommand : IJobHandler<PinnedEndingRequest>
         {
             case PinnedEnding.Throw:
                 throw new InvalidOperationException("Failed by itself");
+
+            case PinnedEnding.ThrowDisposed:
+                // What a handler reaching into the stopped host throws.
+                throw new ObjectDisposedException(nameof(IServiceProvider), "Failed by the stopped host");
 
             case PinnedEnding.ThrowTimeout:
                 // What a Fail-mode timeout hands the retry behaviour.

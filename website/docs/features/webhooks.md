@@ -143,6 +143,8 @@ The executor claims each attempt atomically *before* the HTTP leg and commits th
 
 Duplicate jobs are guarded twice over. First, the sweep skips any candidate that still has a live executor job on the webhooks queue — a delivery whose workers are merely backlogged past the grace is left alone. Second, the guarded `NextAttemptAt` bump and the new executor job commit in **one transaction** — the server task's own — so a fault can never leave a bumped row without its job or a job without its bump, and consecutive sweeps never double-enqueue. Recovery is still at-least-once end to end: the recovered attempt may repeat a POST whose *outcome* was lost — the same delivery guarantee webhooks already carry.
 
+**An attempt still running when its server stops.** A server stopping does not cancel an attempt in flight, so the subscriber's answer can arrive after the server has shut down. A delivered or exhausted outcome is still recorded then, so the event is not sent again. An exhausted callback or notification that is due while the server is shutting down may not run; the delivery is still recorded as `Exhausted`. A failed attempt with retries left cannot schedule its retry job once the server has stopped: the delivery stays `Pending` under its retry time, and the sweep above sends the retry `WebhookStuckDeliveryGrace` after it. The retry is late but neither lost nor sent twice, and the delivery shows no last attempt status for it. A crash or a forced kill mid-attempt is different: then nothing is recorded and the sweep repeats the POST. Subscribers must treat deliveries as at-least-once: key on the event id (the `webhook-id` header with `StandardWebhooks` signing).
+
 ## Redirects are not followed
 
 Since 8.1 the `warp-webhooks` client does **not** follow redirects (`AllowAutoRedirect = false` on Warp's default `SocketsHttpHandler`). A `3xx` is the attempt's response: under the default success codes (any `2xx`) it is a failed attempt, retried per the schedule and recorded with its status code, and the redirect target never receives a request. Why:
@@ -250,7 +252,32 @@ public sealed class AlertOnDeadLetter(ISubscriptionStore store) : IWebhookDelive
 
 This is the `OnDeliveryExhausted` signal from the boundary table. Warp reports the dead-lettered delivery; **the host decides** whether to disable the endpoint — endpoint lifecycle belongs to your subscription record. If the callback throws, it is logged at Warning and the failure never propagates to the executor job; the delivery stays `Exhausted` and the job still completes.
 
-**Delivery guarantee: at-least-once.** The callback fires once per exhaustion transition on the happy path, and always *after* the `Exhausted` row is durably committed (so a rolled-back transition can never re-fire it). If the process crashes between that commit and the callback, the executor job is retried and re-invokes the callback for the same already-`Exhausted` delivery. The obligation even survives a **Redeliver** racing that recovery window: the pending-callback flag rides through the settled→`Pending` flip, and the redelivered executor run fires the prior exhaustion's callback before attempting. **Implement the handler idempotently** — key any side effect (alert, disable, dead-letter record) on the delivery id.
+**Delivery guarantee: best effort.** The callback runs once the `Exhausted` row is committed, so a rolled-back transition never fires it. A server that is shutting down or crashes at that moment may not run it, and nothing retries it later. The delivery row is the record. An application that must not miss a dead delivery polls for them, and can redeliver what it finds:
+
+```csharp
+// lastCheck: stored by your application between polls.
+var page = 0;
+PagedList<WebhookDeliveryListItem> dead;
+do
+{
+    dead = await queries.GetDeliveries(new WebhookDeliveryFilter
+    {
+        Status = WebhookDeliveryStatus.Exhausted,
+        LastAttemptSince = lastCheck,   // when it gave up, however long ago it was sent
+        Page = page++,
+        PageSize = 100,
+    }, ct);
+
+    foreach (var delivery in dead.Items)
+    {
+        await store.RecordDeadLetter(delivery.Reference, delivery.Id, ct);
+        // or: await commands.Redeliver(delivery.Id, ct);
+    }
+}
+while (dead.Items.Count == 100);
+```
+
+With `LastAttemptSince` or `LastAttemptUntil` set, results come newest attempt first, so paging is stable. The query reads the whole delivery table (no index holds `LastAttemptAt`): poll every few minutes, not every second. **Implement the handler idempotently**, keyed on the delivery id: a redelivered delivery that exhausts again calls it again.
 
 ## Redelivery
 
@@ -315,7 +342,7 @@ Both are best effort, like every operational notification: a crash between the c
 
 ## Cancelling deliveries
 
-`IWebhookCommandService.Cancel(id)` cancels a `Pending` or `Parked` delivery (8.1): it becomes `Cancelled`, is never attempted again unless redelivered, and is removed by retention like any settled delivery. A live executor job finds it no longer `Pending` and completes without sending; an attempt already in flight still reaches the receiver, but its outcome is not recorded and no retry follows. A settled delivery returns `Rejected`, an unknown id `NotFound`. `CancelGroup(group)` cancels every pending and parked delivery of a group and returns how many; the group's health is left as it is. REST: `POST {prefix}/api/webhooks/{id}/cancel` (`200`; `409` already settled; `404`) and `POST {prefix}/api/webhooks/groups/cancel?group=…` (`200 { "cancelled": n }`); the dashboard has **Cancel** on the delivery and **Cancel all** on the endpoint.
+`IWebhookCommandService.Cancel(id)` cancels a `Pending` or `Parked` delivery (8.1): it becomes `Cancelled`, is never attempted again unless redelivered, and is removed by retention like any settled delivery. A cancelled delivery gets no `OnDeliveryExhausted` callback. A live executor job finds it no longer `Pending` and completes without sending; an attempt already in flight still reaches the receiver, but its outcome is not recorded and no retry follows. A settled delivery returns `Rejected`, an unknown id `NotFound`. `CancelGroup(group)` cancels every pending and parked delivery of a group and returns how many; the group's health is left as it is. REST: `POST {prefix}/api/webhooks/{id}/cancel` (`200`; `409` already settled; `404`) and `POST {prefix}/api/webhooks/groups/cancel?group=…` (`200 { "cancelled": n }`); the dashboard has **Cancel** on the delivery and **Cancel all** on the endpoint.
 
 ## Deduplication
 
