@@ -105,7 +105,7 @@ A WAL database is up to three files: `app.db`, `app.db-wal` and `app.db-shm`. Co
 
 ## Testing your application
 
-An application whose tests swap its context to in-memory SQLite keeps working with `UseSqlite()` registered: Warp's own context uses the test's open connection (`UseSqlite(connection)`), or opens the named shared-cache database by its connection string, so it sees the same rows, as described in [Testing apps that use Warp](testing-apps.md). There is no write gate on a database without a file. Nothing executes jobs in that mode.
+An application's tests can run its context on SQLite in memory with `UseSqlite()` registered: Warp's own context uses the test's open connection (`UseSqlite(connection)`), or opens a named shared-cache database by its connection string, so Warp's services see the same rows, as described in [Testing apps that use Warp](testing-apps.md#tests-that-use-warps-services-sqlite-in-memory). There is no write gate on a database without a file. Nothing executes jobs in that mode.
 
 ## What Warp's own tests skip on SQLite
 

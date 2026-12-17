@@ -20,7 +20,7 @@ namespace Warp.Core;
 /// <c>LastHeartbeatAt</c> + CPU/RAM every <c>ApplicationHeartbeatInterval</c>, and deregisters (deletes the
 /// row + writes a <see cref="ApplicationInstanceEventType.Stopped"/> event) on graceful shutdown. No
 /// provider and no distributed lock — each instance owns its own row by its generated id. Writes on Warp's own
-/// context (<c>IWarpContext</c>, §2.14), which is <typeparamref name="TContext"/> only when no provider supports it. Uses
+/// context (<c>IWarpContext</c>, §2.14), so it needs a Warp provider: without one it fails at startup with the provider error. Uses
 /// <see cref="IServiceScopeFactory"/> (§0.5) and <see cref="TimeProvider"/> (§5.7).
 /// <para>
 /// <c>LastHeartbeatAt</c> is compared by the servers' <c>ExpirationCleanup</c> on the database's clock (rule

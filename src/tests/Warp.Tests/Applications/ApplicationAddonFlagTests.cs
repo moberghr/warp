@@ -17,6 +17,7 @@ using Warp.Core.Notifications;
 using Warp.Core.Services;
 using Warp.Dashboard;
 using Warp.Dashboard.Endpoints;
+using Warp.Provider.Sqlite;
 using Warp.Tests.Helpers;
 
 namespace Warp.Tests.Applications;
@@ -24,7 +25,7 @@ namespace Warp.Tests.Applications;
 /// <summary>
 /// Batch 7 coverage for the <c>WarpAddonsInfo.Applications</c> flag on <c>GET /api/addons</c>: true iff this
 /// process set <c>WarpConfiguration.ApplicationName</c>, and <c>IApplicationQueryService</c> resolving in an
-/// AddWarp-only (dashboard/publisher) process. NoDb — InMemory context + mocked provider scaffolding.
+/// AddWarp-only (dashboard/publisher) process. NoDb — SQLite in memory with the SQLite provider.
 /// </summary>
 [Trait("Category", "NoDb")]
 public class ApplicationAddonFlagTests
@@ -52,7 +53,7 @@ public class ApplicationAddonFlagTests
     {
         var services = new ServiceCollection();
         RegisterMinimalDependencies(services);
-        services.AddWarp<TestContext>();
+        services.AddWarp<TestContext>(x => x.UseSqlite());
 
         var sp = services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true });
         using var scope = sp.CreateScope();
@@ -69,7 +70,7 @@ public class ApplicationAddonFlagTests
         var services = new ServiceCollection();
         RegisterMinimalDependencies(services);
         services.AddScoped<IApplicationQueryService, HostApplicationQueryService>();
-        services.AddWarp<TestContext>();
+        services.AddWarp<TestContext>(x => x.UseSqlite());
 
         var sp = services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true });
         using var scope = sp.CreateScope();
@@ -89,17 +90,12 @@ public class ApplicationAddonFlagTests
         builder.WebHost.UseTestServer();
         builder.WebHost.UseDefaultServiceProvider(o => o.ValidateScopes = true);
 
-        // Stable DB name captured once (not a fresh Guid per options-action invocation) so the seed scope
-        // and the request scope share the same InMemory store.
-        var dbName = $"addonflag-app-{Guid.NewGuid():N}";
-        builder.Services.AddLogging();
-        builder.Services.AddDbContext<TestContext>(o => o.UseSharedInMemoryDatabase(dbName));
-        builder.Services.AddSingleton(Mock.Of<IWarpSqlQueries<TestContext>>());
-        builder.Services.AddSingleton(Mock.Of<IWarpLockProvider>());
-        builder.Services.AddWarp<TestContext>();
+        RegisterMinimalDependencies(builder.Services);
+        builder.Services.AddWarp<TestContext>(x => x.UseSqlite());
 
         var app = builder.Build();
         app.MapWarpApiEndpoints(new WarpDashboardOptions(), []);
+        await SqliteMemoryDatabase.CreateAsync<TestContext>(app.Services);
 
         await using (var scope = app.Services.CreateAsyncScope())
         {
@@ -150,10 +146,15 @@ public class ApplicationAddonFlagTests
         builder.WebHost.UseDefaultServiceProvider(o => o.ValidateScopes = true);
 
         RegisterMinimalDependencies(builder.Services);
-        builder.Services.AddWarp<TestContext>(opt => opt.ApplicationName = applicationName);
+        builder.Services.AddWarp<TestContext>(opt =>
+        {
+            opt.UseSqlite();
+            opt.ApplicationName = applicationName;
+        });
 
         var app = builder.Build();
         app.MapWarpApiEndpoints(new WarpDashboardOptions(), []);
+        await SqliteMemoryDatabase.CreateAsync<TestContext>(app.Services);
 
         await app.StartAsync(CancellationToken.None);
         var client = app.GetTestClient();
@@ -177,9 +178,7 @@ public class ApplicationAddonFlagTests
     private static void RegisterMinimalDependencies(IServiceCollection services)
     {
         services.AddLogging();
-        services.AddDbContext<TestContext>(o => o.UseSharedInMemoryDatabase($"addonflag-{Guid.NewGuid():N}"));
-        services.AddSingleton(Mock.Of<IWarpSqlQueries<TestContext>>());
-        services.AddSingleton(Mock.Of<IWarpLockProvider>());
+        services.AddSqliteMemoryDbContext<TestContext>();
     }
 
     // A host's own roster implementation: it implements only the members IApplicationQueryService had before deploy

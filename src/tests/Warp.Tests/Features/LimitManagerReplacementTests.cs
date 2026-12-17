@@ -8,6 +8,7 @@ using Warp.Core.Data;
 using Warp.Core.Data.Entities;
 using Warp.Core.Data.Queries;
 using Warp.Core.RateLimit;
+using Warp.Provider.Sqlite;
 using Warp.Tests.Helpers;
 using Warp.Tests.TestData;
 
@@ -92,9 +93,10 @@ public class LimitManagerReplacementTests
         var hostManager = new Mock<IConcurrencyLimitManager>(MockBehavior.Strict);
         var services = new ServiceCollection();
         services.AddScoped(_ => hostManager.Object);
-        AddWarp(services, $"limits-{Guid.NewGuid():N}");
+        AddWarp(services);
         services.AddScoped<IWarpServerContext>(sp => new TestServerContext(sp.GetRequiredService<TestContext>()));
         await using var provider = services.BuildServiceProvider();
+        await SqliteMemoryDatabase.CreateAsync<TestContext>(provider);
         await using (var seedScope = provider.CreateAsyncScope())
         {
             var seed = seedScope.ServiceProvider.GetRequiredService<TestContext>();
@@ -116,21 +118,22 @@ public class LimitManagerReplacementTests
     private static ServiceCollection BuildServices()
     {
         var services = new ServiceCollection();
-        AddWarp(services, $"limits-{Guid.NewGuid():N}");
+        AddWarp(services);
 
         return services;
     }
 
-    private static void AddWarp(IServiceCollection services, string databaseName)
+    private static void AddWarp(IServiceCollection services)
     {
         services.AddLogging();
-        services.AddDbContext<TestContext>(o => o.UseSharedInMemoryDatabase(databaseName));
+        services.AddSqliteMemoryDbContext<TestContext>();
         services.AddSingleton(Mock.Of<IWarpSqlQueries<TestContext>>());
         services.AddSingleton(Mock.Of<IWarpLockProvider>());
         services.AddSingleton(Mock.Of<IWarpSemaphoreProvider>());
         services.AddSingleton(Mock.Of<IDatabaseExceptionClassifier>());
         services.AddWarp<TestContext>(x =>
         {
+            x.UseSqlite();
             x.AddConcurrency();
             x.AddRateLimit();
         });

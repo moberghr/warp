@@ -50,6 +50,20 @@ internal sealed class WarpModelValidationService<TContext> : IHostedService
         // model exists to avoid.
         if (WarpCompiledModel.IsCompiled(context.Model))
         {
+            // A process without a Warp provider (publisher only) never opens Warp's context, so there is nothing to
+            // compare against, and building one would throw the provider error at startup instead of at first use.
+            if (!WarpContextOptions.HasProviderFor(
+                    scope.ServiceProvider.GetService<IWarpServerContextConfigurator>(),
+                    scope.ServiceProvider.GetRequiredService<WarpDatabaseConnection<TContext>>().Options))
+            {
+                _logger.LogDebug(
+                    "Skipping the compiled-model check for {Context}: no Warp provider runs on its database.",
+                    typeof(TContext).Name);
+                WarpModelGuard.EnsureWarpStorageContract(context);
+
+                return Task.CompletedTask;
+            }
+
             var warpContext = scope.ServiceProvider.GetService<IWarpServerContext>()?.Context
                 ?? scope.ServiceProvider.GetRequiredService<IWarpContext>().Context;
             WarpCompiledModel.EnsureContainsWarpModel(context, warpContext.Model);
