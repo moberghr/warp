@@ -11,6 +11,12 @@ namespace Warp.Core.Data;
 /// database or resolve a context until a store is actually asked for something; in a process without a
 /// server context (an <c>AddWarp</c>-only host) the handle is never opened, because only an executing job
 /// reaches a store.
+/// <para>
+/// A store may still write after the handler (the circuit breaker counts a failure or resets), also for a handler
+/// that outlived its host (#446): its provider is disposed by then and nothing can be resolved from it, so no scope
+/// can be created. Such a write goes through <see cref="Context"/> alone, which the store's read before the handler
+/// opened and used; never through <see cref="CreateIsolatedScope"/>.
+/// </para>
 /// </summary>
 internal sealed class DeferredWarpContext : IDisposable, IAsyncDisposable
 {
@@ -39,7 +45,8 @@ internal sealed class DeferredWarpContext : IDisposable, IAsyncDisposable
 
     /// <summary>
     /// A separate, short-lived context for a write that must not leave a failed entity tracked on
-    /// <see cref="Context"/> (an insert that may lose a unique-key race).
+    /// <see cref="Context"/> (an insert that may lose a unique-key race). Before the handler only: it creates a
+    /// scope, which a host that has stopped cannot.
     /// </summary>
     public AsyncServiceScope CreateIsolatedScope(out DbContext context)
     {

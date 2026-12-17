@@ -5,6 +5,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Warp.Core;
+using Warp.Core.Data;
 using Warp.Core.Data.Entities;
 using Warp.Core.Enums;
 using Warp.Core.Metrics;
@@ -366,10 +367,13 @@ public sealed class SloEvaluator<TContext> : IServerTask
         var wide = new Dictionary<int, long>();
         var recent = new Dictionary<int, long>();
 
+        // Queue names are matched as the database compares keys: on SQL Server the stored key keeps the first spelling
+        // the aggregator folded, which need not be the objective's.
+        var keyComparer = StoreKeyComparer.For(_context);
         foreach (var row in await LoadMergedAsync(QueueWaitKeys.Prefix + ":", cache, ct))
         {
             if (QueueWaitKeys.TryParsePctHistory(row.Key, out var queue, out var upperMs, out _, out var bucket)
-                && string.Equals(queue, def.Dimension, StringComparison.Ordinal))
+                && keyComparer.Equals(queue, def.Dimension))
             {
                 if (bucket >= windowStart)
                 {
@@ -390,13 +394,17 @@ public sealed class SloEvaluator<TContext> : IServerTask
     {
         long depth = 0;
         var found = false;
+
+        // Matched as the database compares keys: on SQL Server the sampler keeps the stored key's spelling of a queue
+        // name, which need not be the objective's. Rows the comparer equates are one queue to the database, so they add.
+        var keyComparer = StoreKeyComparer.For(_context);
         foreach (var row in await LoadMergedAsync(QueueBacklogKeys.Prefix + ":", cache, ct))
         {
             if (QueueBacklogKeys.TryParseTotal(row.Key, out var queue, out var token)
-                && string.Equals(queue, def.Dimension, StringComparison.Ordinal)
+                && keyComparer.Equals(queue, def.Dimension)
                 && string.Equals(token, QueueBacklogKeys.DepthToken, StringComparison.Ordinal))
             {
-                depth = row.Value;
+                depth += row.Value;
                 found = true;
             }
         }

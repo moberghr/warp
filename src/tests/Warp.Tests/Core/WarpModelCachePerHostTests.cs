@@ -6,6 +6,7 @@ using Shouldly;
 using Warp.Core;
 using Warp.Core.Entities;
 using Warp.Provider.PostgreSql;
+using Warp.Tests.Helpers;
 using Warp.Worker;
 
 namespace Warp.Tests.Core;
@@ -71,11 +72,10 @@ public sealed class WarpModelCachePerHostTests
             if (keysItsOwnModel)
             {
                 // The application's own key factory is an options shape no other test has: kept out of EF's
-                // process-wide provider cache (it is at twenty in the NoDb run), so this test adds no cached provider.
+                // process-wide provider cache (EfServiceProviderCaching), so this test adds no cached provider.
                 // Only the application context is affected; Warp's contexts, under test here, keep the shared shape.
                 x.ReplaceService<IModelCacheKeyFactory, TenantModelCacheKeyFactory>()
-                    .EnableServiceProviderCaching(false)
-                    .ConfigureWarnings(y => y.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning));
+                    .Uncached();
             }
         });
         services.AddWarp<TContext>(x =>

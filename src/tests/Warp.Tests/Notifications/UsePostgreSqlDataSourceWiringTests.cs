@@ -6,6 +6,7 @@ using Npgsql;
 using Shouldly;
 using Warp.Core.Notifications;
 using Warp.Provider.PostgreSql;
+using Warp.Tests.Helpers;
 using Warp.Worker;
 
 namespace Warp.Tests.Notifications;
@@ -14,7 +15,8 @@ namespace Warp.Tests.Notifications;
 // UseNpgsql(NpgsqlDataSource) — Aspire's AddAzureNpgsqlDataSource, Managed Identity,
 // custom SSL/password providers — get the data source threaded through to the Warp
 // transport/lock/semaphore instead of having connections opened from a raw string that
-// silently drops auth and encryption settings.
+// silently drops auth and encryption settings. The application contexts here are a shape only this class builds in the
+// NoDb process, so they are not cached (EfServiceProviderCaching).
 [Trait("Category", "NoDb")]
 public class UsePostgreSqlDataSourceWiringTests
 {
@@ -25,7 +27,7 @@ public class UsePostgreSqlDataSourceWiringTests
     {
         var services = new ServiceCollection();
         using var dataSource = NpgsqlDataSource.Create(DummyConnectionString);
-        services.AddDbContext<TestContext>(o => o.UseNpgsql(dataSource));
+        services.AddDbContext<TestContext>(o => o.UseNpgsql(dataSource).Uncached());
 
         services.AddWarpServer<TestContext>(opt => opt.UsePostgreSql());
 
@@ -44,7 +46,7 @@ public class UsePostgreSqlDataSourceWiringTests
     public void UsePostgreSql_WhenDbContextHasOnlyConnectionString_FactoryUsesStringPath()
     {
         var services = new ServiceCollection();
-        services.AddDbContext<TestContext>(o => o.UseNpgsql(DummyConnectionString));
+        services.AddDbContext<TestContext>(o => o.UseNpgsql(DummyConnectionString).Uncached());
 
         services.AddWarpServer<TestContext>(opt => opt.UsePostgreSql());
 
@@ -70,7 +72,7 @@ public class UsePostgreSqlDataSourceWiringTests
         var services = new ServiceCollection();
         using var dataSource = NpgsqlDataSource.Create(DummyConnectionString);
         services.AddSingleton(dataSource);
-        services.AddDbContext<TestContext>(o => o.UseNpgsql(DummyConnectionString));
+        services.AddDbContext<TestContext>(o => o.UseNpgsql(DummyConnectionString).Uncached());
 
         services.AddWarpServer<TestContext>(opt => opt.UsePostgreSql());
 
@@ -96,7 +98,7 @@ public class UsePostgreSqlDataSourceWiringTests
         // the data source somewhere between the factory and the transport.
         var services = new ServiceCollection();
         using var dataSource = NpgsqlDataSource.Create(DummyConnectionString);
-        services.AddDbContext<TestContext>(o => o.UseNpgsql(dataSource));
+        services.AddDbContext<TestContext>(o => o.UseNpgsql(dataSource).Uncached());
 
         services.AddWarpServer<TestContext>(opt =>
         {

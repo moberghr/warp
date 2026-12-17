@@ -25,6 +25,7 @@ import type {
   DeployVerdictValue,
   ApplicationSummaryModel,
   ApplicationDetailModel,
+  ClientApplicationModel,
   ApplicationInstanceDetailModel,
   InstanceView,
   JobExecutionMetricsModel,
@@ -43,6 +44,18 @@ const BILLING_PROC = 'bb000000-0000-4000-a000-0000000000b2';
 // ============================================================
 // Roster (GET /applications)
 // ============================================================
+
+const demoSpaClient: ClientApplicationModel = {
+  name: 'warp-demo-spa',
+  lastEventAt: ago(0.06),
+  isLive: true,
+  liveWindowSeconds: 15 * 60,
+  countWindowSeconds: 60 * 60,
+  eventCount: 1264,
+  errorCount: 9,
+  countsAreCapped: false,
+  releases: ['1.4.2', '1.4.1'],
+};
 
 export const demoApplications: ApplicationSummaryModel[] = [
   {
@@ -71,6 +84,17 @@ export const demoApplications: ApplicationSummaryModel[] = [
     totalMemoryWorkingSetBytes: 274_000_000,
     versions: ['2.2.0'],
     environments: ['production', 'staging'],
+  },
+  // A frontend: no process, only client events (the same application as the Client page's demo events).
+  {
+    name: 'warp-demo-spa',
+    instanceCount: 0,
+    liveInstanceCount: 0,
+    totalCpuUsagePercent: null,
+    totalMemoryWorkingSetBytes: null,
+    versions: [],
+    environments: [],
+    client: demoSpaClient,
   },
 ];
 
@@ -183,6 +207,13 @@ export const demoApplicationDetails: Record<string, ApplicationDetailModel> = {
     instances: billingServiceInstances,
     versions: ['2.2.0'],
     environments: ['production', 'staging'],
+  },
+  'warp-demo-spa': {
+    name: 'warp-demo-spa',
+    instances: [],
+    versions: [],
+    environments: [],
+    client: demoSpaClient,
   },
 };
 

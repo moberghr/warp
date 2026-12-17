@@ -55,7 +55,7 @@ export default function ClientEventDetailPage() {
             ) : <span>—</span>}
           </div>
           <div className="flex gap-2">
-            <span className="text-muted-foreground w-28 shrink-0">Trace</span>
+            <span className="text-muted-foreground w-28 shrink-0">{data.type === ClientEventType.Error ? 'Possibly related trace' : 'Trace'}</span>
             {data.traceId ? (
               <Link to={`/trace/${data.traceId}`} className="font-mono text-primary hover:underline">{data.traceId}</Link>
             ) : <span>—</span>}

@@ -61,6 +61,16 @@ describe('issues dashboard navigation', () => {
     expect((screen.getByRole('combobox', { name: 'Application' }) as HTMLSelectElement).value).toBe('shop-api');
   });
 
+  it('keeps the filtered application in the link of a browser issue, also after the filter changes', async () => {
+    renderAt('/issues?source=client&application=warp-demo-spa');
+    const href = async () => (await screen.findByText('TypeError')).closest('a')!.getAttribute('href');
+
+    expect(await href()).toMatch(/\?application=warp-demo-spa$/);
+    fireEvent.change(screen.getByRole('combobox', { name: 'Application' }), { target: { value: '' } });
+    await screen.findByText('TypeError');
+    expect(await href()).not.toContain('?');
+  });
+
   it('asks the server for exception groups only while 4xx is hidden, as the nav badge counts them', async () => {
     const sent: unknown[] = [];
     const id = api.interceptors.request.use((config) => {

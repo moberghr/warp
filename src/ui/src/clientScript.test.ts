@@ -30,7 +30,7 @@ function openPage({ config = {}, attributes = {}, pathname = SECRET_PAGE, warp, 
   config?: object; attributes?: Record<string, string>; pathname?: string; warp?: object; baseURI?: string; hasFetch?: boolean; refused?: boolean;
 } = {}) {
   const posts: { body: string; batch: SentBatch; headers: Headers }[] = [];
-  const pageCalls: { url: string; headers: Headers }[] = [];
+  const pageCalls: { url: string | URL | Request; headers: Headers }[] = [];
   const beacons: string[] = [];
   let caught = 0;
   const storage = new Map<string, string>();
@@ -42,7 +42,7 @@ function openPage({ config = {}, attributes = {}, pathname = SECRET_PAGE, warp, 
   const attrs: Record<string, string> = { 'data-endpoint': endpoint, ...attributes };
   const on = (type: string, handler: Handler) => { handlers[type] = handler; };
 
-  const nativeFetch = (url: string, init: RequestInit) => {
+  const nativeFetch = (url: string | URL | Request, init: RequestInit) => {
     if (url === endpoint) {
       posts.push({ body: init.body as string, batch: JSON.parse(init.body as string), headers: new Headers(init.headers) });
       // What fetch does when a preflight is refused. The page hears of it only if nobody catches it.
@@ -85,7 +85,7 @@ function openPage({ config = {}, attributes = {}, pathname = SECRET_PAGE, warp, 
     warp: window.warp as Warp,
     caught: () => caught,
     posts, pageCalls, beacons, storage, location, handlers, history,
-    fetch: (url: string) => window.fetch(url, {}),
+    fetch: (url: string | URL | Request, init: RequestInit = {}) => window.fetch(url, init),
     fail: (message: string, stack?: string) => handlers.error({ message, error: { name: 'TypeError', message, stack } }),
     send: () => {
       timers.splice(0).forEach(run => run());
@@ -249,14 +249,15 @@ describe('URL patterns', () => {
     expect(performance.now() - started).toBeLessThan(1000);
   });
 
-  it('cover property names, the release and the session, and leave the ingest key alone', () => {
+  it('cover property names and the session, leave out a release that repeats a secret, and leave the ingest key alone', () => {
     const page = openPage({ config: patterns, attributes: { 'data-release': SECRET_PAGE, 'data-key': '/success/pk' } });
     page.storage.set('warp.session', SECRET_PAGE);
     page.warp.track('x', { [SECRET_PAGE]: { [SECRET_PAGE]: [SECRET_PAGE] }, ['__proto__']: 1, at: new Date(0), left: undefined });
     page.send();
 
     expect(page.posts[0].body).not.toContain('SECRET');
-    expect(page.posts[0].batch).toMatchObject({ key: '/success/pk', release: '/success/{key}' });
+    expect(page.posts[0].batch).toMatchObject({ key: '/success/pk' });
+    expect(page.posts[0].batch).not.toHaveProperty('release');
     expect(page.posts[0].batch.events[0].props).toMatchObject({
       '/success/{key}': { '/success/{key}': ['/success/{key}'] }, at: '1970-01-01T00:00:00.000Z',
     });
@@ -376,6 +377,62 @@ describe('a <base> on another origin', () => {
     await page.fetch('lib.js');
     expect(page.pageCalls[0].headers.has('traceparent')).toBe(false);
     expect(page.pageCalls[0].headers.has('baggage')).toBe(false);
+  });
+});
+
+describe('the trace and session headers of a request', () => {
+  const OTHER = 'https://other.example/api/pay';
+  const OWN = 'https://shop.example/api/cart';
+
+  it.each([
+    ['a string', OTHER],
+    ['a URL object', new URL(OTHER)],
+    ['a Request', new Request(OTHER)],
+    ['a protocol-relative string', '//other.example/api/pay'],
+    ['an object whose text is the URL', { toString: () => OTHER } as unknown as string],
+  ])('are not added for another origin given as %s', async (_shape, input) => {
+    const page = openPage();
+    await page.fetch(input);
+
+    const [call] = page.pageCalls;
+    expect(call.url).toBe(input);
+    expect([...call.headers.keys()]).toEqual([]);
+    expect(page.send()[0]).toMatchObject({ type: 'request', url: '/api/pay' });
+    expect(page.send()[0]).not.toHaveProperty('traceId');
+  });
+
+  it('leave the own headers of a cross-origin call as they are', async () => {
+    const page = openPage();
+    await page.fetch(new URL(OTHER), { headers: { accept: 'text/plain' } });
+    expect([...page.pageCalls[0].headers]).toEqual([['accept', 'text/plain']]);
+  });
+
+  it.each([
+    ['a relative string', '/api/cart'],
+    ['an absolute string', OWN],
+    ['a URL object', new URL(OWN)],
+    ['a Request', new Request(OWN, { headers: { accept: 'text/plain' } })],
+  ])('are added for the own origin given as %s', async (_shape, input) => {
+    const page = openPage();
+    await page.fetch(input);
+
+    const { headers } = page.pageCalls[0];
+    expect(headers.get('traceparent')).toMatch(/^00-[0-9a-f]{32}-[0-9a-f]{16}-01$/);
+    expect(headers.get('baggage')).toMatch(/^session\.id=/);
+    if (input instanceof Request) { expect(headers.get('accept')).toBe('text/plain'); }
+    expect(page.send()[0]).toMatchObject({ type: 'request', url: '/api/cart' });
+  });
+
+  it('leave an input to fetch itself that has no text', async () => {
+    const page = openPage();
+    const input = Object.create(null) as string;
+    await page.fetch(input);
+    expect(page.pageCalls[0].url).toBe(input);
+    expect([...page.pageCalls[0].headers.keys()]).toEqual([]);
+  });
+
+  it('are never added to an XMLHttpRequest: the script does not touch it', () => {
+    expect(script).not.toMatch(/XMLHttpRequest|\bXHR\b/i);
   });
 });
 

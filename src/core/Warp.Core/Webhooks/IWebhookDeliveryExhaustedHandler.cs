@@ -8,12 +8,12 @@ namespace Warp.Core.Webhooks;
 /// thrown here are logged at Warning and never propagate to the executor job — delivery stays
 /// <c>Exhausted</c> and the job still completes.
 /// <para>
-/// <b>Delivery guarantee: at-least-once.</b> The callback fires <em>after</em> the <c>Exhausted</c>
-/// transition is committed, once per exhaustion transition on the happy path. If the process crashes
-/// between that commit and the callback, the executor job is retried and re-invokes the callback for the
-/// same (already <c>Exhausted</c>) delivery — so implement handlers idempotently (e.g. key any side effect
-/// on the delivery id). It is never invoked ahead of a persisted <c>Exhausted</c> row, so a rollback can
-/// never re-fire it.
+/// <b>Delivery guarantee: best effort.</b> The callback fires <em>after</em> the <c>Exhausted</c>
+/// transition is committed, once per exhaustion transition, so a rollback can never fire it. A host that is
+/// shutting down or crashes at that moment may not run it; the delivery row is the record. To be sure of every
+/// dead delivery, poll <see cref="IWebhookQueryService.GetDeliveries"/> with <c>Status = Exhausted</c> and
+/// <see cref="WebhookDeliveryFilter.LastAttemptSince"/>. Implement handlers idempotently (key any side effect
+/// on the delivery id): a redelivered delivery that exhausts again calls it again.
 /// </para>
 /// </summary>
 public interface IWebhookDeliveryExhaustedHandler

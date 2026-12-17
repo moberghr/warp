@@ -1,11 +1,13 @@
 import { useMemo } from 'react';
-import { Link, useParams } from 'react-router-dom';
+import { Link, useParams, useSearchParams } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { ClientAppName } from '@/components/ClientAppName';
 import { Card, CardContent } from '@/components/ui/card';
 import { LoadingState, ErrorState } from '@/components/PageState';
 import { RelativeTime } from '@/components/RelativeTime';
+import { HourlyBars } from '@/components/HourlyBars';
 import * as api from '@/api';
-import { ErrorGroupStatus } from '@/types/issues';
+import { ErrorGroupStatus, ErrorSource } from '@/types/issues';
 import type { ErrorGroupTrendPoint, ErrorSample } from '@/types/issues';
 import { SourceBadge, StatusChip, IssueFlags } from './shared';
 import { affectedJobsLink, trendSlots } from './issuesModel';
@@ -22,6 +24,8 @@ export default function IssueDetailPage() {
     try { return decodeURIComponent(rawFp); } catch { return rawFp; }
   }, [rawFp]);
 
+  // ?application=: which frontend the reader came from. An issue shared by several names only the one that had it first.
+  const [searchParams] = useSearchParams();
   const queryClient = useQueryClient();
   const { data, isLoading, isError } = useQuery({
     queryKey: ['issues', 'detail', fingerprint] as const,
@@ -38,7 +42,10 @@ export default function IssueDetailPage() {
   if (isError) return <ErrorState message="Issue not found or it has been cleaned up" />;
   if (isLoading || !data) return <LoadingState />;
 
+  const clientApplication = searchParams.get('application') || data.application;
   const affectedJobs = affectedJobsLink(data);
+  // An older API process in a rolling upgrade sends no releases.
+  const releases = data.releases ?? [];
 
   return (
     <div>
@@ -93,7 +100,7 @@ export default function IssueDetailPage() {
             to={`/trace/${data.sampleTraceId}`}
             className="inline-flex items-center rounded-md border px-3 py-1.5 text-sm font-medium text-primary hover:bg-accent ml-auto"
           >
-            Jump to trace →
+            {data.source === ErrorSource.Client ? 'Possibly related trace →' : 'Jump to trace →'}
           </Link>
         )}
       </div>
@@ -136,13 +143,34 @@ export default function IssueDetailPage() {
         </div>
       )}
 
+      {releases.length > 0 && (
+        <div className="mb-4">
+          <h2 className="text-sm font-semibold text-muted-foreground uppercase mb-2">First seen per release</h2>
+          <Card>
+            <CardContent className="p-0 divide-y">
+              {releases.map((x) => (
+                <div key={`${x.application}|${x.release}`} className="flex flex-wrap items-center gap-x-4 gap-y-1 px-4 py-2 text-sm">
+                  <span className="font-mono break-all">{x.release}</span>
+                  {x.application && <span className="text-muted-foreground"><ClientAppName application={x.application} /></span>}
+                  <span className="ml-auto text-muted-foreground"><RelativeTime date={x.firstSeenAt} /></span>
+                </div>
+              ))}
+            </CardContent>
+          </Card>
+        </div>
+      )}
+
+      {data.source === ErrorSource.Client && clientApplication && (
+        <ClientIssueEvents application={clientApplication} fingerprint={data.fingerprint} />
+      )}
+
       <div className="mb-4">
         <h2 className="text-sm font-semibold text-muted-foreground uppercase mb-2">Recent occurrences</h2>
         {data.recentSamples.length > 0 ? (
           <Card>
             <CardContent className="p-0 divide-y">
               {data.recentSamples.map((sample, i) => (
-                <SampleRow key={`${sample.timestamp}-${i}`} sample={sample} />
+                <SampleRow key={`${sample.timestamp}-${i}`} sample={sample} traceLabel={data.source === ErrorSource.Client ? 'possibly related trace →' : 'trace →'} />
               ))}
             </CardContent>
           </Card>
@@ -167,7 +195,7 @@ export default function IssueDetailPage() {
 
 // One concrete occurrence in the recent-occurrences timeline: when it fired, the raw message, the
 // build it hit, and (when the row carries one) a jump to the full cross-source trace.
-function SampleRow({ sample }: { sample: ErrorSample }) {
+function SampleRow({ sample, traceLabel }: { sample: ErrorSample; traceLabel: string }) {
   return (
     <div className="flex items-start gap-3 p-3 text-sm">
       <span className="text-xs text-muted-foreground shrink-0 w-28">
@@ -181,7 +209,7 @@ function SampleRow({ sample }: { sample: ErrorSample }) {
       )}
       {sample.traceId && (
         <Link to={`/trace/${sample.traceId}`} className="text-xs text-primary hover:underline shrink-0">
-          trace →
+          {traceLabel}
         </Link>
       )}
     </div>
@@ -197,36 +225,50 @@ function Field({ label, value, relative }: { label: string; value: string | null
   );
 }
 
-// Dependency-free hourly volume bars. Mirrors the neutral inline-SVG approach used by the trace
-// waterfall / adapter sparkline — no chart library on this leaf detail view. Every hour of the span is a slot
-// (trendSlots), so the bars keep their width and the time axis reads left to right.
 function TrendChart({ points }: { points: ErrorGroupTrendPoint[] }) {
   const slots = useMemo(() => trendSlots(points, new Date()), [points]);
-  const width = 640;
-  const height = 80;
-  const max = Math.max(1, ...slots.map((x) => x.count));
-  const gap = 2;
-  const barWidth = Math.max(1, (width - gap * (slots.length - 1)) / slots.length);
-  const label = (hour: Date) => hour.toLocaleString(DASHBOARD_LOCALE, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+
+  return <HourlyBars slots={slots} name="Events per hour" />;
+}
+
+// The stored browser errors of a client issue: each opens its event (stack, breadcrumbs) or the session it happened in.
+function ClientIssueEvents({ application, fingerprint }: { application: string; fingerprint: string }) {
+  const { data, isError } = useQuery({
+    queryKey: ['client', 'issue-events', application, fingerprint] as const,
+    queryFn: () => api.getClientIssueEvents(application, fingerprint),
+  });
 
   return (
-    <div>
-      <svg width="100%" height={height} viewBox={`0 0 ${width} ${height}`} preserveAspectRatio="none" className="text-primary" role="img" aria-label="Events per hour">
-        {slots.map((x, i) => {
-          const h = x.count > 0 ? Math.max(2, (x.count / max) * (height - 2)) : 1;
-
-          return (
-            <rect key={x.hour.getTime()} x={i * (barWidth + gap)} y={height - h} width={barWidth} height={h} rx={1} fill="currentColor" opacity={x.count > 0 ? 0.75 : 0.12}>
-              <title>{`${label(x.hour)}: ${x.count.toLocaleString(DASHBOARD_LOCALE)}`}</title>
-            </rect>
-          );
-        })}
-      </svg>
-      <div className="mt-1 flex justify-between text-xs text-muted-foreground tabular-nums">
-        <span>{label(slots[0].hour)}</span>
-        <span>{`peak ${max.toLocaleString(DASHBOARD_LOCALE)} / hour`}</span>
-        <span>{label(slots[slots.length - 1].hour)}</span>
-      </div>
+    <div className="mb-4">
+      <h2 className="text-sm font-semibold text-muted-foreground uppercase mb-2">Browser events in {application}</h2>
+      {isError ? (
+        <p role="alert" className="text-sm text-destructive">Unable to load the browser events</p>
+      ) : !data ? (
+        <p className="text-sm text-muted-foreground">Loading…</p>
+      ) : data.length === 0 ? (
+        <p className="text-sm text-muted-foreground">None among the latest stored errors of this application.</p>
+      ) : (
+        <Card>
+          <CardContent className="p-0 divide-y">
+            {data.map((x) => (
+              <div key={x.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 p-3 text-sm">
+                <span className="text-xs text-muted-foreground shrink-0 w-28"><RelativeTime date={x.timestamp} /></span>
+                <Link to={`/client/events/${x.id}`} className="font-mono text-xs text-primary hover:underline break-all min-w-0 flex-1">
+                  {x.message ?? '(event)'}
+                </Link>
+                {x.url && <span className="text-xs text-muted-foreground break-all">{x.url}</span>}
+                {x.release && <span className="rounded bg-muted px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground">{x.release}</span>}
+                {x.relatedTraceId && (
+                  <Link to={`/trace/${x.relatedTraceId}`} className="text-xs text-primary hover:underline shrink-0">possibly related trace →</Link>
+                )}
+                {x.sessionId && (
+                  <Link to={`/client/sessions/${encodeURIComponent(x.sessionId)}`} className="text-xs text-primary hover:underline shrink-0">session →</Link>
+                )}
+              </div>
+            ))}
+          </CardContent>
+        </Card>
+      )}
     </div>
   );
 }

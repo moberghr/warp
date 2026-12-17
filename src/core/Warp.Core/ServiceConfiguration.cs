@@ -244,6 +244,10 @@ public static class ServiceConfiguration
         // until MapWarpClientObservability() maps the endpoint (§8.27).
         ClientObservabilityServiceConfiguration.AddDefaultPipeline(services, typeof(TContext));
         services.TryAddScoped<IClientEventQueryService>(x => new ClientEventQueryService<TContext>(x.GetRequiredService<IWarpContext>().Context));
+        services.TryAddScoped<IClientApplicationQueryService>(x => new ClientApplicationQueryService(
+            x.GetRequiredService<IWarpContext>().Context,
+            x.GetRequiredService<TimeProvider>(),
+            x.GetRequiredService<IOptions<WarpConfiguration>>()));
         services.TryAddScoped<IClientFrontendQueryService>(x => new ClientFrontendQueryService<TContext>(
             x.GetRequiredService<IWarpContext>().Context,
             x.GetRequiredService<TimeProvider>(),
@@ -286,7 +290,8 @@ public static class ServiceConfiguration
         // (which does the folding) runs only on a server.
         services.TryAddScoped<IErrorGroupQueryService>(x => new ErrorGroupQueryService<TContext>(
             x.GetRequiredService<IWarpContext>().Context,
-            x.GetRequiredService<TimeProvider>()));
+            x.GetRequiredService<TimeProvider>(),
+            x.GetRequiredService<IOptions<WarpConfiguration>>().Value));
         services.TryAddScoped<IErrorGroupCommandService>(x => new ErrorGroupCommandService<TContext>(
             x.GetRequiredService<IWarpContext>().Context,
             x.GetRequiredService<TimeProvider>(),
@@ -679,6 +684,7 @@ public static class ServiceConfiguration
         AddApplicationInstanceLogEntity(modelBuilder, schema);
         AddApplicationDeployEntity(modelBuilder, schema);
         AddErrorGroupEntity(modelBuilder, schema);
+        AddErrorGroupReleaseEntity(modelBuilder, schema);
         AddErrorOccurrenceEntity(modelBuilder, schema);
         AddSloDefinitionEntity(modelBuilder, schema);
         AddSloEvaluationEntity(modelBuilder, schema);
@@ -1369,12 +1375,22 @@ public static class ServiceConfiguration
         log.Property(p => p.Timestamp);
         log.Property(p => p.ReceivedAt);
         log.Property(p => p.ExpireAt);
+        log.Property(p => p.Fingerprint).HasMaxLength(64);
 
-        // Per-application recent-events listing.
-        log.HasIndex(p => new { p.Application, p.Timestamp });
+        // Per-application recent-events listing. It carries what a frontend's page counts by, so those reads stay off the
+        // wide rows (§8.27). Core references no provider, so the INCLUDE is the providers' own annotation, by name; each
+        // ignores the other's (SQLite has none). Type is in the key, not only included, so the index has a name of its
+        // own: an upgrade creates it beside the plain (Application, Timestamp) index it replaces, never in its place.
+        string[] included = [nameof(ClientEventLog.SessionId), nameof(ClientEventLog.Release), nameof(ClientEventLog.Fingerprint)];
+        log.HasIndex(p => new { p.Application, p.Timestamp, p.Type })
+            .HasAnnotation("Npgsql:IndexInclude", included)
+            .HasAnnotation("SqlServer:Include", included);
 
         // Filter the event stream by kind.
         log.HasIndex(p => new { p.Type, p.Timestamp });
+
+        // The stored events of one issue in one application, newest first.
+        log.HasIndex(p => new { p.Application, p.Fingerprint, p.Timestamp });
 
         // Session-timeline query (all events for one browser session, chronological).
         log.HasIndex(p => new { p.SessionId, p.Timestamp });
@@ -1423,6 +1439,30 @@ public static class ServiceConfiguration
         group.HasIndex(p => p.ExpireAt);
 
         group.Metadata.SetSchema(schema);
+    }
+
+    public static void AddErrorGroupReleaseEntity(ModelBuilder modelBuilder, string? schema)
+    {
+        var release = modelBuilder.Entity<ErrorGroupRelease>();
+
+        release.Property(p => p.Id);
+        release.HasKey(p => p.Id);
+
+        release.Property(p => p.ErrorGroupId);
+        release.Property(p => p.Application).HasMaxLength(200).IsRequired();
+        release.Property(p => p.Release).HasMaxLength(200).IsRequired();
+        release.Property(p => p.FirstSeenAt);
+
+        release.HasOne<ErrorGroup>()
+            .WithMany()
+            .HasForeignKey(p => p.ErrorGroupId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        // Not unique: a case-insensitive database would refuse "1.0-RC" beside "1.0-rc", and a browser sends both if it
+        // likes. The aggregator is the only writer and compares in memory.
+        release.HasIndex(p => p.ErrorGroupId);
+
+        release.Metadata.SetSchema(schema);
     }
 
     public static void AddErrorOccurrenceEntity(ModelBuilder modelBuilder, string? schema)

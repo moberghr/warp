@@ -7,6 +7,7 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Warp.Core.Buffering;
+using Warp.Core.Data;
 using Warp.Core.Data.Entities;
 using Warp.Core.Enums;
 using Warp.Core.ErrorGrouping;
@@ -163,13 +164,25 @@ internal sealed class AdapterCallFlusher<TContext> : DrainService<AdapterCallRec
 
         var now = timeProvider.GetUtcNow().UtcDateTime;
 
-        foreach (var record in batch)
+        // Every row and counter of a call is written under its definition's stored name. On SQL Server "Payments" and
+        // "payments" are one definition, and readers look counters up by the definition's name, so a call recorded
+        // under the other spelling would fold into keys nothing reads.
+        var adapterNames = await UpsertDefinitionsAsync(context, batch, registry, now, ct);
+
+        foreach (var recorded in batch)
         {
+            var names = adapterNames[recorded.AdapterName];
+            var record = string.Equals(recorded.AdapterName, names.Stored, StringComparison.Ordinal)
+                ? recorded
+                : recorded with { AdapterName = names.Stored };
+
             // SuppressLog (FailuresOnly success) skips the call-log ROW only — counters and the
-            // definition upsert below stay unconditional so success denominators are never lost.
+            // definition upsert above stay unconditional so success denominators are never lost.
             if (!record.SuppressLog)
             {
-                var options = registry.Resolve(record.AdapterName);
+                // The spelling the call was recorded with when that one is registered, else the one the group's
+                // definition takes its options from.
+                var options = registry.Resolve(registry.IsRegistered(recorded.AdapterName) ? recorded.AdapterName : names.Options);
                 var retention = options.CallLogRetention ?? configuration.AdapterCallLogRetention;
 
                 context.Set<AdapterCallLog>().Add(new AdapterCallLog
@@ -219,8 +232,6 @@ internal sealed class AdapterCallFlusher<TContext> : DrainService<AdapterCallRec
                     configuration.ApplicationEnvironment));
             }
         }
-
-        await UpsertDefinitionsAsync(context, batch, registry, now, ct);
 
         await context.SaveChangesAsync(ct);
 
@@ -280,38 +291,65 @@ internal sealed class AdapterCallFlusher<TContext> : DrainService<AdapterCallRec
         }
     }
 
-    private static async Task UpsertDefinitionsAsync(
+    // Maps each name of the batch (matched as the database compares names) to the spelling its definition is stored
+    // with, which for a new definition is the spelling whose options apply, and to the spelling whose registration
+    // supplies the options.
+    private static async Task<Dictionary<string, AdapterNames>> UpsertDefinitionsAsync(
         DbContext context,
         IReadOnlyList<AdapterCallRecord> batch,
         AdapterRegistry registry,
         DateTime now,
         CancellationToken ct)
     {
-        var names = batch
+        // Matched as the database compares names (StoreKeyComparer): the name has a unique index, and on SQL Server
+        // "Stripe" and "stripe" are one name there, so inserting both failed every flush that carried both.
+        var comparer = StoreKeyComparer.For(context);
+        var spellings = batch
             .Select(x => x.AdapterName)
             .Distinct(StringComparer.Ordinal)
+            .GroupBy(x => x, comparer)
             .ToList();
+        var names = spellings.ConvertAll(x => x.Key);
 
         // Full entities (not a projection): existing rows may be updated in place (§5.3 read-for-update).
         var existing = await context.Set<AdapterDefinition>()
             .Where(x => names.Contains(x.Name))
             .ToListAsync(ct);
 
-        var byName = existing.ToDictionary(x => x.Name, StringComparer.Ordinal);
-
-        foreach (var name in names)
+        var byName = new Dictionary<string, AdapterDefinition>(comparer);
+        foreach (var definition in existing)
         {
+            byName.TryAdd(definition.Name, definition);
+        }
+
+        // The IN above compares as the database does, so a stored spelling it equates with a name of the batch that the
+        // comparer does not (width, for example) came back too, matching none of them. Only then can a miss be such a
+        // row, and only then is it asked for by name; otherwise a miss is conclusive and costs no round trip.
+        var batchNames = names.ToHashSet(comparer);
+        var aliased = existing.Exists(x => !batchNames.Contains(x.Name));
+
+        var resolved = new Dictionary<string, AdapterNames>(comparer);
+
+        foreach (var group in spellings)
+        {
+            // Inserting a spelling the database holds under another one fails the unique index and drops the calls.
+            var definition = byName.GetValueOrDefault(group.Key)
+                ?? (aliased ? await context.Set<AdapterDefinition>().Where(x => x.Name == group.Key).FirstOrDefaultAsync(ct) : null);
+            var optionsName = OptionsSpelling(registry, group, definition?.Name);
+
             // Non-secret config summary + group label registered at AddAdapter time; both null for ad-hoc
             // manual scopes that were never registered.
-            var configSummary = registry.ResolveConfigSummary(name);
-            var groupLabel = registry.ResolveGroupLabel(name);
+            var configSummary = registry.ResolveConfigSummary(optionsName);
+            var groupLabel = registry.ResolveGroupLabel(optionsName);
 
             // Persist the per-adapter count cap so ExpirationCleanup (which runs on a server that may not
             // have registered this adapter) can enforce it without the in-memory registry.
-            var retentionCount = registry.Resolve(name).CallLogRetentionCount;
+            var retentionCount = registry.Resolve(optionsName).CallLogRetentionCount;
 
-            if (byName.TryGetValue(name, out var definition))
+            if (definition is not null)
             {
+                resolved[group.Key] = new AdapterNames(definition.Name, optionsName);
+
                 // Lazy refresh: only touch the row once LastSeenAt is stale, so a hot adapter does not
                 // write the definition on every flush.
                 if (definition.LastSeenAt < now.Subtract(AdapterFlush.LastSeenStaleThreshold))
@@ -342,14 +380,35 @@ internal sealed class AdapterCallFlusher<TContext> : DrainService<AdapterCallRec
 
             context.Set<AdapterDefinition>().Add(new AdapterDefinition
             {
-                Name = name,
+                Name = optionsName,
                 FirstSeenAt = now,
                 LastSeenAt = now,
                 ConfigSummary = configSummary,
                 GroupLabel = groupLabel,
                 CallLogRetentionCount = retentionCount,
             });
+            resolved[group.Key] = new AdapterNames(optionsName, optionsName);
         }
+
+        return resolved;
+    }
+
+    // The spelling whose registration applies to a group of names the database holds as one: the stored definition's
+    // if this process registered it, else a registered spelling of the batch (the ordinally first, so the choice does
+    // not depend on the order calls arrived in), else the first spelling seen, which then resolves to the defaults.
+    // Two different registrations under spellings the database equates are a host configuration error; the rule
+    // above only keeps the choice stable.
+    private static string OptionsSpelling(AdapterRegistry registry, IGrouping<string, string> group, string? storedName)
+    {
+        if (storedName is not null && registry.IsRegistered(storedName))
+        {
+            return storedName;
+        }
+
+        return group
+            .Where(registry.IsRegistered)
+            .Order(StringComparer.Ordinal)
+            .FirstOrDefault() ?? group.Key;
     }
 
     private static string? SerializeTags(IReadOnlyList<KeyValuePair<string, string>>? tags)
@@ -367,6 +426,8 @@ internal sealed class AdapterCallFlusher<TContext> : DrainService<AdapterCallRec
 
         return JsonSerializer.Serialize(map);
     }
+
+    private readonly record struct AdapterNames(string Stored, string Options);
 }
 
 /// <summary>

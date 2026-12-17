@@ -209,6 +209,7 @@ public class WarpDispatcherWorker<TContext> : BackgroundService
         Stopwatch? handlerStopwatch = null;
         IServiceScope? handlerScope = null;
         JobContext? jobContext = null;
+        JobExecutionInfo? execution = null;
         DateTime? totalDeadlineUtc = null;
         var incomingAttempts = 0L;
 
@@ -226,11 +227,12 @@ public class WarpDispatcherWorker<TContext> : BackgroundService
                 JobLogContext.Current = logCollector;
             }
 
-            JobExecutionContext.Current = new JobExecutionInfo
+            execution = new JobExecutionInfo
             {
                 JobId = job.Id,
                 TraceId = job.TraceId ?? job.Id,
             };
+            JobExecutionContext.Current = execution;
 
             // Handler scope — isolated DbContext for handler + pipeline behaviors.
             handlerScope = _scopeFactory.CreateScope();
@@ -343,10 +345,13 @@ public class WarpDispatcherWorker<TContext> : BackgroundService
             var logs = CollectLogs(finalLogs, logCollector, progressCollector, processingLog).ToArray();
             await AddCompletionAsync(new PendingCompletion(job, owner, counters, logs, Stats: stats, IfCancelled: ifCancelled), cancellationToken);
         }
-        catch (ObjectDisposedException) when (handlerStopwatch is null)
+        catch (ObjectDisposedException) when (handlerStopwatch is null || (!handlerReturned && cancellationToken.IsCancellationRequested && execution is { HandlerMayHaveRun: false } && !NeverRunDecision.Stands(jobContext?.Outcome)))
         {
             // The host stopped, gave up on the handler before this job and disposed its services, so this one's
-            // handler cannot be built (#446). It never ran: not a failure. The row stays Processing.
+            // handler cannot be built (#446), or a behaviour before the handler could not read its store any more.
+            // It never ran: not a failure. The row stays Processing.
+            // Not when a behaviour had already decided the job before an outer one threw (a skip, a rate limit's slot, a
+            // mutex's requeue): the failure arm writes that, as on a running host. Retry's answer to this exception is no such decision.
             _logger.LogInformation("Not running job {id}: the host has stopped; stale job recovery requeues it", job.Id);
         }
         catch (Exception e) when (!handlerReturned && jobCts.IsCancellationRequested && !cancellationToken.IsCancellationRequested)

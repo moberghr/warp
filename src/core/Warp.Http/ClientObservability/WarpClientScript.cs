@@ -344,6 +344,8 @@ public static class WarpClientScript
       var batch = clean({ app: app, session: session, release: release, events: events });
       // A changed name repeats a secret of a URL. Without one the page is shown by its host; the changed one is refused.
       if (batch.app !== app) { batch.app = undefined; }
+      // The release the same way: a redacted copy would be a second spelling of it, so a changed one is left out.
+      if (batch.release !== release) { batch.release = undefined; }
       batch.key = key;
       var body = JSON.stringify(batch);
       if (typeof fetch === 'function') {
@@ -425,12 +427,16 @@ public static class WarpClientScript
   };
   window.warp = warp;
 
+  // The last API call that failed, for an error that follows it. A guess by time, so the server only calls it related.
+  var failedCall = null;
+  function relatedTrace() { return failedCall && Date.now() - failedCall.at < 30000 ? failedCall.traceId : undefined; }
+
   window.addEventListener('error', function (e) {
-    enqueue({ type: 'error', name: (e.error && e.error.name) || 'Error', message: (e.message || (e.error && e.error.message)), stack: e.error && e.error.stack, breadcrumbs: trail() });
+    enqueue({ type: 'error', name: (e.error && e.error.name) || 'Error', message: (e.message || (e.error && e.error.message)), stack: e.error && e.error.stack, traceId: relatedTrace(), breadcrumbs: trail() });
   });
   window.addEventListener('unhandledrejection', safely(function (e) {
     var r = e.reason || {};
-    enqueue({ type: 'error', name: r.name || 'UnhandledRejection', message: String(r.message || r), stack: r.stack, breadcrumbs: trail() });
+    enqueue({ type: 'error', name: r.name || 'UnhandledRejection', message: String(r.message || r), stack: r.stack, traceId: relatedTrace(), breadcrumbs: trail() });
   }));
 
   if (captureBreadcrumbs) {
@@ -460,18 +466,30 @@ public static class WarpClientScript
   // client requests stitch to the server work they triggered — the unified client<->server timeline.
   function hex(n) { var s = ''; for (var i = 0; i < n; i++) { s += Math.floor(Math.random() * 16).toString(16); } return s; }
   function sameOrigin(u) { try { return new URL(u, baseUrl()).origin === location.origin; } catch (e) { return false; } }
+  // The trace id of a complete, valid W3C traceparent (version not ff, ids not all zero, nothing after version 00's flags).
+  function ownTraceId(v) {
+    var m = /^([0-9a-f]{2})-([0-9a-f]{32})-([0-9a-f]{16})-[0-9a-f]{2}(-|$)/.exec(v);
+    if (!m || m[1] === 'ff' || /^0+$/.test(m[2]) || /^0+$/.test(m[3]) || (m[1] === '00' && m[4])) { return null; }
+    return m[2];
+  }
   if (captureRequests && typeof fetch === 'function') {
     var nativeFetch = fetch;
     window.fetch = function (input, init) {
       init = init || {};
-      var reqUrl = typeof input === 'string' ? input : (input && input.url) || '';
+      // As fetch reads it: a Request has its url, anything else is its text. A URL object taken for an empty, so local, URL
+      // sent the trace and session headers to another origin. Text that cannot be read is no origin of ours.
+      var reqUrl; try { reqUrl = input && typeof input.url === 'string' ? input.url : String(input); } catch (e) { reqUrl = 'about:blank'; }
       var method = (init.method || (typeof input !== 'string' && input.method) || 'GET').toUpperCase();
       var traceId = null;
-      if (sameOrigin(reqUrl)) {
+      var local = sameOrigin(reqUrl);
+      if (local) {
         traceId = hex(32);
         try {
           var headers = new Headers(init.headers || (typeof input !== 'string' && input.headers) || undefined);
-          if (!headers.has('traceparent')) { headers.set('traceparent', '00-' + traceId + '-' + hex(16) + '-01'); }
+          // A page with tracing of its own keeps its header: the server follows that trace, so that id is the one to report.
+          var own = headers.get('traceparent');
+          if (own) { traceId = ownTraceId(own); }
+          else { headers.set('traceparent', '00-' + traceId + '-' + hex(16) + '-01'); }
           // Propagate the session id as W3C baggage (OTel session.id) so the server stamps it on the request
           // and on every job it spawns — the session threads all the way down.
           if (!headers.has('baggage')) { headers.set('baggage', 'session.id=' + encodeURIComponent(session)); }
@@ -479,16 +497,18 @@ public static class WarpClientScript
         } catch (e) { traceId = null; }
       }
       var start = (window.performance && performance.now) ? performance.now() : Date.now();
-      var done = safely(function (status) {
+      var done = safely(function (status, aborted) {
         var dur = ((window.performance && performance.now) ? performance.now() : Date.now()) - start;
         crumb('fetch', method + ' ' + crumbUrl(reqUrl) + ' -> ' + status);
         // Never record posts to the ingest endpoint itself (feedback loop).
         if (reqUrl.indexOf(endpoint) === -1) {
+          // The latest failure decides, also when it has no usable trace: an older one is no longer the likely cause.
+          if (local && !aborted && (status === 0 || status >= 500)) { failedCall = traceId ? { traceId: traceId, at: Date.now() } : null; }
           var pathOnly = reqUrl; try { pathOnly = new URL(reqUrl, baseUrl()).pathname; } catch (e) { }
           enqueue({ type: 'request', name: method, value: Math.round(dur), url: pathOnly, traceId: traceId || undefined, props: { status: status } });
         }
       });
-      return nativeFetch.call(this, input, init).then(function (resp) { done(resp.status); return resp; }, function (err) { done(0); throw err; });
+      return nativeFetch.call(this, input, init).then(function (resp) { done(resp.status); return resp; }, function (err) { done(0, err && err.name === 'AbortError'); throw err; });
     };
   }
 

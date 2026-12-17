@@ -55,8 +55,9 @@ Sentry-lite, deliberately minimal:
 
 The detail page is built to answer "what is this, is it new, and where do I look" at a glance:
 
-- **The real exception, not the wrapper.** Handlers run through a reflection-invoking mediator, so the raw exception is a `TargetInvocationException`. The fingerprint **unwraps** `TargetInvocationException`/`AggregateException` to the true inner cause, so the title reads `TimeoutException: payment gateway timed out`, not the plumbing — and a job issue's culprit is the job type's name without its assembly (`Shop.Orders.ChargeOrder`), not an assembly-qualified string.
-- **First-seen / last-seen version + environment.** Occurrences are stamped with the executor's `ApplicationVersion` / `ApplicationEnvironment`; the group records the version it was **first** seen in and the **latest** version still producing it — the fastest way to tie an issue to a deploy.
+- **The real exception, not the wrapper.** Handlers run through a reflection-invoking mediator, so the raw exception is a `TargetInvocationException`. The fingerprint **unwraps** `TargetInvocationException`/`AggregateException` to the true inner cause, so the title reads `TimeoutException: payment gateway timed out`, not the plumbing — and the culprit is the **short** type name (`ChargeOrderHandler`), not an assembly-qualified string.
+- **First-seen / last-seen version + environment.** Occurrences are stamped with the executor's `ApplicationVersion` / `ApplicationEnvironment`, and a browser error with the frontend's own release (`data-release`), not the version of the server that received it; the group records the version it was **first** seen in and the **latest** version still producing it — the fastest way to tie an issue to a deploy.
+- **First seen per release.** When each release first produced the issue, with its application. At most 50 releases are kept per issue, the earliest ones, because a browser sends its own release.
 - **A recent-occurrences timeline.** The group keeps a rolling set of its last ~10 occurrences (message + version + trace id), so instead of one sample you get a walkable list — each with a **trace →** link into the [unified trace view](./tracing.md).
 - **Jump to the failing work.** A job issue links to the jobs of its culprit type (**View affected jobs**): every job of that type in any state and from any assembly version, newest first, not only the ones that failed with this error; an occurrence's trace link is the way to one exact failing job. The overflow issue (`{other}`) covers many types and has no such link. Every occurrence links to its trace, where the request → endpoint → jobs → outbound calls each open to their own detail.
 
@@ -76,13 +77,13 @@ All on `WarpConfiguration`:
 | `ErrorGroupRetentionCount` | `null` | Row-count cap (keep newest N), off by default. |
 | `MaxDistinctErrorGroups` | `2000` | Per-source cap; overflow collapses into a per-source `{other}` group. |
 | `CaptureErrorSamples` | `true` | Store a raw (truncated) sample alongside the normalized Title. |
-| `InAppNamespaceDenylist` | framework list | Namespaces skipped when picking the top in-app frame. |
+| `InAppNamespaceDenylist` | framework list | Namespaces skipped when picking the top in-app frame. Set the same list in every process: the one that receives a browser error and the server that groups it each work out its issue. |
 
 Retention is enforced by `ExpirationCleanup` on **both** age and count (whichever trims first), plus a defensive orphan-occurrence sweep. The trend `Statistic`s outlive the groups.
 
 The `MaxDistinctErrorGroups` cap matters most for the **client** source, which is fed from a public ingest endpoint (hostile input) — a crafted flood of distinct error names can't explode the issue table; it collapses into `{other}` after the cap, still counted, with a one-time warning.
 
-**Multi-application** ([applications](./applications.md)): an issue's `Application` is the **executor** app for jobs (execution attribution) and the source app otherwise, under a disjoint `errorgroup` / `errorgroup-app` counter namespace; filter the list with `?application=`.
+**Multi-application** ([applications](./applications.md)): an issue's `Application` is the **executor** app for jobs (execution attribution) and the source app otherwise, under a disjoint `errorgroup` / `errorgroup-app` counter namespace; filter the list with `?application=`. For browser issues the filter also matches an application that has a stored error of the issue when another one had it first.
 
 **Sinks** ([observability sinks](./observability-sinks.md)): an `Otel`-only source writes no rows, so it produces no inbox rows and no issues (consistent — `Otel`-only means no DB dashboards). Jobs always feed the inbox because they always persist `JobLog`; use `ErrorGroupingInterval = null` to disable grouping outright.
 

@@ -69,6 +69,8 @@ const pages = [
   // '/applications/{id}' where id is the URL-safe base64 of the app name (mirrors UrlSafeId.Encode).
   // Y2hlY2tvdXQtd29ya2Vy === base64('checkout-worker') — the demo app with server instances + job activity.
   { name: '27-application-detail', path: '/applications/Y2hlY2tvdXQtd29ya2Vy' },
+  // '/applications/{id}' (base64url "warp-demo-spa"): the frontend's own page.
+  { name: '48-client-application', path: '/applications/d2FycC1kZW1vLXNwYQ' },
   // '/jobs/by-type/{type}' for a demo job type present in /jobs/metrics so the execution-metrics header renders.
   { name: '28-jobs-by-type-metrics', path: '/jobs/by-type/Acme.Orders.ProcessOrderRequest' },
 ];

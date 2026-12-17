@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Microsoft.Extensions.Time.Testing;
 using Shouldly;
@@ -165,7 +166,8 @@ public abstract class JobExecutionMetricsTestsBase : IntegrationTestBase
         await new StatisticRollup<TestContext>(
             new TestServerContext(Fixture.CreateContext()),
             Options.Create(new WarpServerConfiguration()),
-            future).ExecuteAsync(Ct);
+            future,
+            NullLogger<StatisticRollup<TestContext>>.Instance).ExecuteAsync(Ct);
 
         // History rows persist (rolled to a coarser tier, not pruned); lifetime totals persist unchanged.
         (await CountStatisticsWithHistMarkerAsync()).ShouldBeGreaterThan(0);

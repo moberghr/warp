@@ -146,8 +146,27 @@ public sealed class ClientEventFlusher<TContext> : DrainService<ClientEventRecor
         var now = timeProvider.GetUtcNow().UtcDateTime;
         var expireAt = now.Add(configuration.ClientEventLogRetention);
 
+        List<string> inAppDenylist = [.. configuration.InAppNamespaceDenylist];
+
         foreach (var record in batch)
         {
+            // A browser Error event is an error signal (§8.29). Its version is the frontend's release or nothing: this
+            // process's own version says nothing about the browser's code.
+            var release = string.IsNullOrEmpty(record.Release) ? null : record.Release;
+            var occurrence = record.Type == ClientEventType.Error
+                ? ErrorOccurrenceFactory.FromError(
+                    ErrorSource.Client,
+                    record.Name,
+                    record.Message,
+                    record.Stack,
+                    record.Url ?? string.Empty,
+                    record.TraceId,
+                    record.Application,
+                    record.Timestamp,
+                    release,
+                    configuration.ApplicationEnvironment)
+                : null;
+
             context.Set<ClientEventLog>().Add(new ClientEventLog
             {
                 Application = record.Application,
@@ -168,6 +187,7 @@ public sealed class ClientEventFlusher<TContext> : DrainService<ClientEventRecor
                 Timestamp = record.Timestamp,
                 ReceivedAt = now,
                 ExpireAt = expireAt,
+                Fingerprint = occurrence is null ? null : ErrorFingerprint.ComputeForOccurrence(occurrence, inAppDenylist),
             });
 
             // The per-name aggregate dimension is the level for logs (§8.27 "logs count per level"), null for
@@ -185,21 +205,10 @@ public sealed class ClientEventFlusher<TContext> : DrainService<ClientEventRecor
                 context.Set<Counter>().Add(counter);
             }
 
-            // Error-grouping inbox append (§8.29): a browser Error event is an error signal. Gated on the
-            // grouping disable switch and folded into the same SaveChanges as the client-event row above.
-            if (configuration.ErrorGroupingInterval is not null && record.Type == ClientEventType.Error)
+            // Error-grouping inbox append (§8.29), gated on the grouping disable switch and saved with the row above.
+            if (configuration.ErrorGroupingInterval is not null && occurrence is not null)
             {
-                context.Set<ErrorOccurrence>().Add(ErrorOccurrenceFactory.FromError(
-                    ErrorSource.Client,
-                    record.Name,
-                    record.Message,
-                    record.Stack,
-                    record.Url ?? string.Empty,
-                    record.TraceId,
-                    record.Application,
-                    record.Timestamp,
-                    configuration.ApplicationVersion,
-                    configuration.ApplicationEnvironment));
+                context.Set<ErrorOccurrence>().Add(occurrence);
             }
         }
 

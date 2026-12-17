@@ -68,7 +68,7 @@ public abstract class WebhookAttemptClaimTestsBase : IAsyncLifetime
         var id = await SeedAsync(WebhookDeliveryStatus.Pending, attemptCount: 2);
 
         var claimed = await ExecuteWebhookDeliveryHandler<TestContext>.TryClaimAttemptAsync(
-            _fixture.CreateContext(), id, loadedAttemptCount: 0, nextAttemptAt: null, Ct);
+            _fixture.CreateContext(), id, loadedAttemptCount: 0, loadedExpireAt: null, nextAttemptAt: null, Ct);
 
         claimed.ShouldBeFalse();
     }
@@ -80,7 +80,23 @@ public abstract class WebhookAttemptClaimTestsBase : IAsyncLifetime
         var id = await SeedAsync(WebhookDeliveryStatus.Delivered, attemptCount: 1);
 
         var claimed = await ExecuteWebhookDeliveryHandler<TestContext>.TryClaimAttemptAsync(
-            _fixture.CreateContext(), id, loadedAttemptCount: 1, nextAttemptAt: null, Ct);
+            _fixture.CreateContext(), id, loadedAttemptCount: 1, loadedExpireAt: null, nextAttemptAt: null, Ct);
+
+        claimed.ShouldBeFalse();
+    }
+
+    [TimedFact]
+    public async Task TryClaimAttempt_RedeliveredSinceItWasLoaded_MatchesZeroRows()
+    {
+        // Same count, but a redeliver restarted the delivery (it moves ExpireAt) after this executor loaded the row:
+        // the redeliver's own job makes the attempt.
+        var id = await SeedAsync(WebhookDeliveryStatus.Pending, attemptCount: 0);
+        await _fixture.CreateContext().Set<WebhookDelivery>()
+            .Where(x => x.Id == id)
+            .ExecuteUpdateAsync(s => s.SetProperty(x => x.ExpireAt, DateTime.UtcNow.AddDays(7)), Ct);
+
+        var claimed = await ExecuteWebhookDeliveryHandler<TestContext>.TryClaimAttemptAsync(
+            _fixture.CreateContext(), id, loadedAttemptCount: 0, loadedExpireAt: null, nextAttemptAt: null, Ct);
 
         claimed.ShouldBeFalse();
     }
@@ -96,7 +112,7 @@ public abstract class WebhookAttemptClaimTestsBase : IAsyncLifetime
         poised.Release();
         await release;
 
-        return await ExecuteWebhookDeliveryHandler<TestContext>.TryClaimAttemptAsync(ctx, id, loadedAttemptCount, NextAttempt, Ct);
+        return await ExecuteWebhookDeliveryHandler<TestContext>.TryClaimAttemptAsync(ctx, id, loadedAttemptCount, loadedExpireAt: null, NextAttempt, Ct);
     }
 
     private async Task<Guid> SeedAsync(WebhookDeliveryStatus status, int attemptCount)

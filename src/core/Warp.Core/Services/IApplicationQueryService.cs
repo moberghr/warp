@@ -17,14 +17,17 @@ public interface IApplicationQueryService
     /// <summary>
     /// The application roster: every instance (server ∪ non-server) whose <c>Application</c> is set, grouped
     /// by application name into per-app instance counts, live-instance counts, summed live CPU/RAM, and the
-    /// distinct version/environment spread. Ordered by application name. Empty when no opted-in process has
-    /// registered.
+    /// distinct version/environment spread. A frontend that reports client events is listed too, under the name its
+    /// ingest key maps to: alone with an instance count of 0, or as <see cref="ApplicationSummaryModel.Client"/> on the
+    /// row of the processes that share the name. Ordered by application name. Empty when no opted-in process has
+    /// registered and no client event is stored.
     /// </summary>
     Task<IReadOnlyList<ApplicationSummaryModel>> GetApplications(CancellationToken ct = default);
 
     /// <summary>
     /// One application's detail: its unified instance list (server ∪ non-server) plus version/environment
-    /// spread. Returns null when no instance carries the given application name.
+    /// spread, and its client side when a frontend reports under the name. Returns null when neither an instance nor a
+    /// stored client event carries the given application name.
     /// </summary>
     Task<ApplicationDetailModel?> GetApplicationDetail(string application, CancellationToken ct = default);
 

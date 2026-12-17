@@ -6,7 +6,7 @@ import Screenshot from '@site/src/components/Screenshot';
 
 # Applications
 
-Every running Warp process, grouped by application. This page was called **Servers** until applications
+Every running Warp process, grouped by application, and the frontends that report client events. This page was called **Servers** until applications
 landed; `/servers` still redirects here.
 
 The roster merges two kinds of process, because every server is an instance but not every instance is a
@@ -16,7 +16,14 @@ server:
 - **Application instances** — `AddWarp`-only processes (publishers, APIs, dashboards) that never run a
   server. They appear once `WarpConfiguration.ApplicationName` is set, and only then.
 
-<Screenshot light="/img/screenshots/08-applications.png" dark="/img/screenshots/08-applications-dark.png" alt="Applications page listing every running Warp process grouped by application" />
+A frontend that reports [client events](/docs/features/client-observability) has its own card marked **Client**, or
+its own row in the card of a backend with the same name. It has no instances: the card shows whether events are
+arriving (one received in the last 15 minutes), the last event, events and errors in the last hour, the latest
+releases and a link to its Client page. A quiet frontend is grey, never red. Click it for its
+[own page](/docs/features/applications#a-frontends-page): what is broken, which release broke it, how slow it is and
+the sessions that hit it. See [Frontend applications](/docs/features/applications#frontend-applications).
+
+<Screenshot light="/img/screenshots/08-applications.png" dark="/img/screenshots/08-applications-dark.png" alt="Applications page listing every running Warp process grouped by application, and a frontend that reports client events" />
 
 Set the identity a process reports:
 
@@ -29,8 +36,8 @@ builder.Services.AddWarp<AppDbContext>(options =>
 });
 ```
 
-`ApplicationName` gates all of it: leave it `null` and the behaviour is exactly as before — only servers
-appear, and nothing new is written.
+`ApplicationName` gates all of it for processes: leave it `null` and only servers appear, as a flat list, and
+nothing new is written. Frontends are listed either way.
 
 ### Liveness
 
@@ -56,6 +63,8 @@ up to that grace: "should I worry?" is not the same question as "should this row
 Click an application to see its instances, and an instance to see its detail.
 
 <Screenshot light="/img/screenshots/27-application-detail.png" dark="/img/screenshots/27-application-detail-dark.png" alt="Application detail showing instances and job execution stats" />
+
+<Screenshot light="/img/screenshots/48-client-application.png" dark="/img/screenshots/48-client-application-dark.png" alt="A frontend's page: errors against the day before, issues with trends, releases, web vitals and failed requests" />
 
 ## Background tasks
 

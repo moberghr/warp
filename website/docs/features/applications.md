@@ -50,6 +50,42 @@ Each process writes exactly **one** physical row — no double-writes. To make n
 
 Stale instances (a process that crashed without deregistering) are swept by `ExpirationCleanup` once their last heartbeat is older than `ApplicationInstanceStaleGrace`. Each reaped instance — and each stale server removed by `ServerCleanup` — emits an `InstanceDown` [operational notification](./operational-notifications.md) to any registered `IWarpNotifier`, so a host can alert on a process going down.
 
+### Frontend applications
+
+A frontend that reports through [client observability](./client-observability.md) is listed too, under the name its page gives itself (`data-app`). A page that gives none is listed by the host it is served from, marked **Unnamed**. It needs no `ApplicationName` anywhere: the list is built from the stored client events, so any process that serves the dashboard shows it, also one that does not receive them.
+
+A browser has no instance, heartbeat, CPU or memory, so a frontend shows what its events say instead:
+
+- **Receiving events** or **Quiet**: whether an event was received in the last 15 minutes. Quiet is grey, not red: no events can simply mean that nobody is using the frontend.
+- When the last event was received, by the server's clock.
+- Events (of every type) and errors in the last hour. One read counts at most 10,000 events, so a busier frontend reads `10,000+`.
+- The releases (`data-release`) in its latest events, at most five. The browser sends them, so they are not deploys.
+- A link to the Client page, narrowed to this application.
+
+**When it is listed.** From its first stored event until its last one is removed by retention (`ClientEventLogRetention`, 7 days by default). A frontend that never sent an event is not listed, and with `o.Sink = Otel` nothing is stored, so no frontend is.
+
+#### A frontend's page
+
+Click the card to see what is wrong with that frontend, in this order:
+
+- **Last 24 hours**: errors, error rate, error-free sessions and sessions with errors, each against the 24 hours before, with errors and events per hour. They are shown by clock hour, so the first bar is the part of its hour that is within the 24 hours. A session is one browser tab, not a person. There is no comparison when the stored events do not reach back that far.
+- **Issues**: the unresolved [issues](./error-grouping.md) its errors are grouped into, by last seen, newest or most frequent. Each has its event count since it was first seen, an hourly trend (by whole clock hours, so up to an hour more than the last 24), the sessions affected, and the release it first appeared in. For an issue from before releases were recorded, that is known only while its first event is still stored. **since 1.4.2** marks one that is new in the current release. An issue opens to its browser events, and each event to its stack, breadcrumbs and session. **All issues** opens the issues list for this frontend, with the same issues.
+- **Releases**: errors and sessions with errors in the last 48 hours, and new issues, for each `data-release`. The current release is the one most of the latest events carry.
+- **Core Web Vitals**: p75 of this frontend only, read against Google's good and poor thresholds.
+- **API requests**: the paths with the most failures, then the slowest. A request failed when it got no response or a 5xx.
+- **Server failures behind its requests**: endpoints and jobs that failed on a trace one of its requests started, the latest failure first, linked to the trace. A job that failed an attempt is listed as **retrying** until it finishes; one that then succeeds is no longer listed.
+- **Recent sessions with errors**, each linked to its timeline.
+
+Issue counts and trends come from the error groups, so they outlive the events. Everything else is read from the stored events and reaches back as far as `ClientEventLogRetention` and `ClientEventLogRetentionCount` keep them. To stay cheap, one read takes at most the newest 10,000 errors, and takes vitals, requests and the traces of server failures from the newest 3,000 events. Of errors stored before the upgrade that records each error's issue, only the newest 1,000 are matched to their issue. The page says so when any of them is cut. Sessions are always counted in full.
+
+An issue belongs to every application that has the error, but its total count is for all of them together; the hourly trend is this frontend's own.
+
+**A name used by both a backend and a frontend** is one application with one card, under the backend's spelling: `Shop-Api` and `data-app="Shop-Api"`, which is stored as `shop-api`, are the same name. The frontend is a separate row in it, marked **Client**, and is not counted in the card's instances, CPU, memory or versions. Give the frontend a name of its own (`shop-web` beside `shop-api`) to get two cards.
+
+**Deploys, verdict and alerts.** A frontend records no [deploy](#deploy-history) and so gets no [verdict](#post-deploy-verdict); its detail page leaves both out. Its events change no verdict, it is never an offline instance, and going quiet sends no `InstanceDown` notification.
+
+In the API, `GET {prefix}/api/applications` and `GET {prefix}/api/applications/{id}` carry it as `client`, which is `null` for an application without a frontend. A frontend with no process has `instanceCount: 0`, so a script that alerts on `liveInstanceCount == 0` should also check `instanceCount > 0`.
+
 ### Provenance on everything produced
 
 When `ApplicationName` is set, the producing app's name is stamped as a nullable `Application` column on:

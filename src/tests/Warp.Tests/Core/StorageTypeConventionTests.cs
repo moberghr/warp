@@ -1,5 +1,4 @@
 using Microsoft.EntityFrameworkCore;
-using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.EntityFrameworkCore.Metadata;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
 using Microsoft.EntityFrameworkCore.Metadata.Conventions;
@@ -12,6 +11,7 @@ using Warp.Core.Data.Converters;
 using Warp.Core.Data.Entities;
 using Warp.Core.Entities;
 using Warp.Core.Enums;
+using Warp.Tests.Helpers;
 
 namespace Warp.Tests.Core;
 
@@ -189,6 +189,7 @@ public class StorageTypeConventionTests
     {
         var options = new DbContextOptionsBuilder<FinalizingConventionContext>()
             .UseNpgsql(PostgresConnection)
+            .Uncached()
             .Options;
 
         using var context = new FinalizingConventionContext(options);
@@ -206,6 +207,7 @@ public class StorageTypeConventionTests
     {
         var options = new DbContextOptionsBuilder<EscapeHatchContext>()
             .UseNpgsql(PostgresConnection)
+            .Uncached()
             .Options;
 
         using var context = new EscapeHatchContext(options);
@@ -225,6 +227,7 @@ public class StorageTypeConventionTests
     {
         var options = new DbContextOptionsBuilder<ForeignDateTimeConverterContext>()
             .UseNpgsql(PostgresConnection)
+            .Uncached()
             .Options;
 
         using var context = new ForeignDateTimeConverterContext(options);
@@ -242,6 +245,7 @@ public class StorageTypeConventionTests
     {
         var options = new DbContextOptionsBuilder<ForeignRetryScheduleConverterContext>()
             .UseNpgsql(PostgresConnection)
+            .Uncached()
             .Options;
 
         using var context = new ForeignRetryScheduleConverterContext(options);
@@ -258,8 +262,7 @@ public class StorageTypeConventionTests
     {
         var options = new DbContextOptionsBuilder<ConverterCopyContext>()
             .UseNpgsql(PostgresConnection)
-            .EnableServiceProviderCaching(false)
-            .ConfigureWarnings(x => x.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning))
+            .Uncached()
             .Options;
 
         using var context = new ConverterCopyContext(options, ConverterCopyContext.Copy.Exact);
@@ -273,8 +276,7 @@ public class StorageTypeConventionTests
     {
         var options = new DbContextOptionsBuilder<ConverterCopyContext>()
             .UseNpgsql(PostgresConnection)
-            .EnableServiceProviderCaching(false)
-            .ConfigureWarnings(x => x.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning))
+            .Uncached()
             .Options;
 
         using var context = new ConverterCopyContext(options, ConverterCopyContext.Copy.LocalKindOnRead);
@@ -291,8 +293,7 @@ public class StorageTypeConventionTests
     {
         var options = new DbContextOptionsBuilder<ConverterCopyContext>()
             .UseNpgsql(PostgresConnection)
-            .EnableServiceProviderCaching(false)
-            .ConfigureWarnings(x => x.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning))
+            .Uncached()
             .Options;
 
         using var context = new ConverterCopyContext(options, ConverterCopyContext.Copy.Subclass);
@@ -345,8 +346,9 @@ public class StorageTypeConventionTests
             modelBuilder.Entity<Job>().Property<DateTime>("AddonAuditedAt"));
         services.AddDbContext<WarpContext<ConfiguratorHostContext>>((sp, x) => x
             .UseNpgsql(PostgresConnection)
-            .UseWarpServerModel(configuration, sp.GetRequiredService<IWarpServerModelNames>()));
-        services.AddDbContext<ConfiguratorHostContext>(x => x.UseNpgsql(PostgresConnection));
+            .UseWarpServerModel(configuration, sp.GetRequiredService<IWarpServerModelNames>())
+            .Uncached());
+        services.AddDbContext<ConfiguratorHostContext>(x => x.UseNpgsql(PostgresConnection).Uncached());
         services.AddSingleton<IWarpServerModelNames>(sp =>
             new WarpServerModelNames<ConfiguratorHostContext>(sp.GetRequiredService<IServiceScopeFactory>()));
 
@@ -442,21 +444,18 @@ public class StorageTypeConventionTests
             .ShouldContain(x => x.Properties.Count == 1 && x.Properties[0].Name == nameof(RateLimitBucket.UpdatedAt));
     }
 
+    // Not cached: the hostile contexts and their Warp mirrors are option shapes of this class alone, each one more of
+    // EF's twenty cached internal service providers in the NoDb process (EfServiceProviderCaching).
     private static DbContextOptionsBuilder Provider(DbContextOptionsBuilder builder, string provider)
     {
         if (string.Equals(provider, "SqlServer", StringComparison.Ordinal))
         {
-            return builder.UseSqlServer(SqlServerConnection);
+            return builder.UseSqlServer(SqlServerConnection).Uncached();
         }
 
-        // Not cached: this NoDb process is at EF's twenty cached internal service providers, and SQLite would add a
-        // shape of its own. An uncached build still raises EF's warning once twenty are cached, so it is ignored here
-        // (as at every uncached build in this class); otherwise the test order decides whether it throws.
         return string.Equals(provider, "Sqlite", StringComparison.Ordinal)
-            ? builder.UseSqlite(SqliteConnection)
-                .EnableServiceProviderCaching(false)
-                .ConfigureWarnings(x => x.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning))
-            : builder.UseNpgsql(PostgresConnection);
+            ? builder.UseSqlite(SqliteConnection).Uncached()
+            : builder.UseNpgsql(PostgresConnection).Uncached();
     }
 
     private static TContext Context<TContext>(string provider)
@@ -621,9 +620,8 @@ internal class ForeignRetryScheduleConverterContext : DbContext
 }
 
 // Puts copies of Warp's converters on Warp's columns after ApplyWarpModel, the way an EF compiled model holds them.
-// Its options turn EF's service-provider caching off: each copy shape then gets its own model (EF caches models per
-// internal provider, keyed by context type), and the NoDb suite's count of cached providers, which EF caps at 20, is
-// not raised.
+// Its options turn EF's service-provider caching off (Uncached): each copy shape then gets its own model (EF caches
+// models per internal provider, keyed by context type).
 internal class ConverterCopyContext : DbContext
 {
     private readonly Copy _copy;

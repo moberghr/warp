@@ -2,10 +2,14 @@ import { useMemo } from 'react';
 import { useParams, Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import axios from 'axios';
+import { ClientAppName } from '@/components/ClientAppName';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { LoadingState, ErrorState } from '@/components/PageState';
 import * as api from '@/api';
 import { Spread, InstancesTable } from './shared';
+import { ClientApplicationFacts, ClientBadge } from './ClientApplicationFacts';
+import { ClientOverviewSection } from './ClientOverviewSection';
+import { isClientOnly } from './clientApplicationModel';
 import { fromInstanceView } from './instanceModel';
 import { withPreviousVersion, type DeployRow } from './deployModel';
 import {
@@ -23,6 +27,7 @@ import {
 import { errorMessage } from '@/lib/apiError';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { RelativeTime } from '@/components/RelativeTime';
+import { encodeAppId } from '@/types/applications';
 import { DASHBOARD_LOCALE } from '@/utils/format';
 import { INSTANCE_ROSTER_POLL_MS } from '@/lib/queryClient';
 import { useLiveInstanceCount } from '@/hooks/useTicking';
@@ -38,18 +43,23 @@ export default function ApplicationDetailPage() {
     refetchInterval: INSTANCE_ROSTER_POLL_MS,
   });
 
+  // The link may hold another spelling of the name (a frontend's, §8.23). Only the detail read resolves it; every other
+  // read and link uses the name it returns.
+  const applicationName = detailQuery.data?.name;
+  const applicationId = applicationName ? encodeAppId(applicationName) : '';
+
   // Rolled-up per-type execution metrics for this application (durable, survive Job-row cleanup).
   const statsQuery = useQuery({
-    queryKey: ['applications', 'jobstats', id] as const,
-    queryFn: () => api.getApplicationJobStats(id),
-    enabled: !!id,
+    queryKey: ['applications', 'jobstats', applicationId] as const,
+    queryFn: () => api.getApplicationJobStats(applicationId),
+    enabled: !!applicationId,
   });
 
   // Detected deploys (#325) — first instance of each new version; kept after the instances are gone.
   const deploysQuery = useQuery({
-    queryKey: ['applications', 'deploys', id] as const,
-    queryFn: () => api.getApplicationDeploys(id),
-    enabled: !!id,
+    queryKey: ['applications', 'deploys', applicationId] as const,
+    queryFn: () => api.getApplicationDeploys(applicationId),
+    enabled: !!applicationId,
   });
 
   const deploys = useMemo(() => withPreviousVersion(deploysQuery.data ?? []), [deploysQuery.data]);
@@ -57,11 +67,13 @@ export default function ApplicationDetailPage() {
   // Post-deploy verdict of the latest deploy, from the same endpoint a CI step calls. Asked once there is a deploy to
   // judge (or the deploy history failed to load, so the verdict can still answer); it polls while pending so the panel
   // settles on its own.
-  const applicationName = detailQuery.data?.name;
+  // A frontend-only application records no deploys, so it gets a verdict only when the history does hold one (its
+  // processes are gone): never because the history failed to load.
+  const clientOnly = !!detailQuery.data && isClientOnly(detailQuery.data, detailQuery.data.instances.length);
   const verdictQuery = useQuery({
     queryKey: ['applications', 'verdict', applicationName] as const,
     queryFn: () => api.getDeployVerdict({ application: applicationName! }),
-    enabled: shouldLoadVerdict(applicationName, { isError: deploysQuery.isError, count: deploys.length }),
+    enabled: shouldLoadVerdict(applicationName, { isError: deploysQuery.isError && !clientOnly, count: deploys.length }),
     refetchInterval: (query) => verdictRefetchMs(query.state.data?.verdict),
   });
   const verdict = verdictPanel({ data: verdictQuery.data, isError: verdictQuery.isError, error: verdictQuery.error });
@@ -69,8 +81,8 @@ export default function ApplicationDetailPage() {
   const detail = detailQuery.data;
 
   const instances = useMemo(
-    () => (detail?.instances ?? []).map((x) => fromInstanceView(x, id)),
-    [detail, id],
+    () => (detail?.instances ?? []).map((x) => fromInstanceView(x, applicationId)),
+    [detail, applicationId],
   );
 
   // Above the early returns, as every hook must be — and re-derived on the clock, so the headline
@@ -98,7 +110,7 @@ export default function ApplicationDetailPage() {
         </div>
         <Card>
           <CardContent className="py-8 text-center text-muted-foreground">
-            No application <code className="font-mono text-xs">{id}</code> has any registered instances.
+            No application <code className="font-mono text-xs">{id}</code> has any registered instances or stored client events.
           </CardContent>
         </Card>
       </div>
@@ -112,9 +124,11 @@ export default function ApplicationDetailPage() {
     <div>
       <div className="mb-4">
         <Link to="/applications" className="text-sm text-muted-foreground hover:underline">← Applications</Link>
-        <h1 className="text-2xl font-bold mt-1">{detail.name}</h1>
+        <h1 className="flex items-center gap-2 text-2xl font-bold mt-1">{clientOnly ? <><ClientAppName application={detail.name} /><ClientBadge /></> : detail.name}</h1>
         <div className="flex flex-wrap items-center gap-x-4 gap-y-1 mt-1">
-          <span className="text-sm text-muted-foreground">{liveCount}/{detail.instances.length} live instances</span>
+          {!clientOnly && (
+            <span className="text-sm text-muted-foreground">{liveCount}/{detail.instances.length} live instances</span>
+          )}
           <Spread label="Versions" values={detail.versions} />
           <Spread label="Envs" values={detail.environments} />
         </div>
@@ -133,16 +147,30 @@ export default function ApplicationDetailPage() {
         </div>
       )}
 
-      <Card>
-        <CardHeader><CardTitle className="text-base">Instances</CardTitle></CardHeader>
-        <CardContent className="p-0">
-          <InstancesTable instances={instances} />
-        </CardContent>
-      </Card>
+      {!clientOnly && (
+        <Card>
+          <CardHeader><CardTitle className="text-base">Instances</CardTitle></CardHeader>
+          <CardContent className="p-0">
+            <InstancesTable instances={instances} />
+          </CardContent>
+        </Card>
+      )}
+
+      {detail.client && (
+        <Card className={clientOnly ? undefined : 'mt-4'}>
+          <CardHeader><CardTitle className="text-base">Client</CardTitle></CardHeader>
+          <CardContent>
+            <ClientApplicationFacts client={detail.client} />
+          </CardContent>
+        </Card>
+      )}
+
+      {detail.client && <ClientOverviewSection application={detail.client.name} />}
 
       {verdict.kind !== 'hidden' && <VerdictCard panel={verdict} />}
 
-      <Card className="mt-4">
+      {/* Deploys are recorded by a process at startup: a frontend's releases are on its Client card instead. */}
+      {(!clientOnly || deploys.length > 0) && <Card className="mt-4">
         <CardHeader><CardTitle className="text-base">Deploys</CardTitle></CardHeader>
         <CardContent className="p-0">
           {deploysQuery.isError ? (
@@ -155,7 +183,7 @@ export default function ApplicationDetailPage() {
             <DeploysTable deploys={deploys} />
           )}
         </CardContent>
-      </Card>
+      </Card>}
     </div>
   );
 }
