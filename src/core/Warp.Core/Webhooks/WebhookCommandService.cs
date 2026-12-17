@@ -172,6 +172,7 @@ internal sealed class WebhookCommandService<TContext> : IWebhookCommandService
                     x.Status,
                     x.SigningMode,
                     x.Queue,
+                    x.ExpireAt,
                 })
             .FirstOrDefaultAsync(ct);
 
@@ -201,16 +202,18 @@ internal sealed class WebhookCommandService<TContext> : IWebhookCommandService
         }
 
         var now = _timeProvider.GetUtcNow().UtcDateTime;
-        var expireAt = now + _configuration.WebhookDeliveryRetention;
+        var expireAt = WebhookDeliveryExpiry.Restart(now + _configuration.WebhookDeliveryRetention, current.ExpireAt);
 
         await using var transaction = await _context.Database.BeginTransactionAsync(ct);
 
         // Guarded settled→Pending transition: the status guard lives in the WHERE, so exactly one of two
         // racing redelivers flips the row (rowcount 1) and the other matches zero rows. A rotated secret is
-        // written by the same statement, so the row is never Pending with the old key or settled with the new.
+        // written by the same statement, so the row is never Pending with the old key or settled with the new. The
+        // ExpireAt guard is the same race with a longer gap: redelivered AND settled again since the read above.
         var updated = await _context.Set<WebhookDelivery>()
             .Where(x => x.Id == deliveryId)
             .Where(x => x.Status != WebhookDeliveryStatus.Pending)
+            .Where(x => x.ExpireAt == current.ExpireAt)
             .ExecuteUpdateAsync(
                 s => s
                     .SetProperty(x => x.Status, WebhookDeliveryStatus.Pending)
@@ -222,7 +225,7 @@ internal sealed class WebhookCommandService<TContext> : IWebhookCommandService
 
         if (updated == 0)
         {
-            // A concurrent redeliver already flipped the row and owns the live executor job.
+            // A concurrent redeliver already flipped the row and owns its executor job.
             await transaction.RollbackAsync(ct);
 
             return WebhookRedeliveryResult.Rejected;

@@ -73,13 +73,14 @@ internal sealed class WebhookEndpointMonitor<TContext> : IServerTask
 
     public TimeSpan? DefaultInterval => _configuration.WebhookEndpointMonitorInterval;
 
-    public bool RerunImmediately { get; private set; }
+    // Constant: the scheduler reads it once, at startup. A release batch is followed by the next one until a pass finds
+    // nothing to do and returns null.
+    public bool RerunImmediately => true;
 
     public bool LogOnSuccess => false;
 
     public async Task<string?> ExecuteAsync(CancellationToken ct)
     {
-        RerunImmediately = false;
         _pendingNotifications.Clear();
         _pendingSignals.Clear();
 
@@ -153,16 +154,14 @@ internal sealed class WebhookEndpointMonitor<TContext> : IServerTask
             .ThenBy(x => x.Id)
             .Take(ReleaseBatchSize)
             .Select(x =>
-                new ParkedDelivery(x.Id, x.Queue))
+                new ParkedDelivery(x.Id, x.Queue, x.ExpireAt))
             .ToListAsync(ct);
-
-        RerunImmediately = parked.Count == ReleaseBatchSize;
 
         var expireAt = now + _configuration.WebhookDeliveryRetention;
         var released = 0;
         for (var i = 0; i < parked.Count; i++)
         {
-            if (!await WebhookParkedRelease.ReleaseAsync(_context, parked[i].Id, attemptCount: 0, now, expireAt, ct))
+            if (!await WebhookParkedRelease.ReleaseAsync(_context, parked[i].Id, attemptCount: 0, now, expireAt, parked[i].ExpireAt, ct))
             {
                 continue;
             }

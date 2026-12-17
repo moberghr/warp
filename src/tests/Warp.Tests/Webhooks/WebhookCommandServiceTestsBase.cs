@@ -1,6 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
+using Microsoft.Extensions.Time.Testing;
 using Shouldly;
 using Warp.Core;
 using Warp.Core.Data.Entities;
@@ -101,6 +102,36 @@ public abstract class WebhookCommandServiceTestsBase : IntegrationTestBase
 
         result.ShouldBe(WebhookRedeliveryResult.NotFound);
         (await WebhookJobCountAsync(server)).ShouldBe(0);
+    }
+
+    // ExpireAt tells an attempt of one numbering from the same-numbered attempt of the next, so every redeliver has to move
+    // it: also when the clock stands still (its ticks finer than PostgreSQL stores), or an expiry stored under a longer
+    // retention lies past the one computed now.
+    [TimedTheory]
+    [InlineData(0)]
+    [InlineData(60)]
+    public async Task Redeliver_ComputedExpiryIsNotLaterThanTheStoredOne_StillMovesItForward(int storedAheadMinutes)
+    {
+        var configuration = new WarpConfiguration();
+        var now = new DateTimeOffset(2026, 1, 2, 3, 4, 5, TimeSpan.Zero).AddTicks(1_234_567);
+        var deliveryId = await SeedDeliveryDirectAsync(WebhookDeliveryStatus.Delivered, attemptCount: 1, now.UtcDateTime + configuration.WebhookDeliveryRetention + TimeSpan.FromMinutes(storedAheadMinutes));
+
+        var expiries = new List<DateTime> { await ExpireAtAsync() };
+        for (var i = 0; i < 2; i++)
+        {
+            var command = new WebhookCommandService<TestContext>(Fixture.CreateContext(), new FakeTimeProvider(now), Options.Create(configuration), [new NoOpRedeliveryEnqueuer()]);
+            (await command.Redeliver(deliveryId, Ct)).ShouldBe(WebhookRedeliveryResult.Enqueued);
+            expiries.Add(await ExpireAtAsync());
+            await Fixture.CreateContext().Set<WebhookDelivery>()
+                .Where(x => x.Id == deliveryId)
+                .ExecuteUpdateAsync(s => s.SetProperty(x => x.Status, WebhookDeliveryStatus.Delivered), Ct);
+        }
+
+        expiries.ShouldBeInOrder(SortDirection.Ascending);
+        expiries.ShouldBeUnique();
+
+        async Task<DateTime> ExpireAtAsync() =>
+            (await Fixture.CreateContext().Set<WebhookDelivery>().Where(x => x.Id == deliveryId).Select(x => x.ExpireAt).SingleAsync(Ct)).ShouldNotBeNull();
     }
 
     [TimedFact]
@@ -288,10 +319,10 @@ public abstract class WebhookCommandServiceTestsBase : IntegrationTestBase
         return delivery.Id;
     }
 
-    private async Task<Guid> SeedDeliveryDirectAsync(WebhookDeliveryStatus status, int attemptCount)
+    private async Task<Guid> SeedDeliveryDirectAsync(WebhookDeliveryStatus status, int attemptCount, DateTime? expireAt = null)
     {
         var ctx = Fixture.CreateContext();
-        var delivery = NewDelivery(status, attemptCount, expireAt: null);
+        var delivery = NewDelivery(status, attemptCount, expireAt);
 
         ctx.Set<WebhookDelivery>().Add(delivery);
         await ctx.SaveChangesAsync(Ct);

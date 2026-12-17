@@ -42,8 +42,12 @@ internal sealed class WebhookQueryService<TContext> : IWebhookQueryService
             PageSize = filter.PageSize is > 0 ? Math.Min(filter.PageSize, MaxPageSize) : 20,
         };
 
-        return await ApplyFilter(_context.Set<WebhookDelivery>().AsNoTracking(), filter)
-            .OrderByDescending(x => x.CreatedAt)
+        var filtered = ApplyFilter(_context.Set<WebhookDelivery>().AsNoTracking(), filter);
+        var ordered = filter.LastAttemptSince is null && filter.LastAttemptUntil is null
+            ? filtered.OrderByDescending(x => x.CreatedAt)
+            : filtered.OrderByDescending(x => x.LastAttemptAt);
+
+        return await ordered
             .ThenByDescending(x => x.Id)
             .Select(x =>
                 new WebhookDeliveryListItem
@@ -260,6 +264,16 @@ internal sealed class WebhookQueryService<TContext> : IWebhookQueryService
         if (filter.Until is not null)
         {
             query = query.Where(x => x.CreatedAt <= filter.Until);
+        }
+
+        if (filter.LastAttemptSince is not null)
+        {
+            query = query.Where(x => x.LastAttemptAt >= filter.LastAttemptSince);
+        }
+
+        if (filter.LastAttemptUntil is not null)
+        {
+            query = query.Where(x => x.LastAttemptAt <= filter.LastAttemptUntil);
         }
 
         return query;

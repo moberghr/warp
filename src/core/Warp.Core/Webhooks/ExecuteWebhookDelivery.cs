@@ -9,6 +9,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Warp.Core.Adapters;
+using Warp.Core.Data;
 using Warp.Core.Data.Entities;
 using Warp.Core.Enums;
 using Warp.Core.Handlers;
@@ -184,12 +185,18 @@ internal sealed class ExecuteWebhookDeliveryHandler<TContext> : IJobHandler<Exec
         var hasRetry = attemptNumber <= delivery.RetrySchedule.Count;
         DateTime? nextAttemptAt = hasRetry ? now + delivery.RetrySchedule[attemptNumber - 1] : now;
 
+        // The subscriber may answer after the host has stopped and disposed its services (#446): the outcome is then
+        // written on this context, which must not need anything from them, or the row stays Pending and the
+        // stuck-delivery sweep sends a delivered event again. No database call. Before the claim: should it fail (the
+        // host disposed in between), no attempt has been counted, and the sweep sends this one without spending a retry.
+        LateWriteSetUp.Prepare(_context);
+
         // Claim this attempt atomically BEFORE the HTTP leg (BUG-3): two executor jobs for one delivery (a
         // stale-lease re-enqueue) both read the same (Pending, AttemptCount) and would each POST and race
         // AttemptCount. The guarded increment lets exactly one win — the loser matches zero rows and completes
         // quietly with no second POST. AttemptCount AND NextAttemptAt are stamped together so they stay
         // consistent; the persistence block below only syncs the tracked entity, it does not increment again.
-        var claimed = await TryClaimAttemptAsync(_context, delivery.Id, delivery.AttemptCount, nextAttemptAt, cancellationToken);
+        var claimed = await TryClaimAttemptAsync(_context, delivery.Id, delivery.AttemptCount, delivery.ExpireAt, nextAttemptAt, cancellationToken);
         if (!claimed)
         {
             return;
@@ -218,10 +225,16 @@ internal sealed class ExecuteWebhookDeliveryHandler<TContext> : IJobHandler<Exec
 
             // Stamps the last-attempt fields (#357) and, through the Pending guard, locks the row against a
             // concurrent Cancel: a delivery cancelled while this attempt was in flight stays Cancelled — no retry
-            // is scheduled and no outcome is written over it.
+            // is scheduled and no outcome is written over it. The attempt guard keeps the outcome to the attempt it
+            // belongs to: an attempt that outlived its host (#446) may answer after the stuck-delivery sweep has
+            // started a later one, and must not settle that one. ExpireAt tells apart two attempts with the same number:
+            // it is written only at send and by what restarts the numbering (a redeliver, a parked release). Not
+            // NextAttemptAt: the sweep moves it before any new attempt, and a late 2xx must still be recorded then.
             var stillPending = await _context.Set<WebhookDelivery>()
                 .Where(x => x.Id == delivery.Id)
                 .Where(x => x.Status == WebhookDeliveryStatus.Pending)
+                .Where(x => x.AttemptCount == attemptNumber)
+                .Where(x => x.ExpireAt == delivery.ExpireAt)
                 .ExecuteUpdateAsync(
                     s => s
                         .SetProperty(x => x.LastAttemptAt, attemptedAt)
@@ -232,7 +245,7 @@ internal sealed class ExecuteWebhookDeliveryHandler<TContext> : IJobHandler<Exec
             if (stillPending == 0)
             {
                 await transaction.RollbackAsync(cancellationToken);
-                _logger.LogInformation("Webhook delivery {DeliveryId} was cancelled during attempt {Attempt}; its outcome is not recorded.", delivery.Id, attemptNumber);
+                _logger.LogInformation("Webhook delivery {DeliveryId} was cancelled or moved on to a later attempt during attempt {Attempt}; its outcome is not recorded.", delivery.Id, attemptNumber);
 
                 return;
             }
@@ -369,6 +382,13 @@ internal sealed class ExecuteWebhookDeliveryHandler<TContext> : IJobHandler<Exec
         {
             // Another executor created it first — exactly what was needed.
         }
+        catch (ObjectDisposedException exception)
+        {
+            // The subscriber answered after the host stopped and disposed its services (#446): no scope can be opened.
+            // The outcome is still written on this attempt's prepared context; with no endpoint row the delivery ends
+            // Exhausted rather than Parked. Letting this escape left it Pending, and the sweep sent it again.
+            _logger.LogWarning(exception, "Could not create the endpoint row for webhook group {GroupName}; the host has stopped", groupName);
+        }
     }
 
     // A tracked success recovers a Failing endpoint, and the endpoint monitor then releases its parked deliveries.
@@ -455,15 +475,17 @@ internal sealed class ExecuteWebhookDeliveryHandler<TContext> : IJobHandler<Exec
 
     // Atomically claims one delivery attempt: increments AttemptCount (and stamps NextAttemptAt for the retry
     // this attempt will schedule on failure, so the two columns stay consistent) only while the row is still
-    // Pending and still carries the AttemptCount this executor loaded. Exactly one of N concurrent executors
+    // Pending and still carries the AttemptCount and ExpireAt this executor loaded (a redeliver in between restarts
+    // the count and moves ExpireAt; its own job makes that attempt). Exactly one of N concurrent executors
     // for the same (Pending, AttemptCount) matches a row (returns true); the losers match zero rows (return
     // false) and complete quietly. Internal + static so the concurrency guard is testable directly.
-    internal static async Task<bool> TryClaimAttemptAsync(DbContext context, Guid deliveryId, int loadedAttemptCount, DateTime? nextAttemptAt, CancellationToken ct)
+    internal static async Task<bool> TryClaimAttemptAsync(DbContext context, Guid deliveryId, int loadedAttemptCount, DateTime? loadedExpireAt, DateTime? nextAttemptAt, CancellationToken ct)
     {
         var claimed = await context.Set<WebhookDelivery>()
             .Where(x => x.Id == deliveryId)
             .Where(x => x.Status == WebhookDeliveryStatus.Pending)
             .Where(x => x.AttemptCount == loadedAttemptCount)
+            .Where(x => x.ExpireAt == loadedExpireAt)
             .ExecuteUpdateAsync(
                 s => s
                     .SetProperty(x => x.AttemptCount, x => x.AttemptCount + 1)

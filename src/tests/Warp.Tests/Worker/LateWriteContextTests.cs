@@ -5,6 +5,7 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Shouldly;
 using Warp.Core;
+using Warp.Core.CircuitBreaker;
 using Warp.Core.Data;
 using Warp.Core.Data.Entities;
 using Warp.Core.Data.Queries;
@@ -111,7 +112,41 @@ public abstract class LateWriteContextTestsBase : IAsyncLifetime
         (await context.Set<ErrorOccurrence>().CountAsync(ct)).ShouldBe(failedAndCancelled ? 1 : 0);
     }
 
-    private ServiceProvider BuildProvider()
+    // The circuit breaker reads its row before the handler and writes after it: for a handler that outlived its host,
+    // on a context opened while the provider was alive and used after it was disposed. An insert (no row yet) needs
+    // what a read never made.
+    [TimedTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CircuitBreakerStore_OpenedBeforeTheProviderIsDisposed_CountsAFailureAfter(bool rowExists)
+    {
+        var ct = Xunit.TestContext.Current.CancellationToken;
+        if (rowExists)
+        {
+            await using var seed = _fixture.CreateContext();
+            seed.Set<CircuitBreakerState>().Add(new CircuitBreakerState { GroupKey = "late", FailureCount = 1, LastFailureAt = DateTime.UtcNow });
+            await seed.SaveChangesAsync(ct);
+        }
+
+        AsyncServiceScope scope;
+        ICircuitBreakerStore store;
+        await using (var provider = BuildProvider(x => x.AddCircuitBreaker()))
+        {
+            scope = provider.CreateAsyncScope();
+            store = scope.ServiceProvider.GetRequiredService<ICircuitBreakerStore>();
+            await store.GetAsync("late", ct);
+        }
+
+        // Act
+        await store.RecordFailureAsync("late", threshold: 5, TimeSpan.FromMinutes(1), DateTime.UtcNow, ct);
+        await scope.DisposeAsync();
+
+        // Assert
+        await using var context = _fixture.CreateContext();
+        (await context.Set<CircuitBreakerState>().Where(x => x.GroupKey == "late").Select(x => x.FailureCount).SingleAsync(ct)).ShouldBe(rowExists ? 2 : 1);
+    }
+
+    private ServiceProvider BuildProvider(Action<WarpServerBuilder<TestContext>>? configure = null)
     {
         using var probe = _fixture.CreateContext();
         var connectionString = probe.Database.GetConnectionString()!;
@@ -149,6 +184,8 @@ public abstract class LateWriteContextTestsBase : IAsyncLifetime
             {
                 config.UseSqlServer();
             }
+
+            configure?.Invoke(config);
         });
 
         return services.BuildServiceProvider();

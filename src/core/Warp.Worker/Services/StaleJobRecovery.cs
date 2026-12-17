@@ -309,9 +309,6 @@ internal sealed class StaleJobRecovery<TContext> : IServerTask
             ? null
             : await _context.Database.BeginTransactionAsync(ct);
 
-        // Executor-job states that mean a stuck-looking delivery still has live work in flight.
-        State[] liveJobStates = [State.Enqueued, State.Scheduled, State.Awaiting, State.Processing];
-
         var recovered = 0;
         foreach (var row in stuck)
         {
@@ -320,16 +317,8 @@ internal sealed class StaleJobRecovery<TContext> : IServerTask
             // would cost a duplicate (at-least-once) attempt. The payload-substring match is a heuristic
             // (the serialized job carries the delivery id); the executor's attempt claim remains the
             // correctness backstop should it ever miss.
-            var idText = row.Id.ToString();
             var queue = _webhookBehavior.ResolveQueue(row.Queue, _configuration);
-            var hasLiveJob = await _context.Set<Job>()
-                .Where(x => x.Queue == queue)
-                .Where(x => liveJobStates.Contains(x.CurrentState))
-                .Where(x => x.Message != null)
-                .Where(x => x.Message!.Contains(idText))
-                .AnyAsync(ct);
-
-            if (hasLiveJob)
+            if (await HasLiveExecutorJobAsync(row.Id, queue, ct))
             {
                 continue;
             }
@@ -372,6 +361,24 @@ internal sealed class StaleJobRecovery<TContext> : IServerTask
         }
 
         return recovered;
+    }
+
+    private Task<bool> HasLiveExecutorJobAsync(Guid deliveryId, string queue, CancellationToken ct) =>
+        LiveExecutorJobs(_context, deliveryId, queue).AnyAsync(ct);
+
+    // Executor-job states that mean a stuck-looking delivery still has live work in flight. Only Warp's own executor jobs: an application may have a job of its own that carries the delivery id on this queue, and
+    // one that waits (Scheduled, Awaiting) would keep the delivery from ever being recovered.
+    internal static IQueryable<Job> LiveExecutorJobs(DbContext context, Guid deliveryId, string queue)
+    {
+        State[] liveJobStates = [State.Enqueued, State.Scheduled, State.Awaiting, State.Processing];
+        var idText = deliveryId.ToString();
+
+        return context.Set<Job>()
+            .Where(x => x.Queue == queue)
+            .Where(x => liveJobStates.Contains(x.CurrentState))
+            .Where(x => EF.Functions.Like(x.Type!, WebhookExecutorJobs.TypePattern))
+            .Where(x => x.Message != null)
+            .Where(x => x.Message!.Contains(idText));
     }
 
     /// <summary>
