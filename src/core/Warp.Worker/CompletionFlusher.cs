@@ -389,5 +389,16 @@ internal sealed class CompletionFlusher<TContext> : IDisposable
             _notificationTransport,
             [new Notification(NotificationKind.JobFinalized, FinalizedParentsPayload.Encode(flushed.Parents, flushed.Settled))],
             cancellationToken);
+
+        // Jobs a stopping worker handed back without running them (NeverStartedHandBack): a row modified into
+        // Enqueued is announced by its writer (rule 6.3). Not through the token: the host has stopped by then.
+        if (flushed.HandedBackQueues is { Count: > 0 } queues)
+        {
+            await NotificationDispatch.DispatchAsync(
+                [.. queues.Select(x => new Notification(NotificationKind.JobEnqueued, x))],
+                _signals,
+                _notificationTransport,
+                CancellationToken.None);
+        }
     }
 }

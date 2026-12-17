@@ -20,6 +20,7 @@ Warp uses a **sliding invisibility timeout** to detect and recover from worker/s
 - **Long-running jobs are safe**: The keep-alive refreshes continuously, so a job running for hours won't be falsely requeued.
 - **Concurrent safety**: Row locking prevents multiple health managers from double-requeuing the same job.
 - **A pending cancel or delete is settled, not requeued**: a stale job that an operator had asked to stop ends `Failed` (a cancel, counted under `stats:failed-cancelled`) or `Deleted` (a delete). See [Job Cancellation](/docs/features/cancellation).
+- **A job that never started is not left for recovery**: when a server stops after a worker took a job but before its handler started, the worker puts it back to `Enqueued` at once, counted nowhere, so a [NoRestart](../features/no-restart.md#a-job-that-never-started) job is not failed for a run that never happened. Recovery takes it only if that write fails.
 - **Recovered jobs are picked up immediately**: a requeue announces itself like any other enqueue, so a worker is woken as soon as the recovery transaction commits rather than waiting out its polling backoff (up to `MaxPollingInterval`, which `UseDatabasePush()` raises to 5 minutes).
 
 ## Configuration

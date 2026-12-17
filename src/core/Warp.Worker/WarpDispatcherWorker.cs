@@ -349,10 +349,25 @@ public class WarpDispatcherWorker<TContext> : BackgroundService
         {
             // The host stopped, gave up on the handler before this job and disposed its services, so this one's
             // handler cannot be built (#446), or a behaviour before the handler could not read its store any more.
-            // It never ran: not a failure. The row stays Processing.
+            // It never ran: not a failure. The job is handed back to the queue (NeverStartedHandBack, lockstep with
+            // WarpWorkerService, rule 8.33); should the group's write fail, the row stays Processing for stale job recovery.
+            // Only while the host stops: this worker then claims nothing more, so a job is handed back at most once per
+            // stop and cannot loop. Without the stop the row stays Processing, as it always did.
             // Not when a behaviour had already decided the job before an outer one threw (a skip, a rate limit's slot, a
             // mutex's requeue): the failure arm writes that, as on a running host. Retry's answer to this exception is no such decision.
-            _logger.LogInformation("Not running job {id}: the host has stopped; stale job recovery requeues it", job.Id);
+            if (cancellationToken.IsCancellationRequested)
+            {
+                _logger.LogInformation("Not running job {id}: the host has stopped; it goes back to the queue", job.Id);
+                monitoring.Dispose();
+
+                var handBack = NeverStartedHandBack.Apply(job, _workerId, _timeProvider.GetUtcNow().UtcDateTime, _configuration.JobExpirationTimeout);
+                var logs = CollectLogs([handBack.Log], logCollector, progressCollector, processingLog).ToArray();
+                await AddCompletionAsync(new PendingCompletion(job, owner, [], logs, IfCancelled: handBack.IfCancelled, HandedBack: true), cancellationToken);
+            }
+            else
+            {
+                _logger.LogInformation("Not running job {id}: its handler could not be built; stale job recovery takes it over", job.Id);
+            }
         }
         catch (Exception e) when (!handlerReturned && jobCts.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
         {
