@@ -30,6 +30,10 @@ for (const pg of pages) {
             await page.addInitScript((t: string) => {
                 localStorage.setItem("warp:theme", t);
             }, theme);
+            // Pin the search box's shortcut hint (lib/shortcut.ts), as screenshots.spec.ts does.
+            await page.addInitScript(() => {
+                Object.defineProperty(navigator, "platform", { get: () => "MacIntel" });
+            });
 
             await page.goto(`/warp${pg.path}?demo`);
             await page.locator("h1").first().waitFor({ timeout: 10000 });

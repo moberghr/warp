@@ -84,6 +84,11 @@ for (const pg of pages) {
       await page.addInitScript((t: string) => {
         localStorage.setItem('warp:theme', t);
       }, theme);
+      // The search box names the shortcut for the platform it runs on (lib/shortcut.ts). Pin it, so
+      // the published set reads the same whichever machine captured it.
+      await page.addInitScript(() => {
+        Object.defineProperty(navigator, 'platform', { get: () => 'MacIntel' });
+      });
 
       // Build the URL with demo param (and login param for login page)
       const isLogin = pg.name === '11-login';
