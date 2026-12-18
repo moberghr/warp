@@ -135,10 +135,12 @@ builder.Services.AddWarpServer<AppDbContext>(options =>
 ### 5. Add the dashboard (optional)
 
 ```csharp
-app.MapWarpDashboard("/warp");
+app.MapWarpDashboard("/warp");   // open: for local use
 ```
 
-The dashboard is a set of routed endpoints, so gate it with your own authorization policy:
+Without a gate the dashboard is open to anyone who can reach the application, and anyone who can open it can
+delete, requeue and pause jobs. The dashboard is a set of routed endpoints, so gate it with your own
+authorization policy:
 
 ```csharp
 app.MapWarpDashboard("/warp").RequireAuthorization("WarpDashboard");

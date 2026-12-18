@@ -67,6 +67,16 @@ internal static class WarpSpaEndpoints
 
         var html = await RenderIndexHtml(options, hasLogin, context.RequestAborted);
 
+        // The dashboard is not meant to be shown inside another page's frame. frame-ancestors is what current
+        // browsers read; X-Frame-Options covers the ones that predate it. A policy the host already sent is kept:
+        // a second Content-Security-Policy header is enforced alongside it, not instead of it.
+        var headers = context.Response.Headers;
+        headers.Append(HeaderNames.ContentSecurityPolicy, "frame-ancestors 'none'");
+        if (!headers.ContainsKey(HeaderNames.XFrameOptions))
+        {
+            headers.XFrameOptions = "DENY";
+        }
+
         return Results.Content(html, "text/html", Encoding.UTF8);
     }
 

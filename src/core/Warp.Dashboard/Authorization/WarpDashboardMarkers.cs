@@ -39,5 +39,13 @@ internal sealed class WarpDashboardCookiePath
 /// </remarks>
 internal sealed class WarpDashboardGate
 {
+    private int _ungatedWarningClaimed;
+
     public bool ReplacedByHostPolicy { get; set; }
+
+    /// <summary>
+    /// True for the first caller only: the warning about an endpoint with no authorization decision is logged once
+    /// per dashboard, however often its endpoints are built.
+    /// </summary>
+    public bool ClaimUngatedWarning() => Interlocked.Exchange(ref _ungatedWarningClaimed, 1) == 0;
 }
