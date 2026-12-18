@@ -16,6 +16,7 @@ internal sealed class OperationNameResolver
 {
     internal const string OtherOperation = "{other}";
     internal const string IdPlaceholder = "{id}";
+    internal const int OpaqueTokenMinLength = 24;
 
     private readonly ILogger<OperationNameResolver> _logger;
     private readonly ConcurrentDictionary<string, HeuristicGuard> _guards = new(StringComparer.OrdinalIgnoreCase);
@@ -91,8 +92,17 @@ internal sealed class OperationNameResolver
             return true;
         }
 
-        return segment.Length > 0 && segment.All(char.IsDigit);
+        return (segment.Length > 0 && segment.All(char.IsDigit)) || IsOpaqueToken(segment);
     }
+
+    // A long segment of nothing but letters and digits, both present (a hex id, a token), names one resource or caller,
+    // never an operation: every such value would otherwise be an operation of its own until the cap, and the name is
+    // stored and tagged on meters. A route word, a version (v2), a short code or a slug (it has separators) is kept.
+    private static bool IsOpaqueToken(string segment)
+        => segment.Length >= OpaqueTokenMinLength
+            && segment.All(char.IsAsciiLetterOrDigit)
+            && segment.Any(char.IsAsciiDigit)
+            && segment.Any(char.IsAsciiLetter);
 
     /// <summary>
     /// Bounded distinct-value guard for one adapter's heuristic-derived operation names. Mirrors the
