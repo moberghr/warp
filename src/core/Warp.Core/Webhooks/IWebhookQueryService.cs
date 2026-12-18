@@ -205,9 +205,17 @@ public sealed class WebhookDeliveryDetail
 
     public string EventId { get; set; } = string.Empty;
 
+    /// <summary>
+    /// The receiver URL with its user-info, query string and fragment replaced by <c>***</c>
+    /// (<c>https://***@host/path?***</c>); scheme, host, port and path are kept. Delivery uses the stored URL, unchanged.
+    /// </summary>
     public string Url { get; set; } = string.Empty;
 
-    /// <summary>Per-delivery headers as a JSON object with <c>Authorization</c>-class values redacted to <c>***</c>.</summary>
+    /// <summary>
+    /// Per-delivery headers as a JSON object. The value of each header that <see cref="WarpWebhookOptions.RedactedHeaders"/>
+    /// names, or whose name contains one of <see cref="WarpWebhookOptions.RedactedHeaderNameParts"/>, is replaced by
+    /// <c>***</c>.
+    /// </summary>
     public string? HeadersJson { get; set; }
 
     public string? GroupName { get; set; }

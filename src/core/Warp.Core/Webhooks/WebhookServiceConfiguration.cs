@@ -74,6 +74,8 @@ public static class WebhookServiceConfiguration
             x.DeduplicateByEventId |= options.DeduplicateByEventId;
         });
 
+        ConfigureReadRedaction(builder.Services, options);
+
         // Only an explicit setting configures the policy, so a later AddWebhooks call that does not mention it never
         // undoes an opt-out (or an opt-in) made earlier.
         if (options.PublicAddressesOnlySet is { } publicAddressesOnly)
@@ -82,6 +84,28 @@ public static class WebhookServiceConfiguration
         }
 
         return builder;
+    }
+
+    // A set left at its default is not applied, so a later AddWebhooks call that does not touch it keeps what an
+    // earlier call set; a changed set replaces the process's set whole (that is how a host removes a default).
+    private static void ConfigureReadRedaction(IServiceCollection services, WarpWebhookOptions options)
+    {
+        if (options.RedactedHeaders.Any(string.IsNullOrWhiteSpace) || options.RedactedHeaderNameParts.Any(string.IsNullOrWhiteSpace))
+        {
+            throw new InvalidOperationException("AddWebhooks: RedactedHeaders and RedactedHeaderNameParts must not contain empty entries.");
+        }
+
+        if (!options.RedactedHeaders.SetEquals(WebhookReadRedaction.DefaultNames))
+        {
+            var names = options.RedactedHeaders.ToArray();
+            services.Configure<WebhookReadRedaction>(x => x.ReplaceNames(names));
+        }
+
+        if (!options.RedactedHeaderNameParts.SetEquals(WebhookReadRedaction.DefaultNameParts))
+        {
+            var parts = options.RedactedHeaderNameParts.ToArray();
+            services.Configure<WebhookReadRedaction>(x => x.ReplaceNameParts(parts));
+        }
     }
 }
 
@@ -107,6 +131,25 @@ public sealed class WarpWebhookOptions
     /// <c>AddWorkerGroup</c>. A server also uses it for deliveries sent before 8.2, which carry no queue.
     /// </summary>
     public string? Queue { get; set; }
+
+    /// <summary>
+    /// Header names whose stored value every read of a delivery in this process shows as <c>***</c> (the dashboard's
+    /// delivery detail and <see cref="IWebhookQueryService.GetDeliveryDetail"/>), compared ignoring case. Defaults to
+    /// <c>Authorization</c>, <c>Proxy-Authorization</c>, <c>Cookie</c>, <c>Set-Cookie</c> and <c>X-Api-Key</c>. Add a
+    /// name with <c>Add</c>; replace the list with <c>Clear</c> and then <c>Add</c>. A header is hidden when this set
+    /// names it OR its name contains one of <see cref="RedactedHeaderNameParts"/>. Applies per process: set it where the
+    /// dashboard runs. Reads only: the attempt sends the stored value unchanged.
+    /// </summary>
+    public ISet<string> RedactedHeaders { get; } = new HashSet<string>(WebhookReadRedaction.DefaultNames, StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Name fragments: a stored header whose name contains one of them, ignoring case, is shown as <c>***</c> on every
+    /// read, like the names in <see cref="RedactedHeaders"/>. Defaults to <c>authorization</c>, <c>token</c>,
+    /// <c>secret</c>, <c>key</c>, <c>password</c>, <c>signature</c>, <c>cookie</c> and <c>credential</c>, so
+    /// <c>X-Auth-Token</c>, <c>Api-Key</c> or <c>X-Webhook-Secret</c> are hidden without being listed. Add or
+    /// <c>Clear</c> it like <see cref="RedactedHeaders"/>.
+    /// </summary>
+    public ISet<string> RedactedHeaderNameParts { get; } = new HashSet<string>(WebhookReadRedaction.DefaultNameParts, StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
     /// When <see langword="true"/>, deliveries this process sends with a <c>Group</c> track their endpoint's health

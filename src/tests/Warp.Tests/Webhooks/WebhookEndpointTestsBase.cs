@@ -309,6 +309,47 @@ public abstract class WebhookEndpointTestsBase : IAsyncLifetime
         }
     }
 
+    [TimedFact]
+    public async Task GetWebhookRoutes_DeliveryWithASecretAndHiddenHeaders_NoResponseCarriesTheirValues()
+    {
+        // The signing secret is never returned by a route (only HasSecret), nor is a hidden header's value: checked on
+        // the raw response text, so no field of any read can carry them unnoticed. The detail's URL drops its query.
+        var deliveryId = await SeedDeliveryAsync(
+            "order.created",
+            WebhookDeliveryStatus.Exhausted,
+            secret: "whsec_value-1",
+            headersJson: "{\"X-Auth-Token\":\"tok-value-2\"}",
+            url: "https://hooks.example.test/in?key=url-value-3");
+
+        var (app, client) = await CreateEndpointHost();
+        try
+        {
+            string[] routes =
+            [
+                $"/warp/api/webhooks/{deliveryId}",
+                "/warp/api/webhooks",
+                "/warp/api/webhooks/groups",
+                "/warp/api/webhooks/summary",
+                "/warp/api/webhooks/history",
+            ];
+
+            foreach (var route in routes)
+            {
+                var body = await client.GetStringAsync(route, Ct);
+
+                body.ShouldNotContain("whsec_value-1");
+                body.ShouldNotContain("tok-value-2");
+            }
+
+            (await client.GetStringAsync($"/warp/api/webhooks/{deliveryId}", Ct)).ShouldNotContain("url-value-3");
+        }
+        finally
+        {
+            client.Dispose();
+            await app.DisposeAsync();
+        }
+    }
+
     private async Task<(WebApplication App, HttpClient Client)> CreateEndpointHost(bool registerEnqueuer = false)
     {
         var builder = WebApplication.CreateBuilder();
@@ -365,7 +406,8 @@ public abstract class WebhookEndpointTestsBase : IAsyncLifetime
         WebhookDeliveryStatus status,
         int attemptCount = 0,
         string? secret = null,
-        string? headersJson = null)
+        string? headersJson = null,
+        string url = "https://example.test/hook")
     {
         var ctx = _fixture.CreateContext();
         var delivery = new WebhookDelivery
@@ -373,7 +415,7 @@ public abstract class WebhookEndpointTestsBase : IAsyncLifetime
             Id = Guid.NewGuid(),
             EventType = eventType,
             EventId = Guid.NewGuid().ToString(),
-            Url = "https://example.test/hook",
+            Url = url,
             HeadersJson = headersJson,
             PayloadJson = "{\"order\":42}",
             SigningMode = WebhookSigning.None,

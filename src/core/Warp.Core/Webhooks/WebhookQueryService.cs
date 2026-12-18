@@ -1,4 +1,3 @@
-using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Warp.Core.Data.Entities;
 using Warp.Core.Enums;
@@ -7,10 +6,11 @@ namespace Warp.Core.Webhooks;
 
 /// <summary>
 /// <see cref="IWebhookQueryService"/> over the user's <typeparamref name="TContext"/>. List/summary use
-/// <c>.Select()</c> projections (§6.4); the single-row detail loads the row then redacts in memory (the
-/// <c>Authorization</c>-class header redaction is a JSON parse that has no EF translation). Redaction is
-/// unconditional — the per-delivery <see cref="WebhookDelivery.Secret"/> value never leaves the service
-/// and the header denylist values are replaced with <c>***</c> (§1.2).
+/// <c>.Select()</c> projections (§6.4); the single-row detail loads the row then masks in memory (the header
+/// rule is a JSON parse that has no EF translation). Masking is unconditional: the per-delivery
+/// <see cref="WebhookDelivery.Secret"/> value never leaves the service, the values of the headers
+/// <see cref="WebhookReadRedaction"/> hides are replaced with <c>***</c>, and the detail's URL keeps scheme, host
+/// and path only (§1.2).
 /// </summary>
 internal sealed class WebhookQueryService<TContext> : IWebhookQueryService
     where TContext : DbContext
@@ -24,12 +24,19 @@ internal sealed class WebhookQueryService<TContext> : IWebhookQueryService
 
     private readonly DbContext _context;
     private readonly TimeProvider _timeProvider;
+    private readonly WebhookReadRedaction _redaction;
 
     // The Warp context (rule 2.14): AddWarp passes IWarpContext.Context, which is not a TContext.
     internal WebhookQueryService(DbContext context, TimeProvider timeProvider)
+        : this(context, timeProvider, WebhookReadRedaction.Default)
+    {
+    }
+
+    internal WebhookQueryService(DbContext context, TimeProvider timeProvider, WebhookReadRedaction redaction)
     {
         _context = context;
         _timeProvider = timeProvider;
+        _redaction = redaction;
     }
 
     public async Task<PagedList<WebhookDeliveryListItem>> GetDeliveries(WebhookDeliveryFilter filter, CancellationToken ct = default)
@@ -319,8 +326,8 @@ internal sealed class WebhookQueryService<TContext> : IWebhookQueryService
             Id = row.Id,
             EventType = row.EventType,
             EventId = row.EventId,
-            Url = row.Url,
-            HeadersJson = RedactHeaders(row.HeadersJson),
+            Url = WebhookReadRedaction.MaskUrl(row.Url),
+            HeadersJson = _redaction.RedactHeaders(row.HeadersJson),
             GroupName = row.GroupName,
             Reference = row.Reference,
             PayloadJson = row.PayloadJson,
@@ -383,59 +390,5 @@ internal sealed class WebhookQueryService<TContext> : IWebhookQueryService
         }
 
         return summary;
-    }
-
-    private static string? RedactHeaders(string? headersJson) => WebhookHeaderRedaction.Redact(headersJson);
-}
-
-/// <summary>
-/// Non-generic header redaction shared by every closed <see cref="WebhookQueryService{TContext}"/> (a
-/// static denylist on the generic type would not be shared across close constructions — S2743). Mirrors
-/// the adapters' default header denylist (<c>WarpAdapterOptions.RedactedHeaders</c>): these values render
-/// redacted on every read surface regardless of what the host stored on the delivery row.
-/// </summary>
-internal static class WebhookHeaderRedaction
-{
-    private const string RedactedValue = "***";
-
-    private static readonly HashSet<string> SensitiveHeaders = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "Authorization",
-        "Proxy-Authorization",
-        "Cookie",
-        "Set-Cookie",
-        "X-Api-Key",
-    };
-
-    // Redacts Authorization-class values inside the stored headers JSON object. On a malformed blob the
-    // whole value is dropped rather than risk leaking an un-redacted secret header verbatim.
-    internal static string? Redact(string? headersJson)
-    {
-        if (string.IsNullOrWhiteSpace(headersJson))
-        {
-            return null;
-        }
-
-        Dictionary<string, string>? headers;
-        try
-        {
-            headers = JsonSerializer.Deserialize<Dictionary<string, string>>(headersJson);
-        }
-        catch (JsonException)
-        {
-            return null;
-        }
-
-        if (headers is null || headers.Count == 0)
-        {
-            return null;
-        }
-
-        foreach (var key in headers.Keys.Where(SensitiveHeaders.Contains).ToArray())
-        {
-            headers[key] = RedactedValue;
-        }
-
-        return JsonSerializer.Serialize(headers);
     }
 }
