@@ -209,11 +209,28 @@ public class WarpConfiguration
     public int? ErrorGroupRetentionCount { get; set; }
 
     /// <summary>
-    /// Cardinality guard (§8.29): the max distinct <c>ErrorGroup</c>s per source (per source+application when
-    /// app-sliced). Beyond this, new fingerprints collapse into a per-source <c>{other}</c> group — critical for
-    /// the client source, fed from the public ingest endpoint (§8.27).
+    /// Cardinality guard (§8.29): the max distinct <c>ErrorGroup</c>s per source, and for the client source (fed from
+    /// the public ingest endpoint, §8.27) per application, so one frontend's errors never take another's places.
+    /// Beyond this, new fingerprints collapse into a per-source <c>{other}</c> group.
     /// </summary>
     public int MaxDistinctErrorGroups { get; set; } = 2000;
+
+    /// <summary>
+    /// The max number of frontend applications that hold client issues (§8.29). A browser names its own application,
+    /// so this bounds the client issues to this many times <see cref="MaxDistinctErrorGroups"/>: once reached, the new
+    /// errors of an application that holds none fold into the client <c>{other}</c> group (counted). An application
+    /// frees its place when its last issue expires (<see cref="ErrorGroupRetention"/>). Default 50, the number of
+    /// frontend names one process accepts.
+    /// </summary>
+    public int MaxClientIssueApplications { get; set; } = 50;
+
+    /// <summary>
+    /// The max number of new client issues one frontend application may open per minute, per server running the
+    /// error grouping (§8.29). The rest of that minute's new browser errors fold into the client <c>{other}</c> group
+    /// (counted) without taking a place; their next occurrence after the minute opens their issue. Keeps a burst of
+    /// new error names from filling an application's <see cref="MaxDistinctErrorGroups"/> places. Zero or less: no limit.
+    /// </summary>
+    public int MaxNewClientIssuesPerMinute { get; set; } = 10;
 
     /// <summary>Store a raw, truncated sample (message + top frames) on each <c>ErrorGroup</c> for debugging (§1.2). Off ⇒ Title (normalized) only.</summary>
     public bool CaptureErrorSamples { get; set; } = true;

@@ -115,9 +115,11 @@ public static class WarpClientObservabilityEndpoints
         ApplyCors(ctx, frontends);
 
         // Rate-limit per CALLER IP, BEFORE the body read/parse: origin, name and key are all the caller's word, so the IP
-        // is the only meaningful abuse dimension. One token per request bounds floods of refused posts cheaply.
+        // is the only meaningful abuse dimension. One token per request bounds floods of refused posts cheaply. The
+        // address is the connection's: behind a proxy the host's forwarded-headers middleware sets it (we never read
+        // X-Forwarded-For ourselves); IPv6 callers share their /64.
         var limiter = ctx.RequestServices.GetRequiredService<ClientIngestRateLimiter>();
-        var rateKey = ctx.Connection.RemoteIpAddress?.ToString() ?? "unknown";
+        var rateKey = ClientIngestRateLimiter.Key(ctx.Connection.RemoteIpAddress);
         if (!limiter.TryAcquire(rateKey, 1))
         {
             return Reject(ctx, ClientIngestRejection.RateLimited, StatusCodes.Status429TooManyRequests);
@@ -187,6 +189,7 @@ public static class WarpClientObservabilityEndpoints
         var release = FitsWhole(KeptWhole(ReadString(envelope.Release), urls), 128);
 
         var recorder = ctx.RequestServices.GetService<IClientEventRecorder>();
+        var budget = ctx.RequestServices.GetRequiredKeyedService<ClientIngestRateLimiter>(ClientIngestRateLimiter.ApplicationBudgetKey);
         var time = ctx.RequestServices.GetRequiredService<TimeProvider>();
         var now = time.GetUtcNow().UtcDateTime;
 
@@ -226,6 +229,15 @@ public static class WarpClientObservabilityEndpoints
             // Switched off on purpose, so not a drop: an older cached script still sends them.
             if (record.Type == ClientEventType.Request && !options.CaptureRequests)
             {
+                continue;
+            }
+
+            // Rows stored per application and minute are bounded, whoever sends them: past the budget an event is dropped and counted.
+            if (recorder is not null && !budget.TryAcquire(application, 1))
+            {
+                WarpTelemetry.ClientEventsDropped.Add(1);
+                DroppedRecordCounters.Track(DropPipeline.Client, 1);
+
                 continue;
             }
 

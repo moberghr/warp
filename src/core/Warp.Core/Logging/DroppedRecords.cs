@@ -24,6 +24,13 @@ public enum DropPipeline
     /// (<c>CounterAggregator</c>, <c>StatisticRollup</c>). Counted per key, not per record.
     /// </summary>
     Statistics = 5,
+
+    /// <summary>
+    /// Error occurrences folded into their source's <c>{other}</c> issue instead of an issue of their own, because a
+    /// cap on issues was reached (§8.29). Counted per occurrence (they are still counted in <c>{other}</c>), written by
+    /// <c>ErrorGroupAggregator</c> in its own save rather than through <see cref="DroppedRecordCounters"/>.
+    /// </summary>
+    Issues = 6,
 }
 
 /// <summary>
@@ -38,7 +45,7 @@ public enum DropPipeline
 public static class DroppedRecordCounters
 {
     // Indexed by (int)DropPipeline - 1.
-    private static readonly long[] Counts = new long[5];
+    private static readonly long[] Counts = new long[6];
 
     /// <summary>Record <paramref name="count"/> drops for <paramref name="pipeline"/>. Non-blocking; safe to call on the drop path.</summary>
     public static void Track(DropPipeline pipeline, long count)

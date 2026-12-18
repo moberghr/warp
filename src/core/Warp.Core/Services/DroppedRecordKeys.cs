@@ -20,6 +20,7 @@ internal static class DroppedRecordKeys
         DropPipeline.Client => "client",
         DropPipeline.Bridge => "bridge",
         DropPipeline.Statistics => "statistics",
+        DropPipeline.Issues => "issues",
         _ => "unknown",
     };
 

@@ -1,27 +1,35 @@
 using System.Collections.Concurrent;
+using System.Net;
+using System.Net.Sockets;
 
 namespace Warp.Core.ClientObservability;
 
 /// <summary>
-/// Per-caller-IP fixed-window rate limiter for the public browser ingest endpoint (§8.27) — a spam guard, not
+/// Per-caller fixed-window rate limiter for the public browser ingest endpoint (§8.27) — a spam guard, not
 /// a precise limiter. Deliberately IN-MEMORY: the ingest path must never touch the database (that would defeat
 /// the point of a lossy diagnostics firehose), so this is not the DB-backed cluster limiter.
 /// <para>
-/// The tracking table is itself bounded: keyed on caller IP (attacker-controlled on a public endpoint), it
-/// could otherwise grow one entry per distinct source address forever (an IP rotation → OOM). At the
-/// <c>maxTrackedKeys</c> cap it first prunes windows whose minute has elapsed; if still full it fails closed
-/// (rate-limits the new caller) rather than leak memory — the same "trust nothing client-controlled to be
-/// bounded" stance as the cardinality guard.
+/// A caller is its address as <see cref="Key"/> gives it: IPv4 whole, IPv6 by its /64. The tracking table is
+/// bounded: at <c>maxTrackedKeys</c> it first prunes windows whose minute has elapsed, then drops the callers
+/// seen least recently, down to 90% of the cap. A full table therefore never refuses a new caller; dropping a
+/// caller only starts its count again.
 /// </para>
 /// </summary>
 public sealed class ClientIngestRateLimiter
 {
+    /// <summary>
+    /// The service key of the second instance, which counts events per application rather than requests per caller
+    /// (<see cref="WarpClientObservabilityOptions.MaxEventsPerApplicationPerMinute"/>).
+    /// </summary>
+    public const string ApplicationBudgetKey = "warp:client-application-events";
+
     private const int DefaultMaxTrackedKeys = 100_000;
 
     private readonly int _perMinute;
     private readonly int _maxTrackedKeys;
     private readonly TimeProvider _time;
     private readonly ConcurrentDictionary<string, Window> _windows = new(StringComparer.Ordinal);
+    private readonly Lock _evictGate = new();
 
     public ClientIngestRateLimiter(int perMinute, TimeProvider time, int maxTrackedKeys = DefaultMaxTrackedKeys)
     {
@@ -30,27 +38,50 @@ public sealed class ClientIngestRateLimiter
         _time = time;
     }
 
-    /// <summary>Tries to admit <paramref name="count"/> events for <paramref name="key"/>; false once the per-minute cap is exceeded in the current window, or when the (bounded) tracking table is full of live callers.</summary>
+    /// <summary>
+    /// The rate-limit key of a caller's address: an IPv4 address (or an IPv4-mapped IPv6 one) whole, an IPv6 address
+    /// by its /64, which is what one subscriber is usually given, so one caller cannot spread over many budgets.
+    /// </summary>
+    public static string Key(IPAddress? address)
+    {
+        if (address == null)
+        {
+            return "unknown";
+        }
+
+        if (address.IsIPv4MappedToIPv6)
+        {
+            address = address.MapToIPv4();
+        }
+
+        if (address.AddressFamily != AddressFamily.InterNetworkV6)
+        {
+            return address.ToString();
+        }
+
+        var bytes = address.GetAddressBytes();
+        Array.Clear(bytes, 8, 8);
+
+        return new IPAddress(bytes) + "/64";
+    }
+
+    /// <summary>Tries to admit <paramref name="count"/> events for <paramref name="key"/>; false once the per-minute cap is exceeded in the current window.</summary>
     public bool TryAcquire(string key, int count)
     {
         var now = _time.GetUtcNow().UtcDateTime;
 
-        // Bound the tracking table (a public endpoint keyed on attacker-controlled IPs must not grow forever).
-        // Only pays the O(n) prune at the cap; if pruning frees nothing, fail closed rather than leak memory.
+        // Bound the tracking table (a public endpoint keyed on caller-chosen addresses must not grow forever). Only pays
+        // the O(n) pass at the cap, and then frees a tenth of the table, so the pass is paid once per many new keys.
         if (!_windows.ContainsKey(key) && _windows.Count >= _maxTrackedKeys)
         {
-            PruneExpired(now);
-
-            if (_windows.Count >= _maxTrackedKeys)
-            {
-                return false;
-            }
+            MakeRoom(now);
         }
 
         var window = _windows.GetOrAdd(key, _ => new Window { Start = now });
 
         lock (window.Gate)
         {
+            window.LastSeen = now;
             if (now - window.Start >= TimeSpan.FromMinutes(1))
             {
                 window.Start = now;
@@ -68,13 +99,28 @@ public sealed class ClientIngestRateLimiter
         }
     }
 
-    private void PruneExpired(DateTime now)
+    // Expired windows first, then the callers seen least recently. Evicting a live window only gives that caller a fresh
+    // count, so a full table never turns a new caller away.
+    private void MakeRoom(DateTime now)
     {
-        foreach (var pair in _windows)
+        lock (_evictGate)
         {
-            if (now - pair.Value.Start >= TimeSpan.FromMinutes(1))
+            if (_windows.Count < _maxTrackedKeys)
             {
-                _windows.TryRemove(pair.Key, out _);
+                return;
+            }
+
+            var target = _maxTrackedKeys - Math.Max(1, _maxTrackedKeys / 10);
+            var evictable = _windows
+                .OrderBy(x => now - x.Value.Start >= TimeSpan.FromMinutes(1) ? 0 : 1)
+                .ThenBy(x => x.Value.LastSeen)
+                .Select(x => x.Key)
+                .Take(Math.Max(0, _windows.Count - target))
+                .ToList();
+
+            foreach (var key in evictable)
+            {
+                _windows.TryRemove(key, out _);
             }
         }
     }
@@ -84,6 +130,8 @@ public sealed class ClientIngestRateLimiter
         public object Gate { get; } = new();
 
         public DateTime Start { get; set; }
+
+        public DateTime LastSeen { get; set; }
 
         public int Count { get; set; }
     }

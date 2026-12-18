@@ -281,6 +281,26 @@ public sealed class ClientKeylessIngestTests
         => options.AddIngestKey("key-name", "pk_test");
 #pragma warning restore CS0618
 
+    [TimedFact]
+    public async Task Post_ApplicationPastItsEventsPerMinute_DropsTheRestUntilTheNextMinute()
+    {
+        var time = new FakeTimeProvider();
+        await using var host = await Host.StartAsync(x => x.MaxEventsPerApplicationPerMinute = 3, time);
+
+        // Two callers' events count against one budget: it is the application's, not the caller's.
+        (await host.PostAsync(Origin, app: "shop-web", events: 2)).StatusCode.ShouldBe(HttpStatusCode.NoContent);
+        (await host.PostAsync(Origin, app: "shop-web", events: 2)).StatusCode.ShouldBe(HttpStatusCode.NoContent);
+        (await host.PostAsync(Origin, app: "blog", events: 1)).StatusCode.ShouldBe(HttpStatusCode.NoContent);
+
+        host.Applications.Count(x => string.Equals(x, "shop-web", StringComparison.Ordinal)).ShouldBe(3);
+        host.Applications.Count(x => string.Equals(x, "blog", StringComparison.Ordinal)).ShouldBe(1);
+
+        time.Advance(TimeSpan.FromMinutes(1));
+        (await host.PostAsync(Origin, app: "shop-web", events: 1)).StatusCode.ShouldBe(HttpStatusCode.NoContent);
+
+        host.Applications.Count(x => string.Equals(x, "shop-web", StringComparison.Ordinal)).ShouldBe(4);
+    }
+
     private sealed class Host : IAsyncDisposable
     {
         private readonly WebApplication _app;
@@ -324,6 +344,9 @@ public sealed class ClientKeylessIngestTests
             });
             builder.Services.AddSingleton(x => new ClientIngestRateLimiter(
                 x.GetRequiredService<IOptions<WarpClientObservabilityOptions>>().Value.RateLimitPerMinute,
+                x.GetRequiredService<TimeProvider>()));
+            builder.Services.AddKeyedSingleton(ClientIngestRateLimiter.ApplicationBudgetKey, (x, _) => new ClientIngestRateLimiter(
+                x.GetRequiredService<IOptions<WarpClientObservabilityOptions>>().Value.MaxEventsPerApplicationPerMinute,
                 x.GetRequiredService<TimeProvider>()));
             builder.Services.AddSingleton<ClientFrontends>();
             builder.Services.AddSingleton<ClientIngestRejections>();
