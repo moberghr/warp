@@ -26,6 +26,16 @@ namespace Warp.Http.ClientObservability;
 /// </summary>
 public static class WarpClientObservabilityEndpoints
 {
+    // The ClientEventLog column lengths (characters). A UTF-8 byte cap never holds more characters than bytes, so a value
+    // cut to one of these fits its column. ClientIngestColumnLimitTests holds every stored field to the model.
+    private const int NameColumn = 512;
+    private const int LevelColumn = 32;
+    private const int MessageColumn = 4096;
+    private const int UrlColumn = 2048;
+    private const int SessionColumn = 128;
+    private const int ReleaseColumn = 128;
+    private const int UserAgentColumn = 1024;
+
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 
     // Breadcrumbs are stored as JSON and read as JSON, never written into a page: keep them readable.
@@ -184,7 +194,7 @@ public static class WarpClientObservabilityEndpoints
         var session = ReadString(envelope!.Session);
 
         // The release is the application's own word, kept whole or not at all: a redacted or cut copy would list one release twice.
-        var release = FitsWhole(KeptWhole(ReadString(envelope.Release), urls), 128);
+        var release = FitsWhole(KeptWhole(ReadString(envelope.Release), urls), ReleaseColumn);
 
         var recorder = ctx.RequestServices.GetService<IClientEventRecorder>();
         var time = ctx.RequestServices.GetRequiredService<TimeProvider>();
@@ -196,10 +206,10 @@ public static class WarpClientObservabilityEndpoints
         // The same for every event, so redacted once.
         var batch = new BatchContext(
             application,
-            Truncate(urls.RedactText(session), 128),
+            Truncate(urls.RedactText(session), SessionColumn),
             release,
             remoteIp,
-            Truncate(urls.RedactText(userAgent), 1024),
+            Truncate(urls.RedactText(userAgent), UserAgentColumn),
             urls,
             options,
             now);
@@ -329,12 +339,12 @@ public static class WarpClientObservabilityEndpoints
         {
             Application = batch.Application,
             Type = type,
-            Name = Truncate(urls.RedactText(evt.Name), 512),
-            Level = Truncate(urls.RedactText(evt.Level), 32),
-            Message = Truncate(urls.RedactText(evt.Message), max),
+            Name = Truncate(urls.RedactText(evt.Name), NameColumn),
+            Level = Truncate(urls.RedactText(evt.Level), LevelColumn),
+            Message = Truncate(urls.RedactText(evt.Message), Math.Min(max, MessageColumn)),
             Stack = Truncate(urls.RedactText(evt.Stack), max),
             Value = evt.Value,
-            Url = Truncate(urls.RedactUrl(evt.Url), 2048),
+            Url = Truncate(urls.RedactUrl(evt.Url), UrlColumn),
             TraceId = ParseTraceId(evt.TraceId),
             SessionId = batch.Session,
             Release = batch.Release,

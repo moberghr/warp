@@ -58,6 +58,22 @@ public class OperationNameResolverTests
         resolver.Resolve("vendor", request, 50).ShouldBe("POST /customers/{id}");
     }
 
+    [TimedTheory]
+    [InlineData("https://hooks.vendor.test/services/T01/B02/aB3dE5gH7jK9mN1pQ3sT5vW7", "POST /services/T01/B02/{id}")]
+    [InlineData("https://api.vendor.test/objects/507f1f77bcf86cd799439011/files", "POST /objects/{id}/files")]
+    [InlineData("https://api.vendor.test/v2/user-preferences/openid-configuration", "POST /v2/user-preferences/openid-configuration")]
+    [InlineData("https://api.vendor.test/reports/annual-report-2024-final-version-2", "POST /reports/annual-report-2024-final-version-2")]
+    [InlineData("https://api.vendor.test/codes/ABCDEFGHIJKLMNOPQRSTUVWXYZ", "POST /codes/ABCDEFGHIJKLMNOPQRSTUVWXYZ")]
+    [InlineData("https://api.vendor.test/codes/aB3dE5gH7jK9mN1pQ3sT5vW", "POST /codes/aB3dE5gH7jK9mN1pQ3sT5vW")]
+    public void Heuristic_LongSegmentOfLettersAndDigits_CollapsesToIdPlaceholder(string url, string expected)
+    {
+        // 24+ characters of letters and digits only, both present; route words, versions, slugs and shorter codes stay.
+        var resolver = CreateResolver();
+        using var request = new HttpRequestMessage(HttpMethod.Post, url);
+
+        resolver.Resolve("vendor", request, 50).ShouldBe(expected);
+    }
+
     [TimedFact]
     public void Heuristic_PlainPath_Unchanged()
     {

@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using Warp.Core.Data.Entities;
 using Warp.Core.Entities;
@@ -15,6 +16,12 @@ namespace Warp.Worker.Logging;
 /// </summary>
 internal static class FinalizationLogs
 {
+    // A failure row keeps at most this much of the exception's message and of its (trimmed, §6.26) text, the
+    // inner exceptions' included: enough for any real trace, and a handler that puts a large value in an
+    // exception message does not write it to every attempt's row.
+    internal const int MaxMessageLength = 4096;
+    internal const int MaxExceptionLength = 16_384;
+
     /// <summary>
     /// Returns one or two log rows describing the job's transition. A retry-due-to-error
     /// (terminal state is <see cref="State.Enqueued"/> or <see cref="State.Scheduled"/> AND
@@ -43,8 +50,8 @@ internal static class FinalizationLogs
                     EventType = "Failed",
                     Timestamp = now,
                     Level = "Error",
-                    Message = outcome?.LogMessage ?? error.Message,
-                    Exception = HandlerStackTrace.Trim(error.ToString()),
+                    Message = Cap(outcome?.LogMessage ?? error.Message, MaxMessageLength),
+                    Exception = Cap(HandlerStackTrace.Trim(error.ToString()), MaxExceptionLength),
                     DurationMs = durationMs,
                     WorkerId = workerId,
                 },
@@ -81,11 +88,30 @@ internal static class FinalizationLogs
                 EventType = eventType,
                 Timestamp = now,
                 Level = state == State.Failed ? "Error" : "Information",
-                Message = logMessage,
-                Exception = HandlerStackTrace.Trim(error?.ToString()),
+                Message = Cap(logMessage, MaxMessageLength),
+                Exception = Cap(HandlerStackTrace.Trim(error?.ToString()), MaxExceptionLength),
                 DurationMs = durationMs,
                 WorkerId = workerId,
             },
         ];
+    }
+
+    // Keeps the start (the type, the message, the top frames), never splits a surrogate pair, and ends a cut value
+    // with a marker so a reader knows the text continued.
+    [return: NotNullIfNotNull(nameof(value))]
+    private static string? Cap(string? value, int max)
+    {
+        if (value is null || value.Length <= max)
+        {
+            return value;
+        }
+
+        var cut = max - 1;
+        if (char.IsHighSurrogate(value[cut - 1]))
+        {
+            cut--;
+        }
+
+        return string.Concat(value.AsSpan(0, cut), "…");
     }
 }

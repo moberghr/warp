@@ -260,9 +260,10 @@ public abstract class WebhookExecutionTestsBase : IntegrationTestBase
                     .ConfigurePrimaryHttpMessageHandler(() => new StubWebhookHandler(HttpStatusCode.InternalServerError));
             });
 
+        const string url = "https://user:pw-1@example.test/hooks/T01/tok-abc?sig=xyz";
         var deliveryId = await SendAsync(server, new WebhookSend
         {
-            Url = "https://example.test/hook",
+            Url = url,
             EventType = "order.created",
             RetrySchedule = [],
         });
@@ -276,6 +277,13 @@ public abstract class WebhookExecutionTestsBase : IntegrationTestBase
         var evt = recorder.Events.ShouldHaveSingleItem();
         evt.DeliveryId.ShouldBe(deliveryId);
         evt.AttemptCount.ShouldBe(1);
+
+        // Without a group the one-line summary names the receiver's host only; the typed event keeps the full URL.
+        evt.Message.ShouldContain("example.test");
+        evt.Message.ShouldNotContain("/hooks");
+        evt.Message.ShouldNotContain("sig=");
+        evt.Message.ShouldNotContain("pw-1");
+        evt.Url.ShouldBe(url);
         await AssertNoFailedJobsAsync(server);
     }
 

@@ -30,8 +30,10 @@ internal static class HttpCaptureHelpers
             return value;
         }
 
+        // The marker counts toward the cap, so a cut value stays within it (and within a column of that many characters).
+        var markerBytes = Encoding.UTF8.GetByteCount("…");
         var bytes = Encoding.UTF8.GetBytes(value);
-        var boundary = SafeBoundary(bytes, maxBytes);
+        var boundary = SafeBoundary(bytes, Math.Max(0, maxBytes - markerBytes));
 
         return Encoding.UTF8.GetString(bytes, 0, boundary) + "…";
     }

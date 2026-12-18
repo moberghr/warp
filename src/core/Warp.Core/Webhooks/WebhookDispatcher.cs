@@ -103,6 +103,17 @@ internal sealed class WebhookDispatcher<TContext> : IWebhookDispatcher
             WebhookSecretValidation.ValidateStandardWebhooksSecret(send.Secret, nameof(send));
         }
 
+        // The event id and the headers go out as header text: one line each, or the send is refused here.
+        if (!WebhookHeaderText.IsValidValue(send.EventId))
+        {
+            throw new ArgumentException("WebhookSend.EventId must not contain control characters (such as CR or LF).", nameof(send));
+        }
+
+        if (send.Headers is not null)
+        {
+            ValidateHeaders(send);
+        }
+
         var eventId = Clamp(string.IsNullOrWhiteSpace(send.EventId) ? Guid.NewGuid().ToString() : send.EventId, WebhookColumnCaps.EventId);
         var groupName = ClampOptional(send.Group, WebhookColumnCaps.GroupName);
 
@@ -168,6 +179,27 @@ internal sealed class WebhookDispatcher<TContext> : IWebhookDispatcher
         await _publisher.SaveChangesAsync(cancellationToken);
 
         return delivery.Id;
+    }
+
+    // The message never quotes a value (a header can carry a credential), and names only a valid header name.
+    private static void ValidateHeaders(WebhookSend send)
+    {
+        foreach (var header in send.Headers ?? new Dictionary<string, string>())
+        {
+            if (!WebhookHeaderText.IsValidName(header.Key))
+            {
+                throw new ArgumentException(
+                    "WebhookSend.Headers contains a name that is not a valid HTTP header name (letters, digits and !#$%&'*+-.^_`|~ only).",
+                    nameof(send));
+            }
+
+            if (!WebhookHeaderText.IsValidValue(header.Value))
+            {
+                throw new ArgumentException(
+                    $"WebhookSend.Headers value for '{header.Key}' must be one line of text, with no control characters (such as CR or LF).",
+                    nameof(send));
+            }
+        }
     }
 
     private static bool IsNonPublicLiteral(Uri uri)

@@ -103,6 +103,8 @@ public sealed class OrderEvents(IWebhookDispatcher webhooks)
 }
 ```
 
+`EventId` and each `Headers` value go out as HTTP header text, so each must be one line: `SendAsync` throws `ArgumentException` for one that contains a control character (CR, LF, NUL and the like; a tab is allowed), and for a header name that is not an HTTP token (letters, digits and ``!#$%&'*+-.^_`|~``). The message names the header, never its value.
+
 You call `SendAsync` once per destination — fan-out is yours. Overlap protection for an in-flight delivery comes from worker claim semantics plus a status guard on the delivery write; you never get two concurrent attempts for the same delivery.
 
 ## Per-send retry schedule

@@ -277,6 +277,88 @@ public abstract class WebhookDispatcherValidationTestsBase : IAsyncLifetime
         row.Reference.ShouldNotBeNull().Length.ShouldBe(200);
     }
 
+    [TimedTheory]
+    [InlineData("evt-1\r\nX-Other: 1")]
+    [InlineData("evt-1\n")]
+    [InlineData("evt\0-1")]
+    public async Task SendAsync_EventIdWithControlCharacter_Throws(string eventId)
+    {
+        var ex = await Should.ThrowAsync<ArgumentException>(async () =>
+            await CreateDispatcher().SendAsync(new WebhookSend { Url = "https://example.test/hook", EventType = "order.created", EventId = eventId }, Ct));
+
+        ex.Message.ShouldContain("EventId");
+    }
+
+    [TimedTheory]
+    [InlineData("tenant-a\r\nX-Other: 1")]
+    [InlineData("tenant-a\r")]
+    [InlineData("tenant\u0001a")]
+    public async Task SendAsync_HeaderValueWithControlCharacter_ThrowsWithoutQuotingTheValue(string value)
+    {
+        var ex = await Should.ThrowAsync<ArgumentException>(async () =>
+            await CreateDispatcher().SendAsync(
+                new WebhookSend
+                {
+                    Url = "https://example.test/hook",
+                    EventType = "order.created",
+                    Headers = new Dictionary<string, string> { ["X-Tenant"] = value },
+                },
+                Ct));
+
+        ex.Message.ShouldContain("X-Tenant");
+        ex.Message.ShouldNotContain("tenant-a");
+    }
+
+    [TimedTheory]
+    [InlineData("X-Tenant\r\nX-Other")]
+    [InlineData("X Tenant")]
+    [InlineData("X-Tenant:")]
+    [InlineData("")]
+    public async Task SendAsync_InvalidHeaderName_Throws(string name)
+    {
+        await Should.ThrowAsync<ArgumentException>(async () =>
+            await CreateDispatcher().SendAsync(
+                new WebhookSend
+                {
+                    Url = "https://example.test/hook",
+                    EventType = "order.created",
+                    Headers = new Dictionary<string, string> { [name] = "value" },
+                },
+                Ct));
+    }
+
+    [TimedFact]
+    public async Task SendAsync_HeadersOfOneLineAndATab_AreStored()
+    {
+        // A tab is allowed inside a field value; token characters are allowed in a name.
+        var ctx = _fixture.CreateContext();
+        var dispatcher = new WebhookDispatcher<TestContext>(
+            ctx,
+            Mock.Of<IPublisher>(),
+            TimeProvider.System,
+            Options.Create(new WarpConfiguration()),
+            Options.Create(new WebhookSendBehavior()),
+            Options.Create(new WebhookAddressPolicy()));
+
+        var id = await dispatcher.SendAsync(
+            new WebhookSend
+            {
+                Url = "https://example.test/hook",
+                EventType = "order.created",
+                EventId = "evt-1",
+                Headers = new Dictionary<string, string> { ["X-Tenant_Ref.1"] = "a\tb ü" },
+            },
+            Ct);
+        await ctx.SaveChangesAsync(Ct);
+
+        var row = await _fixture.CreateContext().Set<WebhookDelivery>()
+            .AsNoTracking()
+            .Where(x => x.Id == id)
+            .FirstAsync(Ct);
+        row.EventId.ShouldBe("evt-1");
+        row.HeadersJson.ShouldNotBeNull().ShouldContain("X-Tenant_Ref.1");
+    }
+
     private WebhookDispatcher<TestContext> CreateDispatcher()
         => new(
             _fixture.CreateContext(),
