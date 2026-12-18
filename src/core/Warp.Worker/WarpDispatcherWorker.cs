@@ -633,7 +633,7 @@ internal sealed class WarpDispatcherWorker<TContext> : BackgroundService
 
         if (job.HandlerType != null)
         {
-            var handlerType = JobTypes.Resolve(job.HandlerType) ?? throw new WarpException($"Unknown handler type {job.HandlerType}");
+            var handlerType = JobTypes.ResolveHandler(job.HandlerType) ?? throw new WarpException($"Unknown handler type {job.HandlerType}");
             jobContext.HandlerType = handlerType;
             await JobDispatcher.ExecuteHandler(payload, messageType, handlerType, provider, cancellationToken);
 
