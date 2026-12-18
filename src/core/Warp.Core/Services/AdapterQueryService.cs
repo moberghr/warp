@@ -2,6 +2,7 @@ using Microsoft.EntityFrameworkCore;
 using Warp.Core.Adapters;
 using Warp.Core.Data.Entities;
 using Warp.Core.Enums;
+using Warp.Core.Webhooks;
 
 namespace Warp.Core.Services;
 
@@ -195,7 +196,7 @@ internal sealed class AdapterQueryService<TContext> : IAdapterQueryService
 
     public async Task<AdapterCallDetailModel?> GetCallDetail(string name, Guid callId, CancellationToken ct = default)
     {
-        return await _context.Set<AdapterCallLog>()
+        var detail = await _context.Set<AdapterCallLog>()
             .AsNoTracking()
             .Where(x => x.AdapterName == name)
             .Where(x => x.Id == callId)
@@ -224,6 +225,15 @@ internal sealed class AdapterQueryService<TContext> : IAdapterQueryService
                     CorrelationId = x.CorrelationId,
                 })
             .FirstOrDefaultAsync(ct);
+
+        // A webhook attempt records "METHOD url"; rows written before the URL was recorded as scheme, host and path
+        // still carry its user-info, which reads show as ***, as on the delivery itself.
+        if (detail is not null && string.Equals(detail.AdapterName, WebhookConstants.AdapterName, StringComparison.Ordinal))
+        {
+            detail.RequestSummary = WebhookReadRedaction.MaskRequestSummary(detail.RequestSummary);
+        }
+
+        return detail;
     }
 
     public async Task<IReadOnlyList<AdapterHistoryPointModel>> GetGlobalHistory(CancellationToken ct = default)

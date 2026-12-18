@@ -466,6 +466,35 @@ public abstract class WebhookDeliveryPersistenceTestsBase : IAsyncLifetime
     }
 
     [TimedFact]
+    public async Task GetGroups_ByEndpoint_UngroupedUrlsDifferingInUserInfoOrQuery_AreOneMaskedEndpoint()
+    {
+        await InsertGroupedAsync("order.created", groupName: null, url: "https://bot:pw-1@raw.test/hook?token=a", status: WebhookDeliveryStatus.Pending);
+        await InsertGroupedAsync("order.created", groupName: null, url: "https://raw.test/hook?token=b", status: WebhookDeliveryStatus.Delivered);
+        await InsertGroupedAsync("order.created", groupName: null, url: "https://bot:pw-2@raw.test/hook?token=c", status: WebhookDeliveryStatus.Delivered);
+
+        var groups = await new WebhookQueryService<TestContext>(_fixture.CreateContext(), TimeProvider.System)
+            .GetGroups(WebhookGroupBy.Endpoint, Xunit.TestContext.Current.CancellationToken);
+
+        groups.Select(x => x.Key).ShouldBe(["https://***@raw.test/hook?***", "https://raw.test/hook?***"], ignoreOrder: true);
+        groups.Single(x => string.Equals(x.Key, "https://***@raw.test/hook?***", StringComparison.Ordinal)).Total.ShouldBe(2);
+    }
+
+    [TimedFact]
+    public async Task GetDeliveries_FilterByAMaskedEndpointKey_ReturnsThatEndpointsUngroupedDeliveries()
+    {
+        await InsertGroupedAsync("order.created", groupName: null, url: "https://raw.test/hook?token=a", status: WebhookDeliveryStatus.Pending);
+        await InsertGroupedAsync("order.created", groupName: null, url: "https://raw.test/hook?token=b", status: WebhookDeliveryStatus.Pending);
+        await InsertGroupedAsync("order.created", groupName: null, url: "https://raw.test/other?token=a", status: WebhookDeliveryStatus.Pending);
+        await InsertGroupedAsync("order.created", groupName: "ep-eu", url: "https://raw.test/hook?token=a", status: WebhookDeliveryStatus.Pending);
+
+        var results = await new WebhookQueryService<TestContext>(_fixture.CreateContext(), TimeProvider.System)
+            .GetDeliveries(new WebhookDeliveryFilter { GroupName = "https://raw.test/hook?***" }, Xunit.TestContext.Current.CancellationToken);
+
+        results.TotalCount.ShouldBe(2);
+        results.Items.ShouldAllBe(x => x.GroupName == null && string.Equals(x.Url, "https://raw.test/hook?***", StringComparison.Ordinal));
+    }
+
+    [TimedFact]
     public async Task GetDeliveryHistory_BucketsByHourAndStatus_ScopedByFilter()
     {
         var h1 = new DateTime(2026, 7, 10, 9, 0, 0, DateTimeKind.Utc);

@@ -86,6 +86,19 @@ internal sealed class WebhookReadRedaction
         return JsonSerializer.Serialize(headers);
     }
 
+    // An adapter request summary is "METHOD url": the URL part is masked like MaskUrl; anything else is kept.
+    internal static string? MaskRequestSummary(string? summary)
+    {
+        if (string.IsNullOrEmpty(summary))
+        {
+            return summary;
+        }
+
+        var space = summary.IndexOf(' ', StringComparison.Ordinal);
+
+        return space < 0 ? MaskUrl(summary) : string.Concat(summary.AsSpan(0, space + 1), MaskUrl(summary[(space + 1)..]));
+    }
+
     // Scheme, host, port and path as stored; user-info, query and fragment each become the mask. A value that is not
     // an absolute URL is masked whole (SendAsync accepts only absolute http(s) URLs, so that is a hand-written row).
     internal static string MaskUrl(string url)

@@ -267,7 +267,7 @@ opt.AddWebhooks(w =>
 
 A set you leave untouched keeps what an earlier `AddWebhooks` call set; a set you change replaces it. The setting applies to the process that serves the read, so set it where the dashboard runs.
 
-The **URL** in the deliveries list and the detail keeps the scheme, host, port and path; user-info, the query string and the fragment are shown as `***` (`https://***@hooks.example.com/in?***`), since any of them can carry a token. A token in the path itself stays visible. The endpoint grouping (which falls back to the URL when a delivery has no group, and filters by that value) shows the stored URL; give deliveries a `GroupName` so the endpoint shows under that name instead.
+The **URL** in the deliveries list and the detail keeps the scheme, host, port and path; user-info, the query string and the fragment are shown as `***` (`https://***@hooks.example.com/in?***`), since any of them can carry a token. A token in the path itself stays visible. A delivery sent without a `GroupName` is grouped under its endpoint by that masked URL, so URLs that differ only in user-info, query or fragment show as one endpoint; filtering by that key and **Cancel all** act on every delivery shown under it. Give deliveries a `GroupName` to name the endpoint yourself.
 
 Only reads are masked. Every attempt sends the stored URL and header values unchanged.
 
