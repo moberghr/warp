@@ -305,6 +305,11 @@ public class TopologyUnitTests
     [InlineData("Shop.Send, Shop", false, null)]
     [InlineData("Shop.Send", true, null)]
     [InlineData("Shop.Send, Shop, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null", true, null)]
+    [InlineData("Shop.Wrap`2[[Shop.A, Shop],[Shop.B, Shop]], Shop", true, "Shop.Wrap`2\\[\\[Shop.A, Shop%],\\[Shop.B, Shop%]%], Shop%")]
+    [InlineData("], x", true, null)]
+    [InlineData("Shop]], Shop", true, null)]
+    [InlineData("Shop.Wrap`1[[Shop.Msg, Shop], Shop", true, null)]
+    [InlineData("[%], x", true, "\\[\\%%], x%")]
     public void TypeMatch_AnyVersion_BuildsAnEscapedPatternOnlyForUnversionedQualifiedNames(string value, bool anyVersion, string? pattern)
     {
         TypeMatch.For(value, anyVersion).Pattern.ShouldBe(pattern);

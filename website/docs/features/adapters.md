@@ -199,7 +199,7 @@ For the HTTP binding, the operation name resolves by precedence:
 
 1. **Request option** — `request.WithWarpOperation("ChargeCard")` (highest; flows with the request).
 2. **Ambient scope** — `using (WarpAdapterCall.Operation("ChargeCard"))` (`AsyncLocal`; does not cross manually created threads).
-3. **URL heuristic** — `METHOD /path` with numeric and GUID segments collapsed to `{id}` (`POST /v1/charges/{id}/refund`).
+3. **URL heuristic** — `METHOD /path` with numeric segments, GUID segments and long letter-and-digit tokens (24 or more characters of letters and digits only, both present) collapsed to `{id}` (`POST /v1/charges/{id}/refund`).
 
 Refit adapters get the method name automatically (a fourth, highest-priority source in practice). Explicit is always better for GraphQL (one URL, many operations) and SOAP (`WithWarpOperation(soapAction)` in the shared transport method covers an entire vendor in ~2 lines).
 

@@ -180,6 +180,24 @@ public abstract class SagaQueryServiceTestsBase : IAsyncLifetime
     }
 
     [TimedFact]
+    public async Task GetSagas_BracketInFilter_TreatedAsLiteralNotCharacterClass()
+    {
+        // On SQL Server `[ab]` in a LIKE pattern is a character class; the filter is literal text on every provider.
+        var arrangeCtx = _fixture.CreateContext();
+        arrangeCtx.Set<SagaState>().AddRange(
+            NewSaga("Test.A", "key-[ab]-1"),
+            NewSaga("Test.A", "key-a-2"),
+            NewSaga("Test.A", "key-b-3"));
+        await arrangeCtx.SaveChangesAsync(TestCancellation);
+
+        var svc = new SagaQueryService<TestContext>(_fixture.CreateContext(), TimeProvider.System);
+        var page = await svc.GetSagas(new BaseListRequest { Page = 0, PageSize = 10 }, type: null, correlationKeyContains: "[ab]");
+
+        page.TotalCount.ShouldBe(1);
+        page.Items[0].CorrelationKey.ShouldBe("key-[ab]-1");
+    }
+
+    [TimedFact]
     public async Task GetSagaById_KnownId_ReturnsDetailWithStateJsonAndVersion()
     {
         var sagaId = Guid.NewGuid();
