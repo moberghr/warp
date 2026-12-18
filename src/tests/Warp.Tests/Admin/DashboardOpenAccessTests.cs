@@ -232,14 +232,14 @@ public class DashboardOpenAccessTests
         {
             Pipeline = x => x.Use(async (context, next) =>
             {
-                context.Response.Headers.ContentSecurityPolicy = "default-src 'self'";
+                context.Response.Headers.ContentSecurityPolicy = "default-src 'self'; report-uri /reports/frame-ancestors";
                 await next(context);
             }),
         });
 
         var response = await host.SendAsync("GET", "/warp", "localhost");
 
-        response.Headers.GetValues("Content-Security-Policy").ShouldBe(["default-src 'self'", "frame-ancestors 'self'"], ignoreOrder: true);
+        response.Headers.GetValues("Content-Security-Policy").ShouldBe(["default-src 'self'; report-uri /reports/frame-ancestors", "frame-ancestors 'self'"], ignoreOrder: true);
         response.Headers.GetValues("X-Frame-Options").ShouldBe(["SAMEORIGIN"]);
     }
 

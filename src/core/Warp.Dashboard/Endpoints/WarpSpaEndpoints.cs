@@ -75,7 +75,7 @@ internal static class WarpSpaEndpoints
         // Content-Security-Policy of the host's is kept: the browser enforces both.
         var headers = context.Response.Headers;
         var hostDecidedFraming = headers.ContainsKey(HeaderNames.XFrameOptions)
-            || headers.ContentSecurityPolicy.Any(x => x?.Contains("frame-ancestors", StringComparison.OrdinalIgnoreCase) == true);
+            || headers.ContentSecurityPolicy.Any(HasFrameAncestors);
         if (!hostDecidedFraming)
         {
             headers.Append(HeaderNames.ContentSecurityPolicy, "frame-ancestors 'self'");
@@ -180,4 +180,12 @@ internal static class WarpSpaEndpoints
             return (_spa, path[_routePrefix.Length..]);
         }
     }
+
+    // By directive name: the text can also appear inside another directive's value (a report URL).
+    private static bool HasFrameAncestors(string? policy)
+        => policy is not null
+            && policy
+                .Split(';', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
+                .Select(x => x.Split((char[]?)null, 2, StringSplitOptions.RemoveEmptyEntries))
+                .Any(x => x.Length > 0 && string.Equals(x[0], "frame-ancestors", StringComparison.OrdinalIgnoreCase));
 }
