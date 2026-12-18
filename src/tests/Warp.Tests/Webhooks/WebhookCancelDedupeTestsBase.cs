@@ -152,6 +152,19 @@ public abstract class WebhookCancelDedupeTestsBase : IntegrationTestBase
     }
 
     [TimedFact]
+    public async Task CancelGroup_StoredUrlAsKey_CancelsTheDeliveriesWithThatUrlOnly()
+    {
+        var first = await SeedDeliveryAsync(WebhookDeliveryStatus.Pending, group: null, url: "https://example.test/hook?token=a");
+        var second = await SeedDeliveryAsync(WebhookDeliveryStatus.Pending, group: null, url: "https://example.test/hook?token=b");
+
+        var cancelled = await CreateCommandService().CancelGroup("https://example.test/hook?token=a", Ct);
+
+        cancelled.ShouldBe(1);
+        (await GetDeliveryAsync(first)).Status.ShouldBe(WebhookDeliveryStatus.Cancelled);
+        (await GetDeliveryAsync(second)).Status.ShouldBe(WebhookDeliveryStatus.Pending);
+    }
+
+    [TimedFact]
     public async Task Send_DedupeOnAndEventIdsDifferingPastTheColumnCap_AreTwoDeliveries()
     {
         await using var server = await StartServerAsync(new SwitchableReceiver(HttpStatusCode.OK), worker: false, dedupe: true);

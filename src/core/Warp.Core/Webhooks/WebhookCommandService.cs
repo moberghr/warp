@@ -101,7 +101,7 @@ internal sealed class WebhookCommandService<TContext> : IWebhookCommandService
         // Same identity as the endpoint groups view and the list filter (WebhookEndpointKey): the group name, or the
         // masked URL of deliveries sent without a group.
         var deliveries = _context.Set<WebhookDelivery>();
-        var urls = await WebhookEndpointKey.UrlsForAsync(deliveries.AsNoTracking(), groupName, ct);
+        var urls = await WebhookEndpointKey.UrlsForAsync(Cancellable(deliveries.AsNoTracking()), groupName, ct);
 
         return await CancelWhere(WebhookEndpointKey.Matching(deliveries, groupName, urls), ct);
     }
@@ -155,9 +155,11 @@ internal sealed class WebhookCommandService<TContext> : IWebhookCommandService
     }
 
     // Pending or Parked -> Cancelled in one guarded statement: a row that settled in the meantime is left alone.
+    private static IQueryable<WebhookDelivery> Cancellable(IQueryable<WebhookDelivery> deliveries)
+        => deliveries.Where(x => x.Status == WebhookDeliveryStatus.Pending || x.Status == WebhookDeliveryStatus.Parked);
+
     private static Task<int> CancelWhere(IQueryable<WebhookDelivery> deliveries, CancellationToken ct)
-        => deliveries
-            .Where(x => x.Status == WebhookDeliveryStatus.Pending || x.Status == WebhookDeliveryStatus.Parked)
+        => Cancellable(deliveries)
             .ExecuteUpdateAsync(
                 s => s
                     .SetProperty(x => x.Status, WebhookDeliveryStatus.Cancelled)

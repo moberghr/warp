@@ -16,6 +16,13 @@ internal static class WebhookEndpointKey
     // deliveries and compared in memory: masking has no SQL translation, and no column holds the masked form.
     internal static async Task<List<string>> UrlsForAsync(IQueryable<WebhookDelivery> deliveries, string key, CancellationToken ct)
     {
+        // A masked URL always carries the scheme delimiter (or is the mask alone, for a stored value that is not a
+        // URL); any other key can only be a group name, which costs no read.
+        if (!key.Contains(Uri.SchemeDelimiter, StringComparison.Ordinal) && !string.Equals(key, WebhookReadRedaction.Mask, StringComparison.Ordinal))
+        {
+            return [];
+        }
+
         var urls = await deliveries
             .Where(x => x.GroupName == null)
             .Select(x => x.Url)
@@ -25,6 +32,7 @@ internal static class WebhookEndpointKey
         return [.. urls.Where(x => string.Equals(WebhookReadRedaction.MaskUrl(x), key, StringComparison.Ordinal))];
     }
 
+    // A caller that holds the stored URL itself may still pass it as the key.
     internal static IQueryable<WebhookDelivery> Matching(IQueryable<WebhookDelivery> deliveries, string key, List<string> urls)
-        => deliveries.Where(x => x.GroupName == key || (x.GroupName == null && urls.Contains(x.Url)));
+        => deliveries.Where(x => x.GroupName == key || (x.GroupName == null && (x.Url == key || urls.Contains(x.Url))));
 }

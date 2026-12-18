@@ -308,13 +308,6 @@ internal sealed class WebhookQueryService<TContext> : IWebhookQueryService
             query = query.Where(x => x.Reference == filter.Reference);
         }
 
-        // The endpoint key (WebhookEndpointKey): a group name, or the masked URL of deliveries sent without a group.
-        if (!string.IsNullOrWhiteSpace(filter.GroupName))
-        {
-            var urls = await WebhookEndpointKey.UrlsForAsync(query, filter.GroupName, ct);
-            query = WebhookEndpointKey.Matching(query, filter.GroupName, urls);
-        }
-
         if (filter.Since is not null)
         {
             query = query.Where(x => x.CreatedAt >= filter.Since);
@@ -333,6 +326,14 @@ internal sealed class WebhookQueryService<TContext> : IWebhookQueryService
         if (filter.LastAttemptUntil is not null)
         {
             query = query.Where(x => x.LastAttemptAt <= filter.LastAttemptUntil);
+        }
+
+        // The endpoint key (WebhookEndpointKey): a group name, or the masked URL of deliveries sent without a group.
+        // Last, so the URLs it reads are those of deliveries the other filters kept.
+        if (!string.IsNullOrWhiteSpace(filter.GroupName))
+        {
+            var urls = await WebhookEndpointKey.UrlsForAsync(query, filter.GroupName, ct);
+            query = WebhookEndpointKey.Matching(query, filter.GroupName, urls);
         }
 
         return query;
