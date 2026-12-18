@@ -108,9 +108,10 @@ jobs:
       working-directory: src/core/Warp.Core
       run: dotnet pack -c Release -p:Version="$PACKAGE_VERSION" -o "$GITHUB_WORKSPACE/nupkgs"
 
-    # Add local folder as NuGet source so UI/Worker can resolve Core during pack
+    # Add local folder as NuGet source so UI/Worker can resolve Core during pack. Into the repository's nuget.config,
+    # which clears every other configuration's sources and maps Moberg.Warp.* to "local", everything else to nuget.org.
     - name: Add local NuGet source
-      run: dotnet nuget add source "$GITHUB_WORKSPACE/nupkgs" --name local
+      run: dotnet nuget add source "$GITHUB_WORKSPACE/nupkgs" --name local --configfile "$GITHUB_WORKSPACE/nuget.config"
 
     - name: Pack Moberg.Warp.Dashboard
       working-directory: src/core/Warp.Dashboard
