@@ -56,9 +56,11 @@ builder.Services.AddWarpServer<AppDbContext>(opt =>
 });
 
 var app = builder.Build();
-app.MapWarpDashboard("/warp");
+app.MapWarpDashboard("/warp");   // open to anyone who can reach the app: for local use
 app.Run();
 ```
+
+The dashboard has no gate unless you add one, and anyone who can open it can delete, requeue and pause jobs. Before deploying, gate it: `app.MapWarpDashboard("/warp").RequireAuthorization("YourPolicy")`, the built-in login, or `.RequireLocalRequests()` ([Dashboard Auth](https://moberghr.github.io/warp/docs/operations/dashboard-auth)).
 
 **3. Create the tables.** Warp adds them to your `DbContext` model, in the `warp` schema, so your normal migrations create them.
 
@@ -118,7 +120,7 @@ await foreach (var item in mediator.CreateStream(new GetUsers { Role = "Admin" }
 
 ## The dashboard
 
-`app.MapWarpDashboard("/warp")` serves it from your own application. Light and dark.
+`app.MapWarpDashboard("/warp")` serves it from your own application. Light and dark. Gate it before you deploy: see [Dashboard Auth](https://moberghr.github.io/warp/docs/operations/dashboard-auth).
 
 [![The Warp dashboard](https://raw.githubusercontent.com/moberghr/warp/main/website/static/img/readme/dashboard.png)](https://moberghr.github.io/warp/docs/dashboard/overview)
 

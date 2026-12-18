@@ -87,7 +87,8 @@ public static class WarpDashboardBuilder
 
         if (app.Services.GetService<IDashboardPushMarker>() is not null)
         {
-            var hub = app.MapHub<WarpDashboardHub>($"{options.RoutePrefix}/api/hub");
+            // A connection ends when the authentication that opened it expires, rather than outliving it.
+            var hub = app.MapHub<WarpDashboardHub>($"{options.RoutePrefix}/api/hub", x => x.CloseOnAuthenticationExpiration = true);
             hub.RequireSameOrigin();
             api.Add(hub);
         }
@@ -102,6 +103,8 @@ public static class WarpDashboardBuilder
         {
             ApplyBuiltInLoginGate(mapped, gate);
         }
+
+        WarpDashboardOpenAccess.Apply(mapped, options.RoutePrefix, gate);
 
         return mapped;
     }
@@ -124,7 +127,9 @@ public static class WarpDashboardBuilder
         {
             var authorization = builder.Metadata.OfType<IAuthorizeData>().ToList();
 
-            var hostGated = authorization.Exists(x => !string.Equals(x.Policy, WarpDashboardDefaults.LoginPolicy, StringComparison.Ordinal))
+            // RequireLocalRequests() narrows where the dashboard may be reached from; it identifies nobody, so it
+            // stacks with the login instead of replacing it.
+            var hostGated = authorization.Exists(x => !IsWarpPolicy(x.Policy))
                 || builder.Metadata.OfType<AuthorizationPolicy>().Any();
 
             if (hostGated)
@@ -136,12 +141,16 @@ public static class WarpDashboardBuilder
 
             // Nothing else claimed these endpoints. RequireWarpDashboardLogin() may already have added the
             // same policy explicitly, in which case adding it twice would only evaluate it twice.
-            if (authorization.Count == 0)
+            if (!authorization.Exists(x => string.Equals(x.Policy, WarpDashboardDefaults.LoginPolicy, StringComparison.Ordinal)))
             {
                 builder.Metadata.Add(new AuthorizeAttribute(WarpDashboardDefaults.LoginPolicy));
             }
         });
     }
+
+    private static bool IsWarpPolicy(string? policy)
+        => string.Equals(policy, WarpDashboardDefaults.LoginPolicy, StringComparison.Ordinal)
+            || string.Equals(policy, WarpDashboardDefaults.LocalRequestsPolicy, StringComparison.Ordinal);
 
     // A missing leading slash silently breaks asset resolution (the prefix is sliced off request paths by
     // length) and makes the injected apiPath document-relative; a trailing slash builds "{prefix}//{**path}"

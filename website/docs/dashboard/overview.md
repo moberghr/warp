@@ -12,7 +12,8 @@ Warp ships with a built-in web dashboard for monitoring and managing jobs.
 app.MapWarpDashboard("/warp");
 ```
 
-To restrict access to the dashboard, see [Dashboard Auth](/docs/operations/dashboard-auth).
+Without a gate the dashboard is open to anyone who can reach the application, and it has no roles: anyone who
+can open it can delete, requeue and pause jobs. To restrict access, see [Dashboard Auth](/docs/operations/dashboard-auth).
 
 ### Branding
 

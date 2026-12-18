@@ -43,6 +43,9 @@ public static class WarpDashboardEndpointConventions
     /// The check reads the connection's remote address. Behind a reverse proxy on the same machine that does not
     /// forward the client address (<c>UseForwardedHeaders</c>), every request arrives from loopback and passes,
     /// whoever sent it; gate such a deployment with a real policy instead.
+    /// <para>
+    /// With the built-in login registered, both apply: a local caller still signs in.
+    /// </para>
     /// </remarks>
     public static WarpDashboardEndpointConventionBuilder RequireLocalRequests(this WarpDashboardEndpointConventionBuilder builder)
     {

@@ -10,7 +10,24 @@ The dashboard is a set of routed endpoints, so you gate it the way you gate any 
 app.MapWarpDashboard("/warp").RequireAuthorization("WarpDashboard");
 ```
 
-By default (no convention applied) the dashboard is open to everyone.
+:::warning The default is open
+With no convention applied, the dashboard is open to anyone who can reach the application. The quick start's
+`app.MapWarpDashboard("/warp")` is for local use; gate the dashboard before you deploy it.
+:::
+
+**There are no roles.** Whoever can open the dashboard can do everything it offers: delete and requeue jobs,
+cancel jobs and batches, pause servers and worker groups, edit concurrency and rate limits, trigger, disable and
+delete recurring jobs, redeliver webhooks, and edit SLOs and boards. Grant access to the dashboard only to people
+who may make those changes.
+
+Outside the Development environment, a dashboard mapped with no gate logs one warning naming the ways to gate
+it. It appears when the application handles its first request (that is when the dashboard's endpoints are
+built), not while the host starts. A gate is a policy of yours, the built-in login, `RequireLocalRequests()`, or a fallback
+authorization policy. If the dashboard is meant to be open, say so and the warning stops:
+
+```csharp
+app.MapWarpDashboard("/warp").AllowAnonymous();
+```
 
 Handing the decision to ASP.NET is what makes the two kinds of "no" behave differently: a signed-out visitor is **challenged**, so they reach your sign-in page, while a signed-in visitor who lacks the permission is **forbidden** (403, or your `AccessDeniedPath`). Your authorization requirements are also `async`, so a permission check that reads the database is an ordinary `await`.
 
@@ -19,6 +36,7 @@ Handing the decision to ASP.NET is what makes the two kinds of "no" behave diffe
 | Your situation | What to write |
 |---|---|
 | Local development, no gate | `app.MapWarpDashboard("/warp");` |
+| Open on purpose (no warning) | `app.MapWarpDashboard("/warp").AllowAnonymous();` |
 | The app already has an identity system | `app.MapWarpDashboard("/warp").RequireAuthorization("YourPolicy");` |
 | No identity system — want a login page | `AddWarpDashboard().AddBuiltInLogin<T>()` + `.RequireWarpDashboardLogin()` |
 | Localhost only | `AddWarpDashboard()` + `.RequireLocalRequests()` |
@@ -117,10 +135,19 @@ explicit rather than required, and applying it twice is harmless. Otherwise the 
 (services registered, convention forgotten) would compile, render a login page, and serve every API route
 anonymously.
 
-If you apply a policy of your own — `.RequireAuthorization("YourPolicy")` or `.RequireLocalRequests()` — it
-**replaces** the built-in login rather than stacking on top of it, and the SPA stops offering the login form.
-Requiring both would turn away a caller who satisfies your policy for lacking a Warp cookie your setup gives
-them no way to obtain.
+If you apply a policy of your own — `.RequireAuthorization("YourPolicy")` — it **replaces** the built-in login
+rather than stacking on top of it, and the SPA stops offering the login form. Requiring both would turn away a
+caller who satisfies your policy for lacking a Warp cookie your setup gives them no way to obtain.
+
+`.RequireLocalRequests()` is different: it says where the dashboard may be reached from, not who the caller is,
+so with the built-in login **both apply**. A local caller signs in; a remote caller gets 403. That includes
+the login endpoints themselves: a remote caller cannot sign in or ask whether a session exists.
+
+```csharp
+builder.Services.AddWarpDashboard().AddBuiltInLogin<MyCredentialValidator>();
+
+app.MapWarpDashboard("/warp").RequireLocalRequests();   // loopback only, and signed in
+```
 
 `AddBuiltInLogin<T>` registers your validator as **Scoped**, so it can inject a `DbContext`:
 
@@ -229,10 +256,19 @@ A request passes only when it arrives over a loopback connection **and** names a
 domain is pointed at `127.0.0.1` so that a page open in the local user's browser reaches the dashboard over
 loopback; the browser then sends the attacker's host name, which is refused.
 
+An IPv4 caller on a dual-stack listener (`::ffff:127.0.0.1`) counts as loopback. A host name other than the
+loopback ones is refused even when it resolves to this machine, so an Aspire or container setup that forwards a
+custom host name to the dashboard needs a real policy instead.
+
 :::warning Reverse proxies
 The check reads the connection's remote address. A reverse proxy on the same machine that does not forward
 the client address (no `UseForwardedHeaders()`) makes every request look local, wherever it came from. Gate
 such a deployment with a real policy, not `RequireLocalRequests()`.
+
+When `UseForwardedHeaders()` replaces the remote address with a forwarded one, the request counts as local only
+if the connection it arrived on was loopback too (read from the `X-Original-For` header the middleware records).
+Still trust forwarded headers only from your own proxies: keep `KnownProxies` / `KnownNetworks` set rather than
+clearing them.
 :::
 
 The same mechanism is available for any rule that signing in cannot satisfy — an API-key check, an allowlist — even in a host with no identity provider at all. Pin `WarpDashboardDefaults.DenyScheme` on the policy and its denials render as 403 instead of failing on a challenge that has no scheme to use:
@@ -248,6 +284,36 @@ builder.Services.AddAuthorizationBuilder()
 
 app.MapWarpDashboard("/warp").RequireAuthorization("WarpApiKey");
 ```
+
+## Host names on a dashboard without a gate
+
+A dashboard with no authorization policy (the open default, or `AllowAnonymous()`) still checks the host name
+on loopback connections: a request that arrives over loopback must name `localhost`, an address in
+`127.0.0.0/8` or `[::1]` (any port), or it gets `403`. This covers the shell, the assets, the API and the hub.
+Requests from other machines are not affected, and neither is a dashboard gated by a policy, the built-in login
+or a fallback policy.
+
+A setup that reaches a local dashboard under its own name (Aspire, a container port forwarded to `localhost`
+with a custom host name, a reverse proxy on the same machine that keeps the public `Host`) lists that name in
+ASP.NET Core's standard `AllowedHosts` setting, which the check honours:
+
+```json
+{
+  "AllowedHosts": "warp.internal;*.apps.internal;localhost"
+}
+```
+
+`"*"` (the template's default) lists no names, so only the loopback ones pass.
+
+## Response headers
+
+Every response the dashboard itself serves under the route prefix carries `X-Content-Type-Options: nosniff`
+(unless your middleware already set it). A response that never reaches a dashboard endpoint, such as a 401 or
+a redirect from your authorization, carries what your pipeline gives it. The SPA shell also carries
+`X-Frame-Options: SAMEORIGIN`: a page of your own application's origin can show the dashboard in a frame, a
+page of another site cannot. An `X-Frame-Options` your middleware sets is kept as it is, and a
+`Content-Security-Policy` with `frame-ancestors` that you send takes precedence in the browser. The dashboard
+sends no `Content-Security-Policy` of its own.
 
 ## Cross-site request forgery
 

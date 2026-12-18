@@ -67,6 +67,16 @@ internal static class WarpSpaEndpoints
 
         var html = await RenderIndexHtml(options, hasLogin, context.RequestAborted);
 
+        // Only a page of the dashboard's own origin may show it in a frame (a host may embed it in its own
+        // portal; another site may not). X-Frame-Options alone, and only when the host has not set it: a host's own
+        // value stays, and a frame-ancestors policy of the host's takes precedence in the browser, whenever and
+        // however the host sends it. Sending a frame-ancestors of our own would override the host's X-Frame-Options.
+        var headers = context.Response.Headers;
+        if (!headers.ContainsKey(HeaderNames.XFrameOptions))
+        {
+            headers.XFrameOptions = "SAMEORIGIN";
+        }
+
         return Results.Content(html, "text/html", Encoding.UTF8);
     }
 
