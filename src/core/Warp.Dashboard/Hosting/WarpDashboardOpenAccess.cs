@@ -57,6 +57,24 @@ internal static class WarpDashboardOpenAccess
                 };
             }
 
+            // Authorization skips an endpoint marked AllowAnonymous (the built-in login's own endpoints), so
+            // RequireLocalRequests() is applied to those here: where the dashboard is local only, signing in is too.
+            if (IsLocalOnly(builder.Metadata) && builder.Metadata.OfType<IAllowAnonymous>().Any())
+            {
+                var endpoint = inner;
+                inner = context =>
+                {
+                    if (WarpLoopback.IsLoopbackConnection(context) && WarpLoopback.IsLoopbackHost(context.Request.Host))
+                    {
+                        return endpoint(context);
+                    }
+
+                    context.Response.StatusCode = StatusCodes.Status403Forbidden;
+
+                    return Task.CompletedTask;
+                };
+            }
+
             var guarded = inner;
             builder.RequestDelegate = context =>
             {
@@ -87,6 +105,11 @@ internal static class WarpDashboardOpenAccess
             + "call .AllowAnonymous() to keep it open on purpose. See https://moberghr.github.io/warp/docs/operations/dashboard-auth",
             routePrefix);
     }
+
+    private static bool IsLocalOnly(IList<object> metadata)
+        => metadata
+            .OfType<IAuthorizeData>()
+            .Any(x => string.Equals(x.Policy, WarpDashboardDefaults.LocalRequestsPolicy, StringComparison.Ordinal));
 
     private static Access Classify(IList<object> metadata, IServiceProvider services)
     {

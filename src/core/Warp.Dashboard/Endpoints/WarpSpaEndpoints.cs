@@ -69,12 +69,16 @@ internal static class WarpSpaEndpoints
 
         // Only a page of the dashboard's own origin may show it in a frame (a host may embed it in its own
         // portal; another site may not). frame-ancestors is what current
-        // browsers read; X-Frame-Options covers the ones that predate it. A policy the host already sent is kept:
-        // a second Content-Security-Policy header is enforced alongside it, not instead of it.
+        // browsers read; X-Frame-Options covers the ones that predate it. A host that already said who may frame
+        // the page, with either header, keeps its answer: neither is added, since a browser that reads
+        // frame-ancestors ignores X-Frame-Options and ours would then replace a stricter one. Another
+        // Content-Security-Policy of the host's is kept: the browser enforces both.
         var headers = context.Response.Headers;
-        headers.Append(HeaderNames.ContentSecurityPolicy, "frame-ancestors 'self'");
-        if (!headers.ContainsKey(HeaderNames.XFrameOptions))
+        var hostDecidedFraming = headers.ContainsKey(HeaderNames.XFrameOptions)
+            || headers.ContentSecurityPolicy.Any(x => x?.Contains("frame-ancestors", StringComparison.OrdinalIgnoreCase) == true);
+        if (!hostDecidedFraming)
         {
+            headers.Append(HeaderNames.ContentSecurityPolicy, "frame-ancestors 'self'");
             headers.XFrameOptions = "SAMEORIGIN";
         }
 

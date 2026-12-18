@@ -233,7 +233,6 @@ public class DashboardOpenAccessTests
             Pipeline = x => x.Use(async (context, next) =>
             {
                 context.Response.Headers.ContentSecurityPolicy = "default-src 'self'";
-                context.Response.Headers.XFrameOptions = "DENY";
                 await next(context);
             }),
         });
@@ -241,7 +240,27 @@ public class DashboardOpenAccessTests
         var response = await host.SendAsync("GET", "/warp", "localhost");
 
         response.Headers.GetValues("Content-Security-Policy").ShouldBe(["default-src 'self'", "frame-ancestors 'self'"], ignoreOrder: true);
-        response.Headers.GetValues("X-Frame-Options").ShouldBe(["DENY"]);
+        response.Headers.GetValues("X-Frame-Options").ShouldBe(["SAMEORIGIN"]);
+    }
+
+    [TimedTheory]
+    [InlineData("X-Frame-Options", "DENY")]
+    [InlineData("Content-Security-Policy", "default-src 'self'; frame-ancestors 'none'")]
+    public async Task Shell_HostFramingAnswer_IsTheOnlyOne(string header, string value)
+    {
+        await using var host = await StartAsync(new HostShape
+        {
+            Pipeline = x => x.Use(async (context, next) =>
+            {
+                context.Response.Headers[header] = value;
+                await next(context);
+            }),
+        });
+
+        var response = await host.SendAsync("GET", "/warp", "localhost");
+
+        response.Headers.GetValues(header).ShouldBe([value]);
+        response.Headers.Contains(string.Equals(header, "X-Frame-Options", StringComparison.Ordinal) ? "Content-Security-Policy" : "X-Frame-Options").ShouldBeFalse();
     }
 
     [TimedTheory]
@@ -267,6 +286,29 @@ public class DashboardOpenAccessTests
         var response = await host.SendAsync("GET", "/warp", "localhost");
 
         response.StatusCode.ShouldBe(HttpStatusCode.Forbidden);
+    }
+
+    [TimedTheory]
+    [InlineData("GET", "/warp/api/auth/status")]
+    [InlineData("POST", "/warp/api/auth/login")]
+    [InlineData("POST", "/warp/api/auth/logout")]
+    public async Task BuiltInLoginWithLocalRequests_RemoteCallerOnTheLoginEndpoints_IsForbidden(string method, string path)
+    {
+        await using var host = await StartAsync(new HostShape { Services = AddBuiltInLogin, Gate = x => x.RequireLocalRequests() });
+
+        var response = await host.SendAsync(method, path, "localhost");
+
+        response.StatusCode.ShouldBe(HttpStatusCode.Forbidden);
+    }
+
+    [TimedFact]
+    public async Task BuiltInLoginWithLocalRequests_LocalCallerOnTheStatusEndpoint_IsAnswered()
+    {
+        await using var host = await StartAsync(new HostShape { Services = AddBuiltInLogin, Gate = x => x.RequireLocalRequests(), RemoteIp = IPAddress.Loopback });
+
+        var response = await host.SendAsync("GET", "/warp/api/auth/status", "localhost");
+
+        response.StatusCode.ShouldBe(HttpStatusCode.OK);
     }
 
     [TimedFact]
