@@ -220,47 +220,37 @@ public class DashboardOpenAccessTests
         var response = await host.SendAsync("GET", "/warp", "localhost");
 
         response.StatusCode.ShouldBe(HttpStatusCode.OK);
-        response.Headers.GetValues("Content-Security-Policy").ShouldBe(["frame-ancestors 'self'"]);
         response.Headers.GetValues("X-Frame-Options").ShouldBe(["SAMEORIGIN"]);
+        response.Headers.Contains("Content-Security-Policy").ShouldBeFalse();
         response.Headers.GetValues("X-Content-Type-Options").ShouldBe(["nosniff"]);
     }
 
-    [TimedFact]
-    public async Task Shell_HostContentSecurityPolicy_IsKeptBesideTheFramingPolicy()
-    {
-        await using var host = await StartAsync(new HostShape
-        {
-            Pipeline = x => x.Use(async (context, next) =>
-            {
-                context.Response.Headers.ContentSecurityPolicy = "default-src 'self'; report-uri /reports/frame-ancestors";
-                await next(context);
-            }),
-        });
-
-        var response = await host.SendAsync("GET", "/warp", "localhost");
-
-        response.Headers.GetValues("Content-Security-Policy").ShouldBe(["default-src 'self'; report-uri /reports/frame-ancestors", "frame-ancestors 'self'"], ignoreOrder: true);
-        response.Headers.GetValues("X-Frame-Options").ShouldBe(["SAMEORIGIN"]);
-    }
-
     [TimedTheory]
-    [InlineData("X-Frame-Options", "DENY")]
-    [InlineData("Content-Security-Policy", "default-src 'self'; frame-ancestors 'none'")]
-    public async Task Shell_HostFramingAnswer_IsTheOnlyOne(string header, string value)
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Shell_HostFramingHeaders_AreKeptAsTheHostSetThem(bool onStarting)
     {
         await using var host = await StartAsync(new HostShape
         {
             Pipeline = x => x.Use(async (context, next) =>
             {
-                context.Response.Headers[header] = value;
+                if (onStarting)
+                {
+                    context.Response.OnStarting(() => SetHostFramingHeaders(context));
+                }
+                else
+                {
+                    await SetHostFramingHeaders(context);
+                }
+
                 await next(context);
             }),
         });
 
         var response = await host.SendAsync("GET", "/warp", "localhost");
 
-        response.Headers.GetValues(header).ShouldBe([value]);
-        response.Headers.Contains(string.Equals(header, "X-Frame-Options", StringComparison.Ordinal) ? "Content-Security-Policy" : "X-Frame-Options").ShouldBeFalse();
+        response.Headers.GetValues("X-Frame-Options").ShouldBe(["DENY"]);
+        response.Headers.GetValues("Content-Security-Policy").ShouldBe(["default-src 'self'"]);
     }
 
     [TimedTheory]
@@ -364,6 +354,14 @@ public class DashboardOpenAccessTests
 
         hubEndpoints.ShouldNotBeEmpty();
         hubEndpoints.ShouldAllBe(x => x.CloseOnAuthenticationExpiration);
+    }
+
+    private static Task SetHostFramingHeaders(HttpContext context)
+    {
+        context.Response.Headers.XFrameOptions = "DENY";
+        context.Response.Headers.ContentSecurityPolicy = "default-src 'self'";
+
+        return Task.CompletedTask;
     }
 
     private static void AddBuiltInLogin(IServiceCollection services)

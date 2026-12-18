@@ -68,17 +68,12 @@ internal static class WarpSpaEndpoints
         var html = await RenderIndexHtml(options, hasLogin, context.RequestAborted);
 
         // Only a page of the dashboard's own origin may show it in a frame (a host may embed it in its own
-        // portal; another site may not). frame-ancestors is what current
-        // browsers read; X-Frame-Options covers the ones that predate it. A host that already said who may frame
-        // the page, with either header, keeps its answer: neither is added, since a browser that reads
-        // frame-ancestors ignores X-Frame-Options and ours would then replace a stricter one. Another
-        // Content-Security-Policy of the host's is kept: the browser enforces both.
+        // portal; another site may not). X-Frame-Options alone, and only when the host has not set it: a host's own
+        // value stays, and a frame-ancestors policy of the host's takes precedence in the browser, whenever and
+        // however the host sends it. Sending a frame-ancestors of our own would override the host's X-Frame-Options.
         var headers = context.Response.Headers;
-        var hostDecidedFraming = headers.ContainsKey(HeaderNames.XFrameOptions)
-            || headers.ContentSecurityPolicy.Any(HasFrameAncestors);
-        if (!hostDecidedFraming)
+        if (!headers.ContainsKey(HeaderNames.XFrameOptions))
         {
-            headers.Append(HeaderNames.ContentSecurityPolicy, "frame-ancestors 'self'");
             headers.XFrameOptions = "SAMEORIGIN";
         }
 
@@ -180,12 +175,4 @@ internal static class WarpSpaEndpoints
             return (_spa, path[_routePrefix.Length..]);
         }
     }
-
-    // By directive name: the text can also appear inside another directive's value (a report URL).
-    private static bool HasFrameAncestors(string? policy)
-        => policy is not null
-            && policy
-                .Split(';', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
-                .Select(x => x.Split((char[]?)null, 2, StringSplitOptions.RemoveEmptyEntries))
-                .Any(x => x.Length > 0 && string.Equals(x[0], "frame-ancestors", StringComparison.OrdinalIgnoreCase));
 }

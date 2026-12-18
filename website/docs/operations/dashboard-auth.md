@@ -310,10 +310,10 @@ ASP.NET Core's standard `AllowedHosts` setting, which the check honours:
 Every response the dashboard itself serves under the route prefix carries `X-Content-Type-Options: nosniff`
 (unless your middleware already set it). A response that never reaches a dashboard endpoint, such as a 401 or
 a redirect from your authorization, carries what your pipeline gives it. The SPA shell also carries
-`Content-Security-Policy: frame-ancestors 'self'` and `X-Frame-Options: SAMEORIGIN`: a page of your own
-application's origin can show the dashboard in a frame, a page of another site cannot. If your middleware
-already set `X-Frame-Options` or a `Content-Security-Policy` with `frame-ancestors`, that is your answer and
-the dashboard adds neither. Any other `Content-Security-Policy` you set is kept: the browser enforces both.
+`X-Frame-Options: SAMEORIGIN`: a page of your own application's origin can show the dashboard in a frame, a
+page of another site cannot. An `X-Frame-Options` your middleware sets is kept as it is, and a
+`Content-Security-Policy` with `frame-ancestors` that you send takes precedence in the browser. The dashboard
+sends no `Content-Security-Policy` of its own.
 
 ## Cross-site request forgery
 
