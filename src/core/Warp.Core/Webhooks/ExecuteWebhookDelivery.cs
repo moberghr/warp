@@ -770,7 +770,7 @@ internal sealed class ExecuteWebhookDeliveryHandler<TContext> : IJobHandler<Exec
                 TimestampUtc = _timeProvider.GetUtcNow().UtcDateTime,
                 MachineName = Environment.MachineName,
                 Application = WarpTelemetry.ApplicationName,
-                Message = $"Webhook delivery {snapshot.DeliveryId} to {snapshot.GroupName ?? snapshot.Url} exhausted after {snapshot.AttemptCount} attempt(s).",
+                Message = $"Webhook delivery {snapshot.DeliveryId} to {snapshot.GroupName ?? HostOf(snapshot.Url)} exhausted after {snapshot.AttemptCount} attempt(s).",
                 DeliveryId = snapshot.DeliveryId,
                 EventType = snapshot.EventType,
                 EventId = snapshot.EventId,
@@ -781,6 +781,11 @@ internal sealed class ExecuteWebhookDeliveryHandler<TContext> : IJobHandler<Exec
             },
             CancellationToken.None); // None: don't abandon an already-committed exhaustion alert on shutdown.
     }
+
+    // The one-line summary names the receiver by its host only: a receiver URL can carry a credential in its path, query
+    // or user info, and the summary is meant for a chat message. The typed event keeps the full Url.
+    private static string HostOf(string url)
+        => Uri.TryCreate(url, UriKind.Absolute, out var uri) ? uri.Host : "the receiver";
 
     // Signs the attempt per the delivery's SigningMode. None adds nothing; StandardWebhooks uses the
     // built-in signer; Custom uses the host's registered IWebhookSigner (presence is validated at

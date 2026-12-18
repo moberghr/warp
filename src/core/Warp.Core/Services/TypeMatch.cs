@@ -3,7 +3,7 @@ namespace Warp.Core.Services;
 // How the job list matches a type or handler name (§8.35). Exact by default. With AnyVersion, an assembly-qualified
 // name given WITHOUT a version (`Shop.Send, Shop`, how the topology names a node) becomes a LIKE pattern that
 // accepts any `, Version=…, Culture=…, PublicKeyToken=…` after each assembly name, generic arguments included:
-// `Shop.Send, Shop%`, `Shop.Handler`1[[Shop.Msg, Shop%]], Shop%`. The LIKE metacharacters in the name are escaped.
+// `Shop.Send, Shop%`, `Shop.Handler`1[[Shop.Msg, Shop%]%], Shop%`. The LIKE metacharacters in the name are escaped.
 internal readonly record struct TypeMatch(string? Pattern)
 {
     public const string Escape = "\\";
@@ -15,7 +15,7 @@ internal readonly record struct TypeMatch(string? Pattern)
             return new TypeMatch(null);
         }
 
-        return new TypeMatch(EscapeLiteral(value).Replace("]", "%]", StringComparison.Ordinal) + "%");
+        return new TypeMatch(AnyVersionPattern(value));
     }
 
     // A job TYPE given without any assembly part (no comma at all: `Shop.Send`) is the short name an issue's culprit
@@ -33,6 +33,39 @@ internal readonly record struct TypeMatch(string? Pattern)
         }
 
         return EscapeLiteral(value) + ",%";
+    }
+
+    // The version wildcard goes before each `]` that closes a `[` of the name (a generic argument list or an argument)
+    // and at the end. A name whose brackets do not pair is not a type name and is matched exactly (null): a wildcard
+    // only ever follows literal text of the name, never starts the pattern.
+    private static string? AnyVersionPattern(string value)
+    {
+        var pattern = new System.Text.StringBuilder(value.Length + 8);
+        var depth = 0;
+        foreach (var c in value)
+        {
+            switch (c)
+            {
+                case '[':
+                    depth++;
+                    pattern.Append("\\[");
+                    break;
+                case ']' when depth == 0:
+                    return null;
+                case ']':
+                    depth--;
+                    pattern.Append("%]");
+                    break;
+                case '\\' or '%' or '_':
+                    pattern.Append('\\').Append(c);
+                    break;
+                default:
+                    pattern.Append(c);
+                    break;
+            }
+        }
+
+        return depth == 0 ? pattern.Append('%').ToString() : null;
     }
 
     // `[` opens a character class on SQL Server; the other two providers read the escaped bracket as itself.
