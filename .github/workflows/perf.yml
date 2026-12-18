@@ -67,6 +67,10 @@ concurrency:
   group: perf-${{ github.run_id }}
   cancel-in-progress: false
 
+# Read-only by default; only the record job, which attaches results to a release, writes.
+permissions:
+  contents: read
+
 jobs:
   # The two commits under comparison, resolved once. Every benchmark job measures the same pair, so
   # resolving it in each would only repeat the same answer eight times, and print it eight times.
@@ -87,8 +91,9 @@ jobs:
       scenario_names: ${{ steps.select.outputs.names }}
       selected: ${{ steps.select.outputs.selected }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           fetch-depth: 0
 
       - name: Resolve the two commits under comparison
@@ -101,12 +106,24 @@ jobs:
             git rev-parse --verify --quiet "$1^{commit}"               || git rev-parse --verify --quiet "origin/$1^{commit}"               || { echo "::error::Cannot resolve '$1' to a commit"; exit 1; }
           }
 
+          # Every ref given (inputs, the release's tag, the latest release) comes in through env and must be a
+          # plain ref name: letters, digits and . _ / ~ ^ -, starting with a letter, digit or _.
+          check_ref () {
+            if [ -n "$2" ] && ! [[ "$2" =~ ^[A-Za-z0-9_][A-Za-z0-9._/~^-]*$ ]]; then
+              echo "::error::$1 must be a commit, tag or branch name (letters, digits and . _ / ~ ^ -), got '$2'"
+              exit 1
+            fi
+          }
+
           # Record mode measures one release and compares it with nothing: a published release, or a
           # tag given by hand to backfill one or re-measure it after the measurement version changed.
-          RECORD="${{ github.event_name == 'release' && github.event.release.tag_name || inputs.record_release }}"
+          if [ "$EVENT_NAME" = "release" ]; then RECORD="$RELEASE_TAG"; else RECORD="$RECORD_RELEASE_INPUT"; fi
+          check_ref record_release "$RECORD"
+          check_ref head_ref "$HEAD_REF_INPUT"
+          check_ref base_ref "$BASE_REF_INPUT"
 
-          if [ -n "${{ inputs.head_ref }}" ]; then
-            HEAD_SHA=$(resolve "${{ inputs.head_ref }}")
+          if [ -n "$HEAD_REF_INPUT" ]; then
+            HEAD_SHA=$(resolve "$HEAD_REF_INPUT")
           elif [ -n "$RECORD" ]; then
             HEAD_SHA=$(resolve "$RECORD")
           else
@@ -116,11 +133,12 @@ jobs:
           # The release a run is also compared with, for creep that each change's own gate misses.
           # Empty when there is none yet; the comparison is then simply absent.
           LATEST=$(gh release view --json tagName -q .tagName 2>/dev/null || true)
+          check_ref "The latest release's tag" "$LATEST"
 
           # The weekly run compares main with the latest release. A schedule always runs on the default
           # branch, so the head is already main.
-          BASE_REF="${{ inputs.base_ref }}"
-          if [ "${{ github.event_name }}" = "schedule" ]; then
+          BASE_REF="$BASE_REF_INPUT"
+          if [ "$EVENT_NAME" = "schedule" ]; then
             if [ -z "$LATEST" ]; then
               echo "::error::The weekly run compares main with the latest release, and there is no release yet"
               exit 1
@@ -134,9 +152,11 @@ jobs:
             BASE_SHA=$(git merge-base origin/main "$HEAD_SHA")
           fi
 
-          echo "head=$HEAD_SHA" >> "$GITHUB_OUTPUT"
-          echo "base=$BASE_SHA" >> "$GITHUB_OUTPUT"
-          echo "record=$RECORD" >> "$GITHUB_OUTPUT"
+          {
+            echo "head=$HEAD_SHA"
+            echo "base=$BASE_SHA"
+            echo "record=$RECORD"
+          } >> "$GITHUB_OUTPUT"
 
           # What the base is, named in every section heading and in the report header when it was
           # chosen by hand (a release tag, another branch): "7.7.0 (74443f8c)". Empty for the default
@@ -161,7 +181,7 @@ jobs:
 
           # How many times every case is measured, as the list the benchmark matrix runs over. One in record
           # mode whatever was asked: a release's record holds each case once.
-          REPEATS="${{ inputs.repeats }}"
+          REPEATS="$REPEATS_INPUT"
           case "$REPEATS" in 1|2|3|4|5) ;; "") REPEATS=1 ;; *) echo "::error::repeats must be 1 to 5, got '$REPEATS'"; exit 1 ;; esac
           if [ -n "$RECORD" ]; then REPEATS=1; fi
           echo "repeat_count=$REPEATS" >> "$GITHUB_OUTPUT"
@@ -178,6 +198,12 @@ jobs:
           echo "trace=$TRACE" >> "$GITHUB_OUTPUT"
         env:
           GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          RECORD_RELEASE_INPUT: ${{ inputs.record_release }}
+          HEAD_REF_INPUT: ${{ inputs.head_ref }}
+          BASE_REF_INPUT: ${{ inputs.base_ref }}
+          REPEATS_INPUT: ${{ inputs.repeats }}
           TRACE_INPUT: ${{ inputs.trace_exceptions == true }}
           SCENARIOS_INPUT: ${{ inputs.scenarios }}
 
@@ -314,28 +340,42 @@ jobs:
       # variable for presence, so an empty value would still trace). BenchmarkDotNet's child process inherits
       # it, and its stdout, the tally included, goes into BDN's log: the job log and bench/<side>/*.log.
       TRACE: ${{ needs.refs.outputs.trace }}
+      # The refs job's outputs and the matrix values the steps' scripts read, through env rather than
+      # interpolated into the scripts.
+      HEAD_SHA: ${{ needs.refs.outputs.head }}
+      BASE_SHA: ${{ needs.refs.outputs.base }}
+      RECORD: ${{ needs.refs.outputs.record }}
+      LATEST_RELEASE: ${{ needs.refs.outputs.latest_release }}
+      BASE_LABEL: ${{ needs.refs.outputs.base_label }}
+      BENCH_NAME: ${{ matrix.benchmark.name }}
+      BENCH_FILTER: ${{ matrix.benchmark.filter }}
+      POSTGRES_IMAGE: ${{ matrix.db.postgres }}
+      SQLSERVER_IMAGE: ${{ matrix.db.sqlserver }}
+      REPEAT: ${{ matrix.repeat }}
+      REPEAT_SUFFIX: ${{ needs.refs.outputs.repeat_count != '1' && format(' · run {0}', matrix.repeat) || '' }}
       WARP_BENCH_POSTGRES: "Host=localhost;Port=5432;Username=postgres;Password=postgres;Database=postgres"
       WARP_BENCH_SQLSERVER: "Server=localhost,1433;User Id=sa;Password=Warp!Bench1;TrustServerCertificate=True;Database=master"
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           fetch-depth: 0
 
       - name: Setup .NET
-        uses: actions/setup-dotnet@v5
+        uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5.4.0
         with:
           dotnet-version: ${{ env.DOTNET_VERSION }}
 
       # One fresh container per side (the script replaces any previous one): see the script for why
       # sharing one between the two runs biased the comparison.
       - name: Start PostgreSQL
-        run: bash .github/scripts/start-bench-postgres.sh "${{ matrix.db.postgres }}"
+        run: bash .github/scripts/start-bench-postgres.sh "$POSTGRES_IMAGE"
 
       # Started for every benchmark job, because the provider sweep is a benchmark PARAMETER and not a
       # matrix dimension: one BenchmarkDotNet process runs both sides, so both servers must be up.
       - name: Start SQL Server
         if: matrix.benchmark.sqlserver
-        run: bash .github/scripts/start-bench-sqlserver.sh "${{ matrix.db.sqlserver }}"
+        run: bash .github/scripts/start-bench-sqlserver.sh "$SQLSERVER_IMAGE"
 
       # Which side runs first. The two run one after the other on one runner, and always head first meant any
       # effect of going first or second (a warmer disk cache, a runner that slows down as the job goes on) was
@@ -344,12 +384,12 @@ jobs:
       - name: Choose the order of the two sides
         id: order
         run: |
-          if [ -z "${{ needs.refs.outputs.record }}" ] && [ $(( (${{ github.run_number }} + ${{ matrix.repeat }}) % 2 )) -eq 0 ]; then
+          if [ -z "$RECORD" ] && [ $(( (GITHUB_RUN_NUMBER + REPEAT) % 2 )) -eq 0 ]; then
             echo "base_first=true" >> "$GITHUB_OUTPUT"
-            echo "Base first (run ${{ github.run_number }}, repeat ${{ matrix.repeat }})."
+            echo "Base first (run $GITHUB_RUN_NUMBER, repeat $REPEAT)."
           else
             echo "base_first=false" >> "$GITHUB_OUTPUT"
-            echo "Head first (run ${{ github.run_number }}, repeat ${{ matrix.repeat }})."
+            echo "Head first (run $GITHUB_RUN_NUMBER, repeat $REPEAT)."
           fi
 
       # The base, when it goes first. Same step as the one after the head below; see there.
@@ -362,19 +402,19 @@ jobs:
         run: |
           trap 'git checkout --no-overlay HEAD -- src/core' EXIT
           if [ "$TRACE" = "true" ]; then export WARP_BENCH_TRACE_EXCEPTIONS=1; fi
-          git checkout --no-overlay ${{ needs.refs.outputs.base }} -- src/core
+          git checkout --no-overlay "$BASE_SHA" -- src/core
           dotnet run -c Release --project src/benchmarks/Warp.ServerBenchmarks/Warp.ServerBenchmarks.csproj -- \
-            --filter '${{ matrix.benchmark.filter }}' \
+            --filter "$BENCH_FILTER" \
             --exporters json \
-            --artifacts "${{ github.workspace }}/bench/base"
+            --artifacts "$GITHUB_WORKSPACE/bench/base"
 
       - name: Start a fresh PostgreSQL for the head commit
         if: steps.order.outputs.base_first == 'true'
-        run: bash .github/scripts/start-bench-postgres.sh "${{ matrix.db.postgres }}"
+        run: bash .github/scripts/start-bench-postgres.sh "$POSTGRES_IMAGE"
 
       - name: Start a fresh SQL Server for the head commit
         if: steps.order.outputs.base_first == 'true' && matrix.benchmark.sqlserver
-        run: bash .github/scripts/start-bench-sqlserver.sh "${{ matrix.db.sqlserver }}"
+        run: bash .github/scripts/start-bench-sqlserver.sh "$SQLSERVER_IMAGE"
 
       # Only src/core is ever swapped, so the HARNESS is identical on both sides and the two numbers
       # differ by the library alone. That is what makes an arbitrary pair comparable: building each
@@ -391,11 +431,11 @@ jobs:
         run: |
           trap 'git checkout --no-overlay HEAD -- src/core' EXIT
           if [ "$TRACE" = "true" ]; then export WARP_BENCH_TRACE_EXCEPTIONS=1; fi
-          git checkout --no-overlay ${{ needs.refs.outputs.head }} -- src/core
+          git checkout --no-overlay "$HEAD_SHA" -- src/core
           dotnet run -c Release --project src/benchmarks/Warp.ServerBenchmarks/Warp.ServerBenchmarks.csproj -- \
-            --filter '${{ matrix.benchmark.filter }}' \
+            --filter "$BENCH_FILTER" \
             --exporters json \
-            --artifacts "${{ github.workspace }}/bench/head"
+            --artifacts "$GITHUB_WORKSPACE/bench/head"
 
       # NuGet audit is off for the BASE build only. The base is an already-released commit measured as a
       # reference, never shipped from here, and an advisory published after its release would otherwise
@@ -404,11 +444,11 @@ jobs:
       # BenchmarkDotNet's child builds too.
       - name: Start a fresh PostgreSQL for the base commit
         if: needs.refs.outputs.record == '' && steps.order.outputs.base_first != 'true'
-        run: bash .github/scripts/start-bench-postgres.sh "${{ matrix.db.postgres }}"
+        run: bash .github/scripts/start-bench-postgres.sh "$POSTGRES_IMAGE"
 
       - name: Start a fresh SQL Server for the base commit
         if: needs.refs.outputs.record == '' && steps.order.outputs.base_first != 'true' && matrix.benchmark.sqlserver
-        run: bash .github/scripts/start-bench-sqlserver.sh "${{ matrix.db.sqlserver }}"
+        run: bash .github/scripts/start-bench-sqlserver.sh "$SQLSERVER_IMAGE"
 
       - name: Run benchmarks on the base commit
         id: basebench
@@ -419,11 +459,11 @@ jobs:
         run: |
           trap 'git checkout --no-overlay HEAD -- src/core' EXIT
           if [ "$TRACE" = "true" ]; then export WARP_BENCH_TRACE_EXCEPTIONS=1; fi
-          git checkout --no-overlay ${{ needs.refs.outputs.base }} -- src/core
+          git checkout --no-overlay "$BASE_SHA" -- src/core
           dotnet run -c Release --project src/benchmarks/Warp.ServerBenchmarks/Warp.ServerBenchmarks.csproj -- \
-            --filter '${{ matrix.benchmark.filter }}' \
+            --filter "$BENCH_FILTER" \
             --exporters json \
-            --artifacts "${{ github.workspace }}/bench/base"
+            --artifacts "$GITHUB_WORKSPACE/bench/base"
 
       - name: Fetch the latest release's results
         if: needs.refs.outputs.record == '' && needs.refs.outputs.latest_release != '' && needs.refs.outputs.base_is_release != 'true'
@@ -431,8 +471,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           # Absent until a release has been recorded; the comparison is then left out, not faked.
-          gh release download "${{ needs.refs.outputs.latest_release }}" -p benchmarks.json \
-            -D "${{ github.workspace }}/release" || echo "No benchmarks.json on ${{ needs.refs.outputs.latest_release }} yet."
+          gh release download "$LATEST_RELEASE" -p benchmarks.json \
+            -D "$GITHUB_WORKSPACE/release" || echo "No benchmarks.json on $LATEST_RELEASE yet."
 
       # A traced run is compared for its counts, but its gates fail nothing: tracing slows every throw, so
       # the timings and anything derived from them (jobs/s) are not a measurement.
@@ -442,29 +482,29 @@ jobs:
         run: |
           dotnet run -c Release --project src/benchmarks/Warp.ServerBenchmarks/Warp.ServerBenchmarks.csproj -- \
             compare-bdn \
-            --base="${{ github.workspace }}/bench/base" \
-            --head="${{ github.workspace }}/bench/head" \
+            --base="$GITHUB_WORKSPACE/bench/base" \
+            --head="$GITHUB_WORKSPACE/bench/head" \
             --tolerance=5 \
-            --release="${{ github.workspace }}/release/benchmarks.json" \
+            --release="$GITHUB_WORKSPACE/release/benchmarks.json" \
             --database="$DB_LABEL" \
-            --base-label="${{ needs.refs.outputs.base_label }}" \
-            --summary="${{ github.workspace }}/bench/section.md"
+            --base-label="$BASE_LABEL" \
+            --summary="$GITHUB_WORKSPACE/bench/section.md"
 
       # The measured side, as cases, for a release's record and for the history chart. Not from a traced run,
       # whose numbers must not reach the history.
       - name: Export the head results
         if: always() && needs.refs.outputs.trace != 'true'
         run: |
-          if [ -d "${{ github.workspace }}/bench/head" ]; then
+          if [ -d "$GITHUB_WORKSPACE/bench/head" ]; then
             dotnet run -c Release --project src/benchmarks/Warp.ServerBenchmarks/Warp.ServerBenchmarks.csproj -- \
-              export-bdn --results="${{ github.workspace }}/bench/head" --out="${{ github.workspace }}/bench/export.json" --database="$DB_LABEL"
+              export-bdn --results="$GITHUB_WORKSPACE/bench/head" --out="$GITHUB_WORKSPACE/bench/export.json" --database="$DB_LABEL"
           fi
 
           # The base side in the same form, for the medians table of a run with repeats (medians-bdn pairs the
           # two files). Not named export.json: the release record and the history read every file of that name.
-          if [ -d "${{ github.workspace }}/bench/base" ]; then
+          if [ -d "$GITHUB_WORKSPACE/bench/base" ]; then
             dotnet run -c Release --project src/benchmarks/Warp.ServerBenchmarks/Warp.ServerBenchmarks.csproj -- \
-              export-bdn --results="${{ github.workspace }}/bench/base" --out="${{ github.workspace }}/bench/export-base.json" --database="$DB_LABEL" || true
+              export-bdn --results="$GITHUB_WORKSPACE/bench/base" --out="$GITHUB_WORKSPACE/bench/export-base.json" --database="$DB_LABEL" || true
           fi
 
       - name: Explain an incompatible base
@@ -474,11 +514,10 @@ jobs:
           echo "::warning::That happens when the change adds an API the benchmark uses."
           {
             echo "<!-- verdict: skipped -->"
-            BASE_LABEL="${{ needs.refs.outputs.base_label }}"
-            echo "### ➖ ${{ matrix.benchmark.name }} · $DB_LABEL${BASE_LABEL:+ · base $BASE_LABEL}"
+            echo "### ➖ $BENCH_NAME · $DB_LABEL${BASE_LABEL:+ · base $BASE_LABEL}"
             echo
             echo "Not compared: the benchmark does not build or run against the base commit. That happens when the change adds an API the benchmark uses."
-          } > "${{ github.workspace }}/bench/section.md"
+          } > "$GITHUB_WORKSPACE/bench/section.md"
 
       # Timings again, so not on a traced run.
       - name: Fail on a multimodal distribution
@@ -489,10 +528,10 @@ jobs:
           # It has not fired in any run so far, including one where a plan did flip between base and
           # head (2,948 buffers per job against 165); with three iterations per case there is little
           # for it to work with. A flipping plan is caught by the buffers blow-up gate in compare-bdn.
-          if grep -rqi "multimodal" "${{ github.workspace }}/bench/head"; then
+          if grep -rqi "multimodal" "$GITHUB_WORKSPACE/bench/head"; then
             echo "::error::BenchmarkDotNet reported a multimodal distribution - investigate before"
             echo "::error::reading any comparison from this run."
-            grep -ri "multimodal" "${{ github.workspace }}/bench/head" || true
+            grep -ri "multimodal" "$GITHUB_WORKSPACE/bench/head" || true
             exit 1
           fi
 
@@ -501,10 +540,10 @@ jobs:
       - name: Collect the exception tallies
         if: always() && needs.refs.outputs.trace == 'true'
         run: |
-          bash .github/scripts/perf-exception-tally.sh "${{ matrix.benchmark.name }} · $DB_LABEL${{ needs.refs.outputs.repeat_count != '1' && format(' · run {0}', matrix.repeat) || '' }}" "${{ github.workspace }}/bench" \
-            | tee "${{ github.workspace }}/bench/exceptions.md" >> "$GITHUB_STEP_SUMMARY"
+          bash .github/scripts/perf-exception-tally.sh "$BENCH_NAME · $DB_LABEL$REPEAT_SUFFIX" "$GITHUB_WORKSPACE/bench" \
+            | tee "$GITHUB_WORKSPACE/bench/exceptions.md" >> "$GITHUB_STEP_SUMMARY"
 
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           # The first repeat keeps the plain name the report and the release record look for; later ones add -rN.
@@ -522,14 +561,16 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Setup .NET
-        uses: actions/setup-dotnet@v5
+        uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5.4.0
         with:
           dotnet-version: ${{ env.DOTNET_VERSION }}
 
-      - uses: actions/download-artifact@v7
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
         with:
           pattern: benchmark-results-*
           path: results
@@ -537,12 +578,14 @@ jobs:
       - name: Attach benchmarks.json to the release
         env:
           GH_TOKEN: ${{ github.token }}
+          RECORD: ${{ needs.refs.outputs.record }}
+          HEAD_SHA: ${{ needs.refs.outputs.head }}
         run: |
           dotnet run -c Release --project src/benchmarks/Warp.ServerBenchmarks/Warp.ServerBenchmarks.csproj -- \
-            record-release --exports=results --release="${{ needs.refs.outputs.record }}" \
-            --commit="${{ needs.refs.outputs.head }}" --out=benchmarks.json
-          gh release upload "${{ needs.refs.outputs.record }}" benchmarks.json --clobber
-          echo "### Recorded benchmark results for ${{ needs.refs.outputs.record }}" >> "$GITHUB_STEP_SUMMARY"
+            record-release --exports=results --release="$RECORD" \
+            --commit="$HEAD_SHA" --out=benchmarks.json
+          gh release upload "$RECORD" benchmarks.json --clobber
+          echo "### Recorded benchmark results for $RECORD" >> "$GITHUB_STEP_SUMMARY"
 
   # ---------------------------------------------------------------------------------------------
   # One page for the whole run. Each benchmark job leaves its section in its artifact; this puts them
@@ -555,17 +598,18 @@ jobs:
     if: always() && needs.refs.result == 'success'
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           fetch-depth: 0
 
-      - uses: actions/download-artifact@v7
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
         with:
           pattern: benchmark-results-*
           path: results
 
       - name: Setup .NET
-        uses: actions/setup-dotnet@v5
+        uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5.4.0
         with:
           dotnet-version: ${{ env.DOTNET_VERSION }}
 
@@ -583,10 +627,12 @@ jobs:
 
       - name: Build the history
         if: needs.refs.outputs.trace != 'true'
+        env:
+          HISTORY_LABEL: ${{ needs.refs.outputs.record || 'this run' }}
         run: |
           dotnet run -c Release --project src/benchmarks/Warp.ServerBenchmarks/Warp.ServerBenchmarks.csproj -- \
             history-bdn --releases=releases --exports=results \
-            --label="${{ needs.refs.outputs.record || 'this run' }}" --out=history.md
+            --label="$HISTORY_LABEL" --out=history.md
 
       - name: Build the medians of a run with repeats
         if: needs.refs.outputs.repeat_count != '1' && needs.refs.outputs.trace != 'true'
