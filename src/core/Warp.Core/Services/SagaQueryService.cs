@@ -218,7 +218,8 @@ internal sealed class SagaQueryService<TContext> : ISagaQueryService
         return input
             .Replace("\\", "\\\\", StringComparison.Ordinal)
             .Replace("%", "\\%", StringComparison.Ordinal)
-            .Replace("_", "\\_", StringComparison.Ordinal);
+            .Replace("_", "\\_", StringComparison.Ordinal)
+            .Replace("[", "\\[", StringComparison.Ordinal);
     }
 
     // Local helper rather than WarpTelemetry.GetShortTypeName: the dashboard wants the
