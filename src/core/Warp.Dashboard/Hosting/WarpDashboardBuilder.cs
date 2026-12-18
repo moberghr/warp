@@ -87,7 +87,8 @@ public static class WarpDashboardBuilder
 
         if (app.Services.GetService<IDashboardPushMarker>() is not null)
         {
-            var hub = app.MapHub<WarpDashboardHub>($"{options.RoutePrefix}/api/hub");
+            // A connection ends when the authentication that opened it expires, rather than outliving it.
+            var hub = app.MapHub<WarpDashboardHub>($"{options.RoutePrefix}/api/hub", x => x.CloseOnAuthenticationExpiration = true);
             hub.RequireSameOrigin();
             api.Add(hub);
         }

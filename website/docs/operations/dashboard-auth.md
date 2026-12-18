@@ -21,7 +21,8 @@ delete recurring jobs, redeliver webhooks, and edit SLOs and boards. Grant acces
 who may make those changes.
 
 Outside the Development environment, a dashboard mapped with no gate logs one warning naming the ways to gate
-it, when the application handles its first request. A gate is a policy of yours, the built-in login, `RequireLocalRequests()`, or a fallback
+it. It appears when the application handles its first request (that is when the dashboard's endpoints are
+built), not while the host starts. A gate is a policy of yours, the built-in login, `RequireLocalRequests()`, or a fallback
 authorization policy. If the dashboard is meant to be open, say so and the warning stops:
 
 ```csharp
@@ -306,8 +307,9 @@ ASP.NET Core's standard `AllowedHosts` setting, which the check honours:
 ## Response headers
 
 Everything under the route prefix carries `X-Content-Type-Options: nosniff` (unless your middleware already
-set it). The SPA shell also carries `Content-Security-Policy: frame-ancestors 'none'` and
-`X-Frame-Options: DENY`, so the dashboard cannot be shown inside another page's frame. A
+set it). The SPA shell also carries `Content-Security-Policy: frame-ancestors 'self'` and
+`X-Frame-Options: SAMEORIGIN`: a page of your own application's origin can show the dashboard in a frame,
+a page of another site cannot. A
 `Content-Security-Policy` your middleware sets is kept: the browser enforces both. An `X-Frame-Options` your
 middleware sets is kept as it is.
 

@@ -6,6 +6,8 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Http.Connections;
+using Microsoft.AspNetCore.Routing;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -211,15 +213,15 @@ public class DashboardOpenAccessTests
     }
 
     [TimedFact]
-    public async Task Shell_Response_ForbidsFramingAndSniffing()
+    public async Task Shell_Response_AllowsOnlySameOriginFramingAndForbidsSniffing()
     {
         await using var host = await StartAsync(new HostShape());
 
         var response = await host.SendAsync("GET", "/warp", "localhost");
 
         response.StatusCode.ShouldBe(HttpStatusCode.OK);
-        response.Headers.GetValues("Content-Security-Policy").ShouldBe(["frame-ancestors 'none'"]);
-        response.Headers.GetValues("X-Frame-Options").ShouldBe(["DENY"]);
+        response.Headers.GetValues("Content-Security-Policy").ShouldBe(["frame-ancestors 'self'"]);
+        response.Headers.GetValues("X-Frame-Options").ShouldBe(["SAMEORIGIN"]);
         response.Headers.GetValues("X-Content-Type-Options").ShouldBe(["nosniff"]);
     }
 
@@ -231,15 +233,15 @@ public class DashboardOpenAccessTests
             Pipeline = x => x.Use(async (context, next) =>
             {
                 context.Response.Headers.ContentSecurityPolicy = "default-src 'self'";
-                context.Response.Headers.XFrameOptions = "SAMEORIGIN";
+                context.Response.Headers.XFrameOptions = "DENY";
                 await next(context);
             }),
         });
 
         var response = await host.SendAsync("GET", "/warp", "localhost");
 
-        response.Headers.GetValues("Content-Security-Policy").ShouldBe(["default-src 'self'", "frame-ancestors 'none'"], ignoreOrder: true);
-        response.Headers.GetValues("X-Frame-Options").ShouldBe(["SAMEORIGIN"]);
+        response.Headers.GetValues("Content-Security-Policy").ShouldBe(["default-src 'self'", "frame-ancestors 'self'"], ignoreOrder: true);
+        response.Headers.GetValues("X-Frame-Options").ShouldBe(["DENY"]);
     }
 
     [TimedTheory]
@@ -305,6 +307,21 @@ public class DashboardOpenAccessTests
         var response = await host.SendAsync("GET", ApiProbe, "localhost", headers: [new("X-Original-For", originalFor)]);
 
         response.StatusCode.ShouldBe(expected);
+    }
+
+    [TimedFact]
+    public async Task Hub_ClosesConnectionsWhenTheirAuthenticationExpires()
+    {
+        await using var host = await StartAsync(new HostShape { Push = true });
+
+        var hubEndpoints = ((IEndpointRouteBuilder)host.App).DataSources
+            .SelectMany(x => x.Endpoints)
+            .Select(x => x.Metadata.GetMetadata<HttpConnectionDispatcherOptions>())
+            .OfType<HttpConnectionDispatcherOptions>()
+            .ToList();
+
+        hubEndpoints.ShouldNotBeEmpty();
+        hubEndpoints.ShouldAllBe(x => x.CloseOnAuthenticationExpiration);
     }
 
     private static void AddBuiltInLogin(IServiceCollection services)
@@ -413,6 +430,8 @@ public class DashboardOpenAccessTests
             _client = client;
             _logs = logs;
         }
+
+        public WebApplication App => _app;
 
         // Routing builds the endpoints, and so settles the warning, on the first request; two make "once" visible.
         public async Task<List<string>> WarningsAfterRequestsAsync()
