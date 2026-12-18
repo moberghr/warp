@@ -344,7 +344,11 @@ public static class ServiceConfiguration
         // dashboard-only / publisher-only processes that never call AddWebhooks() can still serve the
         // /api/webhooks endpoints (on the Warp context, §2.14). The WebhookDelivery table is always in the
         // schema (§2.11); AddWebhooks() gates the executor/dispatcher + the addons flag only.
-        services.TryAddScoped<IWebhookQueryService>(x => new WebhookQueryService<TContext>(x.GetRequiredService<IWarpContext>().Context, x.GetRequiredService<TimeProvider>()));
+        services.AddOptions();
+        services.TryAddScoped<IWebhookQueryService>(x => new WebhookQueryService<TContext>(
+            x.GetRequiredService<IWarpContext>().Context,
+            x.GetRequiredService<TimeProvider>(),
+            x.GetRequiredService<IOptions<WebhookReadRedaction>>().Value));
         services.TryAddScoped<IWebhookCommandService>(x => new WebhookCommandService<TContext>(
             x.GetRequiredService<IWarpContext>().Context,
             x.GetRequiredService<TimeProvider>(),

@@ -136,6 +136,35 @@ public abstract class WebhookCancelDedupeTestsBase : IntegrationTestBase
     }
 
     [TimedFact]
+    public async Task CancelGroup_MaskedUrlKey_CancelsEveryUngroupedDeliveryShownUnderIt()
+    {
+        // The groups view shows an ungrouped endpoint under its masked URL; "Cancel all" on that row takes that key.
+        var first = await SeedDeliveryAsync(WebhookDeliveryStatus.Pending, group: null, url: "https://bot:pw@example.test/hook?token=a");
+        var second = await SeedDeliveryAsync(WebhookDeliveryStatus.Parked, group: null, url: "https://bot:pw@example.test/hook?token=b");
+        var otherPath = await SeedDeliveryAsync(WebhookDeliveryStatus.Pending, group: null, url: "https://bot:pw@example.test/other?token=a");
+
+        var cancelled = await CreateCommandService().CancelGroup("https://***@example.test/hook?***", Ct);
+
+        cancelled.ShouldBe(2);
+        (await GetDeliveryAsync(first)).Status.ShouldBe(WebhookDeliveryStatus.Cancelled);
+        (await GetDeliveryAsync(second)).Status.ShouldBe(WebhookDeliveryStatus.Cancelled);
+        (await GetDeliveryAsync(otherPath)).Status.ShouldBe(WebhookDeliveryStatus.Pending);
+    }
+
+    [TimedFact]
+    public async Task CancelGroup_StoredUrlAsKey_CancelsTheDeliveriesWithThatUrlOnly()
+    {
+        var first = await SeedDeliveryAsync(WebhookDeliveryStatus.Pending, group: null, url: "https://example.test/hook?token=a");
+        var second = await SeedDeliveryAsync(WebhookDeliveryStatus.Pending, group: null, url: "https://example.test/hook?token=b");
+
+        var cancelled = await CreateCommandService().CancelGroup("https://example.test/hook?token=a", Ct);
+
+        cancelled.ShouldBe(1);
+        (await GetDeliveryAsync(first)).Status.ShouldBe(WebhookDeliveryStatus.Cancelled);
+        (await GetDeliveryAsync(second)).Status.ShouldBe(WebhookDeliveryStatus.Pending);
+    }
+
+    [TimedFact]
     public async Task Send_DedupeOnAndEventIdsDifferingPastTheColumnCap_AreTwoDeliveries()
     {
         await using var server = await StartServerAsync(new SwitchableReceiver(HttpStatusCode.OK), worker: false, dedupe: true);
@@ -299,14 +328,14 @@ public abstract class WebhookCancelDedupeTestsBase : IntegrationTestBase
             Ct);
     }
 
-    private async Task<Guid> SeedDeliveryAsync(WebhookDeliveryStatus status, string? group)
+    private async Task<Guid> SeedDeliveryAsync(WebhookDeliveryStatus status, string? group, string url = Url)
     {
         var delivery = new WebhookDelivery
         {
             Id = Guid.NewGuid(),
             EventType = "order.created",
             EventId = Guid.NewGuid().ToString(),
-            Url = Url,
+            Url = url,
             GroupName = group,
             PayloadJson = "{}",
             SigningMode = WebhookSigning.None,

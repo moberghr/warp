@@ -1,4 +1,3 @@
-using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Warp.Core.Data.Entities;
 using Warp.Core.Enums;
@@ -7,10 +6,11 @@ namespace Warp.Core.Webhooks;
 
 /// <summary>
 /// <see cref="IWebhookQueryService"/> over the user's <typeparamref name="TContext"/>. List/summary use
-/// <c>.Select()</c> projections (§6.4); the single-row detail loads the row then redacts in memory (the
-/// <c>Authorization</c>-class header redaction is a JSON parse that has no EF translation). Redaction is
-/// unconditional — the per-delivery <see cref="WebhookDelivery.Secret"/> value never leaves the service
-/// and the header denylist values are replaced with <c>***</c> (§1.2).
+/// <c>.Select()</c> projections (§6.4); the single-row detail loads the row then masks in memory (the header
+/// rule is a JSON parse that has no EF translation). Masking is unconditional: the per-delivery
+/// <see cref="WebhookDelivery.Secret"/> value never leaves the service, the values of the headers
+/// <see cref="WebhookReadRedaction"/> hides are replaced with <c>***</c>, and the detail's URL keeps scheme, host
+/// and path only (§1.2).
 /// </summary>
 internal sealed class WebhookQueryService<TContext> : IWebhookQueryService
     where TContext : DbContext
@@ -24,12 +24,19 @@ internal sealed class WebhookQueryService<TContext> : IWebhookQueryService
 
     private readonly DbContext _context;
     private readonly TimeProvider _timeProvider;
+    private readonly WebhookReadRedaction _redaction;
 
     // The Warp context (rule 2.14): AddWarp passes IWarpContext.Context, which is not a TContext.
     internal WebhookQueryService(DbContext context, TimeProvider timeProvider)
+        : this(context, timeProvider, WebhookReadRedaction.Default)
+    {
+    }
+
+    internal WebhookQueryService(DbContext context, TimeProvider timeProvider, WebhookReadRedaction redaction)
     {
         _context = context;
         _timeProvider = timeProvider;
+        _redaction = redaction;
     }
 
     public async Task<PagedList<WebhookDeliveryListItem>> GetDeliveries(WebhookDeliveryFilter filter, CancellationToken ct = default)
@@ -42,12 +49,12 @@ internal sealed class WebhookQueryService<TContext> : IWebhookQueryService
             PageSize = filter.PageSize is > 0 ? Math.Min(filter.PageSize, MaxPageSize) : 20,
         };
 
-        var filtered = ApplyFilter(_context.Set<WebhookDelivery>().AsNoTracking(), filter);
+        var filtered = await ApplyFilterAsync(_context.Set<WebhookDelivery>().AsNoTracking(), filter, ct);
         var ordered = filter.LastAttemptSince is null && filter.LastAttemptUntil is null
             ? filtered.OrderByDescending(x => x.CreatedAt)
             : filtered.OrderByDescending(x => x.LastAttemptAt);
 
-        return await ordered
+        var page = await ordered
             .ThenByDescending(x => x.Id)
             .Select(x =>
                 new WebhookDeliveryListItem
@@ -68,30 +75,59 @@ internal sealed class WebhookQueryService<TContext> : IWebhookQueryService
                     LastAttemptAt = x.LastAttemptAt,
                 })
             .ToPagedListAsync(request, ct);
+
+        // Masked in memory: the rule is a URL parse with no SQL translation. Filters still match the stored URL.
+        foreach (var item in page.Items)
+        {
+            item.Url = WebhookReadRedaction.MaskUrl(item.Url);
+        }
+
+        return page;
     }
 
     public async Task<IReadOnlyList<WebhookGroupModel>> GetGroups(WebhookGroupBy by, CancellationToken ct = default)
     {
         // Group by the chosen dimension and fold the per-status counts in one pass. Endpoint groups by
-        // GroupName, falling back to Url when a delivery carried no group (same identity the list shows).
-        var grouped = by == WebhookGroupBy.EventType
-            ? _context.Set<WebhookDelivery>().AsNoTracking().GroupBy(x => x.EventType)
-            : _context.Set<WebhookDelivery>().AsNoTracking().GroupBy(x => x.GroupName ?? x.Url);
-
-        var rows = await grouped
-            .Select(g =>
-                new WebhookGroupModel
-                {
-                    Key = g.Key,
-                    Total = g.Count(),
-                    Pending = g.Count(x => x.Status == WebhookDeliveryStatus.Pending),
-                    Delivered = g.Count(x => x.Status == WebhookDeliveryStatus.Delivered),
-                    Exhausted = g.Count(x => x.Status == WebhookDeliveryStatus.Exhausted),
-                    Parked = g.Count(x => x.Status == WebhookDeliveryStatus.Parked),
-                    Cancelled = g.Count(x => x.Status == WebhookDeliveryStatus.Cancelled),
-                    LastActivityAt = g.Max(x => x.CreatedAt),
-                })
-            .ToListAsync(ct);
+        // GroupName, falling back to the masked Url when a delivery carried no group (WebhookEndpointKey, the same
+        // value the list shows). The database groups by the stored values; the masked keys are merged in memory.
+        var deliveries = _context.Set<WebhookDelivery>().AsNoTracking();
+        var rows = by == WebhookGroupBy.EventType
+            ? await deliveries
+                .GroupBy(x => x.EventType)
+                .Select(g =>
+                    new WebhookGroupModel
+                    {
+                        Key = g.Key,
+                        Total = g.Count(),
+                        Pending = g.Count(x => x.Status == WebhookDeliveryStatus.Pending),
+                        Delivered = g.Count(x => x.Status == WebhookDeliveryStatus.Delivered),
+                        Exhausted = g.Count(x => x.Status == WebhookDeliveryStatus.Exhausted),
+                        Parked = g.Count(x => x.Status == WebhookDeliveryStatus.Parked),
+                        Cancelled = g.Count(x => x.Status == WebhookDeliveryStatus.Cancelled),
+                        LastActivityAt = g.Max(x => x.CreatedAt),
+                    })
+                .ToListAsync(ct)
+            : MergeByEndpointKey(await deliveries
+                .GroupBy(x =>
+                    new
+                    {
+                        x.GroupName,
+                        Url = x.GroupName == null ? x.Url : null,
+                    })
+                .Select(g =>
+                    new EndpointGroupRow
+                    {
+                        GroupName = g.Key.GroupName,
+                        Url = g.Key.Url,
+                        Total = g.Count(),
+                        Pending = g.Count(x => x.Status == WebhookDeliveryStatus.Pending),
+                        Delivered = g.Count(x => x.Status == WebhookDeliveryStatus.Delivered),
+                        Exhausted = g.Count(x => x.Status == WebhookDeliveryStatus.Exhausted),
+                        Parked = g.Count(x => x.Status == WebhookDeliveryStatus.Parked),
+                        Cancelled = g.Count(x => x.Status == WebhookDeliveryStatus.Cancelled),
+                        LastActivityAt = g.Max(x => x.CreatedAt),
+                    })
+                .ToListAsync(ct));
 
         if (by == WebhookGroupBy.Endpoint)
         {
@@ -125,7 +161,8 @@ internal sealed class WebhookQueryService<TContext> : IWebhookQueryService
             .Select(x =>
                 new
                 {
-                    Key = x.GroupName ?? x.Url,
+                    x.GroupName,
+                    x.Url,
                     x.Status,
                     x.CreatedAt,
                     x.LastAttemptAt,
@@ -134,7 +171,7 @@ internal sealed class WebhookQueryService<TContext> : IWebhookQueryService
             .ToListAsync(ct);
 
         var stats = recent
-            .GroupBy(x => x.Key, StringComparer.Ordinal)
+            .GroupBy(x => WebhookEndpointKey.For(x.GroupName, x.Url), StringComparer.Ordinal)
             .ToDictionary(x => x.Key, x => x.ToList(), StringComparer.Ordinal);
 
         foreach (var row in rows)
@@ -164,6 +201,25 @@ internal sealed class WebhookQueryService<TContext> : IWebhookQueryService
             row.LastFailureAt = Latest(row.LastFailureAt, group.Where(x => x.LastFailureReason != null).Max(x => x.LastAttemptAt));
         }
     }
+
+    // Ungrouped URLs that differ only in what masking hides (user-info, query, fragment) are one endpoint.
+    private static List<WebhookGroupModel> MergeByEndpointKey(List<EndpointGroupRow> rows)
+        => [
+            .. rows
+                .GroupBy(x => WebhookEndpointKey.For(x.GroupName, x.Url ?? string.Empty), StringComparer.Ordinal)
+                .Select(g =>
+                    new WebhookGroupModel
+                    {
+                        Key = g.Key,
+                        Total = g.Sum(x => x.Total),
+                        Pending = g.Sum(x => x.Pending),
+                        Delivered = g.Sum(x => x.Delivered),
+                        Exhausted = g.Sum(x => x.Exhausted),
+                        Parked = g.Sum(x => x.Parked),
+                        Cancelled = g.Sum(x => x.Cancelled),
+                        LastActivityAt = g.Max(x => x.LastActivityAt),
+                    }),
+        ];
 
     private static DateTime? Latest(DateTime? a, DateTime? b)
     {
@@ -198,7 +254,8 @@ internal sealed class WebhookQueryService<TContext> : IWebhookQueryService
 
         // Bucket by UTC hour DB-side (Year/Month/Day/Hour translate on both Npgsql and SqlServer), counting
         // per current status — deliveries are durable rows (not lossy), so this is exact over the retention.
-        var buckets = await ApplyFilter(_context.Set<WebhookDelivery>().AsNoTracking(), filter)
+        var filtered = await ApplyFilterAsync(_context.Set<WebhookDelivery>().AsNoTracking(), filter, ct);
+        var buckets = await filtered
             .GroupBy(x => new { x.CreatedAt.Year, x.CreatedAt.Month, x.CreatedAt.Day, x.CreatedAt.Hour })
             .Select(g =>
                 new
@@ -234,7 +291,7 @@ internal sealed class WebhookQueryService<TContext> : IWebhookQueryService
         ];
     }
 
-    private static IQueryable<WebhookDelivery> ApplyFilter(IQueryable<WebhookDelivery> query, WebhookDeliveryFilter filter)
+    private static async Task<IQueryable<WebhookDelivery>> ApplyFilterAsync(IQueryable<WebhookDelivery> query, WebhookDeliveryFilter filter, CancellationToken ct)
     {
         if (filter.Status is not null)
         {
@@ -249,11 +306,6 @@ internal sealed class WebhookQueryService<TContext> : IWebhookQueryService
         if (!string.IsNullOrWhiteSpace(filter.Reference))
         {
             query = query.Where(x => x.Reference == filter.Reference);
-        }
-
-        if (!string.IsNullOrWhiteSpace(filter.GroupName))
-        {
-            query = query.Where(x => (x.GroupName ?? x.Url) == filter.GroupName);
         }
 
         if (filter.Since is not null)
@@ -274,6 +326,14 @@ internal sealed class WebhookQueryService<TContext> : IWebhookQueryService
         if (filter.LastAttemptUntil is not null)
         {
             query = query.Where(x => x.LastAttemptAt <= filter.LastAttemptUntil);
+        }
+
+        // The endpoint key (WebhookEndpointKey): a group name, or the masked URL of deliveries sent without a group.
+        // Last, so the URLs it reads are those of deliveries the other filters kept.
+        if (!string.IsNullOrWhiteSpace(filter.GroupName))
+        {
+            var urls = await WebhookEndpointKey.UrlsForAsync(query, filter.GroupName, ct);
+            query = WebhookEndpointKey.Matching(query, filter.GroupName, urls);
         }
 
         return query;
@@ -319,8 +379,8 @@ internal sealed class WebhookQueryService<TContext> : IWebhookQueryService
             Id = row.Id,
             EventType = row.EventType,
             EventId = row.EventId,
-            Url = row.Url,
-            HeadersJson = RedactHeaders(row.HeadersJson),
+            Url = WebhookReadRedaction.MaskUrl(row.Url),
+            HeadersJson = _redaction.RedactHeaders(row.HeadersJson),
             GroupName = row.GroupName,
             Reference = row.Reference,
             PayloadJson = row.PayloadJson,
@@ -385,57 +445,25 @@ internal sealed class WebhookQueryService<TContext> : IWebhookQueryService
         return summary;
     }
 
-    private static string? RedactHeaders(string? headersJson) => WebhookHeaderRedaction.Redact(headersJson);
-}
-
-/// <summary>
-/// Non-generic header redaction shared by every closed <see cref="WebhookQueryService{TContext}"/> (a
-/// static denylist on the generic type would not be shared across close constructions — S2743). Mirrors
-/// the adapters' default header denylist (<c>WarpAdapterOptions.RedactedHeaders</c>): these values render
-/// redacted on every read surface regardless of what the host stored on the delivery row.
-/// </summary>
-internal static class WebhookHeaderRedaction
-{
-    private const string RedactedValue = "***";
-
-    private static readonly HashSet<string> SensitiveHeaders = new(StringComparer.OrdinalIgnoreCase)
+    // One endpoint row as the database groups it: by group name, or by stored URL for a delivery without a group.
+    private sealed class EndpointGroupRow
     {
-        "Authorization",
-        "Proxy-Authorization",
-        "Cookie",
-        "Set-Cookie",
-        "X-Api-Key",
-    };
+        public string? GroupName { get; init; }
 
-    // Redacts Authorization-class values inside the stored headers JSON object. On a malformed blob the
-    // whole value is dropped rather than risk leaking an un-redacted secret header verbatim.
-    internal static string? Redact(string? headersJson)
-    {
-        if (string.IsNullOrWhiteSpace(headersJson))
-        {
-            return null;
-        }
+        public string? Url { get; init; }
 
-        Dictionary<string, string>? headers;
-        try
-        {
-            headers = JsonSerializer.Deserialize<Dictionary<string, string>>(headersJson);
-        }
-        catch (JsonException)
-        {
-            return null;
-        }
+        public int Total { get; init; }
 
-        if (headers is null || headers.Count == 0)
-        {
-            return null;
-        }
+        public int Pending { get; init; }
 
-        foreach (var key in headers.Keys.Where(SensitiveHeaders.Contains).ToArray())
-        {
-            headers[key] = RedactedValue;
-        }
+        public int Delivered { get; init; }
 
-        return JsonSerializer.Serialize(headers);
+        public int Exhausted { get; init; }
+
+        public int Parked { get; init; }
+
+        public int Cancelled { get; init; }
+
+        public DateTime LastActivityAt { get; init; }
     }
 }

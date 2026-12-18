@@ -656,7 +656,7 @@ internal sealed class ExecuteWebhookDeliveryHandler<TContext> : IJobHandler<Exec
         scope.SetStatusCode((int)response.StatusCode);
 
         var recording = _adapterRegistry.Resolve(WebhookConstants.AdapterName);
-        scope.SetRequestSummary($"{request.Method.Method} {request.RequestUri?.GetLeftPart(UriPartial.Path)}");
+        scope.SetRequestSummary($"{request.Method.Method} {SummaryUrl(request.RequestUri)}");
 
         if (HttpCaptureHelpers.ShouldCapture(recording.CaptureHeaders, isFailure))
         {
@@ -786,6 +786,10 @@ internal sealed class ExecuteWebhookDeliveryHandler<TContext> : IJobHandler<Exec
     // or user info, and the summary is meant for a chat message. The typed event keeps the full Url.
     private static string HostOf(string url)
         => Uri.TryCreate(url, UriKind.Absolute, out var uri) ? uri.Host : "the receiver";
+
+    // Scheme, host, port and path only: the summary is shown with the call, so user-info and the query stay out.
+    private static string? SummaryUrl(Uri? uri) =>
+        uri is null ? null : $"{uri.Scheme}{Uri.SchemeDelimiter}{uri.Authority}{uri.AbsolutePath}";
 
     // Signs the attempt per the delivery's SigningMode. None adds nothing; StandardWebhooks uses the
     // built-in signer; Custom uses the host's registered IWebhookSigner (presence is validated at

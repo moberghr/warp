@@ -374,6 +374,25 @@ public abstract class AdapterEndpointTestsBase : IAsyncLifetime
         detail.ExceptionMessage.ShouldBe("boom");
     }
 
+    [TimedTheory]
+    [InlineData("warp-webhooks", "POST https://bot:pw@hooks.example.test/in", "POST https://***@hooks.example.test/in")]
+    [InlineData("warp-webhooks", "POST https://hooks.example.test/in", "POST https://hooks.example.test/in")]
+    [InlineData("vendor", "POST https://bot:pw@hooks.example.test/in", "POST https://bot:pw@hooks.example.test/in")]
+    public async Task GetCallDetail_RequestSummary_ShowsAWebhookCallsUrlWithoutUserInfo(string adapter, string stored, string expected)
+    {
+        // Webhook attempts written before the URL was recorded as scheme, host and path still carry user-info.
+        var call = CallLog(adapter, "order.created", AdapterCallOutcome.Success, durationMs: 12);
+        call.RequestSummary = stored;
+
+        var seed = _fixture.CreateContext();
+        seed.Set<AdapterCallLog>().Add(call);
+        await seed.SaveChangesAsync(Xunit.TestContext.Current.CancellationToken);
+
+        var detail = await CreateService().GetCallDetail(adapter, call.Id, Xunit.TestContext.Current.CancellationToken);
+
+        detail.ShouldNotBeNull().RequestSummary.ShouldBe(expected);
+    }
+
     [TimedFact]
     public async Task GetCallDetail_UnknownId_ReturnsNull()
     {

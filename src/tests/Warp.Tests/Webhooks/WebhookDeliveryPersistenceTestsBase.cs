@@ -129,6 +129,61 @@ public abstract class WebhookDeliveryPersistenceTestsBase : IAsyncLifetime
     }
 
     [TimedFact]
+    public async Task GetDeliveryDetail_HeaderNamesMatchingTheRule_ShowTheMask()
+    {
+        var headers = "{\"X-Auth-Token\":\"tok-1\",\"Ocp-Apim-Subscription-Key\":\"sub-2\",\"X-Webhook-Secret\":\"sec-3\",\"X-Trace\":\"trace-4\"}";
+        var id = await InsertAsync(secret: null, headersJson: headers, reference: null, groupName: null);
+
+        var detail = await new WebhookQueryService<TestContext>(_fixture.CreateContext(), TimeProvider.System)
+            .GetDeliveryDetail(id, Xunit.TestContext.Current.CancellationToken);
+
+        var shown = detail.ShouldNotBeNull().HeadersJson.ShouldNotBeNull();
+        shown.ShouldNotContain("tok-1");
+        shown.ShouldNotContain("sub-2");
+        shown.ShouldNotContain("sec-3");
+        shown.ShouldContain("trace-4");
+    }
+
+    [TimedFact]
+    public async Task GetDeliveryDetail_HostReplacedTheLists_ShowsTheMaskForTheHostsNamesOnly()
+    {
+        var headers = "{\"X-Tenant-Ref\":\"tenant-1\",\"X-Auth-Token\":\"tok-1\"}";
+        var id = await InsertAsync(secret: null, headersJson: headers, reference: null, groupName: null);
+        var redaction = new WebhookReadRedaction();
+        redaction.ReplaceNames(["X-Tenant-Ref"]);
+        redaction.ReplaceNameParts([]);
+
+        var detail = await new WebhookQueryService<TestContext>(_fixture.CreateContext(), TimeProvider.System, redaction)
+            .GetDeliveryDetail(id, Xunit.TestContext.Current.CancellationToken);
+
+        var shown = detail.ShouldNotBeNull().HeadersJson.ShouldNotBeNull();
+        shown.ShouldNotContain("tenant-1");
+        shown.ShouldContain("tok-1");
+    }
+
+    [TimedFact]
+    public async Task GetDeliveryDetail_UrlWithUserInfoAndQuery_ShowsSchemeHostAndPathOnly()
+    {
+        var id = await InsertAsync(secret: null, headersJson: null, reference: null, groupName: null, url: "https://bot:pw-1@hooks.example.test/services/T1?token=tok-2");
+
+        var detail = await new WebhookQueryService<TestContext>(_fixture.CreateContext(), TimeProvider.System)
+            .GetDeliveryDetail(id, Xunit.TestContext.Current.CancellationToken);
+
+        detail.ShouldNotBeNull().Url.ShouldBe("https://***@hooks.example.test/services/T1?***");
+    }
+
+    [TimedFact]
+    public async Task GetDeliveries_UrlWithUserInfoQueryAndFragment_ShowsSchemeHostAndPathOnly()
+    {
+        await InsertAsync(secret: null, headersJson: null, reference: null, groupName: null, url: "https://bot:pw-1@hooks.example.test/services/T1?token=tok-2#frag-3");
+
+        var page = await new WebhookQueryService<TestContext>(_fixture.CreateContext(), TimeProvider.System)
+            .GetDeliveries(new WebhookDeliveryFilter(), Xunit.TestContext.Current.CancellationToken);
+
+        page.Items.ShouldHaveSingleItem().Url.ShouldBe("https://***@hooks.example.test/services/T1?***#***");
+    }
+
+    [TimedFact]
     public async Task GetDeliveries_FilterByStatus_ReturnsOnlyMatching()
     {
         await InsertAsync(secret: null, headersJson: null, reference: null, groupName: null, status: WebhookDeliveryStatus.Pending);
@@ -411,6 +466,35 @@ public abstract class WebhookDeliveryPersistenceTestsBase : IAsyncLifetime
     }
 
     [TimedFact]
+    public async Task GetGroups_ByEndpoint_UngroupedUrlsDifferingInUserInfoOrQuery_AreOneMaskedEndpoint()
+    {
+        await InsertGroupedAsync("order.created", groupName: null, url: "https://bot:pw-1@raw.test/hook?token=a", status: WebhookDeliveryStatus.Pending);
+        await InsertGroupedAsync("order.created", groupName: null, url: "https://raw.test/hook?token=b", status: WebhookDeliveryStatus.Delivered);
+        await InsertGroupedAsync("order.created", groupName: null, url: "https://bot:pw-2@raw.test/hook?token=c", status: WebhookDeliveryStatus.Delivered);
+
+        var groups = await new WebhookQueryService<TestContext>(_fixture.CreateContext(), TimeProvider.System)
+            .GetGroups(WebhookGroupBy.Endpoint, Xunit.TestContext.Current.CancellationToken);
+
+        groups.Select(x => x.Key).ShouldBe(["https://***@raw.test/hook?***", "https://raw.test/hook?***"], ignoreOrder: true);
+        groups.Single(x => string.Equals(x.Key, "https://***@raw.test/hook?***", StringComparison.Ordinal)).Total.ShouldBe(2);
+    }
+
+    [TimedFact]
+    public async Task GetDeliveries_FilterByAMaskedEndpointKey_ReturnsThatEndpointsUngroupedDeliveries()
+    {
+        await InsertGroupedAsync("order.created", groupName: null, url: "https://raw.test/hook?token=a", status: WebhookDeliveryStatus.Pending);
+        await InsertGroupedAsync("order.created", groupName: null, url: "https://raw.test/hook?token=b", status: WebhookDeliveryStatus.Pending);
+        await InsertGroupedAsync("order.created", groupName: null, url: "https://raw.test/other?token=a", status: WebhookDeliveryStatus.Pending);
+        await InsertGroupedAsync("order.created", groupName: "ep-eu", url: "https://raw.test/hook?token=a", status: WebhookDeliveryStatus.Pending);
+
+        var results = await new WebhookQueryService<TestContext>(_fixture.CreateContext(), TimeProvider.System)
+            .GetDeliveries(new WebhookDeliveryFilter { GroupName = "https://raw.test/hook?***" }, Xunit.TestContext.Current.CancellationToken);
+
+        results.TotalCount.ShouldBe(2);
+        results.Items.ShouldAllBe(x => x.GroupName == null && string.Equals(x.Url, "https://raw.test/hook?***", StringComparison.Ordinal));
+    }
+
+    [TimedFact]
     public async Task GetDeliveryHistory_BucketsByHourAndStatus_ScopedByFilter()
     {
         var h1 = new DateTime(2026, 7, 10, 9, 0, 0, DateTimeKind.Utc);
@@ -494,7 +578,8 @@ public abstract class WebhookDeliveryPersistenceTestsBase : IAsyncLifetime
         string? headersJson,
         string? reference,
         string? groupName,
-        WebhookDeliveryStatus status = WebhookDeliveryStatus.Pending)
+        WebhookDeliveryStatus status = WebhookDeliveryStatus.Pending,
+        string url = "https://example.test/hook")
     {
         var id = Guid.NewGuid();
 
@@ -504,7 +589,7 @@ public abstract class WebhookDeliveryPersistenceTestsBase : IAsyncLifetime
             Id = id,
             EventType = "order.created",
             EventId = Guid.NewGuid().ToString(),
-            Url = "https://example.test/hook",
+            Url = url,
             HeadersJson = headersJson,
             GroupName = groupName,
             Reference = reference,

@@ -20,7 +20,7 @@ This is the whole design in one table. The host keeps everything that is *its* m
 | Fan-out (which subscriptions match an event) | Executor jobs, retry scheduling, exhaustion |
 | Payload building + serialization (Payload is an opaque string) | Signing at attempt time (per configured mode) |
 | Endpoint enable/disable decisions | `OnDeliveryExhausted` signal (host callback) |
-| Secrets lifecycle in its own tables | Secret carried on the delivery row, redacted on all read surfaces |
+| Secrets lifecycle in its own tables | Secret carried on the delivery row (plain text), never returned by a read |
 | Legacy body-embedded signing (via `Signing = None`) | Standard Webhooks header signing |
 
 Warp does **not** model subscriptions or fan-out — that would duplicate every host's tenancy model badly. You resolve which endpoints match an event from your own tables and call `SendAsync` once per destination.
@@ -58,6 +58,10 @@ Webhooks **execute jobs**, so a Warp server (worker) must run somewhere in the d
 
 ### Isolating webhook delivery
 
+:::tip[Recommended when receivers are outside your control]
+If your receiver URLs belong to customers, tenants or any service you do not run, give webhooks their own queue and worker group, as below. By default webhook attempts share `DefaultQueue` with your jobs: a slow or unresponsive receiver holds one of your job workers for up to `WebhookAttemptTimeout` (30 s) per attempt, and each delivery makes up to five attempts. The default stays as it is in this release and is planned to change to a dedicated webhook queue in the next major version.
+:::
+
 Attempts wait on other people's servers, up to `WebhookAttemptTimeout` (30 s) each, so a receiver that hangs holds a worker for that long. On `DefaultQueue` it holds one of your job workers. To keep webhooks apart, give them their own queue and a worker group that drains it:
 
 ```csharp
@@ -75,7 +79,11 @@ builder.Services.AddWarpServer<AppDbContext>(opt =>
 
 A receiver that hangs can now hold at most that group's workers; your jobs keep theirs. The group's worker count also caps the attempts that server runs at once: with 4 workers and receivers that answer in 200 ms, a server sends about 20 deliveries a second, so size it for your webhook volume (or add servers). The group is a worker group like any other: it shows on the dashboard, and pausing it pauses webhook delivery on that server.
 
-The queue is chosen at `SendAsync`: `WebhookSend.Queue` if set, else the sending process's `AddWebhooks(w => w.Queue)`, else its `DefaultQueue`. It is stored on the delivery, so the delivery's retries, redeliveries and recoveries stay on that queue, whichever process enqueues them. Make sure some server drains every queue your senders use; a delivery on a queue nobody drains stays `Pending`.
+The queue is chosen at `SendAsync`: `WebhookSend.Queue` if set, else the sending process's `AddWebhooks(w => w.Queue)`, else its `DefaultQueue`. It is stored on the delivery, so the delivery's retries, redeliveries, stuck-delivery recovery and the endpoint monitor's releases and probes stay on that queue, whichever process enqueues them. Make sure some server drains every queue your senders use; a delivery on a queue nobody drains stays `Pending`.
+
+Two consequences when you switch an existing deployment over. Set `w.Queue` in **every process that calls `SendAsync`**, not only on the servers: the sender's setting decides. And deliveries sent before the switch keep the queue they were sent on, so keep a server draining `DefaultQueue` until they have settled.
+
+The worker group bounds how much worker time webhooks can take from your jobs, not how it is shared between receivers: one slow receiver with many pending deliveries can still occupy every worker of the webhook group and delay the others. There is no cap on concurrent attempts per endpoint today. Short `WebhookAttemptTimeout` values, a short `RetrySchedule` for receivers you do not trust, and [endpoint health](#endpoint-health) (which parks a failing endpoint's deliveries) limit how long that lasts.
 
 ### Sending
 
@@ -230,12 +238,38 @@ opt.AddWebhooks(w =>
 
 Per-delivery signing secrets are stored on the `WebhookDelivery` row. This is an accepted, deliberate trade for **self-containment**: an attempt must never fail because the host moved or rotated a secret between publish and delivery, so the secret rides the row rather than being fetched via a host callback at attempt time.
 
+**Stored as plain text.** The signing secret (`Secret`), the custom headers (`HeadersJson`, `Authorization` included), the URL and the payload are stored unencrypted in Warp's `WebhookDelivery` table. Anyone who can read that table, or a backup of it, can read them. Warp does not encrypt them at rest; if that matters, restrict access to the table and its backups, or keep secrets out of the row (see the escape hatch below).
+
 The stance and the controls:
 
-- **Redacted on every read surface.** The query service, the REST endpoints, and the dashboard expose the secret only as a `HasSecret` boolean — the value never leaves the service. `Authorization`-class headers are redacted the same way. Redaction is not a caller-toggleable option.
+- **Never returned by a read.** The query service, the REST endpoints and the dashboard expose the secret only as a `HasSecret` boolean; no API returns its value. The exhausted callback and the `WebhookDeliveryExhausted` event carry no secret and no headers.
+- **Sensitive headers are hidden on read.** See [What a read hides](#what-a-read-hides). This hides values from dashboard users; it does not protect them in the database.
 - **Rotation.** The stamped secret is the one in force at `SendAsync`; deliveries still retrying keep it. To redeliver a settled delivery with a rotated key, use [`Redeliver` with `WebhookRedeliveryOptions.Secret`](#redelivery).
 - **Never logged.** Payloads and secrets are user data (§1.2) — stored (that is the feature) but never emitted to logs at Info level or above.
 - **Escape hatch for stricter requirements.** Hosts that cannot store signing secrets at rest use **`Signing = None`** and sign in their own payload-building code (a body-embedded HMAC over the payload they already serialize). Warp then persists no secret for that delivery; the security boundary stays entirely in the host.
+
+## What a read hides
+
+The delivery detail (`IWebhookQueryService.GetDeliveryDetail`, `GET {prefix}/api/webhooks/{id}` and the dashboard's detail page) shows each stored header, but replaces the value with `***` when:
+
+- the header's name is in `RedactedHeaders`, by default `Authorization`, `Proxy-Authorization`, `Cookie`, `Set-Cookie` and `X-Api-Key`; or
+- the header's name contains one of `RedactedHeaderNameParts`, by default `authorization`, `token`, `secret`, `key`, `password`, `signature`, `cookie` and `credential`, so `X-Auth-Token`, `Api-Key`, `X-Webhook-Secret` and `Ocp-Apim-Subscription-Key` are hidden without being listed.
+
+Both comparisons ignore case. The mask is always `***`, never a part of the value. Add to either set, or replace it with `Clear()` and your own entries:
+
+```csharp
+opt.AddWebhooks(w =>
+{
+    w.RedactedHeaders.Add("X-Tenant-Ref");        // one more exact name
+    w.RedactedHeaderNameParts.Add("session");     // any name containing "session"
+});
+```
+
+A set you leave untouched keeps what an earlier `AddWebhooks` call set; a set you change replaces it. The setting applies to the process that serves the read, so set it where the dashboard runs.
+
+The **URL** in the deliveries list and the detail keeps the scheme, host, port and path; user-info, the query string and the fragment are shown as `***` (`https://***@hooks.example.com/in?***`), since any of them can carry a token. A token in the path itself stays visible. A delivery sent without a `GroupName` is grouped under its endpoint by that masked URL, so URLs that differ only in user-info, query or fragment show as one endpoint; filtering by that key and **Cancel all** act on every delivery shown under it. Give deliveries a `GroupName` to name the endpoint yourself.
+
+Only reads are masked. Every attempt sends the stored URL and header values unchanged.
 
 ## Exhaustion and the host callback
 
@@ -408,7 +442,7 @@ A **Webhooks** nav item (always shown — webhooks is a Core feature; the `webho
 
 **Endpoint health** (8.1) — one row per endpoint (group): state (Healthy / Failing, or none for an untracked group), failing since, parked count, last success and last failure, success rate and p95 send-to-delivered time over the last 24 hours (from the delivery rows), with **Retry now** for a failing endpoint and **Cancel all** for its pending and parked deliveries.
 
-**Delivery detail** — the self-contained contract exactly as stamped at `SendAsync` time: URL, group, reference, signing mode, retry schedule, success codes, attempt count, next-attempt/created/expires timestamps — the secret rendered only as `***` via the `HasSecret` flag and `Authorization`-class headers redacted (not caller-toggleable). Below it, the **per-attempt timeline** assembled from `AdapterCallLog` rows by `CorrelationId` — each attempt's outcome, status code, duration, and captured response body — the last attempt's status code, failure reason and time, a **Redeliver** action for anything not `Pending`, and **Cancel** for `Pending` and `Parked` deliveries.
+**Delivery detail** — the self-contained contract exactly as stamped at `SendAsync` time: URL, group, reference, signing mode, retry schedule, success codes, attempt count, next-attempt/created/expires timestamps — the secret rendered only as `***` via the `HasSecret` flag, sensitive header values and the URL's user-info and query string shown as `***` ([What a read hides](#what-a-read-hides)). Below it, the **per-attempt timeline** assembled from `AdapterCallLog` rows by `CorrelationId` — each attempt's outcome, status code, duration, and captured response body — the last attempt's status code, failure reason and time, a **Redeliver** action for anything not `Pending`, and **Cancel** for `Pending` and `Parked` deliveries.
 
 The same data is served over Core query/command services (`IWebhookQueryService` / `IWebhookCommandService`, resolvable in any `AddWarp` process), so a host can equally expose it through its own permission-gated portal:
 

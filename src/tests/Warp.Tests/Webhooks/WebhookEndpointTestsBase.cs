@@ -309,6 +309,58 @@ public abstract class WebhookEndpointTestsBase : IAsyncLifetime
         }
     }
 
+    [TimedFact]
+    public async Task GetWebhookRoutes_DeliveryWithASecretAndHiddenHeaders_NoResponseCarriesTheirValues()
+    {
+        // The signing secret is never returned by a route (only HasSecret), nor is a hidden header's value: checked on
+        // the raw response text, so no field of any read can carry them unnoticed. Every URL a read shows, the endpoint
+        // key of an ungrouped delivery included, keeps scheme, host and path only.
+        const string MaskedKey = "https://***@hooks.example.test/in?***";
+        var deliveryId = await SeedDeliveryAsync(
+            "order.created",
+            WebhookDeliveryStatus.Exhausted,
+            secret: "whsec_value-1",
+            headersJson: "{\"X-Auth-Token\":\"tok-value-2\"}",
+            url: "https://bot:pw-value-4@hooks.example.test/in?key=url-value-3");
+
+        var (app, client) = await CreateEndpointHost();
+        try
+        {
+            string[] routes =
+            [
+                $"/warp/api/webhooks/{deliveryId}",
+                "/warp/api/webhooks",
+                "/warp/api/webhooks/groups",
+                "/warp/api/webhooks/groups?by=endpoint",
+                $"/warp/api/webhooks?group={Uri.EscapeDataString(MaskedKey)}",
+                "/warp/api/webhooks/summary",
+                "/warp/api/webhooks/history",
+            ];
+
+            foreach (var route in routes)
+            {
+                var body = await client.GetStringAsync(route, Ct);
+
+                body.ShouldNotContain("whsec_value-1");
+                body.ShouldNotContain("tok-value-2");
+                body.ShouldNotContain("url-value-3");
+                body.ShouldNotContain("pw-value-4");
+            }
+
+            // The masked key the groups view shows is the key the group page filters by.
+            var groups = await client.GetFromJsonAsync<List<WebhookGroupModel>>("/warp/api/webhooks/groups?by=endpoint", Ct);
+            groups.ShouldNotBeNull().ShouldHaveSingleItem().Key.ShouldBe(MaskedKey);
+
+            var list = await client.GetFromJsonAsync<PagedList<WebhookDeliveryListItem>>($"/warp/api/webhooks?group={Uri.EscapeDataString(MaskedKey)}", Ct);
+            list.ShouldNotBeNull().Items.ShouldHaveSingleItem().Id.ShouldBe(deliveryId);
+        }
+        finally
+        {
+            client.Dispose();
+            await app.DisposeAsync();
+        }
+    }
+
     private async Task<(WebApplication App, HttpClient Client)> CreateEndpointHost(bool registerEnqueuer = false)
     {
         var builder = WebApplication.CreateBuilder();
@@ -365,7 +417,8 @@ public abstract class WebhookEndpointTestsBase : IAsyncLifetime
         WebhookDeliveryStatus status,
         int attemptCount = 0,
         string? secret = null,
-        string? headersJson = null)
+        string? headersJson = null,
+        string url = "https://example.test/hook")
     {
         var ctx = _fixture.CreateContext();
         var delivery = new WebhookDelivery
@@ -373,7 +426,7 @@ public abstract class WebhookEndpointTestsBase : IAsyncLifetime
             Id = Guid.NewGuid(),
             EventType = eventType,
             EventId = Guid.NewGuid().ToString(),
-            Url = "https://example.test/hook",
+            Url = url,
             HeadersJson = headersJson,
             PayloadJson = "{\"order\":42}",
             SigningMode = WebhookSigning.None,
