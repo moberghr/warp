@@ -68,6 +68,33 @@ public abstract class WebhookExecutionTestsBase : IntegrationTestBase
     }
 
     [TimedFact]
+    public async Task Send_UrlWithUserInfoAndQuery_RecordsTheCallWithSchemeHostAndPathOnly()
+    {
+        await using var server = await StartServerAsync(HttpStatusCode.OK);
+
+        var deliveryId = await SendAsync(server, new WebhookSend
+        {
+            Url = "https://name:word@example.test/hook?t=abc",
+            EventType = "order.created",
+            RetrySchedule = [],
+        });
+
+        await WaitForDeliveryStatusAsync(server, deliveryId, WebhookDeliveryStatus.Delivered);
+
+        await WarpTestServer.WaitUntil(
+            async () => await server.CreateContext().Set<AdapterCallLog>()
+                .AnyAsync(x => x.CorrelationId == deliveryId.ToString(), Ct),
+            timeout: TimeSpan.FromSeconds(5),
+            ct: Ct);
+
+        var call = await server.CreateContext().Set<AdapterCallLog>()
+            .Where(x => x.CorrelationId == deliveryId.ToString())
+            .FirstAsync(Ct);
+
+        call.RequestSummary.ShouldBe("POST https://example.test/hook");
+    }
+
+    [TimedFact]
     public async Task Send_ServerWithoutAddWebhooks_StillDrainsAndDelivers()
     {
         // The whole point of webhooks-in-Core (§8.20): a server that NEVER called AddWebhooks still runs the
