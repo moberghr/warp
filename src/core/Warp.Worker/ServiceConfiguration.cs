@@ -320,6 +320,7 @@ public static class ServiceConfiguration
         services.AddScoped<IServerTask, MetricRollup<TContext>>();
         services.AddScoped<IServerTask, CounterAggregator<TContext>>();
         services.AddScoped<IServerTask, ErrorGroupAggregator<TContext>>();
+        services.TryAddSingleton<ClientIssueAdmissions>();
         services.AddScoped<IServerTask, SloEvaluator<TContext>>();
 
         // Custom-metrics sink for the per-process MetricFlusher: a server writes on the server context (§2.14).

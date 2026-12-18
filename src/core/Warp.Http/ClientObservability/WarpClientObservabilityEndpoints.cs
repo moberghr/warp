@@ -125,9 +125,11 @@ public static class WarpClientObservabilityEndpoints
         ApplyCors(ctx, frontends);
 
         // Rate-limit per CALLER IP, BEFORE the body read/parse: origin, name and key are all the caller's word, so the IP
-        // is the only meaningful abuse dimension. One token per request bounds floods of refused posts cheaply.
+        // is the only meaningful abuse dimension. One token per request bounds floods of refused posts cheaply. The
+        // address is the connection's: behind a proxy the host's forwarded-headers middleware sets it (we never read
+        // X-Forwarded-For ourselves); IPv6 callers share their /64.
         var limiter = ctx.RequestServices.GetRequiredService<ClientIngestRateLimiter>();
-        var rateKey = ctx.Connection.RemoteIpAddress?.ToString() ?? "unknown";
+        var rateKey = ClientIngestRateLimiter.Key(ctx.Connection.RemoteIpAddress);
         if (!limiter.TryAcquire(rateKey, 1))
         {
             return Reject(ctx, ClientIngestRejection.RateLimited, StatusCodes.Status429TooManyRequests);

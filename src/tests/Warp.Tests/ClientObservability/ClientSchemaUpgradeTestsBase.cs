@@ -106,6 +106,7 @@ public abstract class ClientSchemaUpgradeTestsBase : IAsyncLifetime
             Options.Create(new WarpServerConfiguration()),
             TimeProvider.System,
             TestNotifiers.EmptyDispatcher(),
+            new ClientIssueAdmissions(),
             NullLogger<ErrorGroupAggregator<TestContext>>.Instance).ExecuteAsync(Ct);
 
         (await _fixture.CreateContext().Set<ClientEventLog>().SingleAsync(x => x.Fingerprint != null, Ct)).Fingerprint.ShouldBe(fingerprint);

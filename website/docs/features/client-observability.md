@@ -58,7 +58,7 @@ opt.AddClientObservability(o => o.AllowOrigin("https://shop.example.com"));
 
 If you call `AddClientObservability` already, add `o.AllowOrigin(...)` inside it; a second call adds to the first. The same host with another scheme or port is another origin: a page on `http://shop.example.com` needs the line too when the endpoint is on `https://shop.example.com`.
 
-The origin check stops other websites from sending events through their visitors' browsers. It does not stop a script, which can claim any origin and any name. The check runs before the request body is read, and a rate limit per IP address, size limits and a limit on the number of names bound what a script can do. Treat the events as what visitors say, not as fact.
+The origin check stops other websites from sending events through their visitors' browsers. It does not stop a script, which can claim any origin and any name. The check runs before the request body is read, and the [limits](#limits) further down (per caller, on sizes and on names) bound what a script can do. Treat the events as what visitors say, not as fact.
 
 ## Advanced
 
@@ -89,7 +89,24 @@ The **Applications** page shows the requests refused in the last 24 hours, by or
 | Rate limit, size, invalid JSON | 429, 413, 400 | `RateLimitPerMinute`, `MaxIngestBytes` |
 | Unknown ingest key | 401 | Remove `data-key` |
 
-A full buffer in the server drops events without refusing the request, and counts them in `warp.client.events.dropped`.
+A full buffer in the server drops events without refusing the request, and counts them in `warp.client.events.dropped`. They are also on the **System** counters page (`warpsys:records-dropped:client`).
+
+### Limits
+
+Every limit holds with no configuration. Each is in memory and per process.
+
+| Limit | Default | Option | What happens past it |
+|---|---|---|---|
+| Requests per caller and minute | 6,000 | `RateLimitPerMinute` | 429, counted as a refusal |
+| Events per request | 100 | `MaxEventsPerBatch` | Dropped and counted |
+| Body size | 64 KB | `MaxIngestBytes` | 413 |
+| Application names | 50 | `MaxFrontendNames` | 403 for a new name; a name silent for an hour gives its place up |
+
+**A caller is its IP address.** An IPv4 address counts whole, an IPv6 address by its `/64` (what one subscriber is usually given), and an IPv4 address written as IPv6 (`::ffff:203.0.113.7`) as the IPv4 address. Up to 100,000 callers are tracked; when that many are, the ones seen least recently are forgotten (their count starts again), so a new caller is never refused because the table is full.
+
+**Behind a reverse proxy or load balancer**, the address Warp reads is `HttpContext.Connection.RemoteIpAddress`. Warp never reads `X-Forwarded-For` itself: call ASP.NET Core's `UseForwardedHeaders()` (with `ForwardedHeaders.XForwardedFor`, and your proxy's addresses as the known proxies) before `MapWarpClientObservability()`. Without it every visitor has the proxy's address and all of them share one budget of `RateLimitPerMinute`.
+
+**No limit is per application.** The application name is whatever the page sends. So the limits are per caller network block, and for browser [issues](./error-grouping.md) for the client source as a whole, not per application. Raw rows are trimmed to `ClientEventLogRetentionCount` per application (below).
 
 ### Ingest keys (obsolete)
 

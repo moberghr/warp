@@ -334,6 +334,7 @@ public abstract class HostEndpointObservabilityTestsBase : IAsyncLifetime
             Options.Create(new WarpServerConfiguration { ErrorGroupingInterval = TimeSpan.FromSeconds(15) }),
             TimeProvider.System,
             TestNotifiers.EmptyDispatcher(),
+            new ClientIssueAdmissions(),
             Microsoft.Extensions.Logging.Abstractions.NullLogger<ErrorGroupAggregator<TestContext>>.Instance);
 
     private async Task<EndpointCallLog> SingleRowAsync()

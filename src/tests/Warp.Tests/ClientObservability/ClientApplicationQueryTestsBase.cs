@@ -744,6 +744,7 @@ public abstract class ClientApplicationQueryTestsBase : IAsyncLifetime
             Options.Create(new WarpServerConfiguration()),
             TimeProvider.System,
             TestNotifiers.EmptyDispatcher(),
+            new ClientIssueAdmissions(),
             NullLogger<ErrorGroupAggregator<TestContext>>.Instance).ExecuteAsync(Ct);
     }
 }

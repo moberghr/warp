@@ -215,6 +215,15 @@ public class WarpConfiguration
     /// </summary>
     public int MaxDistinctErrorGroups { get; set; } = 2000;
 
+    /// <summary>
+    /// The max number of new client issues opened per minute, for all frontend applications together, per server
+    /// running the error grouping (§8.29). The rest of that minute's new browser errors fold into the client
+    /// <c>{other}</c> group (counted) without taking a place; their next occurrence after the minute opens their issue.
+    /// Keeps a burst of new error names from filling the client source's <see cref="MaxDistinctErrorGroups"/> places.
+    /// Zero or less: no limit.
+    /// </summary>
+    public int MaxNewClientIssuesPerMinute { get; set; } = 10;
+
     /// <summary>Store a raw, truncated sample (message + top frames) on each <c>ErrorGroup</c> for debugging (§1.2). Off ⇒ Title (normalized) only.</summary>
     public bool CaptureErrorSamples { get; set; } = true;
 

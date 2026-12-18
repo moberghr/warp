@@ -7,8 +7,9 @@ import Screenshot from '@site/src/components/Screenshot';
 # System
 
 `warpsys:` — records dropped by the lossy recording pipelines (adapters, endpoints, client, bridge) when their
-bounded channel was full, and (`statistics`) counter values the database refused to fold into their statistic
-even one key at a time.
+bounded channel was full, (`statistics`)
+counter values the database refused to fold into their statistic even one key at a time, and (`issues`) error
+occurrences a limit on [issues](/docs/features/error-grouping) folded into the `{other}` issue.
 
 Like [Issues](./issues), this is **chart only**: the key is
 `warpsys:records-dropped:{pipeline}:{tier}:{stamp}`, always time-bucketed, with no lifetime total.

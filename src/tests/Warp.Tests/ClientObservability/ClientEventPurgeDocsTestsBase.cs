@@ -101,6 +101,7 @@ public abstract class ClientEventPurgeDocsTestsBase : IAsyncLifetime
             Options.Create(new WarpServerConfiguration()),
             TimeProvider.System,
             TestNotifiers.EmptyDispatcher(),
+            new ClientIssueAdmissions(),
             NullLogger<ErrorGroupAggregator<TestContext>>.Instance);
 
         await aggregator.ExecuteAsync(Ct);
