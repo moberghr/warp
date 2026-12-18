@@ -9,14 +9,58 @@ env:
   DOTNET_VERSION: |
     10.0
     11.0
+  # The tag name, read by the scripts as $PACKAGE_VERSION. The verify job checks its shape before anything uses it.
   PACKAGE_VERSION: ${{ github.ref_name }}
 
+# Nothing by default; each job states what it needs.
+permissions:
+  contents: read
+
 jobs:
+  # Runs first, so a tag that is not a release of main stops the run before the test matrix or any packing starts:
+  # the tag must be a plain version (digits and dots, optionally a pre-release suffix) and its commit must be on main.
+  verify:
+    name: Check the release tag
+    if: ${{ github.event.release.draft == false }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+    # Every branch and tag, so origin/main is there to compare with.
+    - name: Checkout
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
+        fetch-depth: 0
+
+    - name: Check the tag name and that its commit is on main
+      run: |
+        set -euo pipefail
+        if [[ "$GITHUB_REF" != "refs/tags/$PACKAGE_VERSION" ]]; then
+          echo "::error::A release runs from a tag; the ref is '$GITHUB_REF'"
+          exit 1
+        fi
+        if ! [[ "$PACKAGE_VERSION" =~ ^[0-9]+(\.[0-9]+)+(-[0-9A-Za-z.-]+)?$ ]]; then
+          echo "::error::The tag must be a version: digits and dots, optionally a pre-release suffix of letters, digits, dots and hyphens (e.g. 10.1.0 or 10.1.0-rc.1)"
+          exit 1
+        fi
+        tag_commit=$(git rev-parse --verify "refs/tags/$PACKAGE_VERSION^{commit}")
+        if [[ "$tag_commit" != "$GITHUB_SHA" ]]; then
+          echo "::error::The tag $PACKAGE_VERSION points at $tag_commit, but this run is for $GITHUB_SHA"
+          exit 1
+        fi
+        if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+          echo "::error::The tag $PACKAGE_VERSION ($GITHUB_SHA) is not on main. Releases are tagged on a commit of main."
+          exit 1
+        fi
+        echo "$PACKAGE_VERSION ($GITHUB_SHA) is a version tag on main."
+
   # The full test matrix (net10.0 and net11.0 on every supported PostgreSQL and SQL Server version, plus NoDb) on
   # the release's own commit. Pull requests run only the newest stack, so this is where the older versions gate a
   # release: nothing is packed or pushed unless every row is green.
   test:
     name: Full test matrix
+    needs: verify
     if: ${{ github.event.release.draft == false }}
     uses: ./.github/workflows/test.yml
     with:
@@ -27,26 +71,29 @@ jobs:
 
   publish:
     name: Pack and Publish
-    needs: test
+    needs: [verify, test]
     # Never publish for a draft release. The `published` event can fire for a draft in some flows;
     # this guard guarantees packages reach NuGet only when the release is actually published.
     if: ${{ github.event.release.draft == false }}
     runs-on: ubuntu-24.04
     environment: production
     permissions:
+      contents: read
       id-token: write  # Required for NuGet trusted publishing OIDC
 
     steps:
     - name: Checkout
-      uses: actions/checkout@v7
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
 
     - name: Setup .NET
-      uses: actions/setup-dotnet@v5
+      uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5.4.0
       with:
         dotnet-version: ${{ env.DOTNET_VERSION }}
 
     - name: Setup Node.js
-      uses: actions/setup-node@v6
+      uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
       with:
         node-version: 26
         cache: npm
@@ -59,15 +106,16 @@ jobs:
     # Pack Core first — UI and Worker depend on it
     - name: Pack Moberg.Warp.Core
       working-directory: src/core/Warp.Core
-      run: dotnet pack -c Release -p:Version=${{ env.PACKAGE_VERSION }} -o ${{ github.workspace }}/nupkgs
+      run: dotnet pack -c Release -p:Version="$PACKAGE_VERSION" -o "$GITHUB_WORKSPACE/nupkgs"
 
-    # Add local folder as NuGet source so UI/Worker can resolve Core during pack
+    # Add local folder as NuGet source so UI/Worker can resolve Core during pack. Into the repository's nuget.config,
+    # which clears every other configuration's sources and maps Moberg.Warp.* to "local", everything else to nuget.org.
     - name: Add local NuGet source
-      run: dotnet nuget add source ${{ github.workspace }}/nupkgs --name local
+      run: dotnet nuget add source "$GITHUB_WORKSPACE/nupkgs" --name local --configfile "$GITHUB_WORKSPACE/nuget.config"
 
     - name: Pack Moberg.Warp.Dashboard
       working-directory: src/core/Warp.Dashboard
-      run: dotnet pack -c Release -p:Version=${{ env.PACKAGE_VERSION }} -o ${{ github.workspace }}/nupkgs
+      run: dotnet pack -c Release -p:Version="$PACKAGE_VERSION" -o "$GITHUB_WORKSPACE/nupkgs"
 
     # dist/ is not committed: the pack above built the SPA and embedded it. Fail the release if a packed
     # assembly lacks it, so a package can never ship an empty dashboard. One assembly per target framework.
@@ -75,7 +123,7 @@ jobs:
       run: |
         set -euo pipefail
         # Glob, not the tag: NuGet normalises the version in the file name (1.2.0.0 -> 1.2.0).
-        pkg=$(ls "${{ github.workspace }}"/nupkgs/Moberg.Warp.Dashboard.[0-9]*.nupkg)
+        pkg=$(ls "$GITHUB_WORKSPACE"/nupkgs/Moberg.Warp.Dashboard.[0-9]*.nupkg)
         for tfm in net10.0 net11.0; do
           dll=$(mktemp)
           if ! unzip -p "$pkg" "lib/$tfm/Warp.Dashboard.dll" > "$dll" || [ ! -s "$dll" ]; then
@@ -98,49 +146,51 @@ jobs:
 
     - name: Pack Moberg.Warp.Worker
       working-directory: src/core/Warp.Worker
-      run: dotnet pack -c Release -p:Version=${{ env.PACKAGE_VERSION }} -o ${{ github.workspace }}/nupkgs
+      run: dotnet pack -c Release -p:Version="$PACKAGE_VERSION" -o "$GITHUB_WORKSPACE/nupkgs"
 
     # Warp.Http depends only on Core. The Warp.Http.SourceGenerator project is referenced as
     # an analyzer and embedded into the package via PackagePath="analyzers/dotnet/cs/".
     - name: Pack Moberg.Warp.Http
       working-directory: src/core/Warp.Http
-      run: dotnet pack -c Release -p:Version=${{ env.PACKAGE_VERSION }} -o ${{ github.workspace }}/nupkgs
+      run: dotnet pack -c Release -p:Version="$PACKAGE_VERSION" -o "$GITHUB_WORKSPACE/nupkgs"
 
     # Providers depend on both Core and Worker — pack after both are available on the local feed
     - name: Pack Moberg.Warp.Provider.PostgreSql
       working-directory: src/core/providers/Warp.Provider.PostgreSql
-      run: dotnet pack -c Release -p:Version=${{ env.PACKAGE_VERSION }} -o ${{ github.workspace }}/nupkgs
+      run: dotnet pack -c Release -p:Version="$PACKAGE_VERSION" -o "$GITHUB_WORKSPACE/nupkgs"
 
     - name: Pack Moberg.Warp.Provider.SqlServer
       working-directory: src/core/providers/Warp.Provider.SqlServer
-      run: dotnet pack -c Release -p:Version=${{ env.PACKAGE_VERSION }} -o ${{ github.workspace }}/nupkgs
+      run: dotnet pack -c Release -p:Version="$PACKAGE_VERSION" -o "$GITHUB_WORKSPACE/nupkgs"
 
     - name: Pack Moberg.Warp.Provider.Sqlite
       working-directory: src/core/providers/Warp.Provider.Sqlite
-      run: dotnet pack -c Release -p:Version=${{ env.PACKAGE_VERSION }} -o ${{ github.workspace }}/nupkgs
+      run: dotnet pack -c Release -p:Version="$PACKAGE_VERSION" -o "$GITHUB_WORKSPACE/nupkgs"
 
     # Outbound adapter binding packages. Adapters.Http depends on Core; Adapters.Refit depends on
     # Adapters.Http, so pack Http first. (Webhook delivery is part of Core — no separate package.)
     - name: Pack Moberg.Warp.Adapters.Http
       working-directory: src/core/Warp.Adapters.Http
-      run: dotnet pack -c Release -p:Version=${{ env.PACKAGE_VERSION }} -o ${{ github.workspace }}/nupkgs
+      run: dotnet pack -c Release -p:Version="$PACKAGE_VERSION" -o "$GITHUB_WORKSPACE/nupkgs"
 
     - name: Pack Moberg.Warp.Adapters.Refit
       working-directory: src/core/Warp.Adapters.Refit
-      run: dotnet pack -c Release -p:Version=${{ env.PACKAGE_VERSION }} -o ${{ github.workspace }}/nupkgs
+      run: dotnet pack -c Release -p:Version="$PACKAGE_VERSION" -o "$GITHUB_WORKSPACE/nupkgs"
 
     # The AWS message broker bridge (SQS / SNS). Depends on Core only.
     - name: Pack Moberg.Warp.Bridge.Aws
       working-directory: src/core/Warp.Bridge.Aws
-      run: dotnet pack -c Release -p:Version=${{ env.PACKAGE_VERSION }} -o ${{ github.workspace }}/nupkgs
+      run: dotnet pack -c Release -p:Version="$PACKAGE_VERSION" -o "$GITHUB_WORKSPACE/nupkgs"
 
     # Get short-lived API key via trusted publishing (OIDC, no stored secrets)
     - name: NuGet login
-      uses: NuGet/login@v1
+      uses: NuGet/login@8d196754b4036150537f80ac539e15c2f1028841 # v1.2.0
       id: nuget-login
       with:
         user: ${{ secrets.NUGET_USER }}
 
     # Push all packages to nuget.org
     - name: Push to NuGet
-      run: dotnet nuget push "${{ github.workspace }}/nupkgs/*.nupkg" --source https://api.nuget.org/v3/index.json --api-key ${{ steps.nuget-login.outputs.NUGET_API_KEY }} --skip-duplicate
+      env:
+        NUGET_API_KEY: ${{ steps.nuget-login.outputs.NUGET_API_KEY }}
+      run: dotnet nuget push "$GITHUB_WORKSPACE/nupkgs/*.nupkg" --source https://api.nuget.org/v3/index.json --api-key "$NUGET_API_KEY" --skip-duplicate
