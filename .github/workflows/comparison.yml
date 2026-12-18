@@ -59,9 +59,11 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
-      - uses: actions/setup-dotnet@v5
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5.4.0
         with:
           dotnet-version: ${{ env.DOTNET_VERSION }}
 
@@ -75,22 +77,45 @@ jobs:
         run: dotnet build src/benchmarks/Warp.Comparison/Warp.Comparison.csproj -c Release
 
       - name: Run
+        # The inputs come in through env and are checked before use: counts are whole numbers, arms and kinds are
+        # words of lowercase letters, digits and hyphens separated by spaces.
+        env:
+          ENGINES: ${{ inputs.engines || 'warp-dispatcher warp-single-worker hangfire' }}
+          ROUNDS: ${{ inputs.rounds || '3' }}
+          KINDS: ${{ inputs.kinds || 'noop work' }}
+          JOBS: ${{ inputs.jobs || '20000' }}
+          SERVERS: ${{ inputs.servers || '1' }}
+          WORKERS: ${{ inputs.workers || '10' }}
         run: |
           set -euo pipefail
+          for pair in "jobs=$JOBS" "servers=$SERVERS" "workers=$WORKERS" "rounds=$ROUNDS"; do
+            if ! [[ "${pair#*=}" =~ ^[1-9][0-9]{0,6}$ ]]; then
+              echo "::error::${pair%%=*} must be a whole number from 1, got '${pair#*=}'"
+              exit 1
+            fi
+          done
+          for pair in "engines=$ENGINES" "kinds=$KINDS"; do
+            if ! [[ "${pair#*=}" =~ ^[a-z0-9-]+( +[a-z0-9-]+)*$ ]]; then
+              echo "::error::${pair%%=*} must be names separated by spaces (lowercase letters, digits, hyphens), got '${pair#*=}'"
+              exit 1
+            fi
+          done
           bin=src/benchmarks/Warp.Comparison/bin/Release/net10.0/Warp.Comparison
           mkdir -p results
-          set -- ${{ inputs.engines || 'warp-dispatcher warp-single-worker hangfire' }}
+          # Word splitting on purpose: the arms are a space-separated list, checked above.
+          # shellcheck disable=SC2086
+          set -- $ENGINES
           count=$#
-          for round in $(seq 1 ${{ inputs.rounds || '3' }}); do
+          for round in $(seq 1 "$ROUNDS"); do
             # Rotate the arms' order each round, so none always runs first on a cold machine.
             shift_by=$(( (round - 1) % count ))
-            order=$(echo ${{ inputs.engines || 'warp-dispatcher warp-single-worker hangfire' }} | tr ' ' '\n' | awk -v s=$shift_by -v n=$count '{a[NR-1]=$0} END {for (i=0;i<n;i++) print a[(i+s)%n]}')
-            for kind in ${{ inputs.kinds || 'noop work' }}; do
+            order=$(printf '%s\n' "$@" | awk -v s=$shift_by -v n=$count '{a[NR-1]=$0} END {for (i=0;i<n;i++) print a[(i+s)%n]}')
+            for kind in $KINDS; do
               for engine in $order; do
                 db="cmp_r${round}_${kind}_${engine//-/_}"
                 docker exec warpbench psql -U postgres -qc "CREATE DATABASE $db"
                 echo "::group::round $round · $kind · $engine"
-                "$bin" run --engine=$engine --job=$kind --jobs=${{ inputs.jobs || '20000' }} --servers=${{ inputs.servers || '1' }} --workers=${{ inputs.workers || '10' }} \
+                "$bin" run --engine="$engine" --job="$kind" --jobs="$JOBS" --servers="$SERVERS" --workers="$WORKERS" \
                   --conn="Host=localhost;Port=5432;Username=postgres;Password=postgres;Database=$db" \
                   --out="results/r${round}-${kind}-${engine}.json"
                 echo "::endgroup::"
@@ -111,7 +136,7 @@ jobs:
             } >> "$GITHUB_STEP_SUMMARY"
           fi
 
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: comparison-results

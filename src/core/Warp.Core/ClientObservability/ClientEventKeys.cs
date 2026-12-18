@@ -39,6 +39,11 @@ internal static class ClientEventKeys
 
     public const string DurationToken = "dur";
 
+    // A name segment is at most this long, so a per-name key fits the 450 characters SQL Server gives the Counter and
+    // Statistic key columns (the longest is clientevent:name:request:{name}:count). Names that agree up to the cut share
+    // a counter; the stored event row keeps its own name.
+    public const int MaxNameSegment = 400;
+
     // Vital-oriented buckets (ms): fine at the low end so CLS (scaled ×1000 → 0..~500) and INP (0..~500) get
     // real resolution, coarse up top for LCP/FCP/TTFB. p75 is read off this histogram.
     public static readonly int[] Buckets = [50, 100, 200, 300, 500, 800, 1000, 1500, 2000, 2500, 3000, 4000, 5000, 7500, 10000, int.MaxValue];
@@ -70,6 +75,19 @@ internal static class ClientEventKeys
     public static int BucketFor(int valueMs) => Buckets.First(bound => valueMs <= bound);
 
     public static string Sanitize(string value) => value.Replace(':', '-');
+
+    public static string NameSegment(string name)
+    {
+        var segment = Sanitize(name);
+        if (segment.Length <= MaxNameSegment)
+        {
+            return segment;
+        }
+
+        var cut = char.IsHighSurrogate(segment[MaxNameSegment - 1]) ? MaxNameSegment - 1 : MaxNameSegment;
+
+        return segment[..cut];
+    }
 
     // CLS is a unitless 0..~1 score; scale it into the shared integer ms bucket set so one histogram works for
     // every vital. All other vitals are already in milliseconds.
@@ -119,7 +137,7 @@ internal static class ClientEventKeys
 
         if (name is not null)
         {
-            counters.Add(new Counter { Key = NameTotal(typeToken, Sanitize(name)), Value = 1 });
+            counters.Add(new Counter { Key = NameTotal(typeToken, NameSegment(name)), Value = 1 });
         }
 
         return counters;

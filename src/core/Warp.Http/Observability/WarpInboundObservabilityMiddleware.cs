@@ -24,7 +24,16 @@ namespace Warp.Http.Observability;
 /// </summary>
 internal sealed class WarpInboundObservabilityMiddleware
 {
+    // The EndpointCallLog column lengths (characters) of the values a request or the host can make arbitrarily long. A UTF-8
+    // byte cap never holds more characters than bytes, so a value cut to one of these fits its column; an over-long value
+    // would fail the flusher's whole batch. EndpointCallColumnLimitTests holds every stored field to the model.
     private const int MaxExceptionMessage = 4096;
+    private const int ExceptionTypeColumn = 512;
+    private const int GroupNameColumn = 200;
+    private const int RemoteIpColumn = 64;
+    private const int SessionColumn = 128;
+    private const int UserAgentColumn = 1024;
+    private const int UserColumn = 256;
 
     private readonly RequestDelegate _next;
     private readonly IEndpointCallRecorder? _recorder;
@@ -116,7 +125,7 @@ internal sealed class WarpInboundObservabilityMiddleware
             // server error — don't record it (it would inflate the error rate and produce a StatusCode=200,
             // Outcome=Failed row for a request that never completed).
             clientAborted = ex is OperationCanceledException && context.RequestAborted.IsCancellationRequested;
-            exceptionType = ex.GetType().FullName;
+            exceptionType = Fit(ex.GetType().FullName, ExceptionTypeColumn);
             exceptionMessage = HttpCaptureHelpers.TruncateToBytes(ex.Message, MaxExceptionMessage);
 
             throw;
@@ -215,9 +224,9 @@ internal sealed class WarpInboundObservabilityMiddleware
 
             // Client session id from the incoming W3C baggage (ASP.NET extracts the baggage header into the
             // request Activity) — threads this request to the browser session that made it (§8.27).
-            var session = NullIfEmpty(Activity.Current?.GetBaggageItem(WarpTelemetryAttributes.SessionId));
-            var userAgent = NullIfEmpty(context.Request.Headers.UserAgent.ToString());
-            var user = context.User.Identity?.Name;
+            var session = Fit(NullIfEmpty(Activity.Current?.GetBaggageItem(WarpTelemetryAttributes.SessionId)), SessionColumn);
+            var userAgent = Fit(NullIfEmpty(context.Request.Headers.UserAgent.ToString()), UserAgentColumn);
+            var user = Fit(context.User.Identity?.Name, UserColumn);
             var requestHeaders = captureHeaders ? HttpCaptureHelpers.RedactHeaders(context.Request.Headers, _options.RedactedHeaders, _options.MaxCapturedHeaderSize) : null;
             var responseHeaders = captureHeaders ? HttpCaptureHelpers.RedactHeaders(context.Response.Headers, _options.RedactedHeaders, _options.MaxCapturedHeaderSize) : null;
             var requestBody = captureReq ? await ReadRequestBodyAsync(context) : null;
@@ -340,7 +349,7 @@ internal sealed class WarpInboundObservabilityMiddleware
     {
         var group = _options.GroupSelector?.Invoke(context);
 
-        return NullIfEmpty(group);
+        return Fit(NullIfEmpty(group), GroupNameColumn);
     }
 
     private string? ResolveRemoteIp(HttpContext context)
@@ -352,11 +361,11 @@ internal sealed class WarpInboundObservabilityMiddleware
             var first = forwarded.ToString().Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
             if (first.Length > 0)
             {
-                return first[0];
+                return Fit(first[0], RemoteIpColumn);
             }
         }
 
-        return context.Connection.RemoteIpAddress?.ToString();
+        return Fit(context.Connection.RemoteIpAddress?.ToString(), RemoteIpColumn);
     }
 
     private async Task<string?> ReadRequestBodyAsync(HttpContext context)
@@ -410,6 +419,10 @@ internal sealed class WarpInboundObservabilityMiddleware
     }
 
     private static string? NullIfEmpty(string? value) => string.IsNullOrEmpty(value) ? null : value;
+
+    // Single pass, no marker: these values are identifiers and filters, and a cut one is still one.
+    private static string? Fit(string? value, int column)
+        => string.IsNullOrEmpty(value) ? value : HttpCaptureHelpers.PrefixWithinBytes(value, column);
 
     // Store the trace id as a Guid built the SAME way jobs build theirs (new Guid over the 32-hex trace id),
     // so jobs spawned during this request join directly on Job.TraceId. Null when no Activity is flowing.

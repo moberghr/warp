@@ -31,7 +31,7 @@
 	</Target>
 
 	<Target Name="InstallUI" BeforeTargets="BuildUIOnce" Condition="!Exists('$(WarpUIDir)/node_modules')">
-		<Exec Command="npm install" WorkingDirectory="$(WarpUIDir)" />
+		<Exec Command="npm ci" WorkingDirectory="$(WarpUIDir)" />
 	</Target>
 
 	<Target Name="BuildUIOnce">

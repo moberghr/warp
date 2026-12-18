@@ -28,6 +28,24 @@ public class ClientEventKeysTests
         counters.ShouldNotContain(c => c.Key.StartsWith("clientevent-app:", StringComparison.Ordinal));
     }
 
+    [Theory]
+    [InlineData(ClientEventType.Error)]
+    [InlineData(ClientEventType.Event)]
+    [InlineData(ClientEventType.Log)]
+    [InlineData(ClientEventType.Request)]
+    public void Build_NameAsLongAsItsColumn_EveryKeyFitsTheKeyColumn(ClientEventType type)
+    {
+        // A stored name is up to 512 characters; SQL Server keys the Counter and Statistic rows at 450.
+        var counters = ClientEventKeys.Build(type, name: new string('n', 512), value: null, application: new string('a', 100), hourBucket: "2026-07-26-08");
+
+        counters.ShouldAllBe(x => x.Key.Length <= 450);
+        var nameKey = counters
+            .Where(x => x.Key.StartsWith("clientevent:name:", StringComparison.Ordinal))
+            .ShouldHaveSingleItem();
+        ClientEventKeys.TryParseNameTotal(nameKey.Key, out _, out var name).ShouldBeTrue();
+        name.ShouldBe(new string('n', ClientEventKeys.MaxNameSegment));
+    }
+
     [Fact]
     public void Build_Log_UsesNameDimensionForLevel()
     {
