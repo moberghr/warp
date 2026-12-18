@@ -103,7 +103,11 @@ internal sealed class ErrorGroupAggregator<TContext> : IServerTask
         // Distinct-group counts for the cardinality guard — loaded once; incremented as we create. Client groups are
         // counted per application, every other source as a whole. One row per (source, application): the client
         // applications are bounded by MaxClientIssueApplications, the server ones by the hosts' own names.
+        // The client {other} issue is left out: it holds no place, and the application it happens to carry holds none
+        // through it.
+        var clientOther = OtherFingerprint(ErrorSource.Client);
         var stored = await _context.Set<ErrorGroup>()
+            .Where(x => x.Fingerprint != clientOther)
             .GroupBy(x => new { x.Source, x.Application })
             .Select(x => new { x.Key.Source, x.Key.Application, Count = x.Count() })
             .ToListAsync(ct);
@@ -171,18 +175,16 @@ internal sealed class ErrorGroupAggregator<TContext> : IServerTask
             .ToDictionary(x => x.Fingerprint, StringComparer.Ordinal);
 
         var seen = new List<SeenRelease>();
+        var folded = 0;
         foreach (var perFingerprint in resolved.GroupBy(x => x.Fingerprint, StringComparer.Ordinal))
         {
             var items = perFingerprint.ToList();
 
-            var effective = ResolveCardinality(items[0], groups, sourceCounts, now);
+            var effective = ResolveCardinality(items, groups, sourceCounts, now);
             var isOther = IsOther(effective);
             if (isOther && !IsOther(items[0]))
             {
-                // Folded, not lost ({other} counts them), but shown with the dropped records (§8.32) so an operator
-                // sees a cap at work. Written in this save, so a rolled-back pass counts nothing.
-                var tier = MetricTiers.Suffix(MetricTier.Fine, now, _configuration.FineResolutionMinutes);
-                _context.Set<Counter>().Add(new Counter { Key = DroppedRecordKeys.History(DropPipeline.Issues, tier), Value = items.Count });
+                folded += items.Count;
             }
 
             UpsertGroup(effective, isOther, items, groups, sourceCounts, now);
@@ -209,6 +211,14 @@ internal sealed class ErrorGroupAggregator<TContext> : IServerTask
                 .GroupBy(x => ErrorGroupKeys.HourlyAppKey(effective.Fingerprint, x.Occurrence.Application!, x.Occurrence.Timestamp), StringComparer.Ordinal)
                 .Select(x =>
                     new Counter { Key = x.Key, Value = x.Count() }));
+        }
+
+        if (folded > 0)
+        {
+            // Folded, not lost ({other} counts them), but shown with the dropped records (§8.32) so an operator sees a
+            // cap at work: one row per batch. Written in this save, so a rolled-back pass counts nothing.
+            var tier = MetricTiers.Suffix(MetricTier.Fine, now, _configuration.FineResolutionMinutes);
+            _context.Set<Counter>().Add(new Counter { Key = DroppedRecordKeys.History(DropPipeline.Issues, tier), Value = folded });
         }
 
         await AddNewReleasesAsync(seen, ct);
@@ -298,21 +308,41 @@ internal sealed class ErrorGroupAggregator<TContext> : IServerTask
     // application (each application has its own places), the number of applications holding client issues is capped,
     // and each application opens at most so many new issues a minute (new names spread over minutes). An occurrence
     // folded for any of these takes no place.
-    private ResolvedOccurrence ResolveCardinality(ResolvedOccurrence item, Dictionary<string, ErrorGroup> groups, IssueCounts counts, DateTime now)
+    //
+    // One fingerprint's occurrences can come from several applications. The issue goes to the first of them that
+    // has a place for it (the others' occurrences join it, as they would on the next pass); it folds only when none has.
+    private ResolvedOccurrence ResolveCardinality(List<ResolvedOccurrence> items, Dictionary<string, ErrorGroup> groups, IssueCounts counts, DateTime now)
     {
+        var item = items[0];
         if (groups.ContainsKey(item.Fingerprint) || IsOther(item))
         {
             return item;
         }
 
         var source = item.Occurrence.Source;
-        var reason = source == ErrorSource.Client
-            ? ClientFoldReason(item.Occurrence.Application, counts, now)
-            : SourceFoldReason(source, counts);
-        if (reason is not { } folded)
+        if (source != ErrorSource.Client)
         {
-            return item;
+            return SourceFoldReason(source, counts) is { } capped ? Fold(item, capped) : item;
         }
+
+        FoldReason? reason = null;
+        foreach (var candidate in items.DistinctBy(x => x.Occurrence.Application ?? string.Empty, StringComparer.OrdinalIgnoreCase))
+        {
+            var refused = ClientFoldReason(candidate.Occurrence.Application, counts, now);
+            if (refused is null)
+            {
+                return candidate;
+            }
+
+            reason ??= refused;
+        }
+
+        return Fold(item, reason!.Value);
+    }
+
+    private ResolvedOccurrence Fold(ResolvedOccurrence item, FoldReason folded)
+    {
+        var source = item.Occurrence.Source;
 
         // Warn once per source and reason per tick so this isn't silent (mirrors the adapter/endpoint CardinalityGuard).
         // Never the application's name: for a browser it is whatever the page sent (§1.2).

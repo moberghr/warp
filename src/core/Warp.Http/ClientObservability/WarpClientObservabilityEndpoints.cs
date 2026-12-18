@@ -13,6 +13,7 @@ using Microsoft.Net.Http.Headers;
 using Warp.Core.ClientObservability;
 using Warp.Core.Enums;
 using Warp.Core.Logging;
+using Warp.Core.Observability;
 using Warp.Http.Observability;
 
 namespace Warp.Http.ClientObservability;
@@ -243,7 +244,7 @@ public static class WarpClientObservabilityEndpoints
             }
 
             // Rows stored per application and minute are bounded, whoever sends them: past the budget an event is dropped and counted.
-            if (recorder is not null && !budget.TryAcquire(application, 1))
+            if (recorder is not null && options.Sink != RecordingSink.Otel && !budget.TryAcquire(application, 1))
             {
                 WarpTelemetry.ClientEventsDropped.Add(1);
                 DroppedRecordCounters.Track(DropPipeline.Client, 1);

@@ -10,7 +10,7 @@ internal sealed class ClientIssueAdmissions
 {
     private const int PruneAbove = 256;
 
-    private readonly Dictionary<string, Window> _windows = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, Window> _windows = new(StringComparer.OrdinalIgnoreCase);
 
     public bool TryAdmit(string application, DateTime now, int perMinute)
     {

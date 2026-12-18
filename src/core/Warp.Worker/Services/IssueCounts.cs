@@ -7,7 +7,7 @@ namespace Warp.Worker.Services;
 internal sealed class IssueCounts
 {
     private readonly Dictionary<ErrorSource, int> _bySource = [];
-    private readonly Dictionary<string, int> _byClientApplication = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, int> _byClientApplication = new(StringComparer.OrdinalIgnoreCase);
 
     public int ClientApplications => _byClientApplication.Count;
 
