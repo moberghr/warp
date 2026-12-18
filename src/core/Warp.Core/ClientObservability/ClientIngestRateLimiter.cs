@@ -17,12 +17,6 @@ namespace Warp.Core.ClientObservability;
 /// </summary>
 public sealed class ClientIngestRateLimiter
 {
-    /// <summary>
-    /// The service key of the second instance, which counts events per application rather than requests per caller
-    /// (<see cref="WarpClientObservabilityOptions.MaxEventsPerApplicationPerMinute"/>).
-    /// </summary>
-    public const string ApplicationBudgetKey = "warp:client-application-events";
-
     private const int DefaultMaxTrackedKeys = 100_000;
 
     private readonly int _perMinute;

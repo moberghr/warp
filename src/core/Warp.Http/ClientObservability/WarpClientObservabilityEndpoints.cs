@@ -13,7 +13,6 @@ using Microsoft.Net.Http.Headers;
 using Warp.Core.ClientObservability;
 using Warp.Core.Enums;
 using Warp.Core.Logging;
-using Warp.Core.Observability;
 using Warp.Http.Observability;
 
 namespace Warp.Http.ClientObservability;
@@ -200,7 +199,6 @@ public static class WarpClientObservabilityEndpoints
         var release = FitsWhole(KeptWhole(ReadString(envelope.Release), urls), ReleaseColumn);
 
         var recorder = ctx.RequestServices.GetService<IClientEventRecorder>();
-        var budget = ctx.RequestServices.GetRequiredKeyedService<ClientIngestRateLimiter>(ClientIngestRateLimiter.ApplicationBudgetKey);
         var time = ctx.RequestServices.GetRequiredService<TimeProvider>();
         var now = time.GetUtcNow().UtcDateTime;
 
@@ -240,15 +238,6 @@ public static class WarpClientObservabilityEndpoints
             // Switched off on purpose, so not a drop: an older cached script still sends them.
             if (record.Type == ClientEventType.Request && !options.CaptureRequests)
             {
-                continue;
-            }
-
-            // Rows stored per application and minute are bounded, whoever sends them: past the budget an event is dropped and counted.
-            if (recorder is not null && options.Sink != RecordingSink.Otel && !budget.TryAcquire(application, 1))
-            {
-                WarpTelemetry.ClientEventsDropped.Add(1);
-                DroppedRecordCounters.Track(DropPipeline.Client, 1);
-
                 continue;
             }
 

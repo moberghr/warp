@@ -17,8 +17,7 @@ namespace Warp.Worker.Services;
 /// Drains the write-optimized <see cref="ErrorOccurrence"/> inbox and folds it into durable <see cref="ErrorGroup"/>
 /// issues off the worker hot path (§8.29) — the error-signal analogue of <see cref="CounterAggregator{TContext}"/>.
 /// Computes the fingerprint here (never on the worker), upserts the group (count / first-last-seen / sample),
-/// writes the hourly trend Counter, guards cardinality with a per-source <c>{other}</c> bucket (client issues are
-/// capped per application, see <see cref="ClientIssueAdmissions"/>), and detects
+/// writes the hourly trend Counter, guards cardinality with a per-source <c>{other}</c> bucket, and detects
 /// regressions. Drain-and-delete is exactly-once by construction (no cursor). A regression fires
 /// <see cref="IssueRegressedEvent"/> from <see cref="OnCommittedAsync"/> so it's dispatched post-commit (§8.25).
 /// </summary>
@@ -100,22 +99,11 @@ internal sealed class ErrorGroupAggregator<TContext> : IServerTask
             return null;
         }
 
-        // Distinct-group counts for the cardinality guard — loaded once; incremented as we create. Client groups are
-        // counted per application, every other source as a whole. One row per (source, application): the client
-        // applications are bounded by MaxClientIssueApplications, the server ones by the hosts' own names.
-        // The client {other} issue is left out: it holds no place, and the application it happens to carry holds none
-        // through it.
-        var clientOther = OtherFingerprint(ErrorSource.Client);
-        var stored = await _context.Set<ErrorGroup>()
-            .Where(x => x.Fingerprint != clientOther)
-            .GroupBy(x => new { x.Source, x.Application })
-            .Select(x => new { x.Key.Source, x.Key.Application, Count = x.Count() })
-            .ToListAsync(ct);
-        var sourceCounts = new IssueCounts();
-        foreach (var row in stored)
-        {
-            sourceCounts.Add(row.Source, row.Application, row.Count);
-        }
+        // Per-source distinct-group counts for the cardinality guard — loaded once; incremented as we create.
+        var sourceCounts = await _context.Set<ErrorGroup>()
+            .GroupBy(x => x.Source)
+            .Select(x => new { Source = x.Key, Count = x.Count() })
+            .ToDictionaryAsync(x => x.Source, x => x.Count, ct);
 
         var total = 0;
 
@@ -157,7 +145,7 @@ internal sealed class ErrorGroupAggregator<TContext> : IServerTask
         }
     }
 
-    private async Task FoldBatchAsync(List<ErrorOccurrence> batch, IssueCounts sourceCounts, DateTime now, CancellationToken ct)
+    private async Task FoldBatchAsync(List<ErrorOccurrence> batch, Dictionary<ErrorSource, int> sourceCounts, DateTime now, CancellationToken ct)
     {
         var resolved = batch.ConvertAll(Resolve);
 
@@ -180,7 +168,7 @@ internal sealed class ErrorGroupAggregator<TContext> : IServerTask
         {
             var items = perFingerprint.ToList();
 
-            var effective = ResolveCardinality(items, groups, sourceCounts, now);
+            var effective = ResolveCardinality(items[0], groups, sourceCounts, now);
             var isOther = IsOther(effective);
             if (isOther && !IsOther(items[0]))
             {
@@ -303,52 +291,41 @@ internal sealed class ErrorGroupAggregator<TContext> : IServerTask
         }
     }
 
-    // A genuinely-new fingerprint collapses into the per-source {other} bucket when its source is at the distinct-group
-    // cap, so the row count stays bounded (§8.19/§8.27). Client issues are named by the browser, so they are capped per
-    // application (each application has its own places), the number of applications holding client issues is capped,
-    // and each application opens at most so many new issues a minute (new names spread over minutes). An occurrence
-    // folded for any of these takes no place.
-    //
-    // One fingerprint's occurrences can come from several applications. The issue goes to the first of them that
-    // has a place for it (the others' occurrences join it, as they would on the next pass); it folds only when none has.
-    private ResolvedOccurrence ResolveCardinality(List<ResolvedOccurrence> items, Dictionary<string, ErrorGroup> groups, IssueCounts counts, DateTime now)
+    // When the source is already at the distinct-group cap, a genuinely-new fingerprint collapses into the
+    // per-source {other} bucket so the row count stays bounded (§8.19/§8.27). Under the cap, the client source also
+    // opens at most MaxNewClientIssuesPerMinute new issues a minute, for all applications together (the page chooses
+    // its application name), so a burst of new names is spread over minutes. A folded occurrence takes no place.
+    private ResolvedOccurrence ResolveCardinality(ResolvedOccurrence item, Dictionary<string, ErrorGroup> groups, Dictionary<ErrorSource, int> sourceCounts, DateTime now)
     {
-        var item = items[0];
         if (groups.ContainsKey(item.Fingerprint) || IsOther(item))
         {
             return item;
         }
 
         var source = item.Occurrence.Source;
-        if (source != ErrorSource.Client)
+        if (sourceCounts.GetValueOrDefault(source) >= _configuration.MaxDistinctErrorGroups)
         {
-            return SourceFoldReason(source, counts) is { } capped ? Fold(item, capped) : item;
+            return Fold(item, FoldReason.IssueCap);
         }
 
-        FoldReason? reason = null;
-        foreach (var candidate in items.DistinctBy(x => x.Occurrence.Application ?? string.Empty, StringComparer.OrdinalIgnoreCase))
+        if (source == ErrorSource.Client && !_clientIssueAdmissions.TryAdmit(now, _configuration.MaxNewClientIssuesPerMinute))
         {
-            var refused = ClientFoldReason(candidate.Occurrence.Application, counts, now);
-            if (refused is null)
-            {
-                return candidate;
-            }
-
-            reason ??= refused;
+            return Fold(item, FoldReason.NewIssueRate);
         }
 
-        return Fold(item, reason!.Value);
+        return item;
     }
 
-    private ResolvedOccurrence Fold(ResolvedOccurrence item, FoldReason folded)
+    // Past a limit, a genuinely-new fingerprint collapses into {other} and stops surfacing as its own issue.
+    private ResolvedOccurrence Fold(ResolvedOccurrence item, FoldReason reason)
     {
         var source = item.Occurrence.Source;
 
         // Warn once per source and reason per tick so this isn't silent (mirrors the adapter/endpoint CardinalityGuard).
-        // Never the application's name: for a browser it is whatever the page sent (§1.2).
-        if (_cardinalityCappedWarned.Add((source, folded)))
+        // Never an application's name: for a browser it is whatever the page sent (§1.2).
+        if (_cardinalityCappedWarned.Add((source, reason)))
         {
-            LogFold(source, folded);
+            LogFold(source, reason);
         }
 
         return item with
@@ -360,49 +337,24 @@ internal sealed class ErrorGroupAggregator<TContext> : IServerTask
         };
     }
 
-    private FoldReason? SourceFoldReason(ErrorSource source, IssueCounts counts)
-        => counts.ForSource(source) < _configuration.MaxDistinctErrorGroups ? null : FoldReason.IssueCap;
-
-    private FoldReason? ClientFoldReason(string? application, IssueCounts counts, DateTime now)
-    {
-        var app = application ?? string.Empty;
-        if (!counts.TryGetClientApplication(app, out var count) && counts.ClientApplications >= _configuration.MaxClientIssueApplications)
-        {
-            return FoldReason.ApplicationCap;
-        }
-
-        if (count >= _configuration.MaxDistinctErrorGroups)
-        {
-            return FoldReason.IssueCap;
-        }
-
-        return _clientIssueAdmissions.TryAdmit(app, now, _configuration.MaxNewClientIssuesPerMinute) ? null : FoldReason.NewIssueRate;
-    }
-
     private void LogFold(ErrorSource source, FoldReason reason)
     {
-        switch (reason)
+        if (reason == FoldReason.NewIssueRate)
         {
-            case FoldReason.ApplicationCap:
-                _logger.LogWarning(
-                    "Error grouping hit the {Cap}-application cap for client issues; new browser errors of other applications are folding into the {{other}} issue. Raise MaxClientIssueApplications or investigate the application names being sent.",
-                    _configuration.MaxClientIssueApplications);
-                break;
-            case FoldReason.NewIssueRate:
-                _logger.LogWarning(
-                    "An application opened more than {Limit} new client issues in a minute; the rest of this minute's new browser errors are folding into the {{other}} issue. Raise MaxNewClientIssuesPerMinute or investigate the error diversity.",
-                    _configuration.MaxNewClientIssuesPerMinute);
-                break;
-            default:
-                _logger.LogWarning(
-                    "Error grouping hit the {Cap}-issue cap for source {Source}; new fingerprints are now folding into the {{other}} bucket and won't appear as distinct issues. Raise MaxDistinctErrorGroups or investigate the error diversity.",
-                    _configuration.MaxDistinctErrorGroups,
-                    source);
-                break;
+            _logger.LogWarning(
+                "More than {Limit} new client issues were opened in a minute; the rest of this minute's new browser errors are folding into the {{other}} issue. Raise MaxNewClientIssuesPerMinute or investigate the error diversity.",
+                _configuration.MaxNewClientIssuesPerMinute);
+
+            return;
         }
+
+        _logger.LogWarning(
+            "Error grouping hit the {Cap}-issue cap for source {Source}; new fingerprints are now folding into the {{other}} bucket and won't appear as distinct issues. Raise MaxDistinctErrorGroups or investigate the error diversity.",
+            _configuration.MaxDistinctErrorGroups,
+            source);
     }
 
-    private void UpsertGroup(ResolvedOccurrence effective, bool isOther, List<ResolvedOccurrence> items, Dictionary<string, ErrorGroup> groups, IssueCounts sourceCounts, DateTime now)
+    private void UpsertGroup(ResolvedOccurrence effective, bool isOther, List<ResolvedOccurrence> items, Dictionary<string, ErrorGroup> groups, Dictionary<ErrorSource, int> sourceCounts, DateTime now)
     {
         var occurrences = items.ConvertAll(x => x.Occurrence);
         var count = occurrences.Count;
@@ -491,7 +443,7 @@ internal sealed class ErrorGroupAggregator<TContext> : IServerTask
         // fingerprints in the same tick still respect the limit.
         if (!isOther)
         {
-            sourceCounts.Add(created.Source, created.Application, 1);
+            sourceCounts[created.Source] = sourceCounts.GetValueOrDefault(created.Source) + 1;
         }
     }
 

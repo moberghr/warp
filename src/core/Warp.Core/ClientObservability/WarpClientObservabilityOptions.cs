@@ -70,13 +70,6 @@ public sealed class WarpClientObservabilityOptions
     /// <summary>Per-caller-IP in-memory request cap (requests/minute) — a public endpoint spam guard, checked before the body is read. Keyed on IP (not the public DSN key) and never DB-backed (the ingest path must not touch the DB).</summary>
     public int RateLimitPerMinute { get; set; } = 6_000;
 
-    /// <summary>
-    /// Per-application in-memory cap on the events one process accepts for storage (events/minute), whoever sends them.
-    /// Bounds the rows written per minute for each frontend; events beyond it are dropped and counted with the client's
-    /// dropped records. Applies only where events are stored (not with <c>Sink = Otel</c>). Zero or less: no cap.
-    /// </summary>
-    public int MaxEventsPerApplicationPerMinute { get; set; } = 60_000;
-
     /// <summary>Cardinality caps for the per-name aggregate dimension (§8.19); names beyond the cap fold to <c>{other}</c>.</summary>
     public int MaxDistinctErrorNames { get; set; } = 200;
 

@@ -75,21 +75,19 @@ All on `WarpConfiguration`:
 | `ErrorGroupingInterval` | `60s` | Aggregator cadence. **`null` disables the feature.** |
 | `ErrorGroupRetention` | `30d` | Age cap (by `LastSeenAt`) for `ErrorGroup` rows. |
 | `ErrorGroupRetentionCount` | `null` | Row-count cap (keep newest N), off by default. |
-| `MaxDistinctErrorGroups` | `2000` | Per-source cap, and for browser (client) issues per application; overflow collapses into a per-source `{other}` group. |
-| `MaxClientIssueApplications` | `50` | How many frontend applications can hold browser issues. |
-| `MaxNewClientIssuesPerMinute` | `10` | How many new browser issues one application can open per minute, per server running the grouping. `0` = no limit. |
+| `MaxDistinctErrorGroups` | `2000` | Per-source cap; overflow collapses into a per-source `{other}` group. |
+| `MaxNewClientIssuesPerMinute` | `10` | How many new browser (client) issues can open per minute, for all applications together, per server running the grouping. `0` = no limit. |
 | `CaptureErrorSamples` | `true` | Store a raw (truncated) sample alongside the normalized Title. |
 | `InAppNamespaceDenylist` | framework list | Namespaces skipped when picking the top in-app frame. Set the same list in every process: the one that receives a browser error and the server that groups it each work out its issue. |
 
 Retention is enforced by `ExpirationCleanup` on **both** age and count (whichever trims first), plus a defensive orphan-occurrence sweep. The trend `Statistic`s outlive the groups.
 
-The caps matter most for the **client** source, which is fed from a public ingest endpoint: a browser names its own errors and its own application, so none of them is trusted to be bounded.
+The limits matter most for the **client** source, which is fed from a public ingest endpoint: a browser names its own errors and its own application, so neither is trusted to be bounded.
 
-- **Per application.** Each frontend has its own `MaxDistinctErrorGroups` places, so the errors of one application never take another's.
-- **New issues per minute.** One application opens at most `MaxNewClientIssuesPerMinute` new issues a minute. The rest of that minute's new errors go to `{other}` without taking a place, and the next occurrence after the minute opens its issue. A burst of new error names therefore fills an application's places slowly, not at once.
-- **Applications.** At most `MaxClientIssueApplications` applications hold browser issues. Past that, the errors of an application that holds none go to `{other}`. An application gives its place up when its last issue expires (`ErrorGroupRetention`).
+- **Issues.** Browser issues share one `MaxDistinctErrorGroups` cap, like every other source. Past it, new errors go to `{other}`.
+- **New issues per minute.** At most `MaxNewClientIssuesPerMinute` new browser issues open in a minute, for all applications together. The rest of that minute's new errors go to `{other}` without taking a place, and the next occurrence after the minute opens its issue. A burst of new error names therefore fills the places slowly, not at once.
 
-So the browser issues are at most `MaxClientIssueApplications × MaxDistinctErrorGroups` (100,000 by default). Folding is not silent: `{other}` keeps the count and a sample, the aggregator logs a warning once per pass, and the folded occurrences are counted on the **System** counters page as `warpsys:records-dropped:issues`. An error named `{other}` takes a place like any other name.
+Neither limit is per application: the application name is whatever the page sends. Folding is not silent: `{other}` keeps the count and a sample, the aggregator logs a warning once per pass, and the folded occurrences are counted on the **System** counters page as `warpsys:records-dropped:issues`. An error named `{other}` takes a place like any other name.
 
 **Multi-application** ([applications](./applications.md)): an issue's `Application` is the **executor** app for jobs (execution attribution) and the source app otherwise, under a disjoint `errorgroup` / `errorgroup-app` counter namespace; filter the list with `?application=`. For browser issues the filter also matches an application that has a stored error of the issue when another one had it first.
 

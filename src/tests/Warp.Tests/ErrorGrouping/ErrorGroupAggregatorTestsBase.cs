@@ -674,22 +674,21 @@ public abstract class ErrorGroupAggregatorTestsBase : IAsyncLifetime
     }
 
     [TimedFact]
-    public async Task Aggregator_ClientApplicationAtItsIssueCap_LeavesAnotherApplicationItsPlaces()
+    public async Task Aggregator_ClientSourceAtItsIssueCap_FoldsNewErrorsOfEveryApplicationAndCountsThem()
     {
         var basis = new DateTime(2026, 7, 28, 10, 0, 0, DateTimeKind.Utc);
         await AddAsync(
-            ClientError("noisy", "N1", basis),
-            ClientError("noisy", "N2", basis.AddSeconds(1)),
-            ClientError("noisy", "N3", basis.AddSeconds(2)),
+            ClientError("blog", "N1", basis),
+            ClientError("blog", "N2", basis.AddSeconds(1)),
+            ClientError("blog", "N3", basis.AddSeconds(2)),
             ClientError("shop", "S1", basis.AddSeconds(3)));
 
         await Aggregator(maxDistinctErrorGroups: 2, configure: x => x.MaxNewClientIssuesPerMinute = 0).ExecuteAsync(Ct);
 
         var groups = await ClientGroupsAsync();
-        groups.Count(x => string.Equals(x.Application, "noisy", StringComparison.Ordinal) && !string.Equals(x.ExceptionType, "{other}", StringComparison.Ordinal)).ShouldBe(2);
-        groups.ShouldContain(x => string.Equals(x.Application, "shop", StringComparison.Ordinal) && string.Equals(x.Culprit, "S1", StringComparison.Ordinal));
-        ClientOther(groups).Count.ShouldBe(1);
-        (await FoldedCountAsync()).ShouldBe(1);
+        groups.Count(x => !string.Equals(x.ExceptionType, "{other}", StringComparison.Ordinal)).ShouldBe(2);
+        ClientOther(groups).Count.ShouldBe(2);
+        (await FoldedCountAsync()).ShouldBe(2);
     }
 
     [TimedFact]
@@ -720,77 +719,47 @@ public abstract class ErrorGroupAggregatorTestsBase : IAsyncLifetime
     }
 
     [TimedFact]
-    public async Task Aggregator_ClientApplicationsPastTheApplicationCap_FoldANewApplicationOnly()
+    public async Task Aggregator_NewClientIssuesOfTwoApplications_ShareOnePerMinuteLimit()
     {
         var basis = new DateTime(2026, 7, 28, 10, 0, 0, DateTimeKind.Utc);
+        var time = new FakeTimeProvider(new DateTimeOffset(basis));
         await AddAsync(
-            ClientError("a", "A1", basis),
-            ClientError("b", "B1", basis.AddSeconds(1)),
-            ClientError("c", "C1", basis.AddSeconds(2)),
-            ClientError("a", "A2", basis.AddSeconds(3)));
+            ClientError("shop", "A", basis),
+            ClientError("blog", "B", basis.AddSeconds(1)),
+            ClientError("shop", "C", basis.AddSeconds(2)),
+            ClientError("blog", "D", basis.AddSeconds(3)));
 
-        await Aggregator(configure: x => x.MaxClientIssueApplications = 2).ExecuteAsync(Ct);
+        await Aggregator(configure: x => x.MaxNewClientIssuesPerMinute = 2, time: time).ExecuteAsync(Ct);
 
         var groups = await ClientGroupsAsync();
-        groups.Where(x => !string.Equals(x.ExceptionType, "{other}", StringComparison.Ordinal))
-            .Select(x => x.Culprit)
-            .OrderBy(x => x, StringComparer.Ordinal)
-            .ShouldBe(["A1", "A2", "B1"]);
-        ClientOther(groups).Count.ShouldBe(1);
-    }
-
-    [TimedFact]
-    public async Task Aggregator_ApplicationHoldingOnlyTheOtherIssue_StaysPastTheApplicationCap()
-    {
-        var basis = new DateTime(2026, 7, 28, 10, 0, 0, DateTimeKind.Utc);
-        await AddAsync(
-            ClientError("a", "A1", basis),
-            ClientError("b", "B1", basis.AddSeconds(1)));
-        await Aggregator(configure: x => x.MaxClientIssueApplications = 1).ExecuteAsync(Ct);
-
-        // The {other} issue now carries application b; that gives b no place.
-        await AddAsync(ClientError("b", "B2", basis.AddSeconds(2)));
-
-        await Aggregator(configure: x => x.MaxClientIssueApplications = 1).ExecuteAsync(Ct);
-
-        var groups = await ClientGroupsAsync();
-        groups.Where(x => !string.Equals(x.ExceptionType, "{other}", StringComparison.Ordinal))
-            .Select(x => x.Culprit)
-            .ShouldBe(["A1"]);
+        groups.Count(x => !string.Equals(x.ExceptionType, "{other}", StringComparison.Ordinal)).ShouldBe(2);
         ClientOther(groups).Count.ShouldBe(2);
+        (await FoldedCountAsync()).ShouldBe(2);
     }
 
     [TimedFact]
-    public async Task Aggregator_OneErrorFromTwoApplications_OpensItsIssueWhereOneOfThemHasAPlace()
+    public async Task Aggregator_NewServerIssuesPastTheClientPerMinuteLimit_AllOpen()
     {
         var basis = new DateTime(2026, 7, 28, 10, 0, 0, DateTimeKind.Utc);
-        await AddAsync(
-            ClientError("noisy", "N1", basis),
-            ClientError("noisy", "S", basis.AddSeconds(1)),
-            ClientError("shop", "S", basis.AddSeconds(2)));
+        var server = new[] { "A", "B", "C" }
+            .Select(x =>
+            {
+                var error = ClientError("orders", "OrderHandler", basis, type: x + "Exception");
+                error.Source = ErrorSource.Job;
 
-        await Aggregator(maxDistinctErrorGroups: 1, configure: x => x.MaxNewClientIssuesPerMinute = 0).ExecuteAsync(Ct);
+                return error;
+            })
+            .ToArray();
+        await AddAsync(server);
 
-        var groups = await ClientGroupsAsync();
-        var shared = groups.Single(x => string.Equals(x.Culprit, "S", StringComparison.Ordinal));
-        shared.Application.ShouldBe("shop");
-        shared.Count.ShouldBe(2);
+        await Aggregator(configure: x => x.MaxNewClientIssuesPerMinute = 1).ExecuteAsync(Ct);
+
+        var groups = await _fixture.CreateContext().Set<ErrorGroup>()
+            .AsNoTracking()
+            .Where(x => x.Source == ErrorSource.Job)
+            .ToListAsync(Ct);
+        groups.Count.ShouldBe(3);
         (await FoldedCountAsync()).ShouldBe(0);
-    }
-
-    [TimedFact]
-    public async Task Aggregator_ApplicationNamesDifferingOnlyInCase_ShareOneIssueCap()
-    {
-        var basis = new DateTime(2026, 7, 28, 10, 0, 0, DateTimeKind.Utc);
-        await AddAsync(
-            ClientError("Shop", "A", basis),
-            ClientError("shop", "B", basis.AddSeconds(1)));
-
-        await Aggregator(maxDistinctErrorGroups: 1, configure: x => x.MaxNewClientIssuesPerMinute = 0).ExecuteAsync(Ct);
-
-        var groups = await ClientGroupsAsync();
-        groups.Count(x => !string.Equals(x.ExceptionType, "{other}", StringComparison.Ordinal)).ShouldBe(1);
-        ClientOther(groups).Count.ShouldBe(1);
     }
 
     [TimedFact]

@@ -47,9 +47,6 @@ public sealed class ClientIngestMeterTests : IAsyncLifetime
         builder.Services.AddSingleton(x => new ClientIngestRateLimiter(
             x.GetRequiredService<IOptions<WarpClientObservabilityOptions>>().Value.RateLimitPerMinute,
             x.GetRequiredService<TimeProvider>()));
-        builder.Services.AddKeyedSingleton(ClientIngestRateLimiter.ApplicationBudgetKey, (x, _) => new ClientIngestRateLimiter(
-            x.GetRequiredService<IOptions<WarpClientObservabilityOptions>>().Value.MaxEventsPerApplicationPerMinute,
-            x.GetRequiredService<TimeProvider>()));
         builder.Services.AddSingleton<ClientFrontends>();
         builder.Services.AddSingleton<ClientIngestRejections>();
 

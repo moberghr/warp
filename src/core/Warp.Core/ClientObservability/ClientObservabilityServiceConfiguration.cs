@@ -84,14 +84,6 @@ public static class ClientObservabilityServiceConfiguration
             return new ClientIngestRateLimiter(o.RateLimitPerMinute, x.GetRequiredService<TimeProvider>());
         });
 
-        // The same window per application, counting events: a bound on the rows each frontend stores per minute.
-        services.TryAddKeyedSingleton(ClientIngestRateLimiter.ApplicationBudgetKey, (x, _) =>
-        {
-            var o = x.GetRequiredService<IOptions<WarpClientObservabilityOptions>>().Value;
-
-            return new ClientIngestRateLimiter(o.MaxEventsPerApplicationPerMinute, x.GetRequiredService<TimeProvider>());
-        });
-
         services.TryAddSingleton(x => new ClientFrontends(
             x.GetRequiredService<IOptions<WarpClientObservabilityOptions>>(),
             x.GetRequiredService<TimeProvider>()));
