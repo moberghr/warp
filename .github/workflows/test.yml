@@ -196,8 +196,10 @@ jobs:
           path: test-results/*.trx
           retention-days: 7
 
+      # A Dependabot pull request runs with a read-only token, so it cannot create the check;
+      # its results are still in the uploaded artifact and the test step's own status.
       - name: Publish test results
-        if: always()
+        if: always() && github.actor != 'dependabot[bot]'
         uses: EnricoMi/publish-unit-test-result-action@c950f6fb443cb5af20a377fd0dfaa78838901040 # v2.23.0
         with:
           check_name: ${{ matrix.label }} tests

@@ -107,10 +107,10 @@ jobs:
           }
 
           # Every ref given (inputs, the release's tag, the latest release) comes in through env and must be a
-          # plain ref name: letters, digits and . _ / ~ ^ -, starting with a letter, digit or _.
+          # plain ref name: letters, digits and . _ / ~ ^ + @ -, starting with a letter, digit or _.
           check_ref () {
-            if [ -n "$2" ] && ! [[ "$2" =~ ^[A-Za-z0-9_][A-Za-z0-9._/~^-]*$ ]]; then
-              echo "::error::$1 must be a commit, tag or branch name (letters, digits and . _ / ~ ^ -), got '$2'"
+            if [ -n "$2" ] && ! [[ "$2" =~ ^[A-Za-z0-9_][A-Za-z0-9._/~^+@-]*$ ]]; then
+              echo "::error::$1 must be a commit, tag or branch name (letters, digits and . _ / ~ ^ + @ -), got '$2'"
               exit 1
             fi
           }
