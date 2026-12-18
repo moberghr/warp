@@ -54,7 +54,7 @@ internal sealed class WebhookQueryService<TContext> : IWebhookQueryService
             ? filtered.OrderByDescending(x => x.CreatedAt)
             : filtered.OrderByDescending(x => x.LastAttemptAt);
 
-        return await ordered
+        var page = await ordered
             .ThenByDescending(x => x.Id)
             .Select(x =>
                 new WebhookDeliveryListItem
@@ -75,6 +75,14 @@ internal sealed class WebhookQueryService<TContext> : IWebhookQueryService
                     LastAttemptAt = x.LastAttemptAt,
                 })
             .ToPagedListAsync(request, ct);
+
+        // Masked in memory: the rule is a URL parse with no SQL translation. Filters still match the stored URL.
+        foreach (var item in page.Items)
+        {
+            item.Url = WebhookReadRedaction.MaskUrl(item.Url);
+        }
+
+        return page;
     }
 
     public async Task<IReadOnlyList<WebhookGroupModel>> GetGroups(WebhookGroupBy by, CancellationToken ct = default)

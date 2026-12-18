@@ -170,6 +170,10 @@ public sealed class WebhookDeliveryListItem
 
     public string EventId { get; set; } = string.Empty;
 
+    /// <summary>
+    /// The receiver URL with its user-info, query string and fragment replaced by <c>***</c>; scheme, host, port and
+    /// path are kept, as on <see cref="WebhookDeliveryDetail.Url"/>.
+    /// </summary>
     public string Url { get; set; } = string.Empty;
 
     public string? GroupName { get; set; }

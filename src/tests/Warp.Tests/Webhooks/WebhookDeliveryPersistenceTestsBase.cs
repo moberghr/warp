@@ -173,6 +173,17 @@ public abstract class WebhookDeliveryPersistenceTestsBase : IAsyncLifetime
     }
 
     [TimedFact]
+    public async Task GetDeliveries_UrlWithUserInfoQueryAndFragment_ShowsSchemeHostAndPathOnly()
+    {
+        await InsertAsync(secret: null, headersJson: null, reference: null, groupName: null, url: "https://bot:pw-1@hooks.example.test/services/T1?token=tok-2#frag-3");
+
+        var page = await new WebhookQueryService<TestContext>(_fixture.CreateContext(), TimeProvider.System)
+            .GetDeliveries(new WebhookDeliveryFilter(), Xunit.TestContext.Current.CancellationToken);
+
+        page.Items.ShouldHaveSingleItem().Url.ShouldBe("https://***@hooks.example.test/services/T1?***#***");
+    }
+
+    [TimedFact]
     public async Task GetDeliveries_FilterByStatus_ReturnsOnlyMatching()
     {
         await InsertAsync(secret: null, headersJson: null, reference: null, groupName: null, status: WebhookDeliveryStatus.Pending);
