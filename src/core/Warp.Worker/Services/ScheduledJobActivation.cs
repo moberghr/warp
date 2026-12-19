@@ -23,6 +23,14 @@ namespace Warp.Worker.Services;
 /// <see cref="OnCommittedAsync"/> (§8.25): <see cref="ExecuteAsync"/> runs inside the host's lock
 /// transaction, so a dispatch there sends workers querying for rows that are not committed yet.
 /// </para>
+/// <para>
+/// A pass flips at most <see cref="WarpServerConfiguration.ServerTaskBatchSize"/> rows, the oldest
+/// <c>ScheduleTime</c> first (§2.8), so a backlog that fell due together (a retry storm, a server that was
+/// down, many jobs scheduled for one instant) is a run of short transactions, each announced from its own
+/// <see cref="OnCommittedAsync"/>, instead of one transaction over every row. A pass that activated anything
+/// returns a message, so the host reruns it at once (<see cref="IServerTask.RerunImmediately"/>) until a pass
+/// finds nothing due.
+/// </para>
 /// </summary>
 internal sealed class ScheduledJobActivation<TContext> : IServerTask
     where TContext : DbContext
@@ -85,9 +93,11 @@ internal sealed class ScheduledJobActivation<TContext> : IServerTask
     {
         var now = _time.GetUtcNow().UtcDateTime;
 
-        // One round-trip: atomically flip every due Scheduled row to Enqueued AND stream back
-        // (Id, Queue, ScheduleTime) per activated row.
-        var activated = await _sqlQueries.ActivateScheduledJobsAsync(_context, now, ct);
+        // One round-trip: atomically flip the oldest due Scheduled rows, at most ServerTaskBatchSize of
+        // them, to Enqueued AND stream back (Id, Queue, ScheduleTime) per activated row. The cap keeps the
+        // pass's transaction, its tracked JobLog rows and its row locks bounded (§2.8); do not remove it
+        // to "activate faster" — the rerun drains the rest at once.
+        var activated = await _sqlQueries.ActivateScheduledJobsAsync(_context, now, _configuration.ServerTaskBatchSize, ct);
 
         if (activated.Count == 0)
         {

@@ -320,12 +320,24 @@ internal sealed class PostgresWarpSqlQueries<TContext> : IWarpSqlQueries<TContex
         // with the state change. The ambient transaction from the xact-lock path
         // (LocksWithTransaction = true) makes the UPDATE + downstream JobLog inserts commit
         // together.
+        //
+        // One pass flips at most the limit ({1}) of rows, oldest ScheduleTime first (rule 2.8): uncapped, 101k due rows
+        // were one UPDATE, one tracked JobLog per row and one transaction holding every row lock until
+        // commit. The limited SELECT is an ARRAY sub-select, as in the claims, so it cannot be re-run past
+        // its limit; the partial (CurrentState, ScheduleTime) index supplies the order. SKIP LOCKED: a due
+        // row a dashboard command holds is left for a later pass instead of stalling this one.
         _activateScheduledJobsSql = $@"
-            UPDATE {table}
+            UPDATE {table} AS t
             SET ""{_n.CurrentState}"" = {(int)State.Enqueued}
-            WHERE ""{_n.CurrentState}"" = {(int)State.Scheduled}
-              AND ""{_n.ScheduleTime}"" <= {{0}}
-            RETURNING ""{_n.Id}"", ""{_n.Queue}"", ""{_n.ScheduleTime}""";
+            WHERE t.""{_n.Id}"" = ANY(ARRAY(
+                SELECT ""{_n.Id}""
+                FROM {table}
+                WHERE ""{_n.CurrentState}"" = {(int)State.Scheduled}
+                  AND ""{_n.ScheduleTime}"" <= {{0}}
+                ORDER BY ""{_n.ScheduleTime}""
+                LIMIT {{1}}
+                FOR NO KEY UPDATE SKIP LOCKED))
+            RETURNING t.""{_n.Id}"", t.""{_n.Queue}"", t.""{_n.ScheduleTime}""";
 
         // BackgroundService row-lock queries. FOR NO KEY UPDATE so concurrent callers block
         // and serialise, eliminating the TOCTOU window between SELECT and the caller's
@@ -539,6 +551,7 @@ internal sealed class PostgresWarpSqlQueries<TContext> : IWarpSqlQueries<TContex
     public async Task<List<(Guid Id, string Queue, DateTime ScheduleTime)>> ActivateScheduledJobsAsync(
         DbContext context,
         DateTime now,
+        int limit,
         CancellationToken ct)
     {
         // Raw ADO.NET: EF Core's FromSqlRaw<Job> would try to materialize full Job entities,
@@ -560,11 +573,17 @@ internal sealed class PostgresWarpSqlQueries<TContext> : IWarpSqlQueries<TContex
             // Transaction here, but SQL Server doesn't, and we use the same shape both
             // places for consistency.
             cmd.Transaction = context.Database.CurrentTransaction?.GetDbTransaction();
-            cmd.CommandText = _activateScheduledJobsSql.Replace("{0}", "@p0", StringComparison.Ordinal);
+            cmd.CommandText = _activateScheduledJobsSql
+                .Replace("{0}", "@p0", StringComparison.Ordinal)
+                .Replace("{1}", "@p1", StringComparison.Ordinal);
             var param = cmd.CreateParameter();
             param.ParameterName = "@p0";
             param.Value = now;
             cmd.Parameters.Add(param);
+            var limitParam = cmd.CreateParameter();
+            limitParam.ParameterName = "@p1";
+            limitParam.Value = limit;
+            cmd.Parameters.Add(limitParam);
 
             var activated = new List<(Guid Id, string Queue, DateTime ScheduleTime)>();
             await using var reader = await cmd.ExecuteReaderAsync(ct);

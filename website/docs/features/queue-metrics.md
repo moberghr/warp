@@ -102,13 +102,20 @@ This is served by the existing `(Kind, CurrentState, Queue, ScheduleTime)` index
 
 Queue-wait is measured from a job's `ScheduleTime`, so for any job that was *scheduled* rather than enqueued immediately — a retry backoff, a webhook retry, a saga timeout, a rate-limit `Wait` reschedule — **the activation task's latency is part of the queue-wait you see on this page.** That makes the scheduling path worth understanding here.
 
-`ScheduledJobActivation` runs one statement every `ScheduledActivationInterval` (default 10s):
+`ScheduledJobActivation` runs one statement every `ScheduledActivationInterval` (default 10s), flipping at most `ServerTaskBatchSize` (default 1,000) due jobs, the oldest first:
 
 ```sql
 UPDATE job SET current_state = 1
-WHERE current_state = 7 AND schedule_time <= now()
+WHERE id = ANY(ARRAY(
+    SELECT id FROM job
+    WHERE current_state = 7 AND schedule_time <= now()
+    ORDER BY schedule_time
+    LIMIT 1000
+    FOR NO KEY UPDATE SKIP LOCKED))
 RETURNING id, queue, schedule_time
 ```
+
+When more jobs are due than one pass takes (many jobs scheduled for the same instant, a retry storm), it runs again at once, batch after batch, and workers are woken after each batch, so they start on the oldest jobs while the rest is still being activated.
 
 ### Why it does not filter on `Kind`
 

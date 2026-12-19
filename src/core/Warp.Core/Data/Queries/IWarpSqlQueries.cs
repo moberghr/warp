@@ -122,10 +122,23 @@ public interface IWarpSqlQueries<TContext>
     /// run. Caller deduplicates queues to fire one <c>JobEnqueued</c> notification per distinct
     /// queue, and writes one <c>Activated</c> <see cref="JobLog"/> per Id so operators have a
     /// per-row trail of the Scheduled→Enqueued transition.
+    /// <para>
+    /// Flips at most <paramref name="limit"/> rows, the oldest <c>ScheduleTime</c> first, so one pass is a
+    /// bounded transaction however many rows fell due together; a caller that gets <paramref name="limit"/>
+    /// rows back runs again for the rest (rule 2.8). <paramref name="limit"/> must be at least 1: the caller
+    /// passes <c>ServerTaskBatchSize</c>, which <c>AddWarpServer</c> checks, and the providers do not check it
+    /// again.
+    /// </para>
+    /// <para>
+    /// On PostgreSQL and SQL Server a due row that another transaction holds locked is skipped, and a later
+    /// pass takes it. SQLite has no row locks: while another transaction writes, the statement waits for the
+    /// database's single write lock, then takes every due row up to the limit.
+    /// </para>
     /// </summary>
     Task<List<(Guid Id, string Queue, DateTime ScheduleTime)>> ActivateScheduledJobsAsync(
         DbContext context,
         DateTime now,
+        int limit,
         CancellationToken ct);
 
     /// <summary>

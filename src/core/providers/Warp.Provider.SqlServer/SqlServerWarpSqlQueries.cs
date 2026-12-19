@@ -303,12 +303,25 @@ internal sealed class SqlServerWarpSqlQueries<TContext> : IWarpSqlQueries<TConte
         // AND streams back per-row identity + queue + schedule_time. Caller fires one
         // JobEnqueued notification per distinct queue AND writes one "Enqueued" JobLog row per
         // id (atomic with this UPDATE via the ambient xact-lock transaction).
+        //
+        // One pass flips at most the limit (@p1) of rows, oldest ScheduleTime first (rule 2.8): uncapped, 101k due rows
+        // were one UPDATE and one JobLog insert per row in one transaction holding every row lock until
+        // commit. Same shape as the claims: TOP over an ordered CTE, READPAST so a due row a dashboard
+        // command holds is left for a later pass, and OPTIMIZE FOR a limit of one for the claims' reason
+        // (rule 6.27) — costed for a large TOP on a small table the plan is a scan + Sort that U-locks
+        // every Scheduled row, the future ones too, until the pass commits. Changes the plan, never the result.
         _activateScheduledJobsSql = $@"
-            UPDATE {table}
+            WITH due AS (
+                SELECT TOP ({{1}}) *
+                FROM {table} WITH (ROWLOCK, UPDLOCK, READPAST)
+                WHERE [{_n.CurrentState}] = {(int)State.Scheduled}
+                  AND [{_n.ScheduleTime}] <= {{0}}
+                ORDER BY [{_n.ScheduleTime}]
+            )
+            UPDATE due
             SET [{_n.CurrentState}] = {(int)State.Enqueued}
             OUTPUT INSERTED.[{_n.Id}], INSERTED.[{_n.Queue}], INSERTED.[{_n.ScheduleTime}]
-            WHERE [{_n.CurrentState}] = {(int)State.Scheduled}
-              AND [{_n.ScheduleTime}] <= {{0}}";
+            OPTION (OPTIMIZE FOR (@p1 = 1))";
 
         // BackgroundService row-lock queries. WITH (UPDLOCK, ROWLOCK) so concurrent callers
         // block and serialise, eliminating the TOCTOU window between SELECT and the caller's
@@ -503,6 +516,7 @@ internal sealed class SqlServerWarpSqlQueries<TContext> : IWarpSqlQueries<TConte
     public async Task<List<(Guid Id, string Queue, DateTime ScheduleTime)>> ActivateScheduledJobsAsync(
         DbContext context,
         DateTime now,
+        int limit,
         CancellationToken ct)
     {
         // Raw ADO.NET: EF Core's FromSqlRaw<Job> would try to materialize full Job entities,
@@ -523,11 +537,17 @@ internal sealed class SqlServerWarpSqlQueries<TContext> : IWarpSqlQueries<TConte
             // pending local transaction. Npgsql is lenient but we set it for both providers
             // for consistency.
             cmd.Transaction = context.Database.CurrentTransaction?.GetDbTransaction();
-            cmd.CommandText = _activateScheduledJobsSql.Replace("{0}", "@p0", StringComparison.Ordinal);
+            cmd.CommandText = _activateScheduledJobsSql
+                .Replace("{0}", "@p0", StringComparison.Ordinal)
+                .Replace("{1}", "@p1", StringComparison.Ordinal);
             var param = cmd.CreateParameter();
             param.ParameterName = "@p0";
             param.Value = now;
             cmd.Parameters.Add(param);
+            var limitParam = cmd.CreateParameter();
+            limitParam.ParameterName = "@p1";
+            limitParam.Value = limit;
+            cmd.Parameters.Add(limitParam);
 
             var activated = new List<(Guid Id, string Queue, DateTime ScheduleTime)>();
             await using var reader = await cmd.ExecuteReaderAsync(ct);

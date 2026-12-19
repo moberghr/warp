@@ -298,6 +298,134 @@ public abstract class ScheduledJobActivationTaskTestsBase : IAsyncLifetime
         transport.Published[0].Queue.ShouldBe("default");
     }
 
+    [TimedFact]
+    public async Task ExecuteAsync_MoreDueJobsThanOneBatch_ActivatesTheOldestBatchAndAsksToRerun()
+    {
+        // Seeded newest first, so insertion order cannot stand in for ScheduleTime order.
+        var now = DateTime.UtcNow;
+        var notDue = await SeedScheduledJobAsync("default", now.AddMinutes(10));
+        var newest = await SeedScheduledJobAsync("default", now.AddMinutes(-1));
+        var middle = await SeedScheduledJobAsync("default", now.AddMinutes(-2));
+        var oldest = await SeedScheduledJobAsync("default", now.AddMinutes(-3));
+
+        var actCtx = _fixture.CreateContext();
+        var message = await Warp.Tests.Helpers.TestTasks
+            .CreateScheduledJobActivation(actCtx, TimeProvider.System, serverTaskBatchSize: 2)
+            .ExecuteAsync(CancellationToken.None);
+
+        // A non-null message is what makes the host rerun the task at once (RerunImmediately).
+        message.ShouldNotBeNull();
+        var readCtx = _fixture.CreateContext();
+        var states = await readCtx.Set<Job>()
+            .AsNoTracking()
+            .ToDictionaryAsync(x => x.Id, x => x.CurrentState, Xunit.TestContext.Current.CancellationToken);
+        states[oldest].ShouldBe(State.Enqueued);
+        states[middle].ShouldBe(State.Enqueued);
+        states[newest].ShouldBe(State.Scheduled);
+        states[notDue].ShouldBe(State.Scheduled);
+        var logged = await readCtx.Set<JobLog>()
+            .AsNoTracking()
+            .Where(x => x.EventType == "Enqueued")
+            .Select(x => x.JobId)
+            .ToListAsync(Xunit.TestContext.Current.CancellationToken);
+        logged.ShouldBe([oldest, middle], ignoreOrder: true);
+    }
+
+    [TimedFact]
+    public async Task ExecuteAsync_BacklogDrainedOverSeveralPasses_LastPassDoesNotAskToRerun()
+    {
+        var now = DateTime.UtcNow;
+        var notDue = await SeedScheduledJobAsync("default", now.AddMinutes(10));
+        for (var i = 1; i <= 3; i++)
+        {
+            await SeedScheduledJobAsync("default", now.AddMinutes(-i));
+        }
+
+        // What the host does: run the task again while a pass returns a message. A pass is a fresh scope.
+        var messages = new List<string?>();
+        string? message;
+        do
+        {
+            message = await Warp.Tests.Helpers.TestTasks
+                .CreateScheduledJobActivation(_fixture.CreateContext(), TimeProvider.System, serverTaskBatchSize: 2)
+                .ExecuteAsync(CancellationToken.None);
+            messages.Add(message);
+        }
+        while (message != null && messages.Count < 10);
+
+        // Two passes that activated (2, then 1) ask to rerun; the pass that finds nothing due ends the drain.
+        messages.Count.ShouldBe(3);
+        messages[0].ShouldNotBeNull();
+        messages[1].ShouldNotBeNull();
+        messages[2].ShouldBeNull();
+        var readCtx = _fixture.CreateContext();
+        var scheduled = await readCtx.Set<Job>()
+            .AsNoTracking()
+            .Where(x => x.CurrentState == State.Scheduled)
+            .Select(x => x.Id)
+            .ToListAsync(Xunit.TestContext.Current.CancellationToken);
+        scheduled.ShouldBe([notDue]);
+    }
+
+    [TimedFact]
+    public async Task OnCommitted_EachBatchOfABacklog_AnnouncesItsOwnQueues()
+    {
+        // The two oldest are on "first", the third on "second": with a batch of two, each pass's wake names
+        // only the queues it activated, and fires after that pass commits.
+        var now = DateTime.UtcNow;
+        await SeedScheduledJobAsync("first", now.AddMinutes(-3));
+        await SeedScheduledJobAsync("first", now.AddMinutes(-2));
+        await SeedScheduledJobAsync("second", now.AddMinutes(-1));
+
+        var firstPass = await RunPassInTransactionAsync();
+        var secondPass = await RunPassInTransactionAsync();
+
+        firstPass.Select(x => x.Queue).ShouldBe(["first"]);
+        secondPass.Select(x => x.Queue).ShouldBe(["second"]);
+        firstPass.Concat(secondPass).ShouldAllBe(x => x.Kind == NotificationKind.JobEnqueued);
+    }
+
+    private async Task<List<Notification>> RunPassInTransactionAsync()
+    {
+        var transport = new RecordingTransport();
+        var actCtx = _fixture.CreateContext();
+        var task = Warp.Tests.Helpers.TestTasks.CreateScheduledJobActivation(
+            actCtx,
+            TimeProvider.System,
+            transport,
+            serverTaskBatchSize: 2);
+        await using (var tx = await actCtx.Database.BeginTransactionAsync(Xunit.TestContext.Current.CancellationToken))
+        {
+            await task.ExecuteAsync(CancellationToken.None);
+            transport.Published.ShouldBeEmpty();
+            await tx.CommitAsync(Xunit.TestContext.Current.CancellationToken);
+        }
+
+        await task.OnCommittedAsync(CancellationToken.None);
+
+        return transport.Published;
+    }
+
+    private async Task<Guid> SeedScheduledJobAsync(string queue, DateTime scheduleTime)
+    {
+        var ctx = _fixture.CreateContext();
+        var id = Guid.NewGuid();
+        ctx.Set<Job>().Add(new Job
+        {
+            Id = id,
+            Kind = JobKind.Job,
+            CurrentState = State.Scheduled,
+            Queue = queue,
+            Type = "TestType",
+            Message = "{}",
+            CreateTime = scheduleTime.AddMinutes(-5),
+            ScheduleTime = scheduleTime,
+        });
+        await ctx.SaveChangesAsync(Xunit.TestContext.Current.CancellationToken);
+
+        return id;
+    }
+
     private async Task SeedDueScheduledJobAsync()
     {
         var ctx = _fixture.CreateContext();

@@ -185,14 +185,21 @@ public static class TestTasks
         TContext context,
         TimeProvider timeProvider,
         IWarpNotificationTransport? transport = null,
-        ServerTaskSignals<TContext>? signals = null)
+        ServerTaskSignals<TContext>? signals = null,
+        int? serverTaskBatchSize = null)
         where TContext : DbContext
     {
+        var configuration = new WarpServerConfiguration();
+        if (serverTaskBatchSize.HasValue)
+        {
+            configuration.ServerTaskBatchSize = serverTaskBatchSize.Value;
+        }
+
         return new ScheduledJobActivation<TContext>(
             new TestServerContext(context),
             timeProvider,
             transport ?? NullTransport,
-            Options.Create(new WarpServerConfiguration()),
+            Options.Create(configuration),
             QueriesFor(context),
             signals ?? new ServerTaskSignals<TContext>());
     }

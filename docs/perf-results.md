@@ -1005,7 +1005,8 @@ session-scoped lock and owns its transaction, §2.16). The other 12 were checked
 - `StaleJobRecovery`'s main sweep has no `LIMIT`, but only `Processing` rows qualify, so it is bounded
   by in-flight concurrency (servers x workers x prefetch) — hundreds, not millions.
 - `ScheduledJobActivation` has no `LIMIT`, but it is a single `UPDATE ... RETURNING`; it scales with
-  how many scheduled rows come due at the same instant.
+  how many scheduled rows come due at the same instant. *(Later capped at `ServerTaskBatchSize`
+  rows a pass, oldest first, rerun at once while more are due — rule 2.8.)*
 
 **Unbounded and growing with data — `StatisticRollup` (§8.30):**
 
