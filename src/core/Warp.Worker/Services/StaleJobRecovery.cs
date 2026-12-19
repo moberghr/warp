@@ -1,4 +1,3 @@
-using System.Globalization;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
@@ -119,8 +118,12 @@ internal sealed class StaleJobRecovery<TContext> : IServerTask
 
         var requeued = 0;
         var failed = 0;
-        var cancelled = 0;
         var deleted = 0;
+        var optedOut = 0;
+
+        // One Counter row per key carrying the sweep's count, lifetime and hourly alike.
+        var counts = new Dictionary<string, int>(StringComparer.Ordinal);
+        var hourSuffix = OutcomeStatKeys.HourSuffix(now);
 
         foreach (var job in staleJobs)
         {
@@ -128,42 +131,30 @@ internal sealed class StaleJobRecovery<TContext> : IServerTask
             job.LastKeepAlive = null;
             job.RunId = null;
 
-            if (job.CancellationMode == CancellationMode.GracefulFail)
-            {
-                // A cancel was pending (§8.5): the job ends as the worker would have ended it, Failed with
-                // the cancelled reason, and is not restarted whatever its restart setting says.
-                job.CurrentState = State.Failed;
-                job.CancellationMode = CancellationMode.None;
-                job.ExpireAt = null;
-                _context.Set<JobLog>().Add(new JobLog
-                {
-                    JobId = job.Id,
-                    EventType = JobLogEventTypes.Failed,
-                    Timestamp = now,
-                    Level = "Warning",
-                    Message = "Job was cancelled by user and marked failed by crash recovery; it is not retried",
-                });
-                failed++;
-                cancelled++;
-                AnnounceFinalized(job);
-
-                continue;
-            }
-
             if (job.CancellationMode != CancellationMode.None)
             {
-                job.CurrentState = State.Deleted;
+                // A cancel or a delete was pending (§8.5): the job ends exactly as the worker's cancelled arm ends it
+                // (CancelledFinalization: state, expiry from JobExpirationTimeout, counters, log row), and is not
+                // restarted whatever its restart setting says. No worker id: no worker wrote it.
+                var ending = CancelledFinalization.Build(job.CancellationMode, job.Id, null, now, _configuration.JobExpirationTimeout, null);
+                job.CurrentState = ending.State;
                 job.CancellationMode = CancellationMode.None;
-                job.ExpireAt = now.AddDays(1);
-                _context.Set<JobLog>().Add(new JobLog
+                job.ExpireAt = ending.ExpireAt;
+                _context.Set<JobLog>().Add(ending.Log);
+                foreach (var key in ending.CounterKeys)
                 {
-                    JobId = job.Id,
-                    EventType = JobLogEventTypes.Deleted,
-                    Timestamp = now,
-                    Level = "Warning",
-                    Message = "Cancelled by crash recovery — cancellation was pending when worker stopped",
-                });
-                deleted++;
+                    Count(counts, key, 1);
+                }
+
+                if (ending.State == State.Failed)
+                {
+                    failed++;
+                }
+                else
+                {
+                    deleted++;
+                }
+
                 AnnounceFinalized(job);
 
                 continue;
@@ -203,6 +194,7 @@ internal sealed class StaleJobRecovery<TContext> : IServerTask
             {
                 job.CurrentState = State.Failed;
                 job.ExpireAt = null;
+                optedOut++;
                 _context.Set<JobLog>().Add(new JobLog
                 {
                     JobId = job.Id,
@@ -218,15 +210,16 @@ internal sealed class StaleJobRecovery<TContext> : IServerTask
 
         // One row per key carrying the batch count, not one per job — CounterAggregator sums either way and
         // this is a sweep, not a hot path. Counts the rows actually flipped, so each key agrees exactly with
-        // the log rows written above. Append-only: a recovery outcome is an event that happened.
-        var hourSuffix = now.ToString("yyyy-MM-dd-HH", CultureInfo.InvariantCulture);
-        var reason = OutcomeReasonTokens.For(OutcomeReason.Recovery);
-
-        AddStatCounters("stats:requeued", requeued, hourSuffix);
-        AddStatCounters($"stats:requeued-{reason}", requeued, hourSuffix);
-        AddStatCounters("stats:deleted", deleted, hourSuffix);
-        AddStatCounters("stats:failed", failed, hourSuffix);
-        AddStatCounters($"stats:failed-{OutcomeReasonTokens.For(OutcomeReason.Cancelled)}", cancelled, hourSuffix);
+        // the log rows written above. Append-only: a recovery outcome is an event that happened. Each key comes
+        // with its hourly bucket, never one without the other: a lifetime row with no bucket makes the lifetime
+        // total disagree with the sum of its own buckets, which is what the Counters chart plots against.
+        CountWithBucket(counts, OutcomeStatKeys.Requeued, requeued, hourSuffix);
+        CountWithBucket(counts, OutcomeStatKeys.Reason(OutcomeStatKeys.RequeuedToken, OutcomeReason.Recovery), requeued, hourSuffix);
+        CountWithBucket(counts, OutcomeStatKeys.Failed, optedOut, hourSuffix);
+        foreach (var (key, count) in counts)
+        {
+            _context.Set<Counter>().Add(new Counter { Key = key, Value = count });
+        }
 
         await _context.SaveChangesAsync(ct);
         if (ownedTx != null)
@@ -381,20 +374,21 @@ internal sealed class StaleJobRecovery<TContext> : IServerTask
             .Where(x => x.Message!.Contains(idText));
     }
 
-    /// <summary>
-    /// Writes a <c>stats:</c> lifetime row and its hourly bucket sibling, or nothing when the sweep flipped
-    /// no rows for that key. Never one without the other — a lifetime row with no bucket makes the lifetime
-    /// total disagree with the sum of its own buckets, which is what the Counters chart plots against.
-    /// </summary>
-    private void AddStatCounters(string key, int count, string hourSuffix)
+    private static void CountWithBucket(Dictionary<string, int> counts, string key, int count, string hourSuffix)
+    {
+        Count(counts, key, count);
+        Count(counts, OutcomeStatKeys.Hourly(key, hourSuffix), count);
+    }
+
+    // Nothing for a key the sweep flipped no rows for.
+    private static void Count(Dictionary<string, int> counts, string key, int count)
     {
         if (count <= 0)
         {
             return;
         }
 
-        _context.Set<Counter>().Add(new Counter { Key = key, Value = count });
-        _context.Set<Counter>().Add(new Counter { Key = $"{key}:{hourSuffix}", Value = count });
+        counts[key] = counts.GetValueOrDefault(key) + count;
     }
 
     // Immediate (not scheduled) so signal-driven pickup applies — mirrors the first attempt in SendAsync.

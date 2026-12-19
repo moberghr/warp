@@ -152,20 +152,27 @@ public static class TestTasks
         IWarpNotificationTransport? transport = null,
         string? applicationName = null,
         string? webhookQueue = null,
-        string defaultQueue = "default")
+        string defaultQueue = "default",
+        TimeSpan? jobExpirationTimeout = null)
         where TContext : DbContext
     {
+        var configuration = new WarpServerConfiguration
+        {
+            InvisibilityTimeout = invisibilityTimeout,
+            RestartStaleJobsByDefault = restartByDefault,
+            ApplicationName = applicationName,
+            DefaultQueue = defaultQueue,
+        };
+        if (jobExpirationTimeout is { } expiration)
+        {
+            configuration.JobExpirationTimeout = expiration;
+        }
+
         return new StaleJobRecovery<TContext>(
             new TestServerContext(context),
             timeProvider,
             Warp.Tests.Helpers.TestTasks.QueriesFor(context),
-            Options.Create(new WarpServerConfiguration
-            {
-                InvisibilityTimeout = invisibilityTimeout,
-                RestartStaleJobsByDefault = restartByDefault,
-                ApplicationName = applicationName,
-                DefaultQueue = defaultQueue,
-            }),
+            Options.Create(configuration),
             Options.Create(new Warp.Core.Webhooks.WebhookSendBehavior { Queue = webhookQueue }),
             transport ?? NullTransport,
             signals ?? new ServerTaskSignals<TContext>());

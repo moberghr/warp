@@ -1,4 +1,3 @@
-using System.Globalization;
 using System.Runtime.InteropServices;
 using Warp.Core.Data.Entities;
 using Warp.Core.Enums;
@@ -7,9 +6,9 @@ using Warp.Core.Services;
 namespace Warp.Worker;
 
 /// <summary>
-/// What a run writes when its handler was stopped at a user's request (rule 8.5): the state the job ends in,
-/// its expiry, the counters and the final log row. Shared by <c>WarpWorkerService</c> and
-/// <c>WarpDispatcherWorker</c> so the two cancelled arms cannot drift (rule 8.33).
+/// How a job that carries a user's cancel or delete request ends (rule 8.5): the state, its expiry, the counters and
+/// the final log row. Shared by the cancelled arms of <c>WarpWorkerService</c> and <c>WarpDispatcherWorker</c>, and by
+/// <c>StaleJobRecovery</c> settling a request whose worker died, so the three cannot drift (rule 8.33).
 /// <para>
 /// Delete ends the job <c>Deleted</c>; Cancel ends it <c>Failed</c> with <see cref="OutcomeReason.Cancelled"/>
 /// and never expires it (rule 8.2). Neither writes a <c>jobstat</c> sample, an error occurrence or the failed
@@ -22,12 +21,12 @@ internal readonly record struct CancelledFinalization(State State, DateTime? Exp
     public static CancelledFinalization Build(
         CancellationMode requested,
         Guid jobId,
-        Guid workerId,
+        Guid? workerId,
         DateTime now,
         TimeSpan expiration,
         double? durationMs)
     {
-        var hourSuffix = now.ToString("yyyy-MM-dd-HH", CultureInfo.InvariantCulture);
+        var hourSuffix = OutcomeStatKeys.HourSuffix(now);
 
         // Only the value Cancel writes fails the job. Anything else, a value a later version adds included,
         // ends it Deleted, as every cancellation did before the two were told apart.
@@ -36,7 +35,7 @@ internal readonly record struct CancelledFinalization(State State, DateTime? Exp
             return new CancelledFinalization(
                 State.Deleted,
                 now.Add(expiration),
-                ["stats:deleted", $"stats:deleted:{hourSuffix}"],
+                [OutcomeStatKeys.Deleted, OutcomeStatKeys.Hourly(OutcomeStatKeys.Deleted, hourSuffix)],
                 new JobLog
                 {
                     JobId = jobId,
@@ -49,12 +48,12 @@ internal readonly record struct CancelledFinalization(State State, DateTime? Exp
                 });
         }
 
-        var reasonKey = $"stats:failed-{OutcomeReasonTokens.For(OutcomeReason.Cancelled)}";
+        var reasonKey = OutcomeStatKeys.Reason(OutcomeStatKeys.FailedToken, OutcomeReason.Cancelled);
 
         return new CancelledFinalization(
             State.Failed,
             null,
-            ["stats:failed", $"stats:failed:{hourSuffix}", reasonKey, $"{reasonKey}:{hourSuffix}"],
+            [OutcomeStatKeys.Failed, OutcomeStatKeys.Hourly(OutcomeStatKeys.Failed, hourSuffix), reasonKey, OutcomeStatKeys.Hourly(reasonKey, hourSuffix)],
             new JobLog
             {
                 JobId = jobId,
