@@ -36,6 +36,7 @@ internal sealed class WarpSingleWorkerHost<TContext> : IHostedService
     private readonly ILoggerFactory _loggerFactory;
     private readonly List<BackgroundService> _workers = [];
     private readonly List<RunningJobMonitor> _monitors = [];
+    private readonly RunningJobMonitorRegistry? _monitorRegistry;
     private readonly GatedStart _gatedStart;
 
     // The 8.0 constructor, kept so code built against it still binds. Without a startup gate the host behaves as
@@ -66,8 +67,10 @@ internal sealed class WarpSingleWorkerHost<TContext> : IHostedService
         ServerTaskSignals<TContext> signals,
         ILoggerFactory loggerFactory,
         WarpCounterBuffer counterBuffer,
-        WarpStartupGate? startupGate)
+        WarpStartupGate? startupGate,
+        RunningJobMonitorRegistry? monitorRegistry = null)
     {
+        _monitorRegistry = monitorRegistry;
         _gatedStart = new GatedStart(startupGate, loggerFactory.CreateLogger<WarpSingleWorkerHost<TContext>>());
         _counterBuffer = counterBuffer;
         _configuration = configuration.Value;
@@ -121,6 +124,7 @@ internal sealed class WarpSingleWorkerHost<TContext> : IHostedService
                 _sqlQueries.RenewRunningJobsWithModeAsync,
                 _loggerFactory.CreateLogger<RunningJobMonitor>());
             _monitors.Add(monitor);
+            _monitorRegistry?.Add(monitor);
 
             foreach (var workerId in registration.WorkerIds)
             {

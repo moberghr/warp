@@ -119,7 +119,35 @@ public abstract class WorkerHostModeTestsBase : IAsyncLifetime
         state.Groups.Count.ShouldBe(0);
     }
 
-    private WarpDispatcherHost<TestContext> CreateDispatcherHost(bool useDispatcher, ServerRegistrationState state)
+    [TimedFact]
+    public async Task DispatcherHost_TwoGroups_AddsEachGroupsMonitorToTheRegistry()
+    {
+        var registry = new RunningJobMonitorRegistry();
+        var host = CreateDispatcherHost(useDispatcher: true, PopulateState(groupCount: 2), registry);
+
+        using var cts = new CancellationTokenSource();
+        await cts.CancelAsync();
+        await host.StartAsync(cts.Token);
+        await host.StopAsync(cts.Token);
+
+        registry.Count.ShouldBe(2);
+    }
+
+    [TimedFact]
+    public async Task SingleWorkerHost_TwoGroups_AddsEachGroupsMonitorToTheRegistry()
+    {
+        var registry = new RunningJobMonitorRegistry();
+        var host = CreateSingleWorkerHost(useDispatcher: false, PopulateState(groupCount: 2), registry);
+
+        using var cts = new CancellationTokenSource();
+        await cts.CancelAsync();
+        await host.StartAsync(cts.Token);
+        await host.StopAsync(cts.Token);
+
+        registry.Count.ShouldBe(2);
+    }
+
+    private WarpDispatcherHost<TestContext> CreateDispatcherHost(bool useDispatcher, ServerRegistrationState state, RunningJobMonitorRegistry? registry = null)
     {
         var config = Options.Create(new WarpServerConfiguration
         {
@@ -138,7 +166,9 @@ public abstract class WorkerHostModeTestsBase : IAsyncLifetime
             NullLoggerFactory.Instance,
             NullExceptionClassifier.Instance,
             new WarpCounterBuffer(),
-            Moq.Mock.Of<Warp.Core.Data.Queries.IWarpSqlQueries<TestContext>>());
+            Moq.Mock.Of<Warp.Core.Data.Queries.IWarpSqlQueries<TestContext>>(),
+            startupGate: null,
+            registry);
     }
 
     private sealed class NullExceptionClassifier : IDatabaseExceptionClassifier
@@ -150,7 +180,7 @@ public abstract class WorkerHostModeTestsBase : IAsyncLifetime
         public bool IsTransientDeadlock(Exception ex) => false;
     }
 
-    private WarpSingleWorkerHost<TestContext> CreateSingleWorkerHost(bool useDispatcher, ServerRegistrationState state)
+    private WarpSingleWorkerHost<TestContext> CreateSingleWorkerHost(bool useDispatcher, ServerRegistrationState state, RunningJobMonitorRegistry? registry = null)
     {
         var config = Options.Create(new WarpServerConfiguration
         {
@@ -168,7 +198,9 @@ public abstract class WorkerHostModeTestsBase : IAsyncLifetime
             state,
             TestTasks.NullSignals,
             NullLoggerFactory.Instance,
-            new WarpCounterBuffer());
+            new WarpCounterBuffer(),
+            startupGate: null,
+            registry);
     }
 
     private async Task AssertNoServerSideEffectsAsync()
@@ -204,6 +236,22 @@ public abstract class WorkerHostModeTestsBase : IAsyncLifetime
                 groupEntityId,
                 workerIds),
         ]);
+        return state;
+    }
+
+    private static ServerRegistrationState PopulateState(int groupCount)
+    {
+        var state = new ServerRegistrationState();
+        state.Set(
+        [
+            .. Enumerable.Range(0, groupCount)
+                .Select(x =>
+                    new ServerRegistrationState.GroupRegistration(
+                        new WorkerGroupConfiguration { WorkerCount = 1, Queues = [$"queue-{x}"] },
+                        Guid.NewGuid(),
+                        [Guid.NewGuid()])),
+        ]);
+
         return state;
     }
 }

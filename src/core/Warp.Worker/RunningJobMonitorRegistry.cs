@@ -1,0 +1,41 @@
+namespace Warp.Worker;
+
+/// <summary>
+/// The running-job monitors of this server's worker groups, one per group in either worker mode (rule 6.14),
+/// added by the worker hosts as they start the groups. Per host, like <see cref="DispatcherRegistry"/>. Read by
+/// <see cref="Services.IdleCollection"/> to learn whether any job is running, without anything on the job's
+/// path writing for it.
+/// </summary>
+internal sealed class RunningJobMonitorRegistry
+{
+    private readonly Lock _gate = new();
+    private RunningJobMonitor[] _monitors = [];
+
+    /// <summary>How many monitors were added: one per worker group the hosts started.</summary>
+    public int Count => Volatile.Read(ref _monitors).Length;
+
+    /// <summary>Whether any group's monitor is watching a job (<see cref="RunningJobMonitor.IsWatching"/>).</summary>
+    public bool AnyWatching
+    {
+        get
+        {
+            foreach (var monitor in Volatile.Read(ref _monitors))
+            {
+                if (monitor.IsWatching)
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+    }
+
+    public void Add(RunningJobMonitor monitor)
+    {
+        lock (_gate)
+        {
+            _monitors = [.. _monitors, monitor];
+        }
+    }
+}

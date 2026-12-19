@@ -308,6 +308,17 @@ public class WarpServerConfiguration : WarpConfiguration
     public TimeSpan LogFlushInterval { get; set; } = TimeSpan.FromSeconds(1);
 
     /// <summary>
+    /// Opt-in: when this server has run at least one job since its last such collection and then has had no
+    /// job running for this long, it runs ONE full, blocking, compacting garbage collection
+    /// (<see cref="GCCollectionMode.Aggressive"/>) so the runtime can give memory it holds after a burst back
+    /// to the operating system, and nothing more until jobs have run again. <c>null</c> (the default) turns
+    /// it off. Covers every worker group of the server, in both worker modes; a server without a worker
+    /// (<see cref="RunWorker"/> off) never collects. The collection pauses the whole process, so it suits a
+    /// dedicated worker service better than a process that also serves requests.
+    /// </summary>
+    public TimeSpan? CollectWhenIdleAfter { get; set; }
+
+    /// <summary>
     /// How long a job can go without a keep-alive refresh before being considered stale and requeued.
     /// Workers refresh keep-alive every InvisibilityTimeout / 5 during execution.
     /// </summary>
