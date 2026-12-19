@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useParams, Link } from 'react-router-dom';
 import type { ColumnDef } from '@tanstack/react-table';
 import { Button } from '@/components/ui/button';
@@ -11,11 +11,13 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { usePersistedPageSize } from '@/hooks/usePersistedPageSize';
 import { useListParams } from '@/hooks/useListParams';
-import { useDashboardStore } from '@/stores/dashboard';
+import { isLiveCountState, useJobCountsStore, useLiveStatsWhile } from '@/stores/jobCounts';
 import {
   DELETE_ONE_DESCRIPTION,
   DELETED_CAN_BE_REQUEUED_MANY,
   DELETED_CAN_BE_REQUEUED_ONE,
+  PROCESSING_TOTAL_HINT,
+  PROCESSING_TOTAL_HINT_LABEL,
   expectedJobListTotal,
 } from './jobsModel';
 import {
@@ -32,6 +34,7 @@ import { State } from '@/types';
 import type { JobModel } from '@/types';
 import { Info } from 'lucide-react';
 import { Hint } from '@/components/ui/tooltip';
+import { isTabHidden, onTabVisible } from '@/lib/visibility';
 import { retentionHint } from '@/lib/allTimeTotals';
 
 type PendingAction =
@@ -97,13 +100,64 @@ export default function JobListPage() {
   // No rows yet and an answer on its way: the table shows skeleton rows. A state this page has no list for never
   // asks (the query is off), and shows an empty table, not a skeleton that would pulse for ever.
   const isLoadingList = !data && active.fetchStatus !== 'idle';
-  // Only sizes the skeleton of a list that has not answered yet, so it is read only then: the statistics change with
-  // every finished job, and a list that is on screen has no use for a re-render each time.
-  const stateCounts = useDashboardStore((x) => (data ? null : x.stats));
+  // Sizes the skeleton of a list that has not answered yet (expectedJobListTotal), so it is read only then: the
+  // statistics change with every finished job, and a list that is on screen has no use for a re-render each time.
+  const stateCounts = useLiveStatsWhile(!data);
   // While another page of this list loads, `data` is still the previous page (placeholder data): the table shows it
   // dimmed and inert. Nothing may be selected from it, so "select all" waits for the page it will apply to. A
   // selection made earlier stays, as it always has across a page change; it is a set of job ids, not of rows.
   const isReplacingPage = active.isPlaceholderData;
+  // The shared live count of this state (stores/jobCounts), which this list's own answers write too. A list filtered
+  // by type has a total of its own and neither writes nor reads it. Only this state's NUMBER is subscribed to, so a
+  // status update that moves another state's count, or restamps this one unchanged, does not re-render the page.
+  const countState = selectedType === null || !isFailed ? activeState : null;
+  const sharedCount = useJobCountsStore((x) => (countState && isLiveCountState(countState) ? x.counts[countState]?.count : undefined));
+  const totalCount = data && sharedCount !== undefined ? sharedCount : data?.totalCount;
+  const pageCount = data && sharedCount !== undefined ? Math.ceil(sharedCount / pageSize) : (data?.pageCount ?? 0);
+  // A newer answer moved the count away from the one the rows on screen came with: fetch this page again so the rows
+  // do not lag the total. The page subscribes to the version of that newer count, or null while the rows are up to
+  // date (so a status update that leaves this count alone re-renders nothing): every newer differing count changes it,
+  // so a refetch that failed is tried again at the next one. Once per list and version (the refetch writes the count
+  // itself, versioned newer than what it replaces, so it does not set this off again; one status answer versions every
+  // state alike, so the key names the list), not while a fetch is on its way, and not from a hidden tab, which catches
+  // up once when it is shown again, as useRealtimeInvalidation does.
+  const rowsVersion = data?.version;
+  const rowsCount = data?.totalCount;
+  const behindVersion = useJobCountsStore((x) => {
+    const entry = countState && isLiveCountState(countState) ? x.counts[countState] : undefined;
+
+    return entry && rowsVersion !== undefined && entry.version > rowsVersion && entry.count !== rowsCount ? entry.version : null;
+  });
+  const refetchedFor = useRef<string | null>(null);
+  const missedWhileHidden = useRef(false);
+  const [shownAgain, setShownAgain] = useState(0);
+  useEffect(() => onTabVisible(() => {
+    if (missedWhileHidden.current) {
+      missedWhileHidden.current = false;
+      setShownAgain((x) => x + 1);
+    }
+  }), []);
+  const refetchList = active.refetch;
+  const isFetchingList = active.isFetching;
+  useEffect(() => {
+    if (behindVersion === null || isReplacingPage || isFetchingList) {
+      return;
+    }
+
+    if (isTabHidden()) {
+      missedWhileHidden.current = true;
+
+      return;
+    }
+
+    const key = `${countState}|${page}|${pageSize}|${behindVersion}`;
+    if (refetchedFor.current === key) {
+      return;
+    }
+
+    refetchedFor.current = key;
+    void refetchList();
+  }, [behindVersion, countState, page, pageSize, isReplacingPage, isFetchingList, refetchList, shownAgain]);
   // A row is two lines tall once its job has a handler type, which a plain job gets when a run ends. An estimate
   // for the skeleton: a routed message's job has one from the start, and a job deleted before it ran has none.
   const showsHandler = ['completed', 'failed', 'deleted'].includes(activeState);
@@ -281,7 +335,10 @@ export default function JobListPage() {
 
   const title = activeState.charAt(0).toUpperCase() + activeState.slice(1);
   // Completed and Deleted rows expire, so this total runs below the sidebar's all-time badge; the hint says why.
-  const hint = retentionHint(activeState);
+  // Processing can run briefly above the worker count while finished jobs wait for their completion batch.
+  const retention = retentionHint(activeState);
+  const hint = retention ?? (activeState === 'processing' ? PROCESSING_TOTAL_HINT : null);
+  const hintLabel = retention ? 'Why this total is smaller than the sidebar count' : PROCESSING_TOTAL_HINT_LABEL;
   const handlePageSizeChange = (size: number) => {
     setPageSize(size);
     setPage(0);
@@ -293,12 +350,12 @@ export default function JobListPage() {
       <div className="flex items-center justify-between mb-4">
         <h1 className="text-2xl font-bold">{title} Jobs</h1>
         <span className="flex items-center gap-1 text-sm text-muted-foreground">
-          {data && <>{data.totalCount} total</>}
+          {data && <>{totalCount} total</>}
           {isLoadingList && <Skeleton aria-hidden="true" className="h-4 w-16" />}
           {hint && (
             <Hint text={hint}>
               {/* Icon-only trigger: the tooltip sets aria-describedby only, so the button names itself. */}
-              <button type="button" aria-label="Why this total is smaller than the sidebar count" className="inline-flex hover:text-foreground">
+              <button type="button" aria-label={hintLabel} className="inline-flex hover:text-foreground">
                 <Info className="h-3.5 w-3.5" />
               </button>
             </Hint>
@@ -393,8 +450,8 @@ export default function JobListPage() {
         pagination={{
           page,
           pageSize,
-          pageCount: data?.pageCount ?? 0,
-          totalCount: data?.totalCount ?? expectedJobListTotal(activeState, selectedType, stateCounts, typeCounts.data),
+          pageCount,
+          totalCount: totalCount ?? expectedJobListTotal(activeState, selectedType, stateCounts, typeCounts.data),
           onPageChange: setPage,
           onPageSizeChange: handlePageSizeChange,
         }}

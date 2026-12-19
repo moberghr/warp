@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
+import { ExpandableText } from '@/components/ExpandableText';
 import { useLivePoll } from '@/hooks/useLivePoll';
 import { useParams, Link } from 'react-router-dom';
 import axios from 'axios';
@@ -329,9 +330,16 @@ function InstancePanel({ instance }: { instance: BackgroundServiceInstance }) {
           </div>
           <div>
             <span className="text-muted-foreground inline-block w-36 align-top">Last error</span>
-            <pre className="inline-block align-top text-xs font-mono bg-red-50 dark:bg-red-950/20 text-red-800 dark:text-red-300 rounded-md p-2 whitespace-pre-wrap max-w-2xl overflow-auto max-h-48">
-              {instance.lastError}
-            </pre>
+            <div className="inline-block align-top max-w-2xl">
+              <ExpandableText
+                as="pre"
+                text={instance.lastError}
+                lines={10}
+                moreLabel="Expand"
+                lessLabel="Collapse"
+                className="text-xs font-mono bg-red-50 dark:bg-red-950/20 text-red-800 dark:text-red-300 rounded-md p-2"
+              />
+            </div>
           </div>
         </>
       )}
@@ -377,7 +385,14 @@ function LogRow({ log }: { log: BackgroundServiceLogDto }) {
               <div className="text-xs font-mono text-red-700 dark:text-red-400 font-semibold mb-1">{log.exceptionType}</div>
             )}
             {log.exceptionMessage && (
-              <pre className="text-xs font-mono text-red-800 dark:text-red-300 whitespace-pre-wrap">{log.exceptionMessage}</pre>
+              <ExpandableText
+                as="pre"
+                text={log.exceptionMessage}
+                lines={12}
+                moreLabel="Expand"
+                lessLabel="Collapse"
+                className="text-xs font-mono text-red-800 dark:text-red-300"
+              />
             )}
           </TableCell>
         </TableRow>

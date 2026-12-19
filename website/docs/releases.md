@@ -51,6 +51,12 @@ See [Limits](./features/client-observability.md#limits).
 - **Job failure logs** keep at most 4,096 characters of the message and 16,384 of the exception text.
 - **Per-name counter keys** keep the name to 400 characters, so a long error name no longer overflows the key column on SQL Server.
 
+### Dashboard
+
+- **One count per job state.** The nav bar, the Jobs sidebar and a job list show the same count for a state. They could show two different numbers, taken at two moments; now whichever answer is newest sets the count everywhere, and a list whose rows are older than it reloads its page.
+- **Failure messages keep their line breaks.** A job's history keeps the line breaks of a failure message, wraps long names inside the card, and shortens a long message and stack trace behind **Show more** / **Expand**. The background service and saga pages do the same.
+- **A hint beside the Processing total** says why it can briefly be higher than the number of workers: a finished job stays Processing until its worker group writes its completion batch.
+
 ### Workers: collect after a burst
 
 - **`CollectWhenIdleAfter`** (off by default): a server that has run jobs and then has had none running for that long runs one full, compacting garbage collection that asks the runtime to give memory back, then nothing more until jobs run again. Every worker group, both worker modes; never on a server without a worker. The collection pauses the whole process, so it suits a dedicated worker service. See [Collecting when idle](./operations/memory.md#collecting-when-idle).
