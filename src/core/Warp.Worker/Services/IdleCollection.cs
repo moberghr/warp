@@ -1,4 +1,6 @@
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
+using Warp.Core;
 
 namespace Warp.Worker.Services;
 
@@ -29,7 +31,7 @@ internal sealed class IdleCollection
     public IdleCollection(
         RunningJobMonitorRegistry monitors,
         IHeapCollector collector,
-        TimeProvider time,
+        [FromKeyedServices(DatabaseClock.Key)] TimeProvider time,
         IOptions<WarpServerConfiguration> configuration)
         : this(() => monitors.AnyWatching, collector, time, configuration.Value.CollectWhenIdleAfter)
     {
