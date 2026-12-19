@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Time.Testing;
 using Shouldly;
 using Warp.Core.Data.Entities;
 using Warp.Core.Sagas;
@@ -31,7 +32,7 @@ public abstract class SagaJobLinkLifecycleTestsBase : IAsyncLifetime
         var sagaId = Guid.NewGuid();
         await SeedSagaWithLinks(sagaId, "force-test", linkCount: 5);
 
-        var command = new SagaCommandService<TestContext>(_fixture.CreateContext(), new FakeLockProvider(), Warp.Tests.Helpers.TestNotifiers.EmptyDispatcher(), NullLogger<SagaCommandService<TestContext>>.Instance);
+        var command = new SagaCommandService<TestContext>(_fixture.CreateContext(), new FakeLockProvider(), Warp.Tests.Helpers.TestNotifiers.EmptyDispatcher(), NullLogger<SagaCommandService<TestContext>>.Instance, TimeProvider.System);
         var removed = await command.ForceComplete(sagaId);
 
         removed.ShouldBeTrue();
@@ -52,13 +53,31 @@ public abstract class SagaJobLinkLifecycleTestsBase : IAsyncLifetime
         counters.Count.ShouldBe(2);
     }
 
+    // The hour bucket comes from the injected clock, so a test or a host clock decides it, not the machine's.
+    [TimedFact]
+    public async Task ForceComplete_WithAClock_StampsTheHourBucketFromIt()
+    {
+        var sagaId = Guid.NewGuid();
+        await SeedSagaWithLinks(sagaId, "clocked", linkCount: 1);
+        var clock = new FakeTimeProvider(new DateTimeOffset(2031, 4, 5, 6, 30, 0, TimeSpan.Zero));
+
+        var command = new SagaCommandService<TestContext>(_fixture.CreateContext(), new FakeLockProvider(), Warp.Tests.Helpers.TestNotifiers.EmptyDispatcher(), NullLogger<SagaCommandService<TestContext>>.Instance, clock);
+        (await command.ForceComplete(sagaId)).ShouldBeTrue();
+
+        var keys = await _fixture.CreateContext().Set<Warp.Core.Data.Entities.Counter>()
+            .Where(c => c.Key.StartsWith("stats:saga_force_completed"))
+            .Select(c => c.Key)
+            .ToListAsync(TestCancellation);
+        keys.ShouldBe(["stats:saga_force_completed", "stats:saga_force_completed:2031-04-05-06"], ignoreOrder: true);
+    }
+
     [TimedFact]
     public async Task ForceComplete_UnknownSagaId_ReturnsFalse_DoesNotTouchOtherSagas()
     {
         var otherSagaId = Guid.NewGuid();
         await SeedSagaWithLinks(otherSagaId, "keep-me", linkCount: 3);
 
-        var command = new SagaCommandService<TestContext>(_fixture.CreateContext(), new FakeLockProvider(), Warp.Tests.Helpers.TestNotifiers.EmptyDispatcher(), NullLogger<SagaCommandService<TestContext>>.Instance);
+        var command = new SagaCommandService<TestContext>(_fixture.CreateContext(), new FakeLockProvider(), Warp.Tests.Helpers.TestNotifiers.EmptyDispatcher(), NullLogger<SagaCommandService<TestContext>>.Instance, TimeProvider.System);
         var removed = await command.ForceComplete(Guid.NewGuid()); // unknown
 
         removed.ShouldBeFalse();
@@ -81,7 +100,7 @@ public abstract class SagaJobLinkLifecycleTestsBase : IAsyncLifetime
         var locks = new FakeLockProvider();
         await using var holder = locks.HoldLock("warp:saga:Test.LifecycleSaga:mutex-held");
 
-        var command = new SagaCommandService<TestContext>(_fixture.CreateContext(), locks, Warp.Tests.Helpers.TestNotifiers.EmptyDispatcher(), NullLogger<SagaCommandService<TestContext>>.Instance);
+        var command = new SagaCommandService<TestContext>(_fixture.CreateContext(), locks, Warp.Tests.Helpers.TestNotifiers.EmptyDispatcher(), NullLogger<SagaCommandService<TestContext>>.Instance, TimeProvider.System);
         var removed = await command.ForceComplete(sagaId);
 
         removed.ShouldBeFalse();

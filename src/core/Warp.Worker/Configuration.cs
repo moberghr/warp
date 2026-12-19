@@ -6,7 +6,7 @@ public sealed class WorkerGroupConfiguration
 {
     public int WorkerCount { get; set; } = Math.Min(Environment.ProcessorCount * 5, 20);
 
-    public string[] Queues { get; set; } = ["default"];
+    public string[] Queues { get; set; } = [WarpQueues.Default];
 
     /// <summary>
     /// Each time the worker polls for a job, it will wait for this interval before polling again.
@@ -103,7 +103,7 @@ public class WarpServerConfiguration : WarpConfiguration
     /// </summary>
     public int? PrefetchCount { get; set; }
 
-    private string[] _queues = ["default"];
+    private string[] _queues = [WarpQueues.Default];
     private bool _queuesExplicitlySet;
 
     /// <summary>

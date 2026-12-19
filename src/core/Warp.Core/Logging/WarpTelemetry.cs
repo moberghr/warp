@@ -274,7 +274,7 @@ public static class WarpTelemetry
     /// Back-compat shim. New code should call the three-arg overload with the actual queue name.
     /// </summary>
     public static Activity? StartJobActivity(Guid traceId, string? parentSpanId)
-        => StartJobActivity(traceId, parentSpanId, "default");
+        => StartJobActivity(traceId, parentSpanId, WarpQueues.Default);
 
     /// <summary>
     /// Starts a Producer-kind span for a publish operation. Span name "&lt;operation&gt; &lt;queue&gt;"

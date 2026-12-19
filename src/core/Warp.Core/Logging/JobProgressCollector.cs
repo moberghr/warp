@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using Warp.Core.Data.Entities;
+using Warp.Core.Services;
 
 namespace Warp.Core.Logging;
 
@@ -47,7 +48,7 @@ internal class JobProgressCollector
                 rows.Add(new JobLog
                 {
                     JobId = JobId,
-                    EventType = "Progress",
+                    EventType = JobLogEventTypes.Progress,
                     Timestamp = now,
                     Level = "Information",
                     Message = string.Empty,

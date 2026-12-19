@@ -54,7 +54,7 @@ internal static class NotificationDispatch
             if (job.Kind == JobKind.Job)
             {
                 seenQueues ??= new HashSet<string>(StringComparer.Ordinal);
-                var queue = string.IsNullOrEmpty(job.Queue) ? "default" : job.Queue;
+                var queue = WarpQueues.OrDefault(job.Queue);
                 if (seenQueues.Add(queue))
                 {
                     result.Add(new Notification(NotificationKind.JobEnqueued, queue));

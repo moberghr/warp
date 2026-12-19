@@ -10,6 +10,7 @@ using Warp.Core.Handlers;
 using Warp.Core.Notifications;
 using Warp.Tests.Fixtures;
 using Warp.Tests.Helpers;
+using Warp.Worker;
 using Warp.Worker.Services;
 
 namespace Warp.Tests.Reliability;
@@ -410,6 +411,66 @@ public abstract class CrashRecoveryTestsBase : IAsyncLifetime
     }
 
     /// <summary>
+    /// A delete whose worker died ends as the worker's cancelled arm ends it (CancelledFinalization): the same state, log
+    /// row and counters, and the expiry the host configured, not a fixed day.
+    /// </summary>
+    [TimedTheory]
+    [InlineData(CancellationMode.Graceful)]
+    [InlineData(CancellationMode.GracefulFail)]
+    public async Task RecoverStaleJobs_WithARequestPending_EndsTheJobAsTheWorkersCancelledArmDoes(CancellationMode requested)
+    {
+        // Arrange
+        var now = new DateTime(2031, 4, 5, 6, 30, 0, DateTimeKind.Utc);
+        var ctx = _fixture.CreateContext();
+        var jobId = Guid.NewGuid();
+        ctx.Set<Job>().Add(new Job
+        {
+            Id = jobId,
+            Kind = JobKind.Job,
+            CurrentState = State.Processing,
+            CancellationMode = requested,
+            CreateTime = now.AddHours(-1),
+            ScheduleTime = now.AddHours(-1),
+            Queue = "default",
+            LastKeepAlive = now.AddMinutes(-10),
+        });
+        await ctx.SaveChangesAsync(Xunit.TestContext.Current.CancellationToken);
+        var expiration = TimeSpan.FromDays(7);
+
+        // Act
+        await TestTasks
+            .CreateStaleJobRecovery(_fixture.CreateContext(), new FakeTimeProvider(now), TimeSpan.FromMinutes(5), jobExpirationTimeout: expiration)
+            .RecoverStaleJobsAsync(CancellationToken.None);
+
+        // Assert
+        var expected = CancelledFinalization.Build(requested, jobId, null, now, expiration, null);
+        var readCtx = _fixture.CreateContext();
+        var job = await readCtx.Set<Job>().FindAsync([jobId], Xunit.TestContext.Current.CancellationToken);
+        job.ShouldNotBeNull();
+        job.CurrentState.ShouldBe(expected.State);
+        job.ExpireAt.ShouldBe(expected.ExpireAt);
+        job.CancellationMode.ShouldBe(CancellationMode.None);
+        if (requested == CancellationMode.Graceful)
+        {
+            job.ExpireAt.ShouldBe(now.Add(expiration));
+        }
+
+        var log = await readCtx.Set<JobLog>()
+            .Where(x => x.JobId == jobId)
+            .SingleAsync(Xunit.TestContext.Current.CancellationToken);
+        log.EventType.ShouldBe(expected.Log.EventType);
+        log.Level.ShouldBe(expected.Log.Level);
+        log.Message.ShouldBe(expected.Log.Message);
+        log.WorkerId.ShouldBeNull();
+
+        var counters = await readCtx.Set<Counter>()
+            .Select(x => new { x.Key, x.Value })
+            .ToListAsync(Xunit.TestContext.Current.CancellationToken);
+        counters.Select(x => x.Key).ShouldBe(expected.CounterKeys, ignoreOrder: true);
+        counters.ShouldAllBe(x => x.Value == 1);
+    }
+
+    /// <summary>
     /// #477: a job whose worker died while a cancel (not a delete) was pending ends the way the worker would
     /// have ended it: Failed with the cancelled reason, never requeued, never expiring (rule 8.2).
     /// </summary>
@@ -449,7 +510,7 @@ public abstract class CrashRecoveryTestsBase : IAsyncLifetime
             .Where(x => x.JobId == jobId)
             .SingleAsync(Xunit.TestContext.Current.CancellationToken);
         log.EventType.ShouldBe("Failed");
-        log.Message.ShouldBe("Job was cancelled by user and marked failed by crash recovery; it is not retried");
+        log.Message.ShouldBe("Job was cancelled by user and marked failed; it is not retried");
 
         var counters = await readCtx.Set<Counter>()
             .Select(x => x.Key)

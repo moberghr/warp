@@ -59,6 +59,7 @@ public abstract partial class WorkerPathLockstepTestsBase : IntegrationTestBase
         CancelPendingThenDeletedThenFailed = 19,
         DeletePendingThenCancelledThenFailed = 20,
         CancelledThenDeletedBeforeTheWrite = 21,
+        FailedFromARowThatHadAnExpiry = 22,
     }
 
     // The request changing a SECOND time before the completion is saved (rule 8.5: a delete over a cancel makes
@@ -95,6 +96,7 @@ public abstract partial class WorkerPathLockstepTestsBase : IntegrationTestBase
     [InlineData(Scenario.CancelPendingThenDeletedThenFailed)]
     [InlineData(Scenario.DeletePendingThenCancelledThenFailed)]
     [InlineData(Scenario.CancelledThenDeletedBeforeTheWrite)]
+    [InlineData(Scenario.FailedFromARowThatHadAnExpiry)]
     public async Task FinalizedRow_IsTheSameInSingleWorkerAndDispatcherMode(Scenario scenario)
     {
         // On SQLite the single worker reads the mode inside its finalizing transaction, which holds the one write
@@ -199,6 +201,12 @@ public abstract partial class WorkerPathLockstepTestsBase : IntegrationTestBase
                 counted.ShouldNotContain(x => x.StartsWith("counter stats:failed", StringComparison.Ordinal));
                 counted.ShouldNotContain(x => x.StartsWith("counter stats:requeued", StringComparison.Ordinal));
                 counted.ShouldNotContain(x => x.StartsWith("counter stats:retried-jobs", StringComparison.Ordinal));
+                break;
+
+            case Scenario.FailedFromARowThatHadAnExpiry:
+                // A failed job never expires (rule 8.2), whatever expiry the claimed row carried.
+                single[nameof(Job.CurrentState)].ShouldBe(nameof(State.Failed));
+                single[nameof(Job.ExpireAt)].ShouldBe("null");
                 break;
 
             case Scenario.CancelIgnoredThenFailedAfterReturning:
@@ -320,6 +328,27 @@ public abstract partial class WorkerPathLockstepTestsBase : IntegrationTestBase
             case Scenario.FailedAfterRetry:
                 jobId = await publisher.Enqueue(new ThrowExceptionRequest());
                 await publisher.SaveChangesAsync(ct);
+                await server.WaitForJobState(jobId, State.Failed);
+                break;
+
+            case Scenario.FailedFromARowThatHadAnExpiry:
+                // No enqueue path leaves an expiry on a row today; one written by hand (or by a later change) still
+                // reaches a worker. Published far in the future, then made claimable with an expiry in one write.
+                jobId = await publisher.Enqueue(new ThrowExceptionRequest(), new JobParameters { ScheduleTime = DateTime.UtcNow.AddHours(1) }.WithRetry(0));
+                await publisher.SaveChangesAsync(ct);
+                await using (var arrange = server.CreateContext())
+                {
+                    var now = DateTime.UtcNow;
+                    await arrange.Set<Job>()
+                        .Where(x => x.Id == jobId)
+                        .ExecuteUpdateAsync(
+                            x => x
+                                .SetProperty(p => p.CurrentState, State.Enqueued)
+                                .SetProperty(p => p.ScheduleTime, now)
+                                .SetProperty(p => p.ExpireAt, now.AddDays(1)),
+                            ct);
+                }
+
                 await server.WaitForJobState(jobId, State.Failed);
                 break;
 

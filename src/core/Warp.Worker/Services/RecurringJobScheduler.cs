@@ -8,6 +8,7 @@ using Warp.Core.Enums;
 using Warp.Core.Events;
 using Warp.Core.Helper;
 using Warp.Core.Notifications;
+using Warp.Core.Services;
 
 namespace Warp.Worker.Services;
 
@@ -160,7 +161,7 @@ internal sealed class RecurringJobScheduler<TContext> : IServerTask
             _context.Set<JobLog>().Add(new JobLog
             {
                 JobId = newJob.Id,
-                EventType = "Created",
+                EventType = JobLogEventTypes.Created,
                 Timestamp = now,
                 Level = "Information",
                 Message = $"Job {newJob.Id} created for recurring job {recurringJob.Id}",

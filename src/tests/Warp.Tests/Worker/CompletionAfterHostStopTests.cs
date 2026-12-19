@@ -478,6 +478,73 @@ public abstract class CompletionAfterHostStopTestsBase : IntegrationTestBase
         WorkerWarnings(logs, loggedBefore).ShouldBeEmpty();
     }
 
+    // On a running host an ObjectDisposedException before the dispatch is an ordinary failure, in both modes: there is
+    // no stop to hand the job back for. The dispatcher used to leave the row Processing for stale job recovery, which
+    // cost an invisibility timeout and then ran (or failed) the job by its crash policy instead.
+    [TimedTheory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task GivenARunningHost_WhenTheHandlerScopeThrowsObjectDisposedBeforeTheDispatch_ThenTheJobFails(bool useDispatcher)
+    {
+        var ct = Xunit.TestContext.Current.CancellationToken;
+        await using var server = await WarpTestServer.StartAsync(
+            Fixture,
+            config =>
+            {
+                config.UseDispatcher = useDispatcher;
+                config.WorkerCount = 1;
+            },
+            services => services.AddScoped<JobContext>(_ => throw new ObjectDisposedException(nameof(JobContext))));
+
+        // Act
+        var publisher = server.CreatePublisher();
+        var jobId = await publisher.Enqueue(new UnitRequest(), new JobParameters().WithRetry(0));
+        await publisher.SaveChangesAsync(ct);
+
+        // Assert
+        await server.WaitForJobState(jobId, State.Failed);
+        await using var context = Fixture.CreateContext();
+        var failure = await context.Set<JobLog>()
+            .Where(x => x.JobId == jobId)
+            .Where(x => x.EventType == "Failed")
+            .SingleAsync(ct);
+        failure.Exception.ShouldNotBeNull();
+        failure.Exception.ShouldContain(nameof(ObjectDisposedException));
+    }
+
+    // A failed attempt is logged once, the same way in both modes: Warning, with the exception's type and message and
+    // no stack (the job's log row stores the trimmed stack, rule 6.26).
+    [TimedTheory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task GivenARunningHost_WhenAHandlerThrows_ThenTheAttemptIsLoggedOnceAtWarningWithoutTheStack(bool useDispatcher)
+    {
+        var ct = Xunit.TestContext.Current.CancellationToken;
+        var logs = new CapturingLoggerProvider();
+        await using var server = await WarpTestServer.StartAsync(
+            Fixture,
+            config =>
+            {
+                config.UseDispatcher = useDispatcher;
+                config.WorkerCount = 1;
+            },
+            services => services.AddSingleton<ILoggerProvider>(logs));
+
+        // Act
+        var publisher = server.CreatePublisher();
+        var jobId = await publisher.Enqueue(new ThrowExceptionRequest(), new JobParameters().WithRetry(0));
+        await publisher.SaveChangesAsync(ct);
+        await server.WaitForJobState(jobId, State.Failed);
+
+        // Assert
+        var failure = logs.Logs
+            .Where(x => x.Message.StartsWith($"Error executing job {jobId}", StringComparison.Ordinal))
+            .ShouldHaveSingleItem();
+        failure.Level.ShouldBe(LogLevel.Warning);
+        failure.Message.ShouldContain(nameof(NotImplementedException));
+        failure.Exception.ShouldBeNull();
+    }
+
     // A behaviour decided the job without its handler (a skip) after the host had gone, and disposing the handler
     // scope then throws ObjectDisposedException: the pipeline had returned, so this is not a job that never ran. Both
     // modes keep the outcome the behaviour decided (rule 8.33), never leaving the job Processing for recovery.

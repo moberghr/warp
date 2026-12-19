@@ -57,7 +57,8 @@ public static class SagaServiceConfiguration
             x.GetRequiredService<IWarpContext>().Context,
             x.GetRequiredService<IWarpLockProvider>(),
             x.GetRequiredService<Notifiers.WarpNotifierDispatcher>(),
-            x.GetRequiredService<Microsoft.Extensions.Logging.ILogger<Services.SagaCommandService<TContext>>>()));
+            x.GetRequiredService<Microsoft.Extensions.Logging.ILogger<Services.SagaCommandService<TContext>>>(),
+            x.GetRequiredService<TimeProvider>()));
 
         return builder;
     }

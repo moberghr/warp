@@ -1,7 +1,8 @@
 namespace Warp.Core.Services;
 
 /// <summary>
-/// <c>JobLog.EventType</c> values the read side treats specially. Everything else is a lifecycle event.
+/// The <c>JobLog.EventType</c> values Warp writes, one home for writers and readers alike: rule 8.33 counts one
+/// increment per <see cref="Requeued"/> row, and the read side tells lifecycle rows from the handler's own by value.
 /// </summary>
 internal static class JobLogEventTypes
 {
@@ -14,4 +15,26 @@ internal static class JobLogEventTypes
     /// Written by <c>IJobContext.ReportProgress</c>, one row per changed value per bar.
     /// </summary>
     public const string Progress = "Progress";
+
+    public const string Created = "Created";
+
+    public const string Routed = "Routed";
+
+    public const string Processing = "Processing";
+
+    public const string Enqueued = "Enqueued";
+
+    public const string Scheduled = "Scheduled";
+
+    public const string Requeued = "Requeued";
+
+    public const string Completed = "Completed";
+
+    public const string Failed = "Failed";
+
+    public const string Deleted = "Deleted";
+
+    public const string Cancelled = "Cancelled";
+
+    public const string CancellationRequested = "CancellationRequested";
 }

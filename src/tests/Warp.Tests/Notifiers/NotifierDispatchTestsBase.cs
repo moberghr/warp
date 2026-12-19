@@ -50,7 +50,8 @@ public abstract class NotifierDispatchTestsBase : IAsyncLifetime
             _fixture.CreateContext(),
             new FakeLockProvider(),
             TestNotifiers.SpyDispatcher(spy),
-            Microsoft.Extensions.Logging.Abstractions.NullLogger<Warp.Core.Services.SagaCommandService<TestContext>>.Instance);
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<Warp.Core.Services.SagaCommandService<TestContext>>.Instance,
+            TimeProvider.System);
 
         (await command.ForceComplete(sagaId)).ShouldBeTrue();
 

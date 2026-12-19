@@ -12,6 +12,7 @@ using Warp.Core.Handlers;
 using Warp.Core.Helper;
 using Warp.Core.Logging;
 using Warp.Core.Notifications;
+using Warp.Core.Services;
 
 namespace Warp.Core;
 
@@ -80,7 +81,7 @@ internal sealed class BatchPublisher<TContext> : IBatchPublisher, IDisposable
 
         // One queue for the batch row and every item, so the dashboard, the Created logs and the
         // JobsEnqueued telemetry tags all agree. Same fallback as IPublisher.Enqueue.
-        var resolvedQueue = queue ?? _warpConfiguration.DefaultQueue ?? "default";
+        var resolvedQueue = queue ?? _warpConfiguration.DefaultQueue ?? WarpQueues.Default;
 
         // Create the batch job (replaces both the old Batch entity and placeholder job)
         // StartNew (no parent) → Processing immediately; continuation → Awaiting until parent finishes
@@ -171,7 +172,7 @@ internal sealed class BatchPublisher<TContext> : IBatchPublisher, IDisposable
             logs.Add(new JobLog
             {
                 JobId = job.Id,
-                EventType = "Created",
+                EventType = JobLogEventTypes.Created,
                 Level = "Information",
                 Timestamp = now,
                 Message = createdLogMessage.For(job.Queue),
@@ -181,7 +182,7 @@ internal sealed class BatchPublisher<TContext> : IBatchPublisher, IDisposable
         logs.Add(new JobLog
         {
             JobId = batchJob.Id,
-            EventType = "Created",
+            EventType = JobLogEventTypes.Created,
             Level = "Information",
             Timestamp = now,
             Message = $"Batch job created in queue \"{batchJob.Queue}\"",

@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using System.Globalization;
 using System.Text.Json;
 using System.Threading.Channels;
 using Microsoft.EntityFrameworkCore;
@@ -20,7 +19,6 @@ using Warp.Core.Logging;
 using Warp.Core.Notifications;
 using Warp.Core.Observability;
 using Warp.Core.Services;
-using Warp.Core.Timeout;
 using Warp.Worker.Logging;
 using Warp.Worker.Services;
 
@@ -154,7 +152,6 @@ internal sealed class WarpDispatcherWorker<TContext> : BackgroundService
 
     private async Task ProcessJob(Job job, CancellationToken cancellationToken)
     {
-        PerfTrace.Begin();
         var processingLog = new DeferredJobLog();
 
         // As the claim stamped the row, before this worker changes it: every later write for this run is
@@ -194,13 +191,8 @@ internal sealed class WarpDispatcherWorker<TContext> : BackgroundService
         using var jobCts = new CancellationTokenSource();
         using var monitoring = _monitor.Register(owner, logCollector, progressCollector, processingLog, jobCts, cancellationToken);
 
-        var activity = WarpTelemetry.StartJobActivity(job.TraceId ?? job.Id, job.ParentSpanId, job.Queue);
         var jobTypeName = WarpTelemetry.GetShortTypeName(job.Type);
-        activity?.SetTag(WarpTelemetryAttributes.MessagingMessageId, job.Id.ToString());
-        activity?.SetTag(WarpTelemetryAttributes.MessagingConversationId, (job.TraceId ?? job.Id).ToString());
-        activity?.SetTag(WarpTelemetryAttributes.WarpJobType, jobTypeName);
-        activity?.SetTag(WarpTelemetryAttributes.WarpJobKind, job.Kind.ToString());
-        activity?.SetTag(WarpTelemetryAttributes.WarpWorkerId, _workerId.ToString());
+        var activity = JobAttempt.StartActivity(job, _workerId, jobTypeName);
 
         // Note: dispatcher fetches only Kind=Job rows (see PostgresWarpSqlQueries.cs /
         // SqlServerWarpSqlQueries.cs); the messaging.batch.message_count tag belongs on the
@@ -218,8 +210,6 @@ internal sealed class WarpDispatcherWorker<TContext> : BackgroundService
         var handlerReturned = false;
         try
         {
-            PerfTrace.Mark(PerfTrace.ExecuteHandler);
-
             WorkerLog.ExecutingJob(_logger, _workerId, job.Id);
 
             if (_configuration.EnableHandlerLogging)
@@ -237,40 +227,11 @@ internal sealed class WarpDispatcherWorker<TContext> : BackgroundService
             // Handler scope — isolated DbContext for handler + pipeline behaviors.
             handlerScope = _scopeFactory.CreateScope();
 
-            jobContext = handlerScope.ServiceProvider.GetRequiredService<JobContext>();
-            jobContext.JobId = job.Id;
-            jobContext.TraceId = job.TraceId ?? job.Id;
-            jobContext.Metadata = MetadataSerializer.Deserialize(job.Metadata);
-            jobContext.ProgressCollector = progressCollector;
-
-            // Deadline attainment (§8.30): capture the Total-scope timeout deadline (§8.7) while the metadata
-            // dict is deserialized (see WarpWorkerService for the rationale) so both the success and failure
-            // finalization paths can emit the attainment counter. Cheap key probe ⇒ non-timeout jobs pay nothing.
-            if (jobContext.Metadata.ContainsKey(nameof(ITimeoutMetadata.TimeoutDeadlineUtc)))
-            {
-                var timeoutMeta = jobContext.GetMetadata<ITimeoutMetadata>();
-                if (timeoutMeta.TimeoutScope == TimeoutScope.Total && timeoutMeta.TimeoutDeadlineUtc is { } deadlineUtc)
-                {
-                    totalDeadlineUtc = deadlineUtc;
-                }
-            }
-
-            // Tag the consumer span with the retry attempt (1-based). Read directly from the
-            // metadata dict — Warp.Worker does not depend on Warp.Core.Retry. Numbers come
-            // back from MetadataSerializer.Deserialize as long.
-            if (jobContext.Metadata.TryGetValue(WarpTelemetryAttributes.RetryMetadataRetriedTimesKey, out var retriedTimesObj)
-                && retriedTimesObj is long retriedTimes)
-            {
-                incomingAttempts = retriedTimes;
-                activity?.SetTag(WarpTelemetryAttributes.WarpJobAttempt, retriedTimes + 1);
-            }
-            else
-            {
-                activity?.SetTag(WarpTelemetryAttributes.WarpJobAttempt, 1);
-            }
+            jobContext = JobAttempt.CreateContext(handlerScope.ServiceProvider, job, progressCollector);
+            (totalDeadlineUtc, incomingAttempts) = JobAttempt.ReadAttempt(jobContext, activity);
 
             handlerStopwatch = Stopwatch.StartNew();
-            await ExecuteJob(job, handlerScope.ServiceProvider, jobCts.Token);
+            await JobAttempt.ExecuteAsync(job, handlerScope.ServiceProvider, jobCts.Token);
             handlerStopwatch.Stop();
             handlerReturned = true;
 
@@ -286,88 +247,41 @@ internal sealed class WarpDispatcherWorker<TContext> : BackgroundService
             handlerScope = null;
 
             var durationMs = handlerStopwatch.Elapsed.TotalMilliseconds;
-
-            if (successOutcome != null)
-            {
-                var outcomeStatus = successOutcome.State.ToString().ToLowerInvariant();
-                activity?.SetTag(WarpTelemetryAttributes.WarpJobStatus, outcomeStatus);
-                activity?.SetTag(WarpTelemetryAttributes.WarpJobDurationMs, durationMs);
-                activity?.AddEvent(new ActivityEvent($"warp.job.{outcomeStatus}"));
-                WarpTelemetry.JobDuration.Record(durationMs, new KeyValuePair<string, object?>("queue", job.Queue), new KeyValuePair<string, object?>("type", jobTypeName), new KeyValuePair<string, object?>("status", outcomeStatus));
-                WarpTelemetry.JobsCompleted.Add(1, new KeyValuePair<string, object?>("queue", job.Queue), new KeyValuePair<string, object?>("type", jobTypeName), new KeyValuePair<string, object?>("status", outcomeStatus));
-            }
-            else
-            {
-                activity?.SetTag(WarpTelemetryAttributes.WarpJobStatus, "succeeded");
-                activity?.SetTag(WarpTelemetryAttributes.WarpJobDurationMs, durationMs);
-                activity?.AddEvent(new ActivityEvent("warp.job.completed", tags: new ActivityTagsCollection
-                {
-                    { "duration_ms", durationMs },
-                }));
-                WarpTelemetry.JobDuration.Record(durationMs, new KeyValuePair<string, object?>("queue", job.Queue), new KeyValuePair<string, object?>("type", jobTypeName), new KeyValuePair<string, object?>("status", "succeeded"));
-                WarpTelemetry.JobsCompleted.Add(1, new KeyValuePair<string, object?>("queue", job.Queue), new KeyValuePair<string, object?>("type", jobTypeName), new KeyValuePair<string, object?>("status", "succeeded"));
-            }
+            JobAttempt.RecordSucceeded(activity, job, jobTypeName, successOutcome, durationMs);
 
             JobLogContext.Current = null;
             JobExecutionContext.Current = null;
 
             WorkerLog.CompletedJob(_logger, _workerId, job.Id);
 
-            PerfTrace.Mark(PerfTrace.CancelKeepAlive);
             monitoring.Dispose();
 
             // As the attempt leaves them, before its outcome plans a next one (PendingCancellation).
-            PendingCancellation? ifCancelled = null;
-            if (successOutcome != null)
-            {
-                if (PendingCancellation.CanBeOverridden(successOutcome.State))
-                {
-                    ifCancelled = new PendingCancellation(job.ScheduleTime, job.HandlerType, incomingAttempts, durationMs, _workerId, _configuration.JobExpirationTimeout);
-                }
-
-                job.CurrentState = successOutcome.State;
-                if (successOutcome.ClearHandlerType)
-                {
-                    job.HandlerType = null;
-                }
-
-                if (successOutcome.ScheduleTime != null)
-                {
-                    job.ScheduleTime = successOutcome.ScheduleTime.Value;
-                }
-            }
-            else
-            {
-                job.CurrentState = State.Completed;
-            }
+            var ifCancelled = successOutcome != null && PendingCancellation.CanBeOverridden(successOutcome.State)
+                ? new PendingCancellation(job.ScheduleTime, job.HandlerType, incomingAttempts, durationMs, _workerId, _configuration.JobExpirationTimeout)
+                : null;
+            JobAttempt.ApplyOutcome(job, successOutcome, State.Completed);
 
             var (counters, finalLogs, stats) = BuildFinalization(job, null, durationMs, successOutcome, totalDeadlineUtc, incomingAttempts);
             var logs = CollectLogs(finalLogs, logCollector, progressCollector, processingLog).ToArray();
             await AddCompletionAsync(new PendingCompletion(job, owner, counters, logs, Stats: stats, IfCancelled: ifCancelled), cancellationToken);
         }
-        catch (ObjectDisposedException) when (handlerStopwatch is null || (!handlerReturned && cancellationToken.IsCancellationRequested && execution is { HandlerMayHaveRun: false } && !NeverRunDecision.Stands(jobContext?.Outcome)))
+        catch (ObjectDisposedException) when (NeverRunDecision.HandsBack(handlerReturned, cancellationToken.IsCancellationRequested, execution, jobContext?.Outcome))
         {
             // The host stopped, gave up on the handler before this job and disposed its services, so this one's
             // handler cannot be built (#446), or a behaviour before the handler could not read its store any more.
             // It never ran: not a failure. The job is handed back to the queue (NeverStartedHandBack, lockstep with
             // WarpWorkerService, rule 8.33); should the group's write fail, the row stays Processing for stale job recovery.
             // Only while the host stops: this worker then claims nothing more, so a job is handed back at most once per
-            // stop and cannot loop. Without the stop the row stays Processing, as it always did.
+            // stop and cannot loop. On a running host the same exception is a failure, as in WarpWorkerService.
             // Not when a behaviour had already decided the job before an outer one threw (a skip, a rate limit's slot, a
             // mutex's requeue): the failure arm writes that, as on a running host. Retry's answer to this exception is no such decision.
-            if (cancellationToken.IsCancellationRequested)
-            {
-                _logger.LogInformation("Not running job {id}: the host has stopped; it goes back to the queue", job.Id);
-                monitoring.Dispose();
+            _logger.LogInformation("Not running job {id}: the host has stopped; it goes back to the queue", job.Id);
+            monitoring.Dispose();
 
-                var handBack = NeverStartedHandBack.Apply(job, _workerId, _timeProvider.GetUtcNow().UtcDateTime, _configuration.JobExpirationTimeout);
-                var logs = CollectLogs([handBack.Log], logCollector, progressCollector, processingLog).ToArray();
-                await AddCompletionAsync(new PendingCompletion(job, owner, [], logs, IfCancelled: handBack.IfCancelled, HandedBack: true), cancellationToken);
-            }
-            else
-            {
-                _logger.LogInformation("Not running job {id}: its handler could not be built; stale job recovery takes it over", job.Id);
-            }
+            var handBack = NeverStartedHandBack.Apply(job, _workerId, _timeProvider.GetUtcNow().UtcDateTime, _configuration.JobExpirationTimeout);
+            var logs = CollectLogs([handBack.Log], logCollector, progressCollector, processingLog).ToArray();
+            await AddCompletionAsync(new PendingCompletion(job, owner, [], logs, IfCancelled: handBack.IfCancelled, HandedBack: true), cancellationToken);
         }
         catch (Exception e) when (!handlerReturned && jobCts.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
         {
@@ -377,16 +291,14 @@ internal sealed class WarpDispatcherWorker<TContext> : BackgroundService
             // them wrap the OperationCanceledException, or report the cancel as an error of their own. Only
             // while the handler runs: what fails after it returned goes to the arm below, with its exception
             // in the job's log.
-            MarkHandlerFailed();
+            JobAttempt.MarkHandlerFailed();
 
             // Job was cancelled or deleted while running — dispose handler scope first
             handlerScope?.Dispose();
             handlerScope = null;
 
             handlerStopwatch?.Stop();
-            activity?.SetTag(WarpTelemetryAttributes.WarpJobStatus, "cancelled");
-            activity?.AddEvent(new ActivityEvent("warp.job.cancelled"));
-            WarpTelemetry.JobsCompleted.Add(1, new KeyValuePair<string, object?>("queue", job.Queue), new KeyValuePair<string, object?>("type", jobTypeName), new KeyValuePair<string, object?>("status", "cancelled"));
+            JobAttempt.RecordCancelled(activity, job, jobTypeName);
             JobLogContext.Current = null;
             JobExecutionContext.Current = null;
             _logger.LogInformation("Job {id} was cancelled", job.Id);
@@ -440,7 +352,7 @@ internal sealed class WarpDispatcherWorker<TContext> : BackgroundService
         }
         catch (Exception e)
         {
-            MarkHandlerFailed();
+            JobAttempt.MarkHandlerFailed();
             handlerStopwatch?.Stop();
             var errorDurationMs = handlerStopwatch?.Elapsed.TotalMilliseconds;
 
@@ -449,23 +361,7 @@ internal sealed class WarpDispatcherWorker<TContext> : BackgroundService
             var ifCancelled = PendingCancellation.CanBeOverridden(outcome?.State ?? State.Failed)
                 ? new PendingCancellation(job.ScheduleTime, job.HandlerType, incomingAttempts, errorDurationMs, _workerId, _configuration.JobExpirationTimeout)
                 : null;
-            if (outcome != null)
-            {
-                job.CurrentState = outcome.State;
-                if (outcome.ClearHandlerType)
-                {
-                    job.HandlerType = null;
-                }
-
-                if (outcome.ScheduleTime != null)
-                {
-                    job.ScheduleTime = outcome.ScheduleTime.Value;
-                }
-            }
-            else
-            {
-                job.CurrentState = State.Failed;
-            }
+            JobAttempt.ApplyOutcome(job, outcome, State.Failed);
 
             // Outside the outcome branch: a throwing handler sets no outcome, and losing the policy stamped
             // for this attempt (§8.8) would let the next one re-resolve to something else.
@@ -478,34 +374,10 @@ internal sealed class WarpDispatcherWorker<TContext> : BackgroundService
             handlerScope?.Dispose();
             handlerScope = null;
 
-            // Scheduled counts as a retry: JobOutcome.RescheduledState returns Scheduled whenever the
-            // target time is in the future, and RetryOptions.Delays defaults to [15,60,300] — so testing
-            // Enqueued alone labelled every DEFAULT retry as "failed". Must stay in step with the
-            // Enqueued-or-Scheduled branch in BuildFinalization that writes stats:requeued.
-            var willRetry = job.CurrentState is State.Enqueued or State.Scheduled;
-            var errorStatus = willRetry ? "retried" : "failed";
-            activity?.SetStatus(ActivityStatusCode.Error, WarpTelemetry.TruncateMessage(e.Message, 256));
-            activity?.SetTag(WarpTelemetryAttributes.WarpJobStatus, errorStatus);
-            activity?.SetTag(WarpTelemetryAttributes.ErrorType, e.GetType().FullName);
-
-            if (willRetry)
-            {
-                activity?.AddEvent(new ActivityEvent("warp.job.retried"));
-            }
-            else
-            {
-                activity?.AddEvent(new ActivityEvent("warp.job.failed", tags: new ActivityTagsCollection
-                {
-                    { "exception.type", e.GetType().FullName },
-                    { "exception.message", e.Message },
-                }));
-            }
-
-            WarpTelemetry.JobDuration.Record(errorDurationMs ?? 0, new KeyValuePair<string, object?>("queue", job.Queue), new KeyValuePair<string, object?>("type", jobTypeName), new KeyValuePair<string, object?>("status", errorStatus));
-            WarpTelemetry.JobsCompleted.Add(1, new KeyValuePair<string, object?>("queue", job.Queue), new KeyValuePair<string, object?>("type", jobTypeName), new KeyValuePair<string, object?>("status", errorStatus));
+            JobAttempt.RecordFailed(activity, job, jobTypeName, e, errorDurationMs);
             JobLogContext.Current = null;
             JobExecutionContext.Current = null;
-            _logger.LogError(e, "Error executing job {id}", job.Id);
+            WorkerLog.AttemptFailed(_logger, job.Id, e.GetType().Name, e.Message);
             monitoring.Dispose();
 
             var (counters, finalLogs, stats) = BuildFinalization(job, e, errorDurationMs, outcome, totalDeadlineUtc, incomingAttempts);
@@ -529,9 +401,6 @@ internal sealed class WarpDispatcherWorker<TContext> : BackgroundService
             JobLogContext.Current = null;
             JobExecutionContext.Current = null;
         }
-
-        PerfTrace.Mark(PerfTrace.Done);
-        PerfTrace.End();
     }
 
     /// <summary>
@@ -574,26 +443,15 @@ internal sealed class WarpDispatcherWorker<TContext> : BackgroundService
         // Written with the monitor's first flush or the completion, not here on its own (DeferredJobLog).
         // It is still the receiving worker's row, stamped with the instant it took the job: a job handed
         // back at shutdown before any worker received it has no such row.
-        processingLog.Set(new JobLog
-        {
-            JobId = job.Id,
-            EventType = "Processing",
-            Timestamp = now,
-            Level = "Information",
-            Message = $"The job {job.Id} is being processed",
-            WorkerId = _workerId,
-        });
+        processingLog.Set(JobAttempt.ProcessingLog(job.Id, _workerId, now));
 
-        // Queue-wait SLI (§8.26): always-on meter + (sink-gated) increments. The claim that made this job
-        // ours is already committed, so they go straight to the buffer.
-        var waitMs = Math.Max(0, (now - job.ScheduleTime).TotalMilliseconds);
-        WarpTelemetry.RecordQueueWait(job.Queue, waitMs, _configuration.ApplicationName);
-        if (_configuration.JobMetricsSink is RecordingSink.Database or RecordingSink.Both)
+        // Queue-wait SLI (§8.26). The claim that made this job ours is already committed, so the increments go
+        // straight to the buffer.
+        // Indexed: a foreach over the interface would allocate its enumerator for every job.
+        var queueWait = JobAttempt.QueueWait(job, now, _configuration);
+        for (var i = 0; i < queueWait.Count; i++)
         {
-            foreach (var counter in QueueWaitKeys.Build(job.Queue, waitMs, _configuration.ApplicationName, MetricTiers.Suffix(MetricTier.Fine, now, _configuration.FineResolutionMinutes)))
-            {
-                _counterBuffer.Add(counter.Key, counter.Value);
-            }
+            _counterBuffer.Add(queueWait[i].Key, queueWait[i].Value);
         }
 
         return true;
@@ -624,28 +482,6 @@ internal sealed class WarpDispatcherWorker<TContext> : BackgroundService
         return stillOurs > 0;
     }
 
-    private static async Task ExecuteJob(Job job, IServiceProvider provider, CancellationToken cancellationToken)
-    {
-        var messageType = JobTypes.Resolve(job.Type!) ?? throw new WarpException($"Unknown type {job.Type}");
-        var payload = JsonSerializer.Deserialize(job.Message!, messageType) ?? throw new WarpException($"Unable to deserialize message {job.Message} to type {job.Type}");
-
-        var jobContext = provider.GetRequiredService<JobContext>();
-
-        if (job.HandlerType != null)
-        {
-            var handlerType = JobTypes.ResolveHandler(job.HandlerType) ?? throw new WarpException($"Unknown handler type {job.HandlerType}");
-            jobContext.HandlerType = handlerType;
-            await JobDispatcher.ExecuteHandler(payload, messageType, handlerType, provider, cancellationToken);
-
-            return;
-        }
-
-        var jobHandlerType = JobDispatcher.DiscoverJobHandler(messageType, provider) ?? throw new WarpException($"No handler registered for {messageType.Name}");
-        job.HandlerType = jobHandlerType.AssemblyQualifiedName;
-        jobContext.HandlerType = jobHandlerType;
-        await JobDispatcher.ExecuteJobHandler(payload, messageType, jobHandlerType, provider, cancellationToken);
-    }
-
     /// <summary>
     /// Clears worker-owned fields on the job and produces the completion counters + final-state logs.
     /// Returns one OR two logs: a retry-due-to-error emits both a Failed log (with the exception)
@@ -661,8 +497,13 @@ internal sealed class WarpDispatcherWorker<TContext> : BackgroundService
         job.LastKeepAlive = null;
         job.RunId = null;
 
+        // As in WarpWorkerService.FinalizeJobState: cleared here and set again only by the states that expire
+        // (Completed, Deleted), so a Failed or requeued job never carries the expiry the claimed row had (rule 8.2).
+        // ExpireAt is one of the columns the completion writes (rule 6.10), so what is left here is what is stored.
+        job.ExpireAt = null;
+
         var now = _timeProvider.GetUtcNow().UtcDateTime;
-        var hourSuffix = now.ToString("yyyy-MM-dd-HH", CultureInfo.InvariantCulture);
+        var hourSuffix = OutcomeStatKeys.HourSuffix(now);
         var tierSuffix = MetricTiers.Suffix(MetricTier.Fine, now, _configuration.FineResolutionMinutes);
 
         // The state pair and a few outcome keys: sized so the job's counters do not grow the list by doubling.
@@ -671,8 +512,7 @@ internal sealed class WarpDispatcherWorker<TContext> : BackgroundService
         if (state == State.Completed)
         {
             job.ExpireAt = now.Add(_configuration.JobExpirationTimeout);
-            counters.Add(new Counter { Key = "stats:succeeded", Value = 1 });
-            counters.Add(new Counter { Key = $"stats:succeeded:{hourSuffix}", Value = 1 });
+            AddCounters(counters, OutcomeStatKeys.Succeeded, hourSuffix);
 
             // Always-on execution meters (null-listener, zero cost) — emitted regardless of JobMetricsSink.
             WarpTelemetry.RecordJobExecution(job.Type, job.HandlerType, JobStatsKeys.SucceededToken, durationMs, _configuration.ApplicationName);
@@ -686,8 +526,7 @@ internal sealed class WarpDispatcherWorker<TContext> : BackgroundService
         }
         else if (state == State.Failed)
         {
-            counters.Add(new Counter { Key = "stats:failed", Value = 1 });
-            counters.Add(new Counter { Key = $"stats:failed:{hourSuffix}", Value = 1 });
+            AddCounters(counters, OutcomeStatKeys.Failed, hourSuffix);
 
             WarpTelemetry.RecordJobExecution(job.Type, job.HandlerType, JobStatsKeys.FailedToken, durationMs, _configuration.ApplicationName);
 
@@ -699,14 +538,12 @@ internal sealed class WarpDispatcherWorker<TContext> : BackgroundService
         else if (state == State.Deleted)
         {
             job.ExpireAt = now.Add(_configuration.JobExpirationTimeout);
-            counters.Add(new Counter { Key = "stats:deleted", Value = 1 });
-            counters.Add(new Counter { Key = $"stats:deleted:{hourSuffix}", Value = 1 });
+            AddCounters(counters, OutcomeStatKeys.Deleted, hourSuffix);
         }
         else if (state == State.Enqueued || state == State.Scheduled)
         {
             // Covers retry backoff and Mutex Wait — anything that puts the job back on the queue.
-            counters.Add(new Counter { Key = "stats:requeued", Value = 1 });
-            counters.Add(new Counter { Key = $"stats:requeued:{hourSuffix}", Value = 1 });
+            AddCounters(counters, OutcomeStatKeys.Requeued, hourSuffix);
 
             // Beside the state total it must agree with, NOT in the reason block below — a reasonless
             // reschedule from a user-written pipeline behaviour is still a real requeue, and falls under
@@ -730,21 +567,9 @@ internal sealed class WarpDispatcherWorker<TContext> : BackgroundService
         // WarpWorkerService.FinalizeJobState. Both paths must stay identical (§0.2 lockstep).
         if (outcome?.Reason is { } reason)
         {
-            var stateToken = state switch
+            if (OutcomeStatKeys.StateToken(state) is { } stateToken)
             {
-                State.Failed => "failed",
-                State.Deleted => "deleted",
-                State.Enqueued or State.Scheduled => "requeued",
-                _ => null,
-            };
-
-            var token = OutcomeReasonTokens.For(reason);
-
-            if (stateToken != null)
-            {
-                var key = $"stats:{stateToken}-{token}";
-                counters.Add(new Counter { Key = key, Value = 1 });
-                counters.Add(new Counter { Key = $"{key}:{hourSuffix}", Value = 1 });
+                AddCounters(counters, OutcomeStatKeys.Reason(stateToken, reason), hourSuffix);
             }
 
             // Distinct jobs that entered retry, as opposed to the retry EVENTS counted above. A job retried
@@ -756,8 +581,7 @@ internal sealed class WarpDispatcherWorker<TContext> : BackgroundService
             // dependency on the Retry addon (the literal key is pinned to the property name by a test).
             if (reason == OutcomeReason.Retry && incomingAttempts == 0)
             {
-                counters.Add(new Counter { Key = "stats:retried-jobs", Value = 1 });
-                counters.Add(new Counter { Key = $"stats:retried-jobs:{hourSuffix}", Value = 1 });
+                AddCounters(counters, OutcomeStatKeys.RetriedJobs, hourSuffix);
             }
         }
 
@@ -789,6 +613,13 @@ internal sealed class WarpDispatcherWorker<TContext> : BackgroundService
         return (counters, logs.ToList(), stats);
     }
 
+    // A stats: key and its hourly sibling, always together (rule 8.33).
+    private static void AddCounters(List<Counter> counters, string key, string hourSuffix)
+    {
+        counters.Add(new Counter { Key = key, Value = 1 });
+        counters.Add(new Counter { Key = OutcomeStatKeys.Hourly(key, hourSuffix), Value = 1 });
+    }
+
     private IEnumerable<JobLog> CollectLogs(IReadOnlyList<JobLog> finalLogs, JobLogCollector collector, JobProgressCollector progressCollector, DeferredJobLog processingLog)
     {
         // Still here when the job finished before the monitor's first flush: it goes with the completion.
@@ -814,16 +645,6 @@ internal sealed class WarpDispatcherWorker<TContext> : BackgroundService
         foreach (var drained in progressCollector.Drain())
         {
             yield return drained;
-        }
-    }
-
-    // Before the handler scope is disposed: what a failed or cancelled attempt staged is discarded on
-    // purpose, so the publishers' unsaved-staged-jobs warning stays quiet for it.
-    private static void MarkHandlerFailed()
-    {
-        if (JobExecutionContext.Current is { } execution)
-        {
-            execution.HandlerFailed = true;
         }
     }
 }

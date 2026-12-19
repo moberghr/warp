@@ -1,10 +1,12 @@
 using System.Runtime.InteropServices;
+using Warp.Core;
 using Warp.Core.Data.Entities;
 using Warp.Core.Entities;
 using Warp.Core.Enums;
 using Warp.Core.Handlers;
 using Warp.Core.Logging;
 using Warp.Core.Notifications;
+using Warp.Core.Services;
 
 namespace Warp.Worker;
 
@@ -49,7 +51,7 @@ internal readonly record struct NeverStartedHandBack(JobLog Log, PendingCancella
         var log = new JobLog
         {
             JobId = job.Id,
-            EventType = "Enqueued",
+            EventType = JobLogEventTypes.Enqueued,
             Timestamp = now,
             Level = "Information",
             Message = Message,
@@ -68,7 +70,7 @@ internal readonly record struct NeverStartedHandBack(JobLog Log, PendingCancella
     /// the host stops, and the relay stops with it (#446).
     /// </summary>
     public static Notification Announcement(Job job) =>
-        new(NotificationKind.JobEnqueued, string.IsNullOrEmpty(job.Queue) ? "default" : job.Queue);
+        new(NotificationKind.JobEnqueued, WarpQueues.OrDefault(job.Queue));
 
     private static bool IsPlainJob(string? type) =>
         type != null && JobTypes.Resolve(type) is { } resolved && !typeof(IMessage).IsAssignableFrom(resolved);

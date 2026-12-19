@@ -108,9 +108,9 @@ internal sealed class DashboardStatsService<TContext> : IDashboardStatsService
         var messagesCompleted = messageStateCounts.Where(x => x.State == State.Completed).Sum(x => x.Count);
         var messagesFailed = messageStateCounts.Where(x => x.State == State.Failed).Sum(x => x.Count);
 
-        var totalSucceeded = await GetCombinedStatValue("stats:succeeded");
-        var totalFailed = await GetCombinedStatValue("stats:failed");
-        var totalDeleted = await GetCombinedStatValue("stats:deleted");
+        var totalSucceeded = await GetCombinedStatValue(OutcomeStatKeys.Succeeded);
+        var totalFailed = await GetCombinedStatValue(OutcomeStatKeys.Failed);
+        var totalDeleted = await GetCombinedStatValue(OutcomeStatKeys.Deleted);
 
         // Records dropped by the lossy pipelines in the last 24h (§8.19/§8.21/§8.27) — a health signal so a
         // saturated recording path is visible in-box, not only on the OTel meter. Windowed (not lifetime) so the
@@ -340,12 +340,12 @@ internal sealed class DashboardStatsService<TContext> : IDashboardStatsService
         var since = _timeProvider.GetUtcNow().UtcDateTime.AddHours(-hours);
 
         var aggregated = await _context.Set<Statistic>()
-            .Where(x => x.Key.StartsWith("stats:succeeded:") || x.Key.StartsWith("stats:failed:"))
+            .Where(x => x.Key.StartsWith(OutcomeStatKeys.SucceededBuckets) || x.Key.StartsWith(OutcomeStatKeys.FailedBuckets))
             .Select(x => new { x.Key, x.Value })
             .ToListAsync();
 
         var pending = await _context.Set<Counter>()
-            .Where(x => x.Key.StartsWith("stats:succeeded:") || x.Key.StartsWith("stats:failed:"))
+            .Where(x => x.Key.StartsWith(OutcomeStatKeys.SucceededBuckets) || x.Key.StartsWith(OutcomeStatKeys.FailedBuckets))
             .GroupBy(x => x.Key)
             .Select(g => new { Key = g.Key, Value = (long)g.Sum(c => c.Value) })
             .ToListAsync();

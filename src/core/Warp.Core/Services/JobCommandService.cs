@@ -48,8 +48,6 @@ public interface IJobCommandService
 internal sealed class JobCommandService<TContext> : IJobCommandService
     where TContext : DbContext
 {
-    private const string StatsRequeued = "stats:requeued";
-    private const string StatsDeleted = "stats:deleted";
     private const int MaxChunkAttempts = 3;
 
     private readonly DbContext _context;
@@ -105,7 +103,7 @@ internal sealed class JobCommandService<TContext> : IJobCommandService
         await _context.Set<JobLog>().AddAsync(new JobLog
         {
             JobId = job.Id,
-            EventType = "CancellationRequested",
+            EventType = JobLogEventTypes.CancellationRequested,
             Timestamp = _timeProvider.GetUtcNow().UtcDateTime,
             Level = "Information",
             Message = $"Cancellation requested for job {job.Id}: it will be marked failed and not retried",
@@ -147,7 +145,7 @@ internal sealed class JobCommandService<TContext> : IJobCommandService
             await _context.Set<JobLog>().AddAsync(new JobLog
             {
                 JobId = job.Id,
-                EventType = "CancellationRequested",
+                EventType = JobLogEventTypes.CancellationRequested,
                 Timestamp = now,
                 Level = "Information",
                 Message = $"Graceful cancellation requested for job {job.Id}",
@@ -160,12 +158,12 @@ internal sealed class JobCommandService<TContext> : IJobCommandService
         job.CurrentState = State.Deleted;
         job.ExpireAt = now.Add(_configuration.JobExpirationTimeout);
 
-        AddStatCounters(StatsDeleted, 1);
+        AddStatCounters(OutcomeStatKeys.Deleted, 1);
 
         await _context.Set<JobLog>().AddAsync(new JobLog
         {
             JobId = job.Id,
-            EventType = "Deleted",
+            EventType = JobLogEventTypes.Deleted,
             Timestamp = now,
             Level = "Information",
             Message = $"Job {job.Id} was deleted",
@@ -242,12 +240,12 @@ internal sealed class JobCommandService<TContext> : IJobCommandService
 
         // One Requeued log row ⇒ one requeue event. The counter must agree with the log exactly, which is
         // why every requeue-writing path counts the rows it actually flipped rather than a separate tally.
-        AddRequeueCounters(OutcomeReasonTokens.For(OutcomeReason.Manual), 1);
+        AddRequeueCounters(OutcomeReason.Manual, 1);
 
         await _context.Set<JobLog>().AddAsync(new JobLog
         {
             JobId = job.Id,
-            EventType = "Requeued",
+            EventType = JobLogEventTypes.Requeued,
             Timestamp = _timeProvider.GetUtcNow().UtcDateTime,
             Level = "Information",
             Message = $"Job {job.Id} was requeued",
@@ -258,7 +256,7 @@ internal sealed class JobCommandService<TContext> : IJobCommandService
         // The always-on meter moves with the DB counter — a manual requeue is one of the two reasons an
         // Otel-only deployment (JobMetricsSink = Otel, no stats: rows) most needs visible after an incident.
         // Post-commit, so the meter never records a requeue a rollback undid.
-        var queue = string.IsNullOrEmpty(job.Queue) ? "default" : job.Queue;
+        var queue = WarpQueues.OrDefault(job.Queue);
         WarpTelemetry.RecordJobRequeued(
             job.Type,
             queue,
@@ -437,7 +435,7 @@ internal sealed class JobCommandService<TContext> : IJobCommandService
                     _context.Set<JobLog>().Add(new JobLog
                     {
                         JobId = id,
-                        EventType = "CancellationRequested",
+                        EventType = JobLogEventTypes.CancellationRequested,
                         Timestamp = now,
                         Level = "Information",
                         Message = $"Graceful cancellation requested for job {id}",
@@ -458,7 +456,7 @@ internal sealed class JobCommandService<TContext> : IJobCommandService
                     _context.Set<JobLog>().Add(new JobLog
                     {
                         JobId = id,
-                        EventType = "Deleted",
+                        EventType = JobLogEventTypes.Deleted,
                         Timestamp = now,
                         Level = "Information",
                         Message = $"Job {id} was deleted",
@@ -472,7 +470,7 @@ internal sealed class JobCommandService<TContext> : IJobCommandService
 
                 // Only the delete is counted, once per job deleted. The source state's counter is NOT rewritten —
                 // those jobs really did succeed / fail, and deleting them afterwards does not un-happen it.
-                AddStatCounters(StatsDeleted, ids.Count);
+                AddStatCounters(OutcomeStatKeys.Deleted, ids.Count);
             }
 
             result.Succeeded += TimesPassed(passed, ids);
@@ -690,7 +688,7 @@ internal sealed class JobCommandService<TContext> : IJobCommandService
         // (Type, Queue) of every row this chunk flips, buffered so the always-on meter fires only
         // after the commit below makes those requeues real.
         var flippedForMeter = new List<(string? Type, string Queue)>();
-        var queueById = requeueable.ToDictionary(x => x.Id, x => string.IsNullOrEmpty(x.Queue) ? "default" : x.Queue);
+        var queueById = requeueable.ToDictionary(x => x.Id, x => WarpQueues.OrDefault(x.Queue));
 
         StartCommand();
         await using var transaction = await _context.Database.BeginTransactionAsync();
@@ -866,18 +864,18 @@ internal sealed class JobCommandService<TContext> : IJobCommandService
         // Count what we actually flipped, from the same in-transaction re-query that writes the logs.
         // ApplyRequeueAccounting's `affected` comes from a different statement and can diverge, so deriving
         // the counter from it would break the one-counter-per-Requeued-log invariant.
-        AddRequeueCounters(OutcomeReasonTokens.For(OutcomeReason.Manual), flipped.Count);
+        AddRequeueCounters(OutcomeReason.Manual, flipped.Count);
 
         foreach (var job in flipped)
         {
             // Buffered for the caller to emit AFTER the chunk's commit — the meter mirrors the counter
             // one-to-one, but must never record a requeue a rollback then undoes.
-            flippedForMeter.Add((job.Type, string.IsNullOrEmpty(job.Queue) ? "default" : job.Queue));
+            flippedForMeter.Add((job.Type, WarpQueues.OrDefault(job.Queue)));
 
             _context.Set<JobLog>().Add(new JobLog
             {
                 JobId = job.Id,
-                EventType = "Requeued",
+                EventType = JobLogEventTypes.Requeued,
                 Timestamp = now,
                 Level = "Information",
                 Message = $"Job {job.Id} was requeued",
@@ -894,10 +892,10 @@ internal sealed class JobCommandService<TContext> : IJobCommandService
     /// event actually happened, so deriving the hour at fold time would misattribute any row that outlived a
     /// tick. All four are append-only: a requeue that later succeeds does not un-count anything.
     /// </remarks>
-    private void AddRequeueCounters(string reason, int count)
+    private void AddRequeueCounters(OutcomeReason reason, int count)
     {
-        AddStatCounters(StatsRequeued, count);
-        AddStatCounters($"{StatsRequeued}-{reason}", count);
+        AddStatCounters(OutcomeStatKeys.Requeued, count);
+        AddStatCounters(OutcomeStatKeys.Reason(OutcomeStatKeys.RequeuedToken, reason), count);
     }
 
     /// <summary>
@@ -912,10 +910,10 @@ internal sealed class JobCommandService<TContext> : IJobCommandService
             return;
         }
 
-        var hourSuffix = _timeProvider.GetUtcNow().UtcDateTime.ToString("yyyy-MM-dd-HH", CultureInfo.InvariantCulture);
+        var hourSuffix = OutcomeStatKeys.HourSuffix(_timeProvider.GetUtcNow().UtcDateTime);
 
         _context.Set<Counter>().Add(new Counter { Key = key, Value = count });
-        _context.Set<Counter>().Add(new Counter { Key = $"{key}:{hourSuffix}", Value = count });
+        _context.Set<Counter>().Add(new Counter { Key = OutcomeStatKeys.Hourly(key, hourSuffix), Value = count });
     }
 
     private static void CollectQueues(Guid[] ids, Dictionary<Guid, string> queueById, int affected, HashSet<string> queues)

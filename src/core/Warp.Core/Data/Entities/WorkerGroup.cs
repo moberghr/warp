@@ -10,7 +10,7 @@ public class WorkerGroup
 
     public int WorkerCount { get; set; }
 
-    public string Queues { get; set; } = "default";
+    public string Queues { get; set; } = WarpQueues.Default;
 
     public double PollingIntervalMs { get; set; } = 1000;
 

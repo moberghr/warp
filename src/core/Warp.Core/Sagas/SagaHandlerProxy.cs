@@ -2,6 +2,7 @@ using Microsoft.EntityFrameworkCore;
 using Warp.Core.Enums;
 using Warp.Core.Handlers;
 using Warp.Core.Logging;
+using Warp.Core.Services;
 
 namespace Warp.Core.Sagas;
 
@@ -126,17 +127,17 @@ internal sealed class SagaHandlerProxy<TSaga, TMessage> : IMessageHandler<TMessa
         if (started || completed)
         {
             var nowUtc = _time.GetUtcNow().UtcDateTime;
-            var hour = nowUtc.ToString("yyyy-MM-dd-HH", System.Globalization.CultureInfo.InvariantCulture);
+            var hour = OutcomeStatKeys.HourSuffix(nowUtc);
             if (started)
             {
-                _store.RecordCounterDelta("stats:saga_started", 1);
-                _store.RecordCounterDelta($"stats:saga_started:{hour}", 1);
+                _store.RecordCounterDelta(OutcomeStatKeys.SagaStarted, 1);
+                _store.RecordCounterDelta(OutcomeStatKeys.Hourly(OutcomeStatKeys.SagaStarted, hour), 1);
             }
 
             if (completed)
             {
-                _store.RecordCounterDelta("stats:saga_completed", 1);
-                _store.RecordCounterDelta($"stats:saga_completed:{hour}", 1);
+                _store.RecordCounterDelta(OutcomeStatKeys.SagaCompleted, 1);
+                _store.RecordCounterDelta(OutcomeStatKeys.Hourly(OutcomeStatKeys.SagaCompleted, hour), 1);
             }
         }
 

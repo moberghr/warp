@@ -6,6 +6,7 @@ using Warp.Core.Enums;
 using Warp.Core.Handlers;
 using Warp.Core.Helper;
 using Warp.Core.NoRestart;
+using Warp.Core.Services;
 
 namespace Warp.Core.Webhooks;
 
@@ -47,7 +48,7 @@ internal static class WebhookExecutorJobs
         context.Set<JobLog>().Add(new JobLog
         {
             JobId = job.Id,
-            EventType = "Created",
+            EventType = JobLogEventTypes.Created,
             Timestamp = now,
             Level = "Information",
             Message = $"Job {job.Id} created by {createdBy} for webhook delivery {deliveryId}",

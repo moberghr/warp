@@ -14,7 +14,7 @@ internal sealed record TopologyJobRow(
     DateTime CreateTime,
     DateTime ScheduleTime,
     string? Application,
-    string Queue = "default");
+    string Queue = WarpQueues.Default);
 
 internal sealed record TopologyParentRow(Guid Id, JobKind Kind, string? Type, string? HandlerType, Guid? ParentJobId);
 

@@ -32,7 +32,7 @@ public class Job
 
     public State CurrentState { get; set; }
 
-    public string Queue { get; set; } = "default";
+    public string Queue { get; set; } = WarpQueues.Default;
 
     public Guid? ParentJobId { get; set; }
 

@@ -11,6 +11,7 @@ using Warp.Core.Events;
 using Warp.Core.Handlers;
 using Warp.Core.Helper;
 using Warp.Core.Notifications;
+using Warp.Core.Services;
 
 namespace Warp.Worker.Services;
 
@@ -129,7 +130,7 @@ internal sealed class MessageRouter<TContext> : IServerTask
                     _context.Set<JobLog>().Add(new JobLog
                     {
                         JobId = message.Id,
-                        EventType = "Failed",
+                        EventType = JobLogEventTypes.Failed,
                         Timestamp = now,
                         Level = "Error",
                         Message = $"Unknown message type: {message.Type}",
@@ -147,7 +148,7 @@ internal sealed class MessageRouter<TContext> : IServerTask
                     _context.Set<JobLog>().Add(new JobLog
                     {
                         JobId = message.Id,
-                        EventType = "Failed",
+                        EventType = JobLogEventTypes.Failed,
                         Timestamp = now,
                         Level = "Error",
                         Message = $"No handlers registered for message type {messageType.Name}",
@@ -180,7 +181,7 @@ internal sealed class MessageRouter<TContext> : IServerTask
                     _context.Set<JobLog>().Add(new JobLog
                     {
                         JobId = job.Id,
-                        EventType = "Created",
+                        EventType = JobLogEventTypes.Created,
                         Timestamp = now,
                         Level = "Information",
                         Message = $"Job {job.Id} created from message {message.Id}",
@@ -197,7 +198,7 @@ internal sealed class MessageRouter<TContext> : IServerTask
                 _context.Set<JobLog>().Add(new JobLog
                 {
                     JobId = message.Id,
-                    EventType = "Routed",
+                    EventType = JobLogEventTypes.Routed,
                     Timestamp = now,
                     Level = "Information",
                     Message = $"Routed to {handlerTypes.Count} handler(s)",
