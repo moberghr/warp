@@ -337,8 +337,8 @@ internal sealed class BridgeListenerService<TContext> : WarpBackgroundService
         }
     }
 
-    // No job exists for an unmappable message, so it becomes an issue of its own (§8.29): grouped per queue, and per
-    // unknown type when the mapper read one. Identity only (§1.2): the reason the mapper gave (never the body), and for
+    // No job exists for an unmappable message, so it becomes an issue of its own (§8.29), grouped per queue: the type
+    // name a sender chose is not part of the identity, so any number of names stays one issue. Identity only (§1.2): the reason the mapper gave (never the body), and for
     // a mapper that threw its exception type and stack frames, never the exception's message, which may quote the body.
     private Task RecordUnmappableAsync(BridgeReceivedMessage message, BridgeMapResult result, Exception? mapperError, CancellationToken ct) =>
         _errors.RecordAsync(
@@ -346,7 +346,7 @@ internal sealed class BridgeListenerService<TContext> : WarpBackgroundService
             {
                 Source = ErrorSource.Bridge,
                 ErrorType = mapperError?.GetType().FullName ?? UnmappableErrorType,
-                Culprit = result.TypeName is { } typeName ? $"{_endpoint.Address} · {typeName}" : _endpoint.Address,
+                Culprit = _endpoint.Address,
                 Message = result.Failure,
                 Stack = mapperError?.StackTrace,
                 TraceId = BridgeTrace.TraceId(message.TraceParent ?? message.Attributes.GetValueOrDefault(BridgeAttributeNames.TraceParent)),

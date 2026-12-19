@@ -130,6 +130,30 @@ public abstract class WebhookAttemptLimitsTestsBase : IntegrationTestBase
         await AssertNoFailedJobsAsync(server);
     }
 
+    [TimedFact]
+    public async Task Send_ClientDefaultsToHttp3OrHigher_RequestStaysOnHttp11OrLower()
+    {
+        // A host may set the warp-webhooks client's defaults; the address check runs where a TCP connection opens.
+        // The attempt builds its own request, whose version and policy the client's defaults do not change.
+        var handler = new VersionRecordingHandler();
+
+        await using var server = await StartServerAsync(
+            _ => { },
+            handler,
+            client =>
+            {
+                client.DefaultRequestVersion = HttpVersion.Version30;
+                client.DefaultVersionPolicy = HttpVersionPolicy.RequestVersionOrHigher;
+            });
+
+        var deliveryId = await SendAsync(server, retrySchedule: []);
+
+        await WaitForDeliveryStatusAsync(server, deliveryId, WebhookDeliveryStatus.Delivered);
+
+        handler.Version.ShouldBe(HttpVersion.Version11);
+        handler.VersionPolicy.ShouldBe(HttpVersionPolicy.RequestVersionOrLower);
+    }
+
     private static CancellationToken Ct => Xunit.TestContext.Current.CancellationToken;
 
     private static async Task<Guid> StageDeliveryAsync(WarpTestServer server, string url)
@@ -158,7 +182,7 @@ public abstract class WebhookAttemptLimitsTestsBase : IntegrationTestBase
         return deliveryId;
     }
 
-    private Task<WarpTestServer> StartServerAsync(Action<WarpServerConfiguration> configure, HttpMessageHandler primaryHandler)
+    private Task<WarpTestServer> StartServerAsync(Action<WarpServerConfiguration> configure, HttpMessageHandler primaryHandler, Action<HttpClient>? configureClient = null)
     {
         return WarpTestServer.StartAsync(
             Fixture,
@@ -171,6 +195,7 @@ public abstract class WebhookAttemptLimitsTestsBase : IntegrationTestBase
             },
             configureServices: services =>
                 services.AddHttpClient(WebhookConstants.AdapterName)
+                    .ConfigureHttpClient(x => configureClient?.Invoke(x))
                     .ConfigurePrimaryHttpMessageHandler(() => primaryHandler));
     }
 
@@ -243,6 +268,22 @@ internal sealed class FixedResponseHandler : HttpMessageHandler
 
     protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = _content() });
+}
+
+/// <summary>Returns 200 and keeps the HTTP version and version policy of the last request it saw.</summary>
+internal sealed class VersionRecordingHandler : HttpMessageHandler
+{
+    public Version? Version { get; private set; }
+
+    public HttpVersionPolicy? VersionPolicy { get; private set; }
+
+    protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+    {
+        Version = request.Version;
+        VersionPolicy = request.VersionPolicy;
+
+        return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK));
+    }
 }
 
 /// <summary>Never produces response headers; completes only when the attempt's token is cancelled.</summary>

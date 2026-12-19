@@ -6,6 +6,8 @@ namespace Warp.Core.Bridging;
 /// <summary>Reads the type from a message attribute and the payload from the body (JSON).</summary>
 public sealed class BridgeTypeAttributeMapper : IBridgeMessageMapper
 {
+    internal const int MaxUnknownTypeNameLength = 128;
+
     private readonly string _attributeName;
     private readonly JsonSerializerOptions _jsonOptions;
     private readonly Dictionary<string, Func<BridgeInboundMessage, string, BridgeMapResult>> _types = new(StringComparer.Ordinal);
@@ -58,8 +60,25 @@ public sealed class BridgeTypeAttributeMapper : IBridgeMessageMapper
             return BridgeMapResult.Unmapped($"no '{_attributeName}' attribute");
         }
 
-        return _types.TryGetValue(typeName, out var map)
-            ? map(message, typeName)
-            : BridgeMapResult.Unmapped($"unknown type '{typeName}'", typeName);
+        if (_types.TryGetValue(typeName, out var map))
+        {
+            return map(message, typeName);
+        }
+
+        var shown = Clean(typeName);
+
+        return BridgeMapResult.Unmapped($"unknown type '{shown}'", shown);
+    }
+
+    // The sender chooses the attribute's text: it reaches a log line and an issue, so it is cut and kept to one line.
+    internal static string Clean(string typeName)
+    {
+        var cut = typeName.Length > MaxUnknownTypeNameLength ? typeName[..MaxUnknownTypeNameLength] : typeName;
+        if (cut.Length < typeName.Length && char.IsHighSurrogate(cut[^1]))
+        {
+            cut = cut[..^1];
+        }
+
+        return string.Concat(cut.Select(x => char.IsControl(x) ? '?' : x));
     }
 }

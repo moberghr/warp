@@ -34,6 +34,16 @@ public class BridgeMapperTests
     }
 
     [TimedFact]
+    public void TypeAttribute_UnknownTypeLongWithLineBreaks_NameCutAndKeptToOneLine()
+    {
+        var result = Mapper.Map(Message("{}", ("Type", "Line\r\nNext" + new string('x', 500))));
+
+        result.TypeName.ShouldNotBeNull().Length.ShouldBe(BridgeTypeAttributeMapper.MaxUnknownTypeNameLength);
+        result.TypeName.ShouldStartWith("Line??Next");
+        result.Failure.ShouldBe($"unknown type '{result.TypeName}'");
+    }
+
+    [TimedFact]
     public void TypeAttribute_BodyNotJson_IsUnmappedWithoutQuotingTheBody()
     {
         var result = Mapper.Map(Message("card 4111111111111111", ("Type", "PurchaseEvent")));

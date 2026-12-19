@@ -22,7 +22,7 @@ Five sources feed one issue list. Each contributes an occurrence when it sees a 
 | **Endpoint** | `Failed` (5xx / unhandled) **and** any **4xx** | 5xx: type + route · 4xx: **status + route** | `TraceId` |
 | **Adapter** | `Failed` only (Throttled / CircuitOpen are expected backpressure, excluded) | exception type + `adapter.operation` | `TraceId` |
 | **Client** | browser `Error` events only | type + **top stack frame** | `TraceId` |
-| **Bridge** | a message a [bridge listener](./bridges.md) could not map (unknown type, a body that won't parse, a mapper or staging that threw); it stays at the broker for its redrive | the queue (and the unknown type name, when the mapper read one) + error type; never the body | the message's `traceparent` |
+| **Bridge** | a message a [bridge listener](./bridges.md) could not map (unknown type, a body that won't parse, a mapper or staging that threw); it stays at the broker for its redrive | the queue + error type (an unknown type name is in the title, not the identity); never the body | the message's `traceparent` |
 
 **Endpoint 4xx** become `status + route` groups (no exception). They're **default-filtered** in the UI (the list shows real errors first; toggle to include them) and **kept off the reliability SLI** — [endpoint observability](./endpoint-observability.md) stays 5xx-only, because "is a member of an issue" is not the same as "counts against the error rate". A `404 /orders/{id}` group is a diagnostic, not an outage.
 
