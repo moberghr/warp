@@ -16,8 +16,8 @@ using Warp.Tests.Fixtures;
 namespace Warp.Tests.Admin;
 
 // The SQL the dashboard's job reads send (rule 6.15 and the large-table fixes): a state the index filters on goes out as a
-// literal, the finished lists order only a bounded window by finish time, the spawned-jobs read is narrowed to the
-// spawner's trace, the worker's current job is read by kind and state, and the status counts are one grouped count.
+// literal, a finished list is ordered by finish time only up to a limit and by create time past it, a page past the
+// end only counts, the spawned-jobs read is narrowed to the spawner's trace, the worker's current job is read by kind and state, and the status counts are one grouped count.
 // Next to each shape, the rows: what the rewritten read returns for ordinary data is what the old one returned.
 [GenerateDatabaseTests]
 public abstract class DashboardJobReadShapeTestsBase : IAsyncLifetime
@@ -37,6 +37,9 @@ public abstract class DashboardJobReadShapeTestsBase : IAsyncLifetime
     [TimedFact]
     public async Task GetJobsList_EveryState_SendsTheStateAsALiteral()
     {
+        // One due job per state, so no list stops after its count.
+        await SaveAsync([.. Enum.GetValues<State>().Select(x => NewJob(x, Noon))]);
+
         foreach (var state in Enum.GetValues<State>())
         {
             var recorder = await ObserveAsync(ctx => Queries(ctx).GetJobsList(new BaseListRequest { Page = 0, PageSize = 20 }, state));
@@ -78,24 +81,61 @@ public abstract class DashboardJobReadShapeTestsBase : IAsyncLifetime
     }
 
     [TimedFact]
-    public async Task GetJobsList_FinishedStatePage_OrdersAWindowOfPageEndPlusTheMargin()
+    public async Task GetJobsList_FinishedListUpToTheLimit_OrdersByFinishTime()
     {
-        var recorder = await ObserveAsync(ctx => Queries(ctx).GetJobsList(new BaseListRequest { Page = 2, PageSize = 20 }, State.Completed));
+        await SaveAsync(NewJob(State.Completed, Noon), NewJob(State.Completed, Noon.AddMinutes(1)));
 
-        // The count reads no job_log; the page orders only the newest skip + take + margin jobs by finish time.
-        var page = recorder.Statements.Single(x => MentionsJobLog(x.Sql));
-        page.Parameters.ShouldContain(60 + JobQueryService<TestContext>.FinishedOrderMargin);
+        var recorder = await ObserveAsync(ctx => Queries(ctx, finishedOrderLimit: 2).GetJobsList(new BaseListRequest { Page = 0, PageSize = 20 }, State.Completed));
+
         recorder.Statements.Count.ShouldBe(2);
+        recorder.Statements.Count(x => MentionsJobLog(x.Sql)).ShouldBe(1, "the page orders by the latest terminal log row");
     }
 
     [TimedFact]
-    public async Task GetFailedJobsByType_Page_OrdersAWindowOfPageEndPlusTheMargin()
+    public async Task GetJobsList_FinishedListPastTheLimit_ReadsNoJobLog()
     {
+        await SaveAsync(NewJob(State.Completed, Noon), NewJob(State.Completed, Noon.AddMinutes(1)), NewJob(State.Completed, Noon.AddMinutes(2)));
+
+        var recorder = await ObserveAsync(ctx => Queries(ctx, finishedOrderLimit: 2).GetJobsList(new BaseListRequest { Page = 0, PageSize = 20 }, State.Completed));
+
+        recorder.Statements.Count.ShouldBe(2);
+        recorder.Statements.ShouldAllBe(x => !MentionsJobLog(x.Sql));
+    }
+
+    [TimedFact]
+    public async Task GetJobsList_FinishedPageAtTheEnd_OnlyCounts()
+    {
+        await SaveAsync(NewJob(State.Completed, Noon), NewJob(State.Completed, Noon.AddMinutes(1)));
+
+        PagedList<JobModel>? page = null;
+        var recorder = await ObserveAsync(async ctx => page = await Queries(ctx).GetJobsList(new BaseListRequest { Page = 1, PageSize = 2 }, State.Completed));
+
+        recorder.Statements.Count.ShouldBe(1, "the count, and no ordering query");
+        page.ShouldNotBeNull();
+        page.Items.ShouldBeEmpty();
+        page.TotalCount.ShouldBe(2);
+        page.PageCount.ShouldBe(1);
+    }
+
+    [TimedFact]
+    public async Task GetFailedJobsByType_PageFarPastTheEnd_OnlyCounts()
+    {
+        await SaveAsync(NewJob(State.Failed, Noon));
+
+        var recorder = await ObserveAsync(ctx => Queries(ctx).GetFailedJobsByType(new BaseListRequest { Page = int.MaxValue, PageSize = 500 }, "Acme.Send"));
+
+        recorder.Statements.Count.ShouldBe(1);
+        recorder.Statements.ShouldAllBe(x => !MentionsJobLog(x.Sql));
+    }
+
+    [TimedFact]
+    public async Task GetFailedJobsByType_UpToTheLimit_OrdersByFinishTime()
+    {
+        await SaveAsync(NewJob(State.Failed, Noon));
+
         var recorder = await ObserveAsync(ctx => Queries(ctx).GetFailedJobsByType(new BaseListRequest { Page = 0, PageSize = 20 }, "Acme.Send"));
 
-        var page = recorder.Statements.Single(x => MentionsJobLog(x.Sql));
-        page.Parameters.ShouldContain(20 + JobQueryService<TestContext>.FinishedOrderMargin);
-        recorder.Statements.Count.ShouldBe(2);
+        recorder.Statements.Count(x => MentionsJobLog(x.Sql)).ShouldBe(1);
     }
 
     [TimedFact]
@@ -177,7 +217,7 @@ public abstract class DashboardJobReadShapeTestsBase : IAsyncLifetime
     public async Task GetJobsList_FinishedJobsOutOfCreateOrder_EveryPageMatchesTheWholeFinishOrder()
     {
         // Arrange: 45 completed jobs a minute apart, each finishing 0 to 9 minutes after it was created, so finish order
-        // and create order differ (by far less than the margin), no two at the same time, plus jobs of other states.
+        // and create order differ, no two at the same time, plus jobs of other states.
         var jobs = Enumerable.Range(0, 45)
             .Select(i => NewJob(State.Completed, Noon.AddMinutes(i)))
             .ToList();
@@ -223,43 +263,64 @@ public abstract class DashboardJobReadShapeTestsBase : IAsyncLifetime
         result.Items.ConvertAll(x => x.Id).ShouldBe([.. finished.OrderByDescending(x => x.At).Select(x => x.Job.Id)]);
     }
 
-    [TimedFact(30_000)]
-    public async Task GetJobsList_JobsOvertakenByTheMarginAndByMore_OnlyTheFirstSortsByItsFinishTime()
+    [TimedFact]
+    public async Task GetJobsList_UpToTheLimit_JobCreatedFirstAndFinishedLastIsFirst()
     {
-        // Arrange: margin + 21 completed jobs, finishing in create order, except the two oldest, which finish last.
-        // The page's window is the newest margin + 20. The second oldest is overtaken by margin + 19 jobs and is the
-        // window's oldest; the oldest is overtaken by margin + 20 and is outside it (the documented limit).
-        var count = JobQueryService<TestContext>.FinishedOrderMargin + 21;
-        var jobs = Enumerable.Range(0, count)
-            .Select(i => NewJob(State.Completed, Noon.AddSeconds(i)))
+        var first = NewJob(State.Completed, Noon);
+        var second = NewJob(State.Completed, Noon.AddMinutes(1));
+        var third = NewJob(State.Completed, Noon.AddMinutes(2));
+        await SaveAsync(first, second, third);
+        await SaveLogsAsync(
+        [
+            TerminalLog(first.Id, nameof(State.Completed), Noon.AddHours(3)),
+            TerminalLog(second.Id, nameof(State.Completed), Noon.AddHours(1)),
+            TerminalLog(third.Id, nameof(State.Completed), Noon.AddHours(2)),
+        ]);
+
+        var page = await Queries(_fixture.CreateContext(), finishedOrderLimit: 3).GetJobsList(new BaseListRequest { Page = 0, PageSize = 20 }, State.Completed);
+
+        page.Items.ConvertAll(x => x.Id).ShouldBe([first.Id, third.Id, second.Id]);
+    }
+
+    [TimedFact]
+    public async Task GetJobsList_PastTheLimit_PagesByCreateTimeDisjointAndComplete()
+    {
+        // Twelve completed jobs whose finish order is the reverse of their create order; the limit is five.
+        var jobs = Enumerable.Range(0, 12)
+            .Select(i => NewJob(State.Completed, Noon.AddMinutes(i)))
             .ToList();
-        var oldest = jobs[0];
-        var secondOldest = jobs[1];
         await SaveAsync([.. jobs]);
-        await SaveLogsAsync(jobs.Select(x =>
-            TerminalLog(
-                x.Id,
-                nameof(State.Completed),
-                FinishTime(x))));
+        await SaveLogsAsync(jobs.Select((x, i) => TerminalLog(x.Id, nameof(State.Completed), Noon.AddHours(12 - i))));
 
-        DateTime FinishTime(Job job)
+        var pages = await ReadPagesAsync(State.Completed, pageSize: 5, pages: 3, finishedOrderLimit: 5);
+
+        pages.ShouldAllBe(x => x.TotalCount == 12);
+        pages[0].Items.Count.ShouldBe(5);
+        pages[1].Items.Count.ShouldBe(5);
+        pages[0].Items.Select(x => x.Id).Intersect(pages[1].Items.Select(x => x.Id)).ShouldBeEmpty();
+        pages.SelectMany(x => x.Items).Select(x => x.Id).ShouldBe(jobs.Select(x => x.Id).Reverse());
+    }
+
+    [TimedFact]
+    public async Task GetJobsList_SameCreateTime_PagesEveryJobExactlyOnceOnBothSidesOfTheLimit()
+    {
+        // Batch children share one create time; equal finish times too, so only the id orders them.
+        var jobs = Enumerable.Range(0, 12)
+            .Select(_ => NewJob(State.Completed, Noon))
+            .ToList();
+        await SaveAsync([.. jobs]);
+        await SaveLogsAsync(jobs.Select(x => TerminalLog(x.Id, nameof(State.Completed), Noon.AddHours(1))));
+
+        foreach (var limit in (int[])[5, 12])
         {
-            if (ReferenceEquals(job, oldest))
-            {
-                return Noon.AddDays(2);
-            }
+            var pages = await ReadPagesAsync(State.Completed, pageSize: 5, pages: 3, finishedOrderLimit: limit);
+            var again = await ReadPagesAsync(State.Completed, pageSize: 5, pages: 3, finishedOrderLimit: limit);
 
-            return ReferenceEquals(job, secondOldest) ? Noon.AddDays(1) : job.CreateTime.AddSeconds(1);
+            var ids = pages.SelectMany(x => x.Items).Select(x => x.Id).ToList();
+            ids.Count.ShouldBe(12, $"limit {limit}");
+            ids.ShouldBe(jobs.Select(x => x.Id), ignoreOrder: true, $"limit {limit}");
+            again.SelectMany(x => x.Items).Select(x => x.Id).ShouldBe(ids, $"limit {limit}: the same order on every read");
         }
-
-        // Act
-        var page = await Queries(_fixture.CreateContext()).GetJobsList(new BaseListRequest { Page = 0, PageSize = 20 }, State.Completed);
-
-        // Assert
-        page.TotalCount.ShouldBe(count);
-        page.Items[0].Id.ShouldBe(secondOldest.Id);
-        page.Items.ShouldNotContain(x => x.Id == oldest.Id);
-        page.Items.Skip(1).Select(x => x.Id).ShouldBe([.. jobs.TakeLast(19).Reverse().Select(x => x.Id)]);
     }
 
     [TimedFact]
@@ -296,7 +357,8 @@ public abstract class DashboardJobReadShapeTestsBase : IAsyncLifetime
         detail.SpawnedJobs.ConvertAll(x => x.Id).ShouldBe([spawned.Id]);
     }
 
-    private static JobQueryService<TestContext> Queries(TestContext ctx) => new(ctx, TimeProvider.System);
+    private static JobQueryService<TestContext> Queries(TestContext ctx, int finishedOrderLimit = JobQueryService<TestContext>.FinishedOrderLimit)
+        => new(ctx, TimeProvider.System, finishedOrderLimit);
 
     private static DashboardStatsService<TestContext> Stats(TestContext ctx, TimeProvider timeProvider) => new(ctx, timeProvider);
 
@@ -326,6 +388,17 @@ public abstract class DashboardJobReadShapeTestsBase : IAsyncLifetime
             Timestamp = at,
             Level = "Information",
         };
+    }
+
+    private async Task<List<PagedList<JobModel>>> ReadPagesAsync(State state, int pageSize, int pages, int finishedOrderLimit)
+    {
+        var read = new List<PagedList<JobModel>>();
+        for (var page = 0; page < pages; page++)
+        {
+            read.Add(await Queries(_fixture.CreateContext(), finishedOrderLimit).GetJobsList(new BaseListRequest { Page = page, PageSize = pageSize }, state));
+        }
+
+        return read;
     }
 
     private static bool Matches(string sql, string pattern) => Regex.IsMatch(sql, pattern, RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));

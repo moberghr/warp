@@ -90,19 +90,22 @@ internal sealed class JobQueryService<TContext> : IJobQueryService
     private const string RetriedTimesPattern = "%\"" + WarpTelemetryAttributes.RetryMetadataRetriedTimesKey + "\"%";
 
     /// <summary>
-    /// How many jobs past the page a finished list orders by finish time (<c>ToFinishedPageAsync</c>): a job
-    /// overtaken by more jobs than this can sort out of place.
+    /// The longest finished list (Completed, Failed, Deleted, failed by type) still ordered by finish time: one job_log
+    /// probe per job in the list. A longer list is ordered by create time (<c>ToFinishedPageAsync</c>).
     /// </summary>
-    internal const int FinishedOrderMargin = 1_000;
+    internal const int FinishedOrderLimit = 10_000;
 
     private readonly DbContext _context;
     private readonly TimeProvider _timeProvider;
+    private readonly int _finishedOrderLimit;
 
-    // The Warp context (rule 2.14): AddWarp passes IWarpContext.Context, which is not a TContext.
-    internal JobQueryService(DbContext context, TimeProvider timeProvider)
+    // The Warp context (rule 2.14): AddWarp passes IWarpContext.Context, which is not a TContext. Tests lower the
+    // finished-order limit instead of seeding past it.
+    internal JobQueryService(DbContext context, TimeProvider timeProvider, int finishedOrderLimit = FinishedOrderLimit)
     {
         _context = context;
         _timeProvider = timeProvider;
+        _finishedOrderLimit = finishedOrderLimit;
     }
 
     public async Task<PagedList<JobModel>> GetJobsList(BaseListRequest request, State state, string? application = null)
@@ -677,47 +680,50 @@ internal sealed class JobQueryService<TContext> : IJobQueryService
             : Jobs().Where(x => x.Type == filter.Type);
     }
 
-    // Orders jobs by latest terminal-event timestamp descending. Translates to
-    // ORDER BY (SELECT MAX(timestamp) FROM job_log WHERE job_id = j.id AND
-    // event_type IN (...)) DESC: one probe of the composite (job_id, event_type, timestamp) index on job_log
-    // PER ROW it orders, so it is only ever applied to a bounded window (ToFinishedPageAsync). Only meaningful
-    // for terminal-state listings (see IsTerminalState) where a terminal log row is guaranteed to exist.
+    // Orders jobs by latest terminal-event timestamp descending, then by id so equal times page stably. Translates to
+    // ORDER BY (SELECT MAX(timestamp) FROM job_log WHERE job_id = j.id AND event_type IN (...)) DESC: one probe of
+    // the composite (job_id, event_type, timestamp) index on job_log PER ROW of the list, so it is only applied to a
+    // list of at most FinishedOrderLimit jobs (ToFinishedPageAsync). Only meaningful for terminal-state listings
+    // (see IsTerminalState) where a terminal log row is guaranteed to exist.
     private IOrderedQueryable<Job> OrderByFinishedTimeDescending(IQueryable<Job> jobs)
     {
-        return jobs.OrderByDescending(x =>
-            _context.Set<JobLog>()
-                .Where(l => l.JobId == x.Id)
-                .Where(l => TerminalEvents.EventTypes.Contains(l.EventType))
-                .Max(l => (DateTime?)l.Timestamp) ?? x.CreateTime);
+        return jobs
+            .OrderByDescending(x =>
+                _context.Set<JobLog>()
+                    .Where(l => l.JobId == x.Id)
+                    .Where(l => TerminalEvents.EventTypes.Contains(l.EventType))
+                    .Max(l => (DateTime?)l.Timestamp) ?? x.CreateTime)
+            .ThenByDescending(x => x.Id);
     }
 
-    // One page of a finished list (Completed, Failed, Deleted), latest finish first, from a bounded window.
+    // One page of a finished list (Completed, Failed, Deleted, failed by type).
     //
-    // Ordering the whole state by finish time costs one job_log probe per job in the state, and the state is the
-    // largest part of the table. So the page reads the newest `skip + take + FinishedOrderMargin` jobs of the state by
-    // create time (a range of the listing index (Kind, CurrentState, CreateTime) that stops at the window), orders
-    // only that window by finish time, and cuts the page from it. The total count is still the whole state's.
-    //
-    // Every page equals the unbounded finish-time order as long as no job of the list was OVERTAKEN by more than
-    // FinishedOrderMargin jobs, i.e. more than that many jobs of the same list were created after it and finished
-    // before it. A job overtaken by more is outside the window of the pages its finish time belongs on: it shows up
-    // only on a deeper page, or on no page at all (it is still in the total and its detail opens). The window grows
-    // with the page, so no page is "beyond the window"; a deeper page costs more, page n about n * take probes more.
+    // Ordering by finish time sorts the WHOLE list (a job_log probe per job), so it is done only while the list holds
+    // at most FinishedOrderLimit jobs: then the order is exact, latest finish first. A longer list is ordered by
+    // create time, newest first, read off the listing index (Kind, CurrentState, CreateTime) with no job_log probe.
+    // Both orders end in Id, so paging never repeats or skips a row while the list does not change. A list's order
+    // switches when it grows past the limit. A page at or past the end returns empty after the count, with no
+    // ordering query.
     private async Task<PagedList<JobModel>> ToFinishedPageAsync(IQueryable<Job> jobs, BaseListRequest request)
     {
         var totalCount = await jobs.CountAsync();
+        var pageCount = (int)Math.Ceiling(totalCount / (double)request.PageSize);
         var skip = PagedListExtensions.SkipFor(request.Page, request.PageSize);
-        var window = (int)Math.Min((long)skip + request.PageSize + FinishedOrderMargin, int.MaxValue);
+        if (skip >= totalCount)
+        {
+            return new PagedList<JobModel>(totalCount, [], pageCount);
+        }
 
-        var newest = OrderByCreateTimeDescending(jobs)
-            .Take(window);
+        var ordered = totalCount <= _finishedOrderLimit
+            ? OrderByFinishedTimeDescending(jobs)
+            : OrderByCreateTimeDescending(jobs).ThenByDescending(x => x.Id);
 
-        var items = await SelectListModel(OrderByFinishedTimeDescending(newest))
+        var items = await SelectListModel(ordered)
             .Skip(skip)
             .Take(request.PageSize)
             .ToListAsync();
 
-        return new PagedList<JobModel>(totalCount, items, (int)Math.Ceiling(totalCount / (double)request.PageSize));
+        return new PagedList<JobModel>(totalCount, items, pageCount);
     }
 
     // Non-terminal-state pages (Enqueued/Processing/Scheduled/Awaiting) never have a
