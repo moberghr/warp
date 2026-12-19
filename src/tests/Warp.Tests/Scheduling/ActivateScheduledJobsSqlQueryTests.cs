@@ -15,6 +15,8 @@ namespace Warp.Tests.Scheduling;
 [GenerateDatabaseTests]
 public abstract class ActivateScheduledJobsSqlQueryTestsBase : IAsyncLifetime
 {
+    private const int Limit = 1000;
+
     private readonly IDatabaseFixture _fixture;
 
     protected ActivateScheduledJobsSqlQueryTestsBase(IDatabaseFixture fixture) => _fixture = fixture;
@@ -32,7 +34,7 @@ public abstract class ActivateScheduledJobsSqlQueryTestsBase : IAsyncLifetime
 
         var queries = TestTasks.QueriesFor(_fixture.CreateContext());
         await using var ctx = _fixture.CreateContext();
-        var returned = await queries.ActivateScheduledJobsAsync(ctx, now, default);
+        var returned = await queries.ActivateScheduledJobsAsync(ctx, now, Limit, default);
 
         returned.ShouldHaveSingleItem();
         returned[0].Id.ShouldBe(jobId);
@@ -57,7 +59,7 @@ public abstract class ActivateScheduledJobsSqlQueryTestsBase : IAsyncLifetime
 
         var queries = TestTasks.QueriesFor(_fixture.CreateContext());
         await using var ctx = _fixture.CreateContext();
-        var returned = await queries.ActivateScheduledJobsAsync(ctx, now, default);
+        var returned = await queries.ActivateScheduledJobsAsync(ctx, now, Limit, default);
 
         returned.ShouldBeEmpty();
 
@@ -71,7 +73,7 @@ public abstract class ActivateScheduledJobsSqlQueryTestsBase : IAsyncLifetime
     {
         var queries = TestTasks.QueriesFor(_fixture.CreateContext());
         await using var ctx = _fixture.CreateContext();
-        var returned = await queries.ActivateScheduledJobsAsync(ctx, DateTime.UtcNow, default);
+        var returned = await queries.ActivateScheduledJobsAsync(ctx, DateTime.UtcNow, Limit, default);
 
         returned.ShouldBeEmpty();
     }
@@ -86,7 +88,7 @@ public abstract class ActivateScheduledJobsSqlQueryTestsBase : IAsyncLifetime
 
         var queries = TestTasks.QueriesFor(_fixture.CreateContext());
         await using var ctx = _fixture.CreateContext();
-        var returned = await queries.ActivateScheduledJobsAsync(ctx, now, default);
+        var returned = await queries.ActivateScheduledJobsAsync(ctx, now, Limit, default);
 
         // The contract returns one entry per ACTIVATED row (not distinct queues) — the
         // caller deduplicates for notification fan-out. Verifying the raw shape here.
@@ -116,7 +118,7 @@ public abstract class ActivateScheduledJobsSqlQueryTestsBase : IAsyncLifetime
 
         var queries = TestTasks.QueriesFor(_fixture.CreateContext());
         await using var actCtx = _fixture.CreateContext();
-        var returned = await queries.ActivateScheduledJobsAsync(actCtx, now, default);
+        var returned = await queries.ActivateScheduledJobsAsync(actCtx, now, Limit, default);
 
         returned.ShouldBeEmpty();
     }
@@ -139,7 +141,7 @@ public abstract class ActivateScheduledJobsSqlQueryTestsBase : IAsyncLifetime
         await using var actCtx = _fixture.CreateContext();
         await using var outerTx = await actCtx.Database.BeginTransactionAsync();
 
-        var returned = await queries.ActivateScheduledJobsAsync(actCtx, now, default);
+        var returned = await queries.ActivateScheduledJobsAsync(actCtx, now, Limit, default);
         returned.ShouldHaveSingleItem();
         returned[0].Queue.ShouldBe("q1");
 
@@ -164,7 +166,7 @@ public abstract class ActivateScheduledJobsSqlQueryTestsBase : IAsyncLifetime
         await using var actCtx = _fixture.CreateContext();
         await using var outerTx = await actCtx.Database.BeginTransactionAsync();
 
-        var returned = await queries.ActivateScheduledJobsAsync(actCtx, now, default);
+        var returned = await queries.ActivateScheduledJobsAsync(actCtx, now, Limit, default);
         returned.ShouldHaveSingleItem();
 
         await outerTx.RollbackAsync();
@@ -183,12 +185,35 @@ public abstract class ActivateScheduledJobsSqlQueryTestsBase : IAsyncLifetime
         var queries = TestTasks.QueriesFor(_fixture.CreateContext());
 
         await using var ctx1 = _fixture.CreateContext();
-        var first = await queries.ActivateScheduledJobsAsync(ctx1, now, default);
+        var first = await queries.ActivateScheduledJobsAsync(ctx1, now, Limit, default);
         first.Count.ShouldBe(1);
 
         await using var ctx2 = _fixture.CreateContext();
-        var second = await queries.ActivateScheduledJobsAsync(ctx2, now, default);
+        var second = await queries.ActivateScheduledJobsAsync(ctx2, now, Limit, default);
         second.ShouldBeEmpty();
+    }
+
+    [TimedFact]
+    public async Task ActivateScheduledJobsAsync_MoreDueRowsThanTheLimit_FlipsOnlyTheOldestUpToTheLimit()
+    {
+        // Seeded newest first, so insertion order (and a time-ordered id) cannot stand in for ScheduleTime order.
+        var now = DateTime.UtcNow;
+        var newest = await SeedScheduledJobAsync("q1", scheduleTime: now.AddMinutes(-1));
+        var middle = await SeedScheduledJobAsync("q1", scheduleTime: now.AddMinutes(-2));
+        var oldest = await SeedScheduledJobAsync("q1", scheduleTime: now.AddMinutes(-3));
+
+        var queries = TestTasks.QueriesFor(_fixture.CreateContext());
+        await using var ctx = _fixture.CreateContext();
+        var returned = await queries.ActivateScheduledJobsAsync(ctx, now, 2, default);
+
+        returned.Select(x => x.Id).ShouldBe([oldest, middle], ignoreOrder: true);
+        await using var readCtx = _fixture.CreateContext();
+        var stillScheduled = await readCtx.Set<Job>()
+            .AsNoTracking()
+            .Where(x => x.CurrentState == State.Scheduled)
+            .Select(x => x.Id)
+            .ToListAsync();
+        stillScheduled.ShouldBe([newest]);
     }
 
     private async Task<Guid> SeedScheduledJobAsync(string queue, DateTime scheduleTime)

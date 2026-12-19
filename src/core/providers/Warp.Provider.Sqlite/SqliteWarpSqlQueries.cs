@@ -201,11 +201,17 @@ internal sealed class SqliteWarpSqlQueries<TContext> : IWarpSqlQueries<TContext>
             RETURNING {id} AS ""Id"", {cancellation} AS ""Mode""";
 
         // Flips due Scheduled rows to Enqueued and returns (Id, Queue, ScheduleTime); ScheduleTime is unchanged.
+        // At most @limit rows a pass, oldest ScheduleTime first (rule 2.8), as on the other providers.
         _activateScheduledJobsSql = $@"
             UPDATE {table}
             SET {state} = {(int)State.Enqueued}
-            WHERE {state} = {(int)State.Scheduled}
-              AND {schedule} <= @now
+            WHERE {id} IN (
+                SELECT {id}
+                FROM {table}
+                WHERE {state} = {(int)State.Scheduled}
+                  AND {schedule} <= @now
+                ORDER BY {schedule}
+                LIMIT @limit)
             RETURNING {id}, {queue}, {schedule}";
 
         // The heartbeat: four statements in one transaction (HeartbeatAsync), where the other providers fold them into
@@ -395,6 +401,7 @@ internal sealed class SqliteWarpSqlQueries<TContext> : IWarpSqlQueries<TContext>
     public async Task<List<(Guid Id, string Queue, DateTime ScheduleTime)>> ActivateScheduledJobsAsync(
         DbContext context,
         DateTime now,
+        int limit,
         CancellationToken ct)
     {
         var activated = new List<(Guid Id, string Queue, DateTime ScheduleTime)>();
@@ -403,7 +410,7 @@ internal sealed class SqliteWarpSqlQueries<TContext> : IWarpSqlQueries<TContext>
             raw => ReadAsync(
                 raw,
                 _activateScheduledJobsSql,
-                [Parameter("@now", now)],
+                [Parameter("@now", now), Parameter("@limit", limit)],
                 x => activated.Add((x.GetGuid(0), x.GetString(1), Utc(x.GetDateTime(2)))),
                 ct),
             ct);

@@ -133,8 +133,9 @@ public class WarpServerConfiguration : WarpConfiguration
     }
 
     /// <summary>
-    /// Upper bound on how many rows <see cref="Services.MessageRouter{TContext}"/> and
-    /// <see cref="Services.Orchestrator{TContext}"/> process in a single ExecuteAsync call.
+    /// Upper bound on how many rows <see cref="Services.MessageRouter{TContext}"/>,
+    /// <see cref="Services.Orchestrator{TContext}"/> and <c>ScheduledJobActivation</c> (oldest
+    /// <c>ScheduleTime</c> first) process in a single ExecuteAsync call.
     /// When the limit is hit the task returns and the host re-ticks immediately (RerunImmediately
     /// = true) — bounded latency keeps cancellation responsive and prevents one server from
     /// hogging the lock through a huge backlog. The trade-off is multi-server fairness: a larger

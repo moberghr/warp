@@ -122,10 +122,17 @@ public interface IWarpSqlQueries<TContext>
     /// run. Caller deduplicates queues to fire one <c>JobEnqueued</c> notification per distinct
     /// queue, and writes one <c>Activated</c> <see cref="JobLog"/> per Id so operators have a
     /// per-row trail of the Scheduled→Enqueued transition.
+    /// <para>
+    /// Flips at most <paramref name="limit"/> rows, the oldest <c>ScheduleTime</c> first, so one pass is a
+    /// bounded transaction however many rows fell due together; a caller that gets <paramref name="limit"/>
+    /// rows back runs again for the rest (rule 2.8). A due row another transaction holds locked is skipped
+    /// and taken by a later pass.
+    /// </para>
     /// </summary>
     Task<List<(Guid Id, string Queue, DateTime ScheduleTime)>> ActivateScheduledJobsAsync(
         DbContext context,
         DateTime now,
+        int limit,
         CancellationToken ct);
 
     /// <summary>
