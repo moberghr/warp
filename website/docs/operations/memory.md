@@ -113,11 +113,25 @@ A collection suspends every managed thread of the process while it runs, the thr
 included. That suits a dedicated worker service better than a process that also serves requests; in such a process,
 choose a long `CollectWhenIdleAfter`, or leave it off.
 
-Each collection logs one line at `Debug` under the category `Warp.Worker.Services.HeapCollector`:
+The numbers of each collection are in two places, once per idle period; nothing is written for the checks that
+collect nothing, and nothing at all with the setting off:
 
-```text
-Idle collection: heap 412345678 -> 45678901 bytes, committed 520093696 -> 61865984 bytes
-```
+- **The application's log**: one line at `Information` under the category `Warp.Worker.Services.HeapCollector`,
+  in bytes:
+
+  ```text
+  Idle collection: heap 608174080 -> 157286400 bytes, committed 629145600 -> 220200960 bytes
+  ```
+
+- **The server's task log** in the database: one `ServerLog` row for this server with task `IdleCollection`, status
+  `Completed`, the run's duration and the sizes in MB:
+
+  ```text
+  Collected after an idle period: heap 580 MB -> 150 MB, committed 600 MB -> 210 MB
+  ```
+
+  The dashboard API returns these rows at `GET {prefix}/api/servers/{serverId}/logs?taskName=IdleCollection`. The
+  server detail page does not list them: its Server Tasks section shows the cluster-wide tasks only.
 
 - **heap**: before, the bytes the runtime counts as allocated at that moment (`GC.GetTotalMemory(false)`); after,
   the heap size the collection left (`GCMemoryInfo.HeapSizeBytes`).

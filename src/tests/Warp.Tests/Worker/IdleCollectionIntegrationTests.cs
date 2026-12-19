@@ -67,6 +67,11 @@ public abstract class IdleCollectionIntegrationTestsBase : IntegrationTestBase
     {
         public TaskCompletionSource<bool> Collected { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        public void Collect() => Collected.TrySetResult(true);
+        public HeapCollection Collect()
+        {
+            Collected.TrySetResult(true);
+
+            return new HeapCollection(2, 1, 4, 3);
+        }
     }
 }

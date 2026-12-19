@@ -4,7 +4,8 @@ namespace Warp.Worker.Services;
 
 /// <summary>
 /// One full, blocking, compacting collection that asks the runtime to decommit as much memory as it can
-/// (<see cref="GCCollectionMode.Aggressive"/>), with one Debug line giving the heap before and after.
+/// (<see cref="GCCollectionMode.Aggressive"/>), with one Information line giving the heap before and after: one
+/// line per idle period, never a periodic one.
 /// </summary>
 internal sealed class HeapCollector : IHeapCollector
 {
@@ -12,9 +13,10 @@ internal sealed class HeapCollector : IHeapCollector
 
     public HeapCollector(ILogger<HeapCollector> logger) => _logger = logger;
 
-    public void Collect()
+    public HeapCollection Collect()
     {
-        // Before: what the runtime counts as allocated now, and the committed bytes its last collection left.
+        // Before: what the runtime counts as allocated now, and the committed bytes as it last reported them
+        // (GetGCMemoryInfo describes the last collection).
         var heapBefore = GC.GetTotalMemory(forceFullCollection: false);
         var committedBefore = GC.GetGCMemoryInfo().TotalCommittedBytes;
 
@@ -24,11 +26,14 @@ internal sealed class HeapCollector : IHeapCollector
 #pragma warning restore S1215
 
         var after = GC.GetGCMemoryInfo();
-        _logger.LogDebug(
-            "Idle collection: heap {HeapBefore} -> {HeapAfter} bytes, committed {CommittedBefore} -> {CommittedAfter} bytes",
-            heapBefore,
-            after.HeapSizeBytes,
-            committedBefore,
-            after.TotalCommittedBytes);
+        var collection = new HeapCollection(heapBefore, after.HeapSizeBytes, committedBefore, after.TotalCommittedBytes);
+        _logger.LogInformation(
+            "Idle collection: heap {HeapBeforeBytes} -> {HeapAfterBytes} bytes, committed {CommittedBeforeBytes} -> {CommittedAfterBytes} bytes",
+            collection.HeapBeforeBytes,
+            collection.HeapAfterBytes,
+            collection.CommittedBeforeBytes,
+            collection.CommittedAfterBytes);
+
+        return collection;
     }
 }

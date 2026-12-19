@@ -43,12 +43,15 @@ internal sealed class IdleCollection
         _after = after;
     }
 
-    /// <summary>Collects if the server has been idle long enough since jobs last ran; returns whether it did.</summary>
-    public bool Check()
+    /// <summary>
+    /// Collects if the server has been idle long enough since jobs last ran, and returns what the collection did;
+    /// null when it did not collect.
+    /// </summary>
+    public HeapCollection? Check()
     {
         if (_after is not { } after)
         {
-            return false;
+            return null;
         }
 
         if (_jobsRunning())
@@ -56,24 +59,23 @@ internal sealed class IdleCollection
             _ranSinceCollection = true;
             _idleSince = null;
 
-            return false;
+            return null;
         }
 
         if (!_ranSinceCollection)
         {
-            return false;
+            return null;
         }
 
         _idleSince ??= _time.GetTimestamp();
         if (_time.GetElapsedTime(_idleSince.Value) < after)
         {
-            return false;
+            return null;
         }
 
         _ranSinceCollection = false;
         _idleSince = null;
-        _collector.Collect();
 
-        return true;
+        return _collector.Collect();
     }
 }

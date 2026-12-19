@@ -59,7 +59,7 @@ See [Limits](./features/client-observability.md#limits).
 
 ### Workers: collect after a burst
 
-- **`CollectWhenIdleAfter`** (off by default): a server that has run jobs and then has had none running for that long runs one full, compacting garbage collection that asks the runtime to give memory back, then nothing more until jobs run again. Every worker group, both worker modes; never on a server without a worker. The collection pauses the whole process, so it suits a dedicated worker service. See [Collecting when idle](./operations/memory.md#collecting-when-idle).
+- **`CollectWhenIdleAfter`** (off by default): a server that has run jobs and then has had none running for that long runs one full, compacting garbage collection that asks the runtime to give memory back, then nothing more until jobs run again. Every worker group, both worker modes; never on a server without a worker. The collection pauses the whole process, so it suits a dedicated worker service. Each collection's heap and committed sizes, before and after, go to one Information log line and one server task log row (`IdleCollection`); nothing is recorded for the checks in between. See [Collecting when idle](./operations/memory.md#collecting-when-idle).
 
 ### Fixes
 

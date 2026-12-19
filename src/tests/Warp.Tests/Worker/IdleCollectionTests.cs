@@ -16,6 +16,8 @@ namespace Warp.Tests.Worker;
 [Trait("Category", "NoDb")]
 public class IdleCollectionTests
 {
+    private const long Megabyte = 1024 * 1024;
+
     private static readonly TimeSpan After = TimeSpan.FromMinutes(1);
 
     private readonly FakeTimeProvider _time = new();
@@ -32,7 +34,7 @@ public class IdleCollectionTests
         _time.Advance(After);
         var collected = collection.Check();
 
-        collected.ShouldBeTrue();
+        collected.ShouldBe(CountingCollector.Result);
         _collector.Count.ShouldBe(1);
     }
 
@@ -142,6 +144,42 @@ public class IdleCollectionTests
     }
 
     [TimedFact]
+    public void Describe_HeapSizes_ReadsAsMegabytesBeforeAndAfter()
+    {
+        var collection = new HeapCollection((580 * Megabyte) + 1000, 150 * Megabyte, 600 * Megabyte, (210 * Megabyte) - 1000);
+
+        var message = collection.Describe();
+
+        message.ShouldBe("Collected after an idle period: heap 580 MB -> 150 MB, committed 600 MB -> 210 MB");
+    }
+
+    [TimedFact]
+    public async Task ExecuteAsync_RunThatCollected_ReturnsTheHeapSizes()
+    {
+        var collection = Create();
+        RunAJob(collection);
+        collection.Check();
+        _time.Advance(After);
+        var task = CreateTask(collection);
+
+        var message = await task.ExecuteAsync(Xunit.TestContext.Current.CancellationToken);
+
+        message.ShouldBe("Collected after an idle period: heap 580 MB -> 150 MB, committed 600 MB -> 210 MB");
+    }
+
+    [TimedFact]
+    public async Task ExecuteAsync_CheckThatCollectedNothing_ReturnsNull()
+    {
+        var collection = Create();
+        RunAJob(collection);
+        var task = CreateTask(collection);
+
+        var message = await task.ExecuteAsync(Xunit.TestContext.Current.CancellationToken);
+
+        message.ShouldBeNull();
+    }
+
+    [TimedFact]
     public void DefaultInterval_SettingOff_IsNull()
     {
         var task = new IdleCollectionTask(
@@ -220,6 +258,9 @@ public class IdleCollectionTests
             NullLogger.Instance);
     }
 
+    private static IdleCollectionTask CreateTask(IdleCollection collection) =>
+        new(collection, Microsoft.Extensions.Options.Options.Create(new WarpServerConfiguration { CollectWhenIdleAfter = After }));
+
     private IdleCollection Create() => new(() => _running, _collector, _time, After);
 
     // A job seen running by one check, then finished.
@@ -232,8 +273,15 @@ public class IdleCollectionTests
 
     private sealed class CountingCollector : IHeapCollector
     {
+        public static readonly HeapCollection Result = new(580 * Megabyte, 150 * Megabyte, 600 * Megabyte, 210 * Megabyte);
+
         public int Count { get; private set; }
 
-        public void Collect() => Count++;
+        public HeapCollection Collect()
+        {
+            Count++;
+
+            return Result;
+        }
     }
 }

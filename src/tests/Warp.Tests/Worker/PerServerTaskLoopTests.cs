@@ -1,18 +1,21 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Time.Testing;
 using Shouldly;
 using Warp.Core;
 using Warp.Core.Data.Entities;
 using Warp.Tests.Fixtures;
 using Warp.Tests.Helpers;
+using Warp.Worker;
 using Warp.Worker.Services;
 
 namespace Warp.Tests.Worker;
 
 // The loop for a task every server runs for itself (the heartbeat), outside the lease scheduler (rule
 // 6.23): a run that succeeds writes nothing, a failure leaves a ServerLog row with the task's name, and
-// a signal ends the interval wait at once.
+// a signal ends the interval wait at once. The idle collection, which logs on success, records only a run that
+// collected.
 [GenerateDatabaseTests]
 public abstract class PerServerTaskLoopTestsBase : IAsyncLifetime
 {
@@ -67,6 +70,52 @@ public abstract class PerServerTaskLoopTestsBase : IAsyncLifetime
         log.TaskName.ShouldBe(StubTask.TaskName);
         log.Status.ShouldBe("Failed");
         log.Message.ShouldBe("database unreachable");
+    }
+
+    [TimedFact]
+    public async Task RunOnceAsync_IdleCollectionCollected_RecordsOneRowWithTheHeapSizes()
+    {
+        var serverId = await SeedServerAsync();
+        var time = new FakeTimeProvider();
+        var running = true;
+        var collection = new IdleCollection(() => running, new FixedCollector(), time, TimeSpan.FromMinutes(1));
+        using var loop = BuildLoop(IdleTask(collection), TimeSpan.Zero, serverId);
+        await loop.RunOnceAsync(Ct);
+        running = false;
+        await loop.RunOnceAsync(Ct);
+        time.Advance(TimeSpan.FromMinutes(1));
+
+        // Act
+        await loop.RunOnceAsync(Ct);
+
+        // Assert
+        await using var ctx = _fixture.CreateContext();
+        var log = await ctx.Set<ServerLog>().AsNoTracking().SingleAsync(Ct);
+        log.TaskName.ShouldBe("IdleCollection");
+        log.Status.ShouldBe("Completed");
+        log.Message.ShouldBe("Collected after an idle period: heap 580 MB -> 150 MB, committed 600 MB -> 210 MB");
+    }
+
+    [TimedFact]
+    public async Task RunOnceAsync_IdleCollectionCheckedWithoutCollecting_RecordsNothing()
+    {
+        var serverId = await SeedServerAsync();
+        var time = new FakeTimeProvider();
+        var running = true;
+        var collection = new IdleCollection(() => running, new FixedCollector(), time, TimeSpan.FromMinutes(1));
+        using var loop = BuildLoop(IdleTask(collection), TimeSpan.Zero, serverId);
+
+        // Act: checks while a job runs, then idle checks short of the setting.
+        await loop.RunOnceAsync(Ct);
+        await loop.RunOnceAsync(Ct);
+        running = false;
+        await loop.RunOnceAsync(Ct);
+        time.Advance(TimeSpan.FromSeconds(30));
+        await loop.RunOnceAsync(Ct);
+
+        // Assert
+        await using var ctx = _fixture.CreateContext();
+        (await ctx.Set<ServerLog>().CountAsync(Ct)).ShouldBe(0);
     }
 
     [TimedFact]
@@ -131,7 +180,20 @@ public abstract class PerServerTaskLoopTestsBase : IAsyncLifetime
         await Should.NotThrowAsync(running.WaitAsync(TimeSpan.FromSeconds(5), Ct));
     }
 
-    private PerServerTaskLoop<TestContext> BuildLoop(StubTask task, TimeSpan signalInterval, Guid? serverId = null)
+    private static IdleCollectionTask IdleTask(IdleCollection collection) =>
+        new(collection, Microsoft.Extensions.Options.Options.Create(new WarpServerConfiguration { CollectWhenIdleAfter = TimeSpan.FromMinutes(1) }));
+
+    private async Task<Guid> SeedServerAsync()
+    {
+        var serverId = Guid.NewGuid();
+        await using var seed = _fixture.CreateContext();
+        seed.Set<Server>().Add(new Server { Id = serverId, StartedTime = DateTime.UtcNow, LastHeartbeatTime = DateTime.UtcNow });
+        await seed.SaveChangesAsync(Ct);
+
+        return serverId;
+    }
+
+    private PerServerTaskLoop<TestContext> BuildLoop(IServerTask task, TimeSpan signalInterval, Guid? serverId = null)
     {
         var services = new ServiceCollection();
         services.AddScoped(_ => _fixture.CreateContext());
@@ -148,6 +210,13 @@ public abstract class PerServerTaskLoopTestsBase : IAsyncLifetime
             serverId ?? Guid.NewGuid(),
             NullLogger.Instance,
             signalInterval);
+    }
+
+    private sealed class FixedCollector : IHeapCollector
+    {
+        private const long Megabyte = 1024 * 1024;
+
+        public HeapCollection Collect() => new(580 * Megabyte, 150 * Megabyte, 600 * Megabyte, 210 * Megabyte);
     }
 
     private sealed class StubTask(Func<CancellationToken, Task<string?>> body, TimeSpan? interval = null) : IServerTask

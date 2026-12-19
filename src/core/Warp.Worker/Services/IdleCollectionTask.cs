@@ -7,6 +7,11 @@ namespace Warp.Worker.Services;
 /// <see cref="PerServerTaskLoop{TContext}"/>). Registered only with a worker and
 /// <see cref="WarpServerConfiguration.CollectWhenIdleAfter"/> set. No database work: the runner opens no
 /// transaction for a task without a lock key.
+/// <para>
+/// A run that collected returns the heap sizes as its message, and <see cref="LogOnSuccess"/> makes the loop record
+/// it as a <c>ServerLog</c> row (task <c>IdleCollection</c>, status <c>Completed</c>). The checks that collect
+/// nothing return null, so they record nothing: one row per idle period, never one per check.
+/// </para>
 /// </summary>
 internal sealed class IdleCollectionTask : IServerTask
 {
@@ -29,10 +34,10 @@ internal sealed class IdleCollectionTask : IServerTask
 
     public bool RerunImmediately => false;
 
-    public bool LogOnSuccess => false;
+    public bool LogOnSuccess => true;
 
     public bool LocksWithTransaction => false;
 
     public Task<string?> ExecuteAsync(CancellationToken ct) =>
-        Task.FromResult(_collection.Check() ? "Collected after an idle period" : null);
+        Task.FromResult(_collection.Check()?.Describe());
 }
