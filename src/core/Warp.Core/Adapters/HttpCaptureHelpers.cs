@@ -5,7 +5,7 @@ namespace Warp.Core.Adapters;
 
 /// <summary>
 /// Capture primitives shared by Core-resident adapter callers (currently the webhook executor): decide
-/// whether a tier captures for a given outcome, redact a header set against a denylist, and truncate a
+/// whether a tier captures for a given outcome and truncate a
 /// captured value to a byte budget on a UTF-8 boundary (§1.2). Mirrors the byte-exact logic the
 /// <c>Warp.Adapters.Http</c> <c>WarpAdapterHandler</c> applies for the auto-recording HTTP path; a caller
 /// that owns its request/response (no downstream to preserve) feeds already-redacted/truncated values into
@@ -21,21 +21,6 @@ internal static class HttpCaptureHelpers
         CaptureMode.OnFailure => isFailure,
         _ => false,
     };
-
-    public static string RedactHeaders(
-        IEnumerable<KeyValuePair<string, IEnumerable<string>>> headers,
-        ISet<string> redacted,
-        int maxBytes)
-    {
-        var builder = new StringBuilder();
-        foreach (var header in headers)
-        {
-            var value = redacted.Contains(header.Key) ? "***" : string.Join(", ", header.Value);
-            builder.Append(header.Key).Append(": ").Append(value).Append('\n');
-        }
-
-        return TruncateToBytes(builder.ToString().TrimEnd('\n'), maxBytes);
-    }
 
     public static string TruncateToBytes(string value, int maxBytes)
     {

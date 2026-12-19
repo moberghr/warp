@@ -660,7 +660,7 @@ internal sealed class ExecuteWebhookDeliveryHandler<TContext> : IJobHandler<Exec
 
         if (HttpCaptureHelpers.ShouldCapture(recording.CaptureHeaders, isFailure))
         {
-            scope.SetResponseHeaders(HttpCaptureHelpers.RedactHeaders(AllHeaders(response.Headers, response.Content?.Headers), recording.RedactedHeaders, recording.MaxCapturedHeaderSize));
+            scope.SetResponseHeaders(CapturedHeaderRedaction.Redact(AllHeaders(response.Headers, response.Content?.Headers), recording.RedactedHeaders, recording.MaxCapturedHeaderSize));
         }
 
         if (response.Content is not null && HttpCaptureHelpers.ShouldCapture(recording.CaptureResponseBodies, isFailure))

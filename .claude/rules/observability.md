@@ -30,7 +30,7 @@ paths:
 - **Durable metrics go `Counter` → `CounterAggregator` → `Statistic`** (worker path: `WarpCounterBuffer`, §6.2) so counts/error-rate/latency survive raw-row cleanup. Never write `Statistic` from a hot path.
 - **Counter-key namespaces are disjoint by first segment** (`adapter-app`, `endpoint-app`, `jobstat`/`jobstat-app`, `qwait`/`qwait-app`, `qbacklog`, `clientevent`/`clientevent-app`, `clientreject`, `errorgroup`/`errorgroup-app`, `warpsys`, `deadline`): add new slices under a NEW prefix, never change an existing key.
 - **Cardinality guards on anything unbounded** collapse overflow to `{other}`, warn once, and never put a raw value in a report (§1.2). Client-sent values are never trusted bounded.
-- **PII (§1.2):** captured bodies/headers are opt-in per tier (`None`/`OnFailure`/`Always`), truncated and passed through the user-owned `RedactedHeaders` denylist; never log captured content at Info+.
+- **PII (§1.2):** captured bodies/headers are opt-in per tier (`None`/`OnFailure`/`Always`), truncated and passed through the `RedactedHeaders` denylist plus the fixed name parts of `CapturedHeaderRedaction` (one helper for adapters, endpoints and webhook responses); never log captured content at Info+.
 - **Worker hot path untouched (§0.2/§6.1)** — at most an in-memory increment/meter at an existing finalization site, in BOTH worker modes (§8.33).
 - **Dashboard nav flags** (`GET {prefix}/api/addons`) key on presence markers registered regardless of sink.
 

@@ -97,9 +97,11 @@ public sealed class WarpEndpointObservabilityOptions
     public Action<HttpContext, IDictionary<string, string>>? Enrich { get; set; }
 
     /// <summary>
-    /// Case-insensitive header denylist whose values are stored as <c>***</c> when headers are captured.
-    /// Fully user-owned (§1.2): prepopulated with the common credential-bearing headers; callers may
-    /// <c>Add</c>/<c>Remove</c>/<c>Clear</c> freely.
+    /// Case-insensitive header denylist whose values are stored as <c>***</c> when headers are captured
+    /// (§1.2): prepopulated with the common credential-bearing headers; callers may <c>Add</c>/<c>Remove</c>/<c>Clear</c>
+    /// it. Whatever the set holds, a header whose name contains <c>authorization</c>, <c>token</c>, <c>secret</c>,
+    /// <c>key</c>, <c>password</c>, <c>signature</c>, <c>cookie</c> or <c>credential</c> (ignoring case) is stored as
+    /// <c>***</c> too.
     /// </summary>
     public ISet<string> RedactedHeaders { get; } = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
     {
