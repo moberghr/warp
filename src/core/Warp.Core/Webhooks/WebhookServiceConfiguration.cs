@@ -147,7 +147,9 @@ public sealed class WarpWebhookOptions
     /// read, like the names in <see cref="RedactedHeaders"/>. Defaults to <c>authorization</c>, <c>token</c>,
     /// <c>secret</c>, <c>key</c>, <c>password</c>, <c>signature</c>, <c>cookie</c> and <c>credential</c>, so
     /// <c>X-Auth-Token</c>, <c>Api-Key</c> or <c>X-Webhook-Secret</c> are hidden without being listed. Add or
-    /// <c>Clear</c> it like <see cref="RedactedHeaders"/>.
+    /// <c>Clear</c> it like <see cref="RedactedHeaders"/>. Applies per process, in two places: reads, where the
+    /// dashboard runs, and the captured response headers of an attempt, where attempts run. Set it on every process
+    /// that executes webhook attempts as well as where the dashboard runs.
     /// </summary>
     public ISet<string> RedactedHeaderNameParts { get; } = new HashSet<string>(WebhookReadRedaction.DefaultNameParts, StringComparer.OrdinalIgnoreCase);
 

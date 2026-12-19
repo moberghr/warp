@@ -8,7 +8,9 @@ namespace Warp.Core.Webhooks;
 /// What a read of a stored delivery hides: the header names in <see cref="Names"/>, any header whose name contains one of
 /// <see cref="NameParts"/> (both ignoring case), and the user-info, query and fragment of the receiver URL. Set per
 /// process through <see cref="WarpWebhookOptions.RedactedHeaders"/> and <see cref="WarpWebhookOptions.RedactedHeaderNameParts"/>.
-/// Reads only: the executor sends the stored values unchanged.
+/// The executor sends the stored values unchanged, and uses <see cref="NameParts"/> again to hide the response headers
+/// it captures for an attempt, so set the parts on every process that executes webhook attempts as well as where the
+/// dashboard runs.
 /// </summary>
 internal sealed class WebhookReadRedaction
 {

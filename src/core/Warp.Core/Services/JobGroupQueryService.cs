@@ -157,11 +157,12 @@ internal sealed class JobGroupQueryService<TContext> : IJobGroupQueryService
 
         if (!string.IsNullOrEmpty(state))
         {
-            // Any job state, ignoring case; an unknown one is refused rather than read as "every state".
-            if (!Enum.TryParse<State>(state, ignoreCase: true, out var parsed) || !Enum.IsDefined(parsed))
-            {
-                throw new ArgumentException("Unknown job state.", nameof(state));
-            }
+            // One declared state name, ignoring case; anything else is refused rather than read as "every state".
+            // Enum.TryParse alone would also take numbers and comma lists ("Enqueued,Awaiting" reads as 1 | 2).
+            var name = Enum.GetNames<State>()
+                .FirstOrDefault(x => string.Equals(x, state, StringComparison.OrdinalIgnoreCase))
+                ?? throw new ArgumentException("Unknown job state.", nameof(state));
+            var parsed = Enum.Parse<State>(name);
 
             query = query.Where(x => x.CurrentState == parsed);
         }

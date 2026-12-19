@@ -367,9 +367,9 @@ internal static class WarpEndpoints
                 return Results.NotFound();
             }
 
-            if (string.IsNullOrWhiteSpace(name))
+            if (RejectConcurrencyName(name) is { } rejected)
             {
-                return Results.BadRequest();
+                return rejected;
             }
 
             var info = await mgr.GetLimit(name, ct);
@@ -384,14 +384,14 @@ internal static class WarpEndpoints
                 return Results.NotFound();
             }
 
-            if (body is null || string.IsNullOrWhiteSpace(body.Name) || body.Limit < 1)
+            if (body is null || body.Limit < 1)
             {
                 return Results.BadRequest();
             }
 
-            if (body.Name.Length > MaxConcurrencyNameLength)
+            if (RejectConcurrencyName(body.Name) is { } rejected)
             {
-                return Results.BadRequest(new { error = ConcurrencyNameTooLong });
+                return rejected;
             }
 
             await mgr.AddOrUpdateLimit(body.Name, body.Limit, ct);
@@ -407,14 +407,14 @@ internal static class WarpEndpoints
                 return Results.NotFound();
             }
 
-            if (string.IsNullOrWhiteSpace(name) || body is null || body.Limit < 1)
+            if (body is null || body.Limit < 1)
             {
                 return Results.BadRequest();
             }
 
-            if (name.Length > MaxConcurrencyNameLength)
+            if (RejectConcurrencyName(name) is { } rejected)
             {
-                return Results.BadRequest(new { error = ConcurrencyNameTooLong });
+                return rejected;
             }
 
             await mgr.AddOrUpdateLimit(name, body.Limit, ct);
@@ -430,9 +430,9 @@ internal static class WarpEndpoints
                 return Results.NotFound();
             }
 
-            if (string.IsNullOrWhiteSpace(name))
+            if (RejectConcurrencyName(name) is { } rejected)
             {
-                return Results.BadRequest();
+                return rejected;
             }
 
             var removed = await mgr.RemoveLimit(name, ct);
@@ -1522,6 +1522,17 @@ internal static class WarpEndpoints
     // against it. A malformed id, an empty name, and a name no definition matches are all the same
     // answer over HTTP — 404 — so the ArgumentException IRecurringJobService throws for an unknown
     // name (and its normalizer throws for an unusable one) does not surface as a 500.
+    // The manager refuses a name over the column length by throwing; answer 400 before reaching it.
+    private static IResult? RejectConcurrencyName(string? name)
+    {
+        if (string.IsNullOrWhiteSpace(name))
+        {
+            return Results.BadRequest();
+        }
+
+        return name.Length > MaxConcurrencyNameLength ? Results.BadRequest(new { error = ConcurrencyNameTooLong }) : null;
+    }
+
     private static async Task<IResult> RecurringAction(string id, Func<string, Task<IResult>> action)
     {
         var name = UrlSafeId.TryDecode(id);

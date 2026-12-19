@@ -36,10 +36,10 @@ public class BridgeMapperTests
     [TimedFact]
     public void TypeAttribute_UnknownTypeLongWithLineBreaks_NameCutAndKeptToOneLine()
     {
-        var result = Mapper.Map(Message("{}", ("Type", "Line\r\nNext" + new string('x', 500))));
+        var result = Mapper.Map(Message("{}", ("Type", "Line\r\nNext\u2028Para\u2029" + new string('x', 500))));
 
         result.TypeName.ShouldNotBeNull().Length.ShouldBe(BridgeTypeAttributeMapper.MaxUnknownTypeNameLength);
-        result.TypeName.ShouldStartWith("Line??Next");
+        result.TypeName.ShouldStartWith("Line??Next?Para?");
         result.Failure.ShouldBe($"unknown type '{result.TypeName}'");
     }
 

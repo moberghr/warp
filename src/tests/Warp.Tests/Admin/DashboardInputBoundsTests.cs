@@ -78,17 +78,43 @@ public class DashboardInputBoundsTests
         (await response.Content.ReadAsStringAsync(Ct)).ShouldContain("at most 200 characters");
     }
 
-    [TimedTheory]
-    [InlineData("messages")]
-    [InlineData("batches")]
-    public async Task GroupJobs_UnknownState_Returns400WithAMessage(string kind)
+    [TimedFact]
+    public async Task ConcurrencyGet_NameLongerThanTheColumn_Returns400WithAMessage()
     {
-        _groups.Setup(x => x.GetJobGroupJobs(It.IsAny<Guid>(), It.IsAny<BaseListRequest>(), "gone"))
-            .ThrowsAsync(UnknownState("gone"));
         await using var app = await StartAsync();
         using var client = app.GetDashboardTestClient();
 
-        var response = await client.GetAsync($"/warp/api/{kind}/{Guid.NewGuid()}/jobs?page=0&pageSize=20&state=gone", Ct);
+        var response = await client.GetAsync($"/warp/api/concurrency/{new string('n', WarpEndpoints.MaxConcurrencyNameLength + 1)}", Ct);
+
+        response.StatusCode.ShouldBe(HttpStatusCode.BadRequest);
+        (await response.Content.ReadAsStringAsync(Ct)).ShouldContain("at most 200 characters");
+    }
+
+    [TimedFact]
+    public async Task ConcurrencyDelete_NameLongerThanTheColumn_Returns400WithAMessage()
+    {
+        await using var app = await StartAsync();
+        using var client = app.GetDashboardTestClient();
+
+        var response = await client.DeleteAsync($"/warp/api/concurrency/{new string('n', WarpEndpoints.MaxConcurrencyNameLength + 1)}", Ct);
+
+        response.StatusCode.ShouldBe(HttpStatusCode.BadRequest);
+        (await response.Content.ReadAsStringAsync(Ct)).ShouldContain("at most 200 characters");
+    }
+
+    [TimedTheory]
+    [InlineData("messages", "gone")]
+    [InlineData("batches", "gone")]
+    [InlineData("messages", "3")]
+    [InlineData("batches", "Enqueued,Awaiting")]
+    public async Task GroupJobs_NotOneDeclaredStateName_Returns400WithAMessage(string kind, string state)
+    {
+        _groups.Setup(x => x.GetJobGroupJobs(It.IsAny<Guid>(), It.IsAny<BaseListRequest>(), state))
+            .ThrowsAsync(UnknownState(state));
+        await using var app = await StartAsync();
+        using var client = app.GetDashboardTestClient();
+
+        var response = await client.GetAsync($"/warp/api/{kind}/{Guid.NewGuid()}/jobs?page=0&pageSize=20&state={Uri.EscapeDataString(state)}", Ct);
 
         response.StatusCode.ShouldBe(HttpStatusCode.BadRequest);
         (await response.Content.ReadAsStringAsync(Ct)).ShouldContain("Unknown job state");

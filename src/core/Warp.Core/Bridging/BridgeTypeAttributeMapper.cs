@@ -79,6 +79,6 @@ public sealed class BridgeTypeAttributeMapper : IBridgeMessageMapper
             cut = cut[..^1];
         }
 
-        return string.Concat(cut.Select(x => char.IsControl(x) ? '?' : x));
+        return string.Concat(cut.Select(x => char.IsControl(x) || x is '\u2028' or '\u2029' ? '?' : x));
     }
 }

@@ -518,8 +518,11 @@ public abstract class JobGroupQueryServiceTestsBase : IAsyncLifetime
         result.Items.ShouldHaveSingleItem().CurrentState.ShouldBe(expected);
     }
 
-    [TimedFact]
-    public async Task GetJobGroupJobs_UnknownState_Throws()
+    [TimedTheory]
+    [InlineData("gone")]
+    [InlineData("3")]
+    [InlineData("Enqueued,Awaiting")]
+    public async Task GetJobGroupJobs_NotOneDeclaredStateName_Throws(string state)
     {
         var batch = NewJob(JobKind.Batch, State.Processing, Now);
         var ctx = _fixture.CreateContext();
@@ -529,7 +532,7 @@ public abstract class JobGroupQueryServiceTestsBase : IAsyncLifetime
 
         var svc = new JobGroupQueryService<TestContext>(_fixture.CreateContext());
 
-        await Should.ThrowAsync<ArgumentException>(() => svc.GetJobGroupJobs(batch.Id, Page, "gone"));
+        await Should.ThrowAsync<ArgumentException>(() => svc.GetJobGroupJobs(batch.Id, Page, state));
     }
 
     [TimedFact]
