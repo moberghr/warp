@@ -196,6 +196,12 @@ export function resolveActiveLocation(
 export interface NavCounts {
   /** Unresolved exception groups: what the Issues page lists by default. */
   openIssues: number | null;
+  /**
+   * The shared live job counts (stores/jobCounts) behind the Jobs badge, null while nothing has answered for them. A
+   * job list can answer before /status does, or while it fails, so they do not wait on the statistics.
+   */
+  jobsEnqueued?: number | null;
+  jobsFailed?: number | null;
 }
 
 export const NO_NAV_COUNTS: NavCounts = { openIssues: null };
@@ -216,6 +222,15 @@ export function badgesForItem(
   // Red, like the Unresolved chip on the page it leads to — every one of these is something that broke.
   if (path === '/issues') {
     return { pending: 0, failed: counts.openIssues ?? 0, neutral: null };
+  }
+
+  // Ahead of the stats guard too: a live count a job list wrote is shown before /status has answered, and when it fails.
+  if (path === '/jobs' && (counts.jobsEnqueued != null || counts.jobsFailed != null)) {
+    return {
+      pending: counts.jobsEnqueued ?? stats?.created ?? 0,
+      failed: counts.jobsFailed ?? stats?.failed ?? 0,
+      neutral: null,
+    };
   }
 
   if (!stats) {

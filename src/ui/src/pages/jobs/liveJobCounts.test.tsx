@@ -29,6 +29,7 @@ let heldStatus: (() => void)[] = [];
 let holdEnqueued = false;
 let heldEnqueued: (() => void)[] = [];
 let failNextEnqueued = false;
+let failStatus = false;
 
 function pathOf(config: InternalAxiosRequestConfig) {
   const raw = config.url ?? '';
@@ -49,6 +50,7 @@ beforeEach(() => {
   holdEnqueued = false;
   heldEnqueued = [];
   failNextEnqueued = false;
+  failStatus = false;
   resetJobCountsForTests();
   useDashboardStore.setState({ stats: null });
 
@@ -56,6 +58,10 @@ beforeEach(() => {
   api.defaults.adapter = (config) => {
     const path = pathOf(config);
     if (path === '/status') {
+      if (failStatus) {
+        return Promise.reject({ response: { status: 500, statusText: 'Error', data: {}, headers: {}, config } });
+      }
+
       // What the server counted when the request reached it, not when the test releases the answer.
       const body = { ...getDashboardStats(), created: statusCreated };
       const answer = () => Promise.resolve({ data: body, status: 200, statusText: 'OK', headers: {}, config } as AxiosResponse);
@@ -335,5 +341,18 @@ describe('shared live job counts', () => {
     await waitFor(() => expect(enqueuedRequests).toBe(2));
     await settle();
     expect(enqueuedRequests).toBe(2);
+  });
+
+  it.each([
+    ['still pending', () => { holdStatus = true; }],
+    ['failed', () => { failStatus = true; }],
+  ])('a list that answers while the status is %s sets the sidebar and the header badge', async (_, status) => {
+    status();
+    renderAt('/jobs/enqueued', true);
+
+    expect(await screen.findByText('1305 total')).toBeTruthy();
+    expect(useDashboardStore.getState().stats).toBeNull();
+    await waitFor(() => expect(sidebarBadge('Enqueued').textContent).toBe('1305'));
+    expect(within(screen.getByRole('banner')).getAllByText('1305').length).toBeGreaterThan(0);
   });
 });

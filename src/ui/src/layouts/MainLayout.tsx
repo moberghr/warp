@@ -1,7 +1,7 @@
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { useDashboardStore } from '@/stores/dashboard';
-import { useLiveCount, useLiveStats } from '@/stores/jobCounts';
+import { useJobCountsStore, useLiveCount, useLiveStats } from '@/stores/jobCounts';
 import * as LucideIcons from 'lucide-react';
 import {
   Moon,
@@ -237,9 +237,12 @@ export default function MainLayout({ extensions = [] }: { extensions?: Extension
   // request is five rows and a count, polled, and the dashboard's Open issues card reads the same cache.
   // A failed read renders no badge rather than a zero that claims there is nothing wrong.
   const openIssues = useOpenIssues();
+  // The Jobs badge's live counts, read on their own rather than through `stats`, which is null until /status answers.
+  const liveEnqueued = useLiveCount('enqueued')?.count ?? null;
+  const liveFailed = useLiveCount('failed')?.count ?? null;
   const navCounts = useMemo<NavCounts>(
-    () => ({ openIssues: openIssues.data?.total ?? null }),
-    [openIssues.data?.total]
+    () => ({ openIssues: openIssues.data?.total ?? null, jobsEnqueued: liveEnqueued, jobsFailed: liveFailed }),
+    [openIssues.data?.total, liveEnqueued, liveFailed]
   );
   const outletContext = useMemo<LayoutOutletContext>(() => ({ addons }), [addons]);
 
@@ -787,14 +790,17 @@ function JobsSidebar({
   // The request writes the shared count, which the Retrying list's own answers write too; the badge reads that.
   useRetryingJobsCount(showRetrying && countReady);
   const retrying = useLiveCount('retrying');
+  // Each state's live count on its own, then the status value, then 0: a list that answers before /status (or while
+  // it fails) still sets its badge. `stats` alone would be null then.
+  const live = useJobCountsStore((x) => x.counts);
 
   const sidebarItems = [
-    { to: '/jobs/enqueued', label: 'Enqueued', count: stats?.created ?? 0, color: 'bg-blue-100 text-blue-700 dark:bg-blue-900 dark:text-blue-300' },
-    { to: '/jobs/scheduled', label: 'Scheduled', count: stats?.scheduled ?? 0, color: 'bg-yellow-100 text-yellow-700 dark:bg-yellow-900 dark:text-yellow-300' },
-    { to: '/jobs/processing', label: 'Processing', count: stats?.processing ?? 0, color: 'bg-purple-100 text-purple-700 dark:bg-purple-900 dark:text-purple-300' },
+    { to: '/jobs/enqueued', label: 'Enqueued', count: live.enqueued?.count ?? stats?.created ?? 0, color: 'bg-blue-100 text-blue-700 dark:bg-blue-900 dark:text-blue-300' },
+    { to: '/jobs/scheduled', label: 'Scheduled', count: live.scheduled?.count ?? stats?.scheduled ?? 0, color: 'bg-yellow-100 text-yellow-700 dark:bg-yellow-900 dark:text-yellow-300' },
+    { to: '/jobs/processing', label: 'Processing', count: live.processing?.count ?? stats?.processing ?? 0, color: 'bg-purple-100 text-purple-700 dark:bg-purple-900 dark:text-purple-300' },
     { to: '/jobs/completed', label: 'Completed', count: stats?.completed ?? 0, color: 'bg-green-100 text-green-700 dark:bg-green-900 dark:text-green-300' },
-    { to: '/jobs/failed', label: 'Failed', count: stats?.failed ?? 0, color: 'bg-red-100 text-red-700 dark:bg-red-900 dark:text-red-300' },
-    { to: '/jobs/awaiting', label: 'Awaiting', count: stats?.awaiting ?? 0, color: 'bg-orange-100 text-orange-700 dark:bg-orange-900 dark:text-orange-300' },
+    { to: '/jobs/failed', label: 'Failed', count: live.failed?.count ?? stats?.failed ?? 0, color: 'bg-red-100 text-red-700 dark:bg-red-900 dark:text-red-300' },
+    { to: '/jobs/awaiting', label: 'Awaiting', count: live.awaiting?.count ?? stats?.awaiting ?? 0, color: 'bg-orange-100 text-orange-700 dark:bg-orange-900 dark:text-orange-300' },
     { to: '/jobs/deleted', label: 'Deleted', count: stats?.deleted ?? 0, color: 'bg-gray-100 text-gray-700 dark:bg-gray-900 dark:text-gray-300' },
   ];
 
