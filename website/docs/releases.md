@@ -6,7 +6,7 @@ sidebar_position: 6
 
 ## 10.1.0
 
-*DATE*
+*2026-12-19*
 
 **Tighter defaults for the dashboard, webhooks and browser ingest. No migration, no API removed; six behaviour changes are listed under [Upgrading](#upgrading) with what to do.** A dashboard mapped without a gate now **warns once and checks the host name on loopback connections**. Webhook reads **hide more headers and the URL's query string**, and the header lists are configurable. The browser ingest **counts a caller by network block** and **limits how many new browser issues open per minute**. Every recorded value is **cut to the length its column holds**. A job row is checked to **name a job or message type before its payload is read**.
 
