@@ -221,6 +221,33 @@ public abstract class DashboardQueryShapeTestsBase : IAsyncLifetime
         lease.LeaseExpiresAt.ShouldBeGreaterThan(DateTime.UtcNow);
     }
 
+    [TimedTheory]
+    [InlineData(-1)]
+    [InlineData(0)]
+    public async Task GetLogsAsync_LimitBelowOne_ReadsOneRow(int limit)
+    {
+        var serverId = Guid.NewGuid();
+        await _fixture.SeedServerAsync(serverId, "log-server-1");
+        await SeedDefinitionAsync("LogSvc", ServiceScope.PerServer);
+        await SeedInstanceAsync(serverId, "LogSvc", ServiceScope.PerServer, BackgroundServiceStatus.Running);
+
+        var ctx = _fixture.CreateContext();
+        ctx.Set<BackgroundServiceLog>().AddRange(Enumerable.Range(0, 2).Select(x => new BackgroundServiceLog
+        {
+            ServerId = serverId,
+            ServiceName = "LogSvc",
+            Timestamp = DateTime.UtcNow,
+            Level = LogLevel.Information,
+            Source = BackgroundServiceLogSource.User,
+            Message = $"line {x}",
+        }));
+        await ctx.SaveChangesAsync(Ct);
+
+        var logs = await CreateService().GetLogsAsync("LogSvc", null, null, null, limit, Ct);
+
+        logs.Count.ShouldBe(1);
+    }
+
     [TimedFact]
     public async Task GetLogsAsync_FilterBySource_Lifecycle_OnlyLifecycleRows()
     {

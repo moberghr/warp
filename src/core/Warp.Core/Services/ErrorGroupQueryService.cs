@@ -66,7 +66,7 @@ internal sealed class ErrorGroupQueryService<TContext> : IErrorGroupQueryService
 
         var groups = await query
             .OrderByDescending(x => x.LastSeenAt)
-            .Skip(index * size)
+            .Skip(PagedListExtensions.SkipFor(index, size))
             .Take(size)
             .Select(x =>
                 new

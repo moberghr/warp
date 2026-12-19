@@ -50,6 +50,19 @@ public abstract class ErrorGroupQueryTestsBase : IAsyncLifetime
     }
 
     [TimedFact]
+    public async Task GetGroups_PageFarPastTheEnd_ReturnsAnEmptyPage()
+    {
+        var ctx = _fixture.CreateContext();
+        ctx.Set<ErrorGroup>().Add(Group("fp-job-shop", ErrorSource.Job, ErrorGroupStatus.Unresolved, "shop"));
+        await ctx.SaveChangesAsync(Ct);
+
+        var page = await Service().GetGroups(null, null, null, null, int.MaxValue, 200, Ct);
+
+        page.Total.ShouldBe(1);
+        page.Items.ShouldBeEmpty();
+    }
+
+    [TimedFact]
     public async Task GetGroups_ApplicationFilter_AlsoListsClientIssuesItsFrontendShares()
     {
         // "shared" was first seen by admin-web; shop-web has a stored error of it, as the frontend overview counts it.
