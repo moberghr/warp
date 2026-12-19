@@ -216,6 +216,38 @@ public abstract class ActivateScheduledJobsSqlQueryTestsBase : IAsyncLifetime
         stillScheduled.ShouldBe([newest]);
     }
 
+    [TimedFact]
+    public async Task ActivateScheduledJobsAsync_OldestDueRowHeldByAnotherTransaction_ActivatesTheNextThenTheHeldOneAfterRelease()
+    {
+        SqliteSkip.When(_fixture, "one writer at a time: another transaction's write holds the whole database, so there is no locked row to skip past");
+
+        // A due row a dashboard command holds (RequeueJob, DeleteJob lock it first) must not stall activation:
+        // the pass takes the next due row instead, and the held one on a later pass.
+        var ct = Xunit.TestContext.Current.CancellationToken;
+        var now = DateTime.UtcNow;
+        var oldest = await SeedScheduledJobAsync("q1", scheduleTime: now.AddMinutes(-2));
+        var next = await SeedScheduledJobAsync("q1", scheduleTime: now.AddMinutes(-1));
+
+        await using var holderCtx = _fixture.CreateContext();
+        await holderCtx.Database.OpenConnectionAsync(ct);
+        await using var holderTx = await holderCtx.Database.BeginTransactionAsync(ct);
+        var held = await TestTasks.QueriesFor(holderCtx).LockJobByIdWaitAsync(holderCtx, oldest, ct);
+        held.ShouldNotBeNull();
+
+        var queries = TestTasks.QueriesFor(_fixture.CreateContext());
+        await using var whileHeldCtx = _fixture.CreateContext();
+        var whileHeld = await queries.ActivateScheduledJobsAsync(whileHeldCtx, now, 1, ct);
+
+        whileHeld.Select(x => x.Id).ShouldBe([next]);
+
+        await holderTx.RollbackAsync(ct);
+
+        await using var afterReleaseCtx = _fixture.CreateContext();
+        var afterRelease = await queries.ActivateScheduledJobsAsync(afterReleaseCtx, now, 1, ct);
+
+        afterRelease.Select(x => x.Id).ShouldBe([oldest]);
+    }
+
     private async Task<Guid> SeedScheduledJobAsync(string queue, DateTime scheduleTime)
     {
         await using var ctx = _fixture.CreateContext();

@@ -142,6 +142,7 @@ public class WarpServerConfiguration : WarpConfiguration
     /// value drains backlogs faster on the routing server but keeps the routing advisory lock
     /// held longer, so peer servers wait longer to take a turn. Tune down if you run many
     /// routing servers against the same DB and notice one server monopolising work.
+    /// Must be at least 1: <c>AddWarpServer</c> refuses a smaller value at startup.
     /// </summary>
     public int ServerTaskBatchSize { get; set; } = 1000;
 

@@ -116,6 +116,17 @@ public static class ServiceConfiguration
                 + "a non-positive value leaves the flusher spinning instead of waiting.");
         }
 
+        // Every bounded server task takes this as its limit: zero routes, finalizes and activates nothing, so
+        // scheduled jobs stay Scheduled for good, and a negative limit is "no limit" on SQLite but an error on
+        // PostgreSQL and SQL Server.
+        if (builder.ServerTaskBatchSize < 1)
+        {
+            throw new InvalidOperationException(
+                $"ServerTaskBatchSize must be at least 1 (was {builder.ServerTaskBatchSize}). It is how many rows "
+                + "ScheduledJobActivation, MessageRouter and the Orchestrator take in one pass; with a value below 1 "
+                + "scheduled jobs are never activated and messages never routed.");
+        }
+
         // null is how the idle collection is turned off; zero or a negative value would collect after every
         // job, which no one means.
         if (builder.CollectWhenIdleAfter is { } collectWhenIdleAfter && collectWhenIdleAfter <= TimeSpan.Zero)
