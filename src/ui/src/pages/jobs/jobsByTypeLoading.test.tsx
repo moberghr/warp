@@ -16,6 +16,8 @@ const PAGE_SIZE = 10;
 const TYPE = 'Acme.Orders.ProcessOrderRequest';
 
 let held: (() => void)[] = [];
+// The requests held back, in order, to see whether one was cancelled.
+let heldRequests: InternalAxiosRequestConfig[] = [];
 let holding: RegExp | null = null;
 let failing: RegExp | null = null;
 
@@ -36,6 +38,7 @@ async function release() {
 beforeEach(() => {
   const demo = createDemoAdapter(false);
   held = [];
+  heldRequests = [];
   holding = null;
   failing = null;
   localStorage.setItem('warp:pageSize', String(PAGE_SIZE));
@@ -46,7 +49,10 @@ beforeEach(() => {
     }
 
     return holding?.test(url)
-      ? new Promise<AxiosResponse>((resolve, reject) => held.push(() => demo(config).then(resolve, reject)))
+      ? new Promise<AxiosResponse>((resolve, reject) => {
+        heldRequests.push(config);
+        held.push(() => demo(config).then(resolve, reject));
+      })
       : demo(config);
   };
 });
@@ -196,5 +202,45 @@ describe('jobs by type: list', () => {
     await release();
     await waitFor(() => expect(rowIds()).toEqual(page(after, 0)));
     expect(tbody().hasAttribute('inert')).toBe(false);
+  });
+
+  it('drops a page left during its background refresh, and shows it dimmed when the table comes back to it', async () => {
+    const type = [...new Set(byTypePool().map((x) => x.type))]
+      .sort((a, b) => jobsOf(b).length - jobsOf(a).length)[0];
+    const jobs = jobsOf(type);
+    const page = (index: number) => jobs.slice(index * PAGE_SIZE, (index + 1) * PAGE_SIZE).map((x) => x.id);
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter initialEntries={[pathFor(type)]}>
+          <Routes>
+            <Route path="/jobs/by-type/:type" element={<JobsByTypePage />} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    await waitFor(() => expect(rowIds()).toEqual(page(0)));
+    fireEvent.click(screen.getByRole('button', { name: 'Next page' }));
+    await waitFor(() => expect(rowIds()).toEqual(page(1)));
+
+    hold(/\/jobs\/by-type$/);
+    act(() => {
+      void qc.invalidateQueries({ queryKey: ['jobsByType'] });
+    });
+    await waitFor(() => expect(held.length).toBe(1));
+    const refresh = heldRequests[0];
+
+    fireEvent.click(screen.getByRole('button', { name: 'Previous page' }));
+    await waitFor(() => expect(tbody().hasAttribute('inert')).toBe(true));
+    fireEvent.click(screen.getByRole('button', { name: 'Next page' }));
+
+    await waitFor(() => expect(screen.getByText(/^Page 2/)).toBeTruthy());
+    expect(tbody().hasAttribute('inert')).toBe(true);
+    expect(refresh.signal?.aborted).toBe(true);
+
+    await release();
+    await waitFor(() => expect(rowIds()).toEqual(page(1)));
+    expect(tbody().hasAttribute('inert')).toBe(false);
+    expect(screen.queryByText('Unable to load jobs')).toBeNull();
   });
 });

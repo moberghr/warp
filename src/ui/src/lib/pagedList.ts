@@ -46,6 +46,10 @@ export function samePagedList(previous: QueryKey | undefined, current: QueryKey)
  * list opened again starts from skeleton rows. The page on screen is unaffected: it has an observer, so it is never
  * collected, and its background refetches (push, the countdown poll) still replace it in place.
  *
+ * A query is collected only once it is idle, so a page left during a refetch would stay cached until the answer came.
+ * A query function that passes its `signal` to the request lets React Query cancel that fetch when the table leaves
+ * (cancelled with revert: the query goes back to idle and is collected), so the hooks that use this must do so.
+ *
  * Not "stale cached data counts as replacing" instead: a refetch of the page on screen is stale and fetching too, and
  * must not dim the table; and a cached page's own total would still reach the pager.
  */

@@ -19,6 +19,8 @@ import JobListPage from './JobListPage';
 const PAGE_SIZE = 10;
 
 let held: (() => void)[] = [];
+// The requests held back, in order, to see whether one was cancelled.
+let heldRequests: InternalAxiosRequestConfig[] = [];
 let holding = false;
 
 function isJobList(config: InternalAxiosRequestConfig) {
@@ -42,11 +44,15 @@ async function release() {
 beforeEach(() => {
   const demo = createDemoAdapter(false);
   held = [];
+  heldRequests = [];
   holding = false;
   localStorage.setItem('warp:pageSize', String(PAGE_SIZE));
   api.defaults.adapter = (config) =>
     holding && isJobList(config)
-      ? new Promise<AxiosResponse>((resolve, reject) => held.push(() => demo(config).then(resolve, reject)))
+      ? new Promise<AxiosResponse>((resolve, reject) => {
+        heldRequests.push(config);
+        held.push(() => demo(config).then(resolve, reject));
+      })
       : demo(config);
 });
 
@@ -198,6 +204,37 @@ describe('jobs list: page changes', () => {
     await release();
     await waitFor(() => expect(rowIds()).toEqual(data.enqueuedJobs.slice(0, 20).map((x) => x.id)));
     expect(tbody().hasAttribute('inert')).toBe(false);
+  });
+
+  it('drops a page left during its background refresh, and shows it dimmed when the table comes back to it', async () => {
+    const { qc } = renderAt('/jobs/enqueued');
+    await loaded(data.enqueuedJobs, 0);
+    fireEvent.click(screen.getByRole('button', { name: 'Next page' }));
+    await loaded(data.enqueuedJobs, 1);
+
+    hold();
+    act(() => {
+      void qc.invalidateQueries({ queryKey: queryScopes.jobs });
+    });
+    await waitFor(() => expect(held.length).toBe(1));
+    const refresh = heldRequests[0];
+
+    fireEvent.click(screen.getByRole('button', { name: 'Previous page' }));
+    await waitFor(() => expect(tbody().hasAttribute('inert')).toBe(true));
+    fireEvent.click(screen.getByRole('button', { name: 'Next page' }));
+
+    await waitFor(() => expect(screen.getByText('Page 2 of 3')).toBeTruthy());
+    // Its refresh was cancelled, so nothing kept the page cached: it loads like any page, its old rows not current.
+    expect(tbody().hasAttribute('inert')).toBe(true);
+    expect(selectAll().disabled).toBe(true);
+    expect(refresh.signal?.aborted).toBe(true);
+
+    await release();
+    await loaded(data.enqueuedJobs, 1);
+    expect(tbody().hasAttribute('inert')).toBe(false);
+    expect(selectAll().disabled).toBe(false);
+    // The cancelled request is no failure of the list.
+    expect(screen.queryByText('Unable to load jobs')).toBeNull();
   });
 
   it('does not show skeletons or dim the rows for a background refresh of the page on screen', async () => {

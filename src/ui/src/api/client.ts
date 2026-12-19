@@ -61,6 +61,12 @@ api.interceptors.response.use(
     return response;
   },
   error => {
+    // Cancelled by the page itself (React Query aborts the fetch of a list page the table left): it has no response,
+    // but nothing went wrong with the session, so it must not be read as a broken one and reload the page.
+    if (axios.isCancel(error)) {
+      return Promise.reject(error);
+    }
+
     act(decideReauth({
       hasBuiltInLogin: config.hasBuiltInLogin,
       status: error.response?.status,
