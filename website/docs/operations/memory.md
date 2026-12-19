@@ -66,43 +66,6 @@ These settings did not lower the idle footprint: `DOTNET_GCgen0MaxBudget`, `DOTN
 `DOTNET_GCConserveMemory`, `DOTNET_GCRegionSize`, Workstation GC, and turning the GC's dynamic adaptation off
 (`DOTNET_GCDynamicAdaptationMode=0`, which raised it).
 
-## Memory after a burst
-
-A server that has just drained a large queue often keeps a high working set for a long time afterwards, even when it
-has nothing left to do. That is how the .NET garbage collector works, not memory Warp holds on to:
-
-- **The heap grows under load and stays that size while nothing allocates.** The collector sizes its budgets from
-  the work it sees, so a burst of jobs grows the managed heap. A collection runs when allocations pass a budget, when
-  the machine (or the container, whose limit counts as its physical memory) is low on memory, or when code calls
-  `GC.Collect`. A process that has gone quiet triggers none of these, so the heap keeps the size the burst gave it.
-- **Large payloads land on the large object heap.** An object of 85,000 bytes or more, such as the buffer for a big
-  job payload or result, goes on the large object heap, which is collected only with generation 2 and is not
-  compacted by default. It can stay large and fragmented after the burst.
-- **Working set is not memory in use.** The working set counts the pages of the process that are resident in
-  physical memory: the live objects, the space the collector keeps committed for the next allocations, and native
-  memory. The managed objects still alive are usually a small part of it. When memory runs short, that pressure
-  itself starts a collection and the runtime gives memory back.
-
-What a host can set, for the whole process (none of these is a Warp option):
-
-| Setting | Where | What it does |
-|---|---|---|
-| `System.GC.ConserveMemory`, 0 to 9 | `runtimeconfig.json`, a `RuntimeHostConfigurationOption` item, or `DOTNET_GCConserveMemory` | 0 (the default) changes nothing; higher values keep the heap smaller at the cost of more frequent collections and possibly longer pauses, and any non-zero value compacts a fragmented large object heap. Microsoft suggests starting between 5 and 7 |
-| Workstation garbage collection | `<ServerGarbageCollection>false</ServerGarbageCollection>`, `System.GC.Server: false` or `DOTNET_gcServer=0` | ASP.NET Core uses server garbage collection by default: one heap and one collector thread per logical CPU, tuned for throughput. When memory matters more than CPU (modest load, or several apps on one machine), workstation garbage collection can keep a much smaller heap: in Microsoft's example the working set drops from 500 MB to 70 MB |
-| A container memory limit | The container runtime | The runtime treats the limit as the machine's physical memory and caps the managed heap at 75% of it by default (`System.GC.HeapHardLimitPercent`), so the heap is sized to the container rather than to the host |
-
-Since .NET 9, server garbage collection also adapts its heap to the application's long-lived data and shrinks it as
-demand falls (dynamic adaptation, on by default; `DOTNET_GCDynamicAdaptationMode=0` turns it off). The measurements
-in [Settings that do not help](#settings-that-do-not-help) were taken idle after a forced collection, where
-`ConserveMemory` and workstation garbage collection made no difference; their effect is on how far the heap grows
-under load and what is left after it.
-
-**Warp does not force collections.** A collection is process-wide: it pauses and scans your application's objects
-as well as Warp's, and only the host knows when that is cheap. Microsoft advises against calling `GC.Collect` in
-production ASP.NET Core apps. A host that still wants one when it is idle can call it from a background service of
-its own, for example after a quiet period. To have the next collection compact the large object heap too, set
-`GCSettings.LargeObjectHeapCompactionMode = GCLargeObjectHeapCompactionMode.CompactOnce` before it.
-
 ## Settings that reduce it
 
 Each setting below was measured on its own against the same server (Linux x64, idle after a GC / after 2,000 jobs
