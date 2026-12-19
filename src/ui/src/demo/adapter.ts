@@ -1153,7 +1153,7 @@ function routeGet(url: string, params: Record<string, unknown>): unknown {
   }
   if (/^\/servers\/[^/]+\/logs$/.test(url)) {
     return data.paginate(
-      data.getServerLogs(params.taskName as string | undefined),
+      data.getServerLogs(params.taskName as string | undefined, url.split('/')[2]),
       page,
       pageSize,
     );

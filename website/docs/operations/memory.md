@@ -130,8 +130,9 @@ collect nothing, and nothing at all with the setting off:
   Collected after an idle period: heap 580 MB -> 150 MB, committed 600 MB -> 210 MB
   ```
 
-  The dashboard API returns these rows at `GET {prefix}/api/servers/{serverId}/logs?taskName=IdleCollection`. The
-  server detail page does not list them: its Server Tasks section shows the cluster-wide tasks only.
+  The server detail page shows the newest one under the working set in its Details card, as "Last idle collection",
+  with its time and this message; the line is not there while the server has not collected (or the setting is off).
+  The dashboard API returns all of them at `GET {prefix}/api/servers/{serverId}/logs?taskName=IdleCollection`.
 
 - **heap**: before, the bytes the runtime counts as allocated at that moment (`GC.GetTotalMemory(false)`); after,
   the heap size the collection left (`GCMemoryInfo.HeapSizeBytes`).

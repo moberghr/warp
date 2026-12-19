@@ -15,6 +15,7 @@ import type { ServerModel, WorkerModel, ServerTaskSummary, ServerLogModel, Paged
 import * as api from '@/api';
 import { clockSkewLabel } from '@/pages/applications/instanceModel';
 import { Hint } from '@/components/ui/tooltip';
+import { LastIdleCollection, IdleCollectionTaskName } from './LastIdleCollection';
 
 const statusColors: Record<string, string> = {
   Completed: 'text-green-700 dark:text-green-400 bg-green-50 dark:bg-green-950/30',
@@ -25,6 +26,7 @@ export default function ServerDetailPage() {
   const { id } = useParams<{ id: string }>();
   const [server, setServer] = useState<ServerModel | null>(null);
   const [tasks, setTasks] = useState<ServerTaskSummary[]>([]);
+  const [idleCollection, setIdleCollection] = useState<ServerLogModel | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const fetchData = useCallback(() => {
@@ -39,6 +41,10 @@ export default function ServerDetailPage() {
         })
         .catch(() => setError('Unable to load server'));
       api.getServerTaskSummaries(id).then(setTasks).catch(() => {});
+      // The newest row only: the route returns this server's rows newest first.
+      api.getServerLogs(id, 0, 1, IdleCollectionTaskName)
+        .then((x) => setIdleCollection(x.items[0] ?? null))
+        .catch(() => {});
     }
   }, [id]);
 
@@ -101,6 +107,7 @@ export default function ServerDetailPage() {
               </div>
             )}
             <div><span className="text-muted-foreground">Memory:</span> {server.memoryWorkingSetBytes != null ? formatBytes(server.memoryWorkingSetBytes) : 'N/A'}</div>
+            <LastIdleCollection log={idleCollection} />
             <div><span className="text-muted-foreground">Started:</span> <RelativeTime date={server.startedTime} /></div>
             <div><span className="text-muted-foreground">Heartbeat:</span> <RelativeTime date={server.lastHeartbeatTime} /></div>
             {server.pausedAt && (

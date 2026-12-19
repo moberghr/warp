@@ -1123,7 +1123,21 @@ export const serverTasks: ServerTaskSummary[] = [
   { taskName: 'ServerCleanupTask', lastStatus: 'Completed', lastMessage: 'No stale servers', lastRun: ago(300), lastDurationMs: 5, intervalSeconds: 600 },
 ];
 
-export function getServerLogs(taskName?: string): ServerLogModel[] {
+export function getServerLogs(taskName?: string, serverId?: string): ServerLogModel[] {
+  // The idle collection records only a run that collected: one row, on one demo server.
+  if (taskName === 'IdleCollection') {
+    return serverId === IDS.server1
+      ? [{
+          id: 9001,
+          taskName,
+          status: 'Completed',
+          message: 'Collected after an idle period: heap 580 MB -> 150 MB, committed 600 MB -> 210 MB',
+          timestamp: ago(1800),
+          durationMs: 140,
+        }]
+      : [];
+  }
+
   const tasks = taskName ? [taskName] : serverTasks.map((t) => t.taskName);
   const logs: ServerLogModel[] = [];
   let logId = 1;
