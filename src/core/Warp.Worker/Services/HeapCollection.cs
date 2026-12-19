@@ -20,7 +20,7 @@ internal readonly record struct HeapCollection(
     public string Describe() =>
         string.Create(
             CultureInfo.InvariantCulture,
-            $"Collected after an idle period: heap {Megabytes(HeapBeforeBytes)} MB -> {Megabytes(HeapAfterBytes)} MB, committed {Megabytes(CommittedBeforeBytes)} MB -> {Megabytes(CommittedAfterBytes)} MB");
+            $"Heap {Megabytes(HeapBeforeBytes)} MB -> {Megabytes(HeapAfterBytes)} MB, committed {Megabytes(CommittedBeforeBytes)} MB -> {Megabytes(CommittedAfterBytes)} MB");
 
     private static long Megabytes(long bytes) => (long)Math.Round(bytes / BytesPerMegabyte, MidpointRounding.AwayFromZero);
 }

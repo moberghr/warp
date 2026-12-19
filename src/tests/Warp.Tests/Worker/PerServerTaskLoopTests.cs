@@ -93,7 +93,7 @@ public abstract class PerServerTaskLoopTestsBase : IAsyncLifetime
         var log = await ctx.Set<ServerLog>().AsNoTracking().SingleAsync(Ct);
         log.TaskName.ShouldBe("IdleCollection");
         log.Status.ShouldBe("Completed");
-        log.Message.ShouldBe("Collected after an idle period: heap 580 MB -> 150 MB, committed 600 MB -> 210 MB");
+        log.Message.ShouldBe("Heap 580 MB -> 150 MB, committed 600 MB -> 210 MB");
     }
 
     [TimedFact]

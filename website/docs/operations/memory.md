@@ -127,7 +127,7 @@ collect nothing, and nothing at all with the setting off:
   `Completed`, the run's duration and the sizes in MB:
 
   ```text
-  Collected after an idle period: heap 580 MB -> 150 MB, committed 600 MB -> 210 MB
+  Heap 580 MB -> 150 MB, committed 600 MB -> 210 MB
   ```
 
   The server detail page shows the newest one under the working set in its Details card, as "Last idle collection",

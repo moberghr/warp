@@ -1131,7 +1131,7 @@ export function getServerLogs(taskName?: string, serverId?: string): ServerLogMo
           id: 9001,
           taskName,
           status: 'Completed',
-          message: 'Collected after an idle period: heap 580 MB -> 150 MB, committed 600 MB -> 210 MB',
+          message: 'Heap 580 MB -> 150 MB, committed 600 MB -> 210 MB',
           timestamp: ago(1800),
           durationMs: 140,
         }]

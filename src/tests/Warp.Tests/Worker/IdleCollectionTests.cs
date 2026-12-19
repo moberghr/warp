@@ -150,7 +150,7 @@ public class IdleCollectionTests
 
         var message = collection.Describe();
 
-        message.ShouldBe("Collected after an idle period: heap 580 MB -> 150 MB, committed 600 MB -> 210 MB");
+        message.ShouldBe("Heap 580 MB -> 150 MB, committed 600 MB -> 210 MB");
     }
 
     [TimedFact]
@@ -164,7 +164,7 @@ public class IdleCollectionTests
 
         var message = await task.ExecuteAsync(Xunit.TestContext.Current.CancellationToken);
 
-        message.ShouldBe("Collected after an idle period: heap 580 MB -> 150 MB, committed 600 MB -> 210 MB");
+        message.ShouldBe("Heap 580 MB -> 150 MB, committed 600 MB -> 210 MB");
     }
 
     [TimedFact]

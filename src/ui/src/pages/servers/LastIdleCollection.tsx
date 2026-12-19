@@ -15,7 +15,7 @@ export function LastIdleCollection({ log }: { log: ServerLogModel | null }) {
     <div>
       <span className="text-muted-foreground">Last idle collection:</span>{' '}
       <RelativeTime date={log.timestamp} />
-      {log.message && <>, {log.message}</>}
+      {log.message && <>. {log.message}</>}
     </div>
   );
 }
