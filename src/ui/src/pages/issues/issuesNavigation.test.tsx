@@ -1,12 +1,13 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { render, screen, fireEvent } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { MemoryRouter, Routes, Route, useParams } from 'react-router-dom';
+import { MemoryRouter, Routes, Route } from 'react-router-dom';
 import api from '@/api/client';
 import { createDemoAdapter } from '@/demo/adapter';
 import IssuesPage from './IssuesPage';
 import IssueDetailPage from './IssueDetailPage';
 import JobsByTypePage from '@/pages/jobs/JobsByTypePage';
+import DetailPage from '@/pages/detail/DetailPage';
 import { ErrorGroupKind } from '@/types/issues';
 
 // Navigation coverage for the Issues (error-grouping §8.29) dashboard pages, driven against the demo
@@ -27,17 +28,11 @@ function renderAt(path: string) {
           <Route path="/issues/:fingerprint" element={<IssueDetailPage />} />
           <Route path="/jobs/by-type/:type" element={<JobsByTypePage />} />
           <Route path="/trace/:traceId" element={<div>trace-stub</div>} />
-          <Route path="/jobs/detail/:id" element={<JobDetailStub />} />
+          <Route path="/jobs/detail/:id" element={<DetailPage />} />
         </Routes>
       </MemoryRouter>
     </QueryClientProvider>,
   );
-}
-
-function JobDetailStub() {
-  const { id } = useParams();
-
-  return <div>job-detail-stub {id}</div>;
 }
 
 describe('issues dashboard navigation', () => {
@@ -149,10 +144,21 @@ describe('issues dashboard navigation', () => {
     const jobLinks = await screen.findAllByRole('link', { name: 'job →' });
     expect(jobLinks).toHaveLength(4);
     expect(screen.getAllByText(/did not respond for order/)).toHaveLength(5);
+  });
 
-    fireEvent.click(jobLinks[0]);
+  // The job a sample links to is a failed job of the issue's own type, failing with the issue's exception and message.
+  it.each([
+    ['job-nullref-processorder', 'ProcessOrderRequest', 'System.NullReferenceException: Object reference not set to an instance of an object'],
+    ['job-timeout-report', 'GenerateReportRequest', 'System.TimeoutException: The operation has timed out'],
+    ['job-postgres-deadlock', 'SyncInventoryRequest', 'Npgsql.PostgresException: 40P01: deadlock detected'],
+  ])('a recent occurrence of %s opens a failed %s job with the issue\'s failure', async (fingerprint, type, failure) => {
+    renderAt(`/issues/${fingerprint}`);
 
-    expect(await screen.findByText('job-detail-stub e5f6a7b8-c9d0-4e1f-2a3b-4c5d6e7f8a9b')).toBeTruthy();
+    fireEvent.click((await screen.findAllByRole('link', { name: 'job →' }))[0]);
+
+    expect((await screen.findAllByText(new RegExp(type))).length).toBeGreaterThan(0);
+    expect((await screen.findAllByText((_, el) => el?.textContent === failure)).length).toBeGreaterThan(0);
+    expect(screen.queryByText(/SendEmailRequest/)).toBeNull();
   });
 
   it('occurrences of an issue from another source link to no job', async () => {
