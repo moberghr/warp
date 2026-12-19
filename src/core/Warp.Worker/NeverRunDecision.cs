@@ -1,5 +1,6 @@
 using Warp.Core.Enums;
 using Warp.Core.Handlers;
+using Warp.Core.Logging;
 
 namespace Warp.Worker;
 
@@ -14,4 +15,11 @@ internal static class NeverRunDecision
     // an attempt that never ran must not spend or end a retry budget. No reason (a user's own behaviour) stands too.
     public static bool Stands(JobOutcome? outcome) =>
         outcome is { Reason: not (OutcomeReason.Retry or OutcomeReason.RetryExhausted or OutcomeReason.NonRetryable) };
+
+    // The one test for the "not run" arm, both modes (rule 6.13): an ObjectDisposedException while the host is stopping,
+    // from a job whose handler was never entered (or whose execution never began) and that no behaviour had decided.
+    // Such a job is handed back to the queue (NeverStartedHandBack). Anything else, including the same exception on a
+    // running host, is an ordinary failure: there is no recovery loop to leave the job to.
+    public static bool HandsBack(bool handlerReturned, bool hostStopping, JobExecutionInfo? execution, JobOutcome? outcome) =>
+        !handlerReturned && hostStopping && execution is not { HandlerMayHaveRun: true } && !Stands(outcome);
 }
