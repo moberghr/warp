@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, render, screen, waitFor, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { Profiler } from 'react';
 import { MemoryRouter, Routes, Route } from 'react-router-dom';
 import type { AxiosResponse, InternalAxiosRequestConfig } from 'axios';
 import api from '@/api/client';
@@ -174,5 +175,40 @@ describe('shared live job counts', () => {
     const total = await screen.findByText(/ total$/);
 
     expect(`${useJobCountsStore.getState().counts.failed?.count} total`).toBe(total.textContent);
+  });
+
+  it('with rows on screen, a status update that moves only another state does not re-render the list page', async () => {
+    let commits = 0;
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter initialEntries={['/jobs/enqueued']}>
+          <Routes>
+            <Route
+              path="/jobs/:state"
+              element={(
+                <Profiler id="list" onRender={() => { commits++; }}>
+                  <JobListPage />
+                </Profiler>
+              )}
+            />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    expect(await screen.findByText('1305 total')).toBeTruthy();
+    await waitFor(() => expect(screen.getAllByRole('link').length).toBeGreaterThan(0));
+    const before = commits;
+
+    // Newer than the rows, same Enqueued count, another Failed count: every entry is restamped, only Failed moves.
+    vi.setSystemTime(2_000);
+    act(() => {
+      useDashboardStore.setState({ stats: { ...getDashboardStats(), created: 1305, failed: 999 } });
+    });
+
+    expect(useJobCountsStore.getState().counts.failed?.count).toBe(999);
+    expect(useJobCountsStore.getState().counts.enqueued).toEqual({ count: 1305, sentAt: 2_000 });
+    expect(commits).toBe(before);
+    expect(enqueuedRequests).toBe(1);
   });
 });

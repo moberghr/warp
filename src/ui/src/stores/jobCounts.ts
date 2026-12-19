@@ -112,10 +112,18 @@ export function useLiveCount(state: string): LiveCount | undefined {
  * statistics object (the header badges, the sidebar). Null while the status has not answered.
  */
 export function useLiveStats(): DashboardStatistics | null {
-  const stats = useDashboardStore((x) => x.stats);
-  const counts = useJobCountsStore((x) => x.counts);
+  return useLiveStatsWhile(true);
+}
 
-  return useMemo(() => withLiveCounts(stats, counts), [stats, counts]);
+/**
+ * useLiveStats, read only while `enabled`: otherwise both selectors return null, so the caller does not re-render on
+ * status updates it has no use for (the list page, once its rows are on screen).
+ */
+export function useLiveStatsWhile(enabled: boolean): DashboardStatistics | null {
+  const stats = useDashboardStore((x) => (enabled ? x.stats : null));
+  const counts = useJobCountsStore((x) => (enabled ? x.counts : null));
+
+  return useMemo(() => (counts ? withLiveCounts(stats, counts) : null), [stats, counts]);
 }
 
 export function withLiveCounts(
