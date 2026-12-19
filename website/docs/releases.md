@@ -8,7 +8,7 @@ sidebar_position: 6
 
 *2026-12-19*
 
-**Tighter defaults for the dashboard, webhooks and browser ingest. No migration, no API removed; six behaviour changes are listed under [Upgrading](#upgrading) with what to do.** A dashboard mapped without a gate now **warns once and checks the host name on loopback connections**. Webhook reads **hide more headers and the URL's query string**, and the header lists are configurable. The browser ingest **counts a caller by network block** and **limits how many new browser issues open per minute**. Every recorded value is **cut to the length its column holds**. A job row is checked to **name a job or message type before its payload is read**.
+**Tighter defaults for the dashboard, webhooks and browser ingest. One migration, additive (a nullable column), to apply before any process of this release starts; no API removed; six behaviour changes are listed under [Upgrading](#upgrading) with what to do.** A dashboard mapped without a gate now **warns once and checks the host name on loopback connections**. Webhook reads **hide more headers and the URL's query string**, and the header lists are configurable. The browser ingest **counts a caller by network block** and **limits how many new browser issues open per minute**. Every recorded value is **cut to the length its column holds**. A job row is checked to **name a job or message type before its payload is read**. A job issue's **recent occurrences link to the jobs that hit it**.
 
 ### Dashboard: an open dashboard says so
 
@@ -44,6 +44,12 @@ See [Limits](./features/client-observability.md#limits).
 - **New browser issues per minute.** At most `MaxNewClientIssuesPerMinute` (default 10, `0` = no limit) new client issues open in a minute, for all frontend applications together, per server running the grouping. The rest of that minute's new errors fold into `{other}` without taking a place, and their next occurrence after the minute opens the issue. A burst of new error names therefore fills `MaxDistinctErrorGroups` slowly, not at once. Server-side issues are not limited.
 - **Folded errors are counted.** Occurrences folded into `{other}` by either limit appear on the **System** counters page as `warpsys:records-dropped:issues`, and the aggregator logs one warning per pass.
 
+### Issues: recent occurrences link to their jobs
+
+- **Each recent occurrence of a job issue links to its job.** A failed attempt's error occurrence now records the job's id, and the issue keeps it with the occurrence in its recent-occurrences list, which shows a **job →** link beside the trace link. Only those occurrences are linked: the last 10 at most. Occurrences of other sources, and ones recorded before this release, have no job link. See [Error grouping](./features/error-grouping.md).
+- **"View affected jobs" is now "View jobs of this type"**, which is what it always opened: every job of the issue's culprit type, in any state.
+- Nothing is added to a job's execution: the id is one more column on the occurrence row the worker already writes when an attempt fails.
+
 ### Recorded values fit their columns
 
 - **Browser ingest:** every stored field is cut to its column's length (the message to 4,096 characters). An over-long value used to fail the batch it was saved in.
@@ -62,9 +68,21 @@ See [Limits](./features/client-observability.md#limits).
 - A `nuget.config` in the repository restores from nuget.org only.
 - The workflows run with a read-only token by default, each job naming what it needs; actions are pinned to commits and updated by Dependabot; a release runs only from a version tag on `main`.
 
+### Migration (10.1)
+
+**Additive.** Generate it with `dotnet ef migrations add <Name>` and apply it before any process of this release starts: a server of this release writes the new column when a job fails and fails that write without it.
+
+- A nullable `JobId` column (`Guid`) on the error occurrence table (`ErrorOccurrence`). No index, no backfill.
+
+The table is a short-lived queue: the error grouping task empties it every minute by default, so it holds few rows. Adding a nullable column without a default changes only the catalog on PostgreSQL, SQL Server and SQLite and rewrites no rows. It takes a short exclusive lock on the table, so writes to it (the completions of failing jobs among them) wait until the migration commits.
+
+During a rolling upgrade a server of 10.0 writes no job id (the column stays null and the occurrence shows no job link), and a 10.0 server that runs the grouping task keeps the occurrences it folds without one, and drops the job ids of the issue's earlier occurrences when it rewrites the list. Nothing fails either way; the links come back with the next occurrences folded by a 10.1 server.
+
 ### Upgrading
 
-No migration and no configuration is required. Check these six:
+One migration, and no configuration is required.
+
+**Apply the [migration](#migration-101)** before any process of 10.1 starts. Then check these six:
 
 1. **A dashboard without a gate behind a same-machine proxy that keeps the public host name** (or reached through Aspire or a forwarded container port under a custom name) now gets `403`. List the name in `AllowedHosts`, or gate the dashboard.
 2. **A dashboard without a gate outside Development** logs a warning at the first request. Gate it, or add `.AllowAnonymous()` if it is open on purpose.

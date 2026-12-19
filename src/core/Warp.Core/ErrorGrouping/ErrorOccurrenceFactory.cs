@@ -22,13 +22,15 @@ internal static class ErrorOccurrenceFactory
     /// the unwrapped inner exception — otherwise every handler error masquerades as one
     /// <c>TargetInvocationException</c> issue. The full wrapper <see cref="Exception.ToString"/> is kept as the
     /// sample stack (it contains the inner exception and the real handler frame, which the fingerprint's top
-    /// in-app frame is extracted from).
+    /// in-app frame is extracted from). The job path passes the job id, which the aggregator carries into the recent samples.
     /// </summary>
-    public static ErrorOccurrence FromException(ErrorSource source, Exception error, string culprit, Guid? traceId, string? application, DateTime timestamp, string? version = null, string? environment = null)
+    public static ErrorOccurrence FromException(ErrorSource source, Exception error, string culprit, Guid? traceId, string? application, DateTime timestamp, string? version = null, string? environment = null, Guid? jobId = null)
     {
         var cause = Unwrap(error);
+        var occurrence = FromError(source, cause.GetType().FullName ?? cause.GetType().Name, cause.Message, BuildSampleStack(cause, error), culprit, traceId, application, timestamp, version, environment);
+        occurrence.JobId = jobId;
 
-        return FromError(source, cause.GetType().FullName ?? cause.GetType().Name, cause.Message, BuildSampleStack(cause, error), culprit, traceId, application, timestamp, version, environment);
+        return occurrence;
     }
 
     // Keep the real stack FRAMES from being crowded out of the truncation window by an oversized exception

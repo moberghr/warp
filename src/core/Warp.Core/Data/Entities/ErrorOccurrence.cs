@@ -34,6 +34,13 @@ public class ErrorOccurrence
 
     public Guid? TraceId { get; set; }
 
+    /// <summary>
+    /// The job whose attempt threw, for a <see cref="ErrorSource.Job"/> occurrence; null for every other source and
+    /// for a row written by a server older than 10.1. Carried into the group's recent samples so an issue links to
+    /// the jobs that hit it. No index: the aggregator drains the inbox by <see cref="Timestamp"/> only.
+    /// </summary>
+    public Guid? JobId { get; set; }
+
     public string? Application { get; set; }
 
     /// <summary>Self-reported app version at the time of the error (§8.23), for a browser error the frontend's release — carried onto the group for regression diagnosis.</summary>

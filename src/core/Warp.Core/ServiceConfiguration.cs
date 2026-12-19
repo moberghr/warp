@@ -1473,6 +1473,7 @@ public static class ServiceConfiguration
         occurrence.Property(p => p.Culprit).HasMaxLength(512);
         occurrence.Property(p => p.StatusCode);
         occurrence.Property(p => p.TraceId);
+        occurrence.Property(p => p.JobId);
         occurrence.Property(p => p.Application).HasMaxLength(200);
         occurrence.Property(p => p.Version).HasMaxLength(200);
         occurrence.Property(p => p.Environment).HasMaxLength(200);

@@ -515,7 +515,7 @@ internal sealed class WarpDispatcherWorker<TContext> : BackgroundService
             // hot path (§8.29). Persisted in the same batch completion as the counters/logs.
             var culprit = string.IsNullOrEmpty(job.Type) ? "job" : WarpTelemetry.GetShortTypeName(job.Type);
             var occurrence = _configuration.ErrorGroupingInterval != null
-                ? ErrorOccurrenceFactory.FromException(ErrorSource.Job, e, culprit, job.TraceId, _configuration.ApplicationName, _timeProvider.GetUtcNow().UtcDateTime, _configuration.ApplicationVersion, _configuration.ApplicationEnvironment)
+                ? ErrorOccurrenceFactory.FromException(ErrorSource.Job, e, culprit, job.TraceId, _configuration.ApplicationName, _timeProvider.GetUtcNow().UtcDateTime, _configuration.ApplicationVersion, _configuration.ApplicationEnvironment, job.Id)
                 : null;
 
             await AddCompletionAsync(new PendingCompletion(job, owner, counters, logs, occurrence, stats, ifCancelled), cancellationToken);

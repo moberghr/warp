@@ -2125,6 +2125,7 @@ const demoIssueSamples: Record<string, string> = {
 
 export function getIssueDetailDemo(fingerprint: string) {
   const summary = [...demoIssues, demoChunkIssue].find((x) => x.fingerprint === fingerprint) ?? demoIssues[0];
+  const isJob = summary.source === 1;
   const now = new Date(NOW);
   now.setMinutes(0, 0, 0);
   const trend = Array.from({ length: 24 }, (_, i) => {
@@ -2147,12 +2148,13 @@ export function getIssueDetailDemo(fingerprint: string) {
       { application: summary.application, release: '1.4.2', firstSeenAt: summary.firstSeenAt },
     ],
     environment: 'production',
+    // A job issue's samples name the job that hit them; the oldest was stored before 10.1 and has none.
     recentSamples: [
-      { traceId: '4bf92f3577b34da6a3ce929d0e0e4736', timestamp: ago(90), message: 'Payment gateway did not respond for order 1017 within 30s', version: '1.5.0' },
-      { traceId: null, timestamp: ago(240), message: 'Payment gateway did not respond for order 1014 within 30s', version: '1.5.0' },
-      { traceId: 'a1b2c3d4e5f60718293a4b5c6d7e8f90', timestamp: ago(430), message: 'Payment gateway did not respond for order 1009 within 30s', version: '1.5.0' },
-      { traceId: null, timestamp: ago(620), message: 'Payment gateway did not respond for order 1003 within 30s', version: '1.4.2' },
-      { traceId: null, timestamp: ago(910), message: 'Payment gateway did not respond for order 998 within 30s', version: '1.4.2' },
+      { traceId: '4bf92f3577b34da6a3ce929d0e0e4736', timestamp: ago(90), message: 'Payment gateway did not respond for order 1017 within 30s', version: '1.5.0', jobId: isJob ? IDS.failedJob : null },
+      { traceId: null, timestamp: ago(240), message: 'Payment gateway did not respond for order 1014 within 30s', version: '1.5.0', jobId: isJob ? 'b7c1d2e3-f405-4a6b-8c7d-9e0f1a2b3c41' : null },
+      { traceId: 'a1b2c3d4e5f60718293a4b5c6d7e8f90', timestamp: ago(430), message: 'Payment gateway did not respond for order 1009 within 30s', version: '1.5.0', jobId: isJob ? 'b7c1d2e3-f405-4a6b-8c7d-9e0f1a2b3c42' : null },
+      { traceId: null, timestamp: ago(620), message: 'Payment gateway did not respond for order 1003 within 30s', version: '1.4.2', jobId: isJob ? 'b7c1d2e3-f405-4a6b-8c7d-9e0f1a2b3c43' : null },
+      { traceId: null, timestamp: ago(910), message: 'Payment gateway did not respond for order 998 within 30s', version: '1.4.2', jobId: null },
     ],
   };
 }

@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { render, screen, fireEvent } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { MemoryRouter, Routes, Route } from 'react-router-dom';
+import { MemoryRouter, Routes, Route, useParams } from 'react-router-dom';
 import api from '@/api/client';
 import { createDemoAdapter } from '@/demo/adapter';
 import IssuesPage from './IssuesPage';
@@ -27,10 +27,17 @@ function renderAt(path: string) {
           <Route path="/issues/:fingerprint" element={<IssueDetailPage />} />
           <Route path="/jobs/by-type/:type" element={<JobsByTypePage />} />
           <Route path="/trace/:traceId" element={<div>trace-stub</div>} />
+          <Route path="/jobs/detail/:id" element={<JobDetailStub />} />
         </Routes>
       </MemoryRouter>
     </QueryClientProvider>,
   );
+}
+
+function JobDetailStub() {
+  const { id } = useParams();
+
+  return <div>job-detail-stub {id}</div>;
 }
 
 describe('issues dashboard navigation', () => {
@@ -117,15 +124,15 @@ describe('issues dashboard navigation', () => {
     expect(await screen.findByText('production')).toBeTruthy();
     expect((await screen.findAllByText(/1\.5\.0/)).length).toBeGreaterThan(0);
 
-    // Job-source issues expose a jump to the affected jobs of that type.
-    expect(await screen.findByRole('link', { name: /View affected jobs/ })).toBeTruthy();
+    // Job-source issues expose a jump to the jobs of that type.
+    expect(await screen.findByRole('link', { name: /View jobs of this type/ })).toBeTruthy();
   });
 
   // #478: the link carried a name the job list could not match, so it always opened an empty list.
-  it('"View affected jobs" opens the list of the culprit type, with its jobs and its metrics', async () => {
+  it('"View jobs of this type" opens the list of the culprit type, with its jobs and its metrics', async () => {
     renderAt('/issues/job-nullref-processorder');
 
-    fireEvent.click(await screen.findByRole('link', { name: /View affected jobs/ }));
+    fireEvent.click(await screen.findByRole('link', { name: /View jobs of this type/ }));
 
     expect(await screen.findByRole('heading', { name: 'Jobs · ProcessOrderRequest' })).toBeTruthy();
     expect((await screen.findAllByRole('link')).some((a) => a.getAttribute('href')?.startsWith('/detail/'))).toBe(true);
@@ -134,12 +141,33 @@ describe('issues dashboard navigation', () => {
     expect(await screen.findByText('Executed')).toBeTruthy();
   });
 
+  // Each recent occurrence of a job issue links to the job that hit it; the oldest demo sample was stored before
+  // 10.1 (no job id) and links to none.
+  it('each recent occurrence of a job issue links to its job, and a sample without a job id to none', async () => {
+    renderAt('/issues/job-nullref-processorder');
+
+    const jobLinks = await screen.findAllByRole('link', { name: 'job →' });
+    expect(jobLinks).toHaveLength(4);
+    expect(screen.getAllByText(/did not respond for order/)).toHaveLength(5);
+
+    fireEvent.click(jobLinks[0]);
+
+    expect(await screen.findByText('job-detail-stub e5f6a7b8-c9d0-4e1f-2a3b-4c5d6e7f8a9b')).toBeTruthy();
+  });
+
+  it('occurrences of an issue from another source link to no job', async () => {
+    renderAt('/issues/adapter-payments-502');
+
+    expect((await screen.findAllByText(/did not respond for order/)).length).toBeGreaterThan(0);
+    expect(screen.queryByRole('link', { name: 'job →' })).toBeNull();
+  });
+
   // An endpoint's culprit is a route, an adapter's an operation, a client's a script location: none is a job type.
-  it.each(['client-typeerror-checkout', 'adapter-payments-502', 'endpoint-422-orders'])('issue %s offers no affected-jobs link', async (fingerprint) => {
+  it.each(['client-typeerror-checkout', 'adapter-payments-502', 'endpoint-422-orders'])('issue %s offers no jobs-of-this-type link', async (fingerprint) => {
     renderAt(`/issues/${fingerprint}`);
 
     expect(await screen.findByRole('button', { name: 'Resolve' })).toBeTruthy();
-    expect(screen.queryByRole('link', { name: /View affected jobs/ })).toBeNull();
+    expect(screen.queryByRole('link', { name: /View jobs of this type/ })).toBeNull();
   });
 });
 
@@ -172,7 +200,7 @@ describe('issue to affected jobs, the type the list is asked for', () => {
     requestedTypes.length = 0;
     renderAt('/issues/job-nullref-processorder');
 
-    fireEvent.click(await screen.findByRole('link', { name: /View affected jobs/ }));
+    fireEvent.click(await screen.findByRole('link', { name: /View jobs of this type/ }));
 
     expect(await screen.findByText('No jobs found for this type')).toBeTruthy();
     expect(requestedTypes).toEqual([name]);

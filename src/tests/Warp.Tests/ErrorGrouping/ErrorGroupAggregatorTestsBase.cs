@@ -431,6 +431,55 @@ public abstract class ErrorGroupAggregatorTestsBase : IAsyncLifetime
         arr[9].GetProperty("message").GetString().ShouldBe("occ-2");         // oldest retained
     }
 
+    // The job id a worker stamps on a job occurrence goes into that occurrence's recent sample; an occurrence without
+    // one (another source, or a server older than 10.1) writes no jobId at all.
+    [TimedFact]
+    public async Task Aggregator_JobOccurrenceWithAJobId_PutsItInItsRecentSample()
+    {
+        var basis = new DateTime(2026, 7, 28, 10, 0, 0, DateTimeKind.Utc);
+        var jobId = Guid.NewGuid();
+        var withJob = JobNre("with-job", basis.AddSeconds(1));
+        withJob.JobId = jobId;
+        await AddAsync(withJob, JobNre("from-an-older-server", basis));
+
+        await Aggregator().ExecuteAsync(Ct);
+
+        var group = (await _fixture.CreateContext().Set<ErrorGroup>().AsNoTracking().ToListAsync(Ct)).ShouldHaveSingleItem();
+        using var doc = JsonDocument.Parse(group.RecentSamples!);
+        var arr = doc.RootElement;
+        arr.GetArrayLength().ShouldBe(2);
+        arr[0].GetProperty("message").GetString().ShouldBe("with-job");
+        arr[0].GetProperty("jobId").GetGuid().ShouldBe(jobId);
+        arr[1].GetProperty("message").GetString().ShouldBe("from-an-older-server");
+        arr[1].TryGetProperty("jobId", out _).ShouldBeFalse();
+    }
+
+    // A group whose samples were stored before 10.1 keeps them, still without a job id, behind the new one.
+    [TimedFact]
+    public async Task Aggregator_SamplesStoredWithoutAJobId_KeepThemBesideANewOneWithIt()
+    {
+        var basis = new DateTime(2026, 7, 28, 10, 0, 0, DateTimeKind.Utc);
+        var jobId = Guid.NewGuid();
+        const string oldShape = """[{"traceId":null,"timestamp":"2026-07-28T10:00:00Z","message":"old-shape","version":"1.4.2"}]""";
+        var ctx = _fixture.CreateContext();
+        ctx.Set<ErrorGroup>().Add(NreGroup(basis, basis, ErrorGroupStatus.Unresolved, statusChangedAt: null, count: 1, recentSamples: oldShape));
+        var fresh = JobNre("fresh", basis.AddMinutes(1));
+        fresh.JobId = jobId;
+        ctx.Set<ErrorOccurrence>().Add(fresh);
+        await ctx.SaveChangesAsync(Ct);
+
+        await Aggregator().ExecuteAsync(Ct);
+
+        var group = (await _fixture.CreateContext().Set<ErrorGroup>().AsNoTracking().ToListAsync(Ct)).ShouldHaveSingleItem();
+        using var doc = JsonDocument.Parse(group.RecentSamples!);
+        var arr = doc.RootElement;
+        arr.GetArrayLength().ShouldBe(2);
+        arr[0].GetProperty("jobId").GetGuid().ShouldBe(jobId);
+        arr[1].GetProperty("message").GetString().ShouldBe("old-shape");
+        arr[1].GetProperty("version").GetString().ShouldBe("1.4.2");
+        arr[1].TryGetProperty("jobId", out _).ShouldBeFalse();
+    }
+
     [TimedFact]
     public async Task Aggregator_CaptureErrorSamplesOff_LeavesRecentSamplesNull()
     {

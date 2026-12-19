@@ -79,7 +79,7 @@ describe('issue trend slots', () => {
   });
 });
 
-describe('"View affected jobs" link', () => {
+describe('"View jobs of this type" link', () => {
   it('opens the jobs-by-type list of a job-source issue with its culprit, the type without its assembly', () => {
     expect(affectedJobsLink({ source: ErrorSource.Job, culprit: 'Reports.Jobs.NightlySummaryJob' })).toBe('/jobs/by-type/Reports.Jobs.NightlySummaryJob');
   });
