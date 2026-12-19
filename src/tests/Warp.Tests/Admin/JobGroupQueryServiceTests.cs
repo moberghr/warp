@@ -499,14 +499,15 @@ public abstract class JobGroupQueryServiceTestsBase : IAsyncLifetime
     [InlineData("processing", State.Processing)]
     [InlineData("completed", State.Completed)]
     [InlineData("failed", State.Failed)]
+    [InlineData("deleted", State.Deleted)]
+    [InlineData("Scheduled", State.Scheduled)]
     public async Task GetJobGroupJobs_StateFilter_ReturnsOnlyChildJobsInThatState(string filter, State expected)
     {
-        // Arrange — one child job per filterable state.
+        // Arrange — one child job per state.
         var batch = NewJob(JobKind.Batch, State.Processing, Now);
         var ctx = _fixture.CreateContext();
         ctx.Set<Job>().Add(batch);
-        ctx.Set<Job>().AddRange(new[] { State.Awaiting, State.Enqueued, State.Processing, State.Completed, State.Failed }
-            .Select(x => Child(batch.Id, JobKind.Job, x)));
+        ctx.Set<Job>().AddRange(Enum.GetValues<State>().Select(x => Child(batch.Id, JobKind.Job, x)));
         await ctx.SaveChangesAsync(Ct);
 
         // Act
@@ -515,6 +516,23 @@ public abstract class JobGroupQueryServiceTestsBase : IAsyncLifetime
 
         // Assert
         result.Items.ShouldHaveSingleItem().CurrentState.ShouldBe(expected);
+    }
+
+    [TimedTheory]
+    [InlineData("gone")]
+    [InlineData("3")]
+    [InlineData("Enqueued,Awaiting")]
+    public async Task GetJobGroupJobs_NotOneDeclaredStateName_Throws(string state)
+    {
+        var batch = NewJob(JobKind.Batch, State.Processing, Now);
+        var ctx = _fixture.CreateContext();
+        ctx.Set<Job>().Add(batch);
+        ctx.Set<Job>().Add(Child(batch.Id, JobKind.Job, State.Failed));
+        await ctx.SaveChangesAsync(Ct);
+
+        var svc = new JobGroupQueryService<TestContext>(_fixture.CreateContext());
+
+        await Should.ThrowAsync<ArgumentException>(() => svc.GetJobGroupJobs(batch.Id, Page, state));
     }
 
     [TimedFact]

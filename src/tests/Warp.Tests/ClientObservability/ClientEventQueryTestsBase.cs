@@ -85,6 +85,19 @@ public abstract class ClientEventQueryTestsBase : IAsyncLifetime
     }
 
     [TimedFact]
+    public async Task GetEvents_PageFarPastTheEnd_ReturnsAnEmptyPage()
+    {
+        var ctx = _fixture.CreateContext();
+        ctx.Set<ClientEventLog>().Add(Row(ClientEventType.Log, "shop"));
+        await ctx.SaveChangesAsync(Ct);
+
+        var page = await Service().GetEvents(new ClientEventFilter { Page = int.MaxValue, PageSize = 200 }, Ct);
+
+        page.Total.ShouldBe(1);
+        page.Items.ShouldBeEmpty();
+    }
+
+    [TimedFact]
     public async Task GetEvents_FiltersByApplicationAndSession()
     {
         var ctx = _fixture.CreateContext();

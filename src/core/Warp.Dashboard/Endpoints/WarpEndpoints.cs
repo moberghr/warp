@@ -25,6 +25,15 @@ namespace Warp.Dashboard.Endpoints;
 
 internal static class WarpEndpoints
 {
+    // A bulk call works in chunks, each its own transaction; the dashboard sends one page's selection (at most 500).
+    internal const int MaxBulkJobIds = 10_000;
+
+    // The ConcurrencyLimit.Name column's length.
+    internal const int MaxConcurrencyNameLength = 200;
+
+    private const string BulkJobIdsTooMany = "A bulk call takes at most 10000 job ids.";
+    private const string ConcurrencyNameTooLong = "A concurrency limit name is at most 200 characters.";
+
     /// <summary>
     /// Maps the dashboard's REST API. Returns the group so <c>MapWarpDashboard</c> can hand the host's endpoint
     /// conventions — <c>RequireAuthorization</c> and friends — to every endpoint in it.
@@ -152,9 +161,15 @@ internal static class WarpEndpoints
 
         apiGroup.MapPost("jobs/{jobId}/delete", async ([FromServices] IJobCommandService jobCommandService, Guid jobId) => await jobCommandService.DeleteJob(jobId));
 
-        apiGroup.MapPost("jobs/bulk/delete", async ([FromServices] IJobCommandService jobCommandService, [FromBody] BulkJobRequest request) => await jobCommandService.BulkDeleteJobs(request.JobIds));
+        apiGroup.MapPost("jobs/bulk/delete", async ([FromServices] IJobCommandService jobCommandService, [FromBody] BulkJobRequest request) =>
+            request.JobIds.Length > MaxBulkJobIds
+                ? Results.BadRequest(new { error = BulkJobIdsTooMany })
+                : Results.Ok(await jobCommandService.BulkDeleteJobs(request.JobIds)));
 
-        apiGroup.MapPost("jobs/bulk/requeue", async ([FromServices] IJobCommandService jobCommandService, [FromBody] BulkJobRequest request) => await jobCommandService.BulkRequeueJobs(request.JobIds));
+        apiGroup.MapPost("jobs/bulk/requeue", async ([FromServices] IJobCommandService jobCommandService, [FromBody] BulkJobRequest request) =>
+            request.JobIds.Length > MaxBulkJobIds
+                ? Results.BadRequest(new { error = BulkJobIdsTooMany })
+                : Results.Ok(await jobCommandService.BulkRequeueJobs(request.JobIds)));
 
         apiGroup.MapGet("messages", async ([FromServices] IJobGroupQueryService svc, [AsParameters] BaseListRequest request, string? state) => await svc.GetJobGroups(JobKind.Message, request, state));
 
@@ -164,7 +179,17 @@ internal static class WarpEndpoints
             return model is null ? Results.NotFound() : Results.Ok(model);
         });
 
-        apiGroup.MapGet("messages/{messageId}/jobs", async ([FromServices] IJobGroupQueryService svc, Guid messageId, [AsParameters] BaseListRequest request, string? state) => await svc.GetJobGroupJobs(messageId, request, state));
+        apiGroup.MapGet("messages/{messageId}/jobs", async ([FromServices] IJobGroupQueryService svc, Guid messageId, [AsParameters] BaseListRequest request, string? state) =>
+        {
+            try
+            {
+                return Results.Ok(await svc.GetJobGroupJobs(messageId, request, state));
+            }
+            catch (ArgumentException e)
+            {
+                return Results.BadRequest(new { error = e.Message });
+            }
+        });
 
         apiGroup.MapGet("messages/{messageId}/jobs/counts", async ([FromServices] IJobGroupQueryService svc, Guid messageId) => await svc.GetJobGroupJobCounts(messageId));
 
@@ -227,7 +252,17 @@ internal static class WarpEndpoints
             return model is null ? Results.NotFound() : Results.Ok(model);
         });
 
-        apiGroup.MapGet("batches/{batchId}/jobs", async ([FromServices] IJobGroupQueryService svc, Guid batchId, [AsParameters] BaseListRequest request, string? state) => await svc.GetJobGroupJobs(batchId, request, state));
+        apiGroup.MapGet("batches/{batchId}/jobs", async ([FromServices] IJobGroupQueryService svc, Guid batchId, [AsParameters] BaseListRequest request, string? state) =>
+        {
+            try
+            {
+                return Results.Ok(await svc.GetJobGroupJobs(batchId, request, state));
+            }
+            catch (ArgumentException e)
+            {
+                return Results.BadRequest(new { error = e.Message });
+            }
+        });
 
         apiGroup.MapGet("batches/{batchId}/jobs/counts", async ([FromServices] IJobGroupQueryService svc, Guid batchId) => await svc.GetJobGroupJobCounts(batchId));
 
@@ -332,9 +367,9 @@ internal static class WarpEndpoints
                 return Results.NotFound();
             }
 
-            if (string.IsNullOrWhiteSpace(name))
+            if (RejectConcurrencyName(name) is { } rejected)
             {
-                return Results.BadRequest();
+                return rejected;
             }
 
             var info = await mgr.GetLimit(name, ct);
@@ -349,9 +384,14 @@ internal static class WarpEndpoints
                 return Results.NotFound();
             }
 
-            if (body is null || string.IsNullOrWhiteSpace(body.Name) || body.Limit < 1)
+            if (body is null || body.Limit < 1)
             {
                 return Results.BadRequest();
+            }
+
+            if (RejectConcurrencyName(body.Name) is { } rejected)
+            {
+                return rejected;
             }
 
             await mgr.AddOrUpdateLimit(body.Name, body.Limit, ct);
@@ -367,9 +407,14 @@ internal static class WarpEndpoints
                 return Results.NotFound();
             }
 
-            if (string.IsNullOrWhiteSpace(name) || body is null || body.Limit < 1)
+            if (body is null || body.Limit < 1)
             {
                 return Results.BadRequest();
+            }
+
+            if (RejectConcurrencyName(name) is { } rejected)
+            {
+                return rejected;
             }
 
             await mgr.AddOrUpdateLimit(name, body.Limit, ct);
@@ -385,9 +430,9 @@ internal static class WarpEndpoints
                 return Results.NotFound();
             }
 
-            if (string.IsNullOrWhiteSpace(name))
+            if (RejectConcurrencyName(name) is { } rejected)
             {
-                return Results.BadRequest();
+                return rejected;
             }
 
             var removed = await mgr.RemoveLimit(name, ct);
@@ -1278,8 +1323,7 @@ internal static class WarpEndpoints
             CancellationToken ct) =>
         {
             var minLevel = level.HasValue ? (Microsoft.Extensions.Logging.LogLevel?)level.Value : null;
-            var effectiveLimit = Math.Min(limit ?? 100, 500);
-            var logs = await svc.GetLogsAsync(name, source, minLevel, fromId, effectiveLimit, ct);
+            var logs = await svc.GetLogsAsync(name, source, minLevel, fromId, limit ?? 100, ct);
 
             return Results.Ok(logs);
         });
@@ -1478,6 +1522,17 @@ internal static class WarpEndpoints
     // against it. A malformed id, an empty name, and a name no definition matches are all the same
     // answer over HTTP — 404 — so the ArgumentException IRecurringJobService throws for an unknown
     // name (and its normalizer throws for an unusable one) does not surface as a 500.
+    // The manager refuses a name over the column length by throwing; answer 400 before reaching it.
+    private static IResult? RejectConcurrencyName(string? name)
+    {
+        if (string.IsNullOrWhiteSpace(name))
+        {
+            return Results.BadRequest();
+        }
+
+        return name.Length > MaxConcurrencyNameLength ? Results.BadRequest(new { error = ConcurrencyNameTooLong }) : null;
+    }
+
     private static async Task<IResult> RecurringAction(string id, Func<string, Task<IResult>> action)
     {
         var name = UrlSafeId.TryDecode(id);

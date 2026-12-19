@@ -155,15 +155,17 @@ internal sealed class JobGroupQueryService<TContext> : IJobGroupQueryService
         var query = _context.Set<Job>()
             .Where(x => x.ParentJobId == id && x.Kind == JobKind.Job);
 
-        query = state switch
+        if (!string.IsNullOrEmpty(state))
         {
-            "awaiting" => query.Where(x => x.CurrentState == State.Awaiting),
-            "enqueued" => query.Where(x => x.CurrentState == State.Enqueued),
-            "processing" => query.Where(x => x.CurrentState == State.Processing),
-            "completed" => query.Where(x => x.CurrentState == State.Completed),
-            "failed" => query.Where(x => x.CurrentState == State.Failed),
-            _ => query,
-        };
+            // One declared state name, ignoring case; anything else is refused rather than read as "every state".
+            // Enum.TryParse alone would also take numbers and comma lists ("Enqueued,Awaiting" reads as 1 | 2).
+            var name = Enum.GetNames<State>()
+                .FirstOrDefault(x => string.Equals(x, state, StringComparison.OrdinalIgnoreCase))
+                ?? throw new ArgumentException("Unknown job state.", nameof(state));
+            var parsed = Enum.Parse<State>(name);
+
+            query = query.Where(x => x.CurrentState == parsed);
+        }
 
         return await query
             .OrderByDescending(x => x.CreateTime)

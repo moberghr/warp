@@ -193,8 +193,8 @@ internal sealed class BackgroundServiceQueryService<TContext> : IBackgroundServi
         int limit,
         CancellationToken ct)
     {
-        // Clamp limit to prevent runaway queries.
-        var effectiveLimit = Math.Min(limit, 500);
+        // At least one row, at most 500: a negative Take is an error on PostgreSQL and SQL Server and no limit on SQLite.
+        var effectiveLimit = Math.Clamp(limit, 1, 500);
 
         var query = _context.Set<BackgroundServiceLog>()
             .AsNoTracking()

@@ -539,7 +539,7 @@ public abstract class BridgeListenerTestsBase : IAsyncLifetime
     }
 
     [TimedFact]
-    public async Task PollOnceAsync_UnknownType_RecordsABridgeIssuePerQueueAndType()
+    public async Task PollOnceAsync_UnknownType_RecordsABridgeIssuePerQueue()
     {
         _broker.Add(Address, "{\"card\":\"4111111111111111\"}", new() { ["Type"] = "NobodyKnowsMe" }, "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01");
         var listener = CreateListener();
@@ -549,7 +549,7 @@ public abstract class BridgeListenerTestsBase : IAsyncLifetime
         var occurrence = await _fixture.CreateContext().Set<ErrorOccurrence>().AsNoTracking().SingleAsync(CT);
         occurrence.Source.ShouldBe(ErrorSource.Bridge);
         occurrence.ExceptionType.ShouldBe(BridgeListenerService<TestContext>.UnmappableErrorType);
-        occurrence.Culprit.ShouldBe($"{Address} · NobodyKnowsMe");
+        occurrence.Culprit.ShouldBe(Address);
         occurrence.Message.ShouldBe("unknown type 'NobodyKnowsMe'");
         occurrence.TraceId.ShouldBe(new Guid("4bf92f3577b34da6a3ce929d0e0e4736"));
         AllText(occurrence).ShouldNotContain("4111");

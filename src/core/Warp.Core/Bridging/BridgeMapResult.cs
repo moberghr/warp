@@ -39,6 +39,6 @@ public sealed class BridgeMapResult
 
     /// <summary>A message the mapper could not map; it is left at the broker (its redrive takes over).</summary>
     /// <param name="reason">Why, without the body (§1.2); becomes the issue's title.</param>
-    /// <param name="typeName">The type name the message carried when the mapper does not know it; the issue is then per type.</param>
+    /// <param name="typeName">The type name the message carried when the mapper does not know it. The issue is per queue whatever it is.</param>
     public static BridgeMapResult Unmapped(string reason, string? typeName = null) => new(message: null, typeName, enqueue: null, reason);
 }

@@ -170,7 +170,7 @@ A custom `IBridgeMessageMapper` can also return the job types it produces from `
 
 A message no mapper can map (unknown type, a body that won't parse) creates no job and is **left in the queue**, so SQS's own redrive policy moves it to your dead-letter queue. That needs no extra permission on a queue someone else owns. On a FIFO queue such a message blocks its group until redrive.
 
-The listener records each one as an [issue](./error-grouping.md) with the source **bridge**, grouped per queue (and per unknown type name when the mapper read one). The issue holds the mapper's reason and never the message body.
+The listener records each one as an [issue](./error-grouping.md) with the source **bridge**, grouped like any exception issue, by its type and the frame that threw it, when the mapper or staging threw, and per queue when there is no exception (an unknown type). The issue holds the mapper's reason and never the message body; an unknown type name is shown in the reason, cut to 128 characters with line breaks (Unicode line and paragraph separators included) and other control characters replaced by `?`.
 
 ## In the dashboard
 
