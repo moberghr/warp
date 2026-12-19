@@ -4,11 +4,12 @@ import { toast } from 'sonner';
 import * as api from '@/api';
 import { COUNTDOWN_POLL_MS, queryKeys, queryScopes } from '@/lib/queryClient';
 import { samePagedList } from '@/lib/pagedList';
+import { nextCountVersion } from '@/lib/countVersion';
 import { isLiveCountState, useJobCountsStore } from '@/stores/jobCounts';
 import type { JobModel, PagedList } from '@/types';
 
-/** A job list page, with the time its request was sent (the page compares it with the shared count's). */
-export type JobListPage = PagedList<JobModel> & { sentAt: number };
+/** A job list page, with its request's version (lib/countVersion; the page compares it with the shared count's). */
+export type JobListPage = PagedList<JobModel> & { version: number };
 
 type StateFetcher = (page: number, pageSize: number) => Promise<PagedList<JobModel>>;
 
@@ -41,23 +42,23 @@ export function useJobList(state: string, type: string | null, page: number, pag
   return useQuery({
     queryKey,
     queryFn: async (): Promise<JobListPage> => {
-      const sentAt = Date.now();
+      const version = nextCountVersion();
       if (failedType !== null) {
         // Filtered by type: its total is the type's, so it does not write the state's shared count.
-        return { ...(await api.getFailedJobsByType(failedType, page, pageSize)), sentAt };
+        return { ...(await api.getFailedJobsByType(failedType, page, pageSize)), version };
       }
 
       const fetcher = stateEndpoints[state];
       if (!fetcher) {
-        return { items: [], totalCount: 0, pageCount: 0, sentAt };
+        return { items: [], totalCount: 0, pageCount: 0, version };
       }
 
       const list = await fetcher(page, pageSize);
       if (isLiveCountState(state)) {
-        useJobCountsStore.getState().write(state, list.totalCount, sentAt);
+        useJobCountsStore.getState().write(state, list.totalCount, version);
       }
 
-      return { ...list, sentAt };
+      return { ...list, version };
     },
     enabled: state in stateEndpoints,
     // Scheduled and Retrying render a countdown; the other tabs ride JobFinalized, which only
@@ -83,9 +84,9 @@ export function useRetryingJobsCount(enabled: boolean) {
     // the same mistake as putting it on the dashboard poll, only worse.
     queryKey: queryKeys.retryingJobsCount,
     queryFn: async () => {
-      const sentAt = Date.now();
+      const version = nextCountVersion();
       const count = await api.getRetryingJobsCount();
-      useJobCountsStore.getState().write('retrying', count, sentAt);
+      useJobCountsStore.getState().write('retrying', count, version);
 
       return count;
     },

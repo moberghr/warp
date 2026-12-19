@@ -2,6 +2,7 @@ import { useMemo } from 'react';
 import { create } from 'zustand';
 import type { DashboardStatistics } from '@/types';
 import { useDashboardStore } from '@/stores/dashboard';
+import { nextCountVersion, statsVersionOf } from '@/lib/countVersion';
 
 // ONE live count per job state, shared by every place that shows one: the header's Jobs badge, the Jobs sidebar,
 // the list page's "N total" and its page count. Several responses carry such a count, and each writes it here:
@@ -11,9 +12,9 @@ import { useDashboardStore } from '@/stores/dashboard';
 // Without this the sidebar showed the status response's count next to the list's own total, two answers from two
 // moments, e.g. "2471" beside "1305 total".
 //
-// Newest wins: each write carries the time its request was SENT, and an answer to an older request never overwrites
-// one to a newer request, however late it arrives. A pushed status snapshot has no request; it is stamped when it is
-// received (the server built it just before sending).
+// Newest wins: each write carries the version of its request (lib/countVersion, one counter taken when a request is
+// SENT), and an answer to an older request never overwrites one to a newer request, however late it arrives. A pushed
+// status snapshot has no request; it takes a version when it is received (the server built it just before sending).
 //
 // Completed and Deleted are not here on purpose: the sidebar shows their all-time counters (lib/allTimeTotals) and
 // the list its retained rows, with a hint saying why the two differ. A list filtered by type never writes: its total
@@ -25,16 +26,16 @@ export type LiveCountState = (typeof LIVE_COUNT_STATES)[number];
 
 export interface LiveCount {
   count: number;
-  /** `Date.now()` when the request that answered with this count was sent. */
-  sentAt: number;
+  /** The version (lib/countVersion) of the request that answered with this count. */
+  version: number;
 }
 
 interface JobCountsStore {
   counts: Partial<Record<LiveCountState, LiveCount>>;
   /** Records `count` for `state` unless a newer request already answered. */
-  write: (state: LiveCountState, count: number, sentAt: number) => void;
+  write: (state: LiveCountState, count: number, version: number) => void;
   /** Records the per-state counts a status response carries (Retrying is not on it). */
-  writeStatus: (stats: DashboardStatistics, sentAt: number) => void;
+  writeStatus: (stats: DashboardStatistics, version: number) => void;
 }
 
 export function isLiveCountState(state: string): state is LiveCountState {
@@ -44,21 +45,17 @@ export function isLiveCountState(state: string): state is LiveCountState {
 function merge(
   counts: Partial<Record<LiveCountState, LiveCount>>,
   entries: readonly (readonly [LiveCountState, number])[],
-  sentAt: number,
+  version: number,
 ): Partial<Record<LiveCountState, LiveCount>> | null {
   let next: Partial<Record<LiveCountState, LiveCount>> | null = null;
   for (const [state, count] of entries) {
     const current = counts[state];
-    if (current && current.sentAt > sentAt) {
-      continue;
-    }
-
-    if (current && current.sentAt === sentAt && current.count === count) {
+    if (current && current.version >= version) {
       continue;
     }
 
     next ??= { ...counts };
-    next[state] = { count, sentAt };
+    next[state] = { count, version };
   }
 
   return next;
@@ -66,13 +63,13 @@ function merge(
 
 export const useJobCountsStore = create<JobCountsStore>((set, get) => ({
   counts: {},
-  write: (state, count, sentAt) => {
-    const next = merge(get().counts, [[state, count]], sentAt);
+  write: (state, count, version) => {
+    const next = merge(get().counts, [[state, count]], version);
     if (next) {
       set({ counts: next });
     }
   },
-  writeStatus: (stats, sentAt) => {
+  writeStatus: (stats, version) => {
     const next = merge(
       get().counts,
       [
@@ -82,7 +79,7 @@ export const useJobCountsStore = create<JobCountsStore>((set, get) => ({
         ['awaiting', stats.awaiting],
         ['failed', stats.failed],
       ],
-      sentAt,
+      version,
     );
     if (next) {
       set({ counts: next });
@@ -92,14 +89,14 @@ export const useJobCountsStore = create<JobCountsStore>((set, get) => ({
 
 // Every status response reaches the dashboard store, whichever path brought it (the /status fetch, the SignalR
 // snapshot, a test or the demo writing it directly), so the counts follow that store rather than each writer. A
-// fetch stamps `statsSentAt` in the same update; an update that did not stamp it was received just now.
+// fetched response carries its request's version (lib/countVersion); any other one was received just now and takes a
+// new version.
 useDashboardStore.subscribe((state, previous) => {
   if (!state.stats || state.stats === previous.stats) {
     return;
   }
 
-  const sentAt = state.statsSentAt !== previous.statsSentAt && state.statsSentAt !== null ? state.statsSentAt : Date.now();
-  useJobCountsStore.getState().writeStatus(state.stats, sentAt);
+  useJobCountsStore.getState().writeStatus(state.stats, statsVersionOf(state.stats) ?? nextCountVersion());
 });
 
 /** The live count of one state, or undefined while nothing has answered for it. */

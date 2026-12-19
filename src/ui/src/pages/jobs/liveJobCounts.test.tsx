@@ -2,10 +2,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, render, screen, waitFor, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { Profiler } from 'react';
-import { MemoryRouter, Routes, Route } from 'react-router-dom';
+import { Link, MemoryRouter, Routes, Route } from 'react-router-dom';
 import type { AxiosResponse, InternalAxiosRequestConfig } from 'axios';
 import api from '@/api/client';
 import { createDemoAdapter } from '@/demo/adapter';
+import { setTabVisibility } from '@/lib/visibility.testUtils';
 import { getDashboardStats } from '@/demo/data';
 import { useDashboardStore } from '@/stores/dashboard';
 import { resetJobCountsForTests, useJobCountsStore } from '@/stores/jobCounts';
@@ -16,13 +17,18 @@ import JobListPage from './JobListPage';
 // write it, the newest request wins, and the header badge, the Jobs sidebar and the list's "N total" all show it.
 // Before, the sidebar showed the status response's count beside the list's own total (e.g. 2471 next to 1305).
 //
-// The clock is faked (Date only) so which request was sent first is set by the test, not by the machine's speed.
+// The clock is frozen (Date only): every request in these tests is sent in the same millisecond, so the order they
+// were sent in, which decides, comes from the version each takes when sent (lib/countVersion), never from the clock.
 
 let statusCreated = 2471;
 let enqueuedTotal = 1305;
 let enqueuedRequests = 0;
+let failedRequests = 0;
 let holdStatus = false;
 let heldStatus: (() => void)[] = [];
+let holdEnqueued = false;
+let heldEnqueued: (() => void)[] = [];
+let failNextEnqueued = false;
 
 function pathOf(config: InternalAxiosRequestConfig) {
   const raw = config.url ?? '';
@@ -37,10 +43,14 @@ beforeEach(() => {
   statusCreated = 2471;
   enqueuedTotal = 1305;
   enqueuedRequests = 0;
+  failedRequests = 0;
   holdStatus = false;
   heldStatus = [];
+  holdEnqueued = false;
+  heldEnqueued = [];
+  failNextEnqueued = false;
   resetJobCountsForTests();
-  useDashboardStore.setState({ stats: null, statsSentAt: null });
+  useDashboardStore.setState({ stats: null });
 
   const demo = createDemoAdapter(false);
   api.defaults.adapter = (config) => {
@@ -55,9 +65,20 @@ beforeEach(() => {
 
     if (path === '/jobs/enqueued') {
       enqueuedRequests++;
-      const total = enqueuedTotal;
+      if (failNextEnqueued) {
+        failNextEnqueued = false;
 
-      return demo(config).then((x) => ({ ...x, data: { ...x.data, totalCount: total } }));
+        return Promise.reject({ response: { status: 500, statusText: 'Error', data: {}, headers: {}, config } });
+      }
+
+      const total = enqueuedTotal;
+      const answer = () => demo(config).then((x) => ({ ...x, data: { ...x.data, totalCount: total } }));
+
+      return holdEnqueued ? new Promise<AxiosResponse>((resolve) => heldEnqueued.push(() => void answer().then(resolve))) : answer();
+    }
+
+    if (path === '/jobs/failed') {
+      failedRequests++;
     }
 
     return demo(config);
@@ -66,7 +87,8 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.useRealTimers();
-  useDashboardStore.setState({ stats: null, statsSentAt: null });
+  setTabVisibility('visible');
+  useDashboardStore.setState({ stats: null });
   resetJobCountsForTests();
 });
 
@@ -100,22 +122,37 @@ function sidebarBadge(label: string) {
   return within(link).getByText((_, el) => el?.tagName === 'SPAN' && el.className.includes('rounded-full'));
 }
 
-async function releaseStatus() {
-  const pending = heldStatus;
-  heldStatus = [];
+async function release(pending: (() => void)[]) {
   await act(async () => {
     pending.forEach((x) => x());
     await Promise.resolve();
   });
 }
 
+async function releaseStatus() {
+  const pending = heldStatus;
+  heldStatus = [];
+  await release(pending);
+}
+
+async function releaseEnqueued() {
+  const pending = heldEnqueued;
+  heldEnqueued = [];
+  await release(pending);
+}
+
+/** Lets any fetch the last change set off go out (and the page settle), so "nothing more was asked" means something. */
+async function settle() {
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  });
+}
+
 describe('shared live job counts', () => {
   it('a list response updates the sidebar and the header badge', async () => {
-    // The status answered earlier (sent at 500) with 2471; the page's own mount fetch of /status never answers.
-    vi.setSystemTime(500);
+    // The status answered earlier with 2471; the layout's own mount fetch of /status never answers.
     useDashboardStore.setState({ stats: { ...getDashboardStats(), created: 2471 } });
     holdStatus = true;
-    vi.setSystemTime(1_000);
 
     renderAt('/jobs/enqueued', true);
 
@@ -131,34 +168,30 @@ describe('shared live job counts', () => {
     expect(await screen.findByText('1305 total')).toBeTruthy();
     expect(enqueuedRequests).toBe(1);
 
-    vi.setSystemTime(2_000);
     statusCreated = 1310;
     enqueuedTotal = 1310;
     await act(() => useDashboardStore.getState().fetchStats());
 
     expect(await screen.findByText('1310 total')).toBeTruthy();
     await waitFor(() => expect(enqueuedRequests).toBe(2));
-    // The refetch's own answer carries the same count, stamped newer: nothing sets off another one.
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 50));
-    });
+    // The refetch's own answer carries the same count, versioned newer: nothing sets off another one.
+    await settle();
     expect(enqueuedRequests).toBe(2);
     expect(useJobCountsStore.getState().counts.enqueued?.count).toBe(1310);
   });
 
   it('an older status response does not overwrite a newer list count', async () => {
     holdStatus = true;
-    // Sent at 1000, answered last.
+    // Sent first (in the same millisecond as the list), answered last.
     void useDashboardStore.getState().fetchStats();
 
-    vi.setSystemTime(2_000);
     renderAt('/jobs/enqueued', false);
     expect(await screen.findByText('1305 total')).toBeTruthy();
 
     await releaseStatus();
     await waitFor(() => expect(useDashboardStore.getState().stats?.created).toBe(2471));
 
-    expect(useJobCountsStore.getState().counts.enqueued).toEqual({ count: 1305, sentAt: 2_000 });
+    expect(useJobCountsStore.getState().counts.enqueued?.count).toBe(1305);
     expect(screen.getByText('1305 total')).toBeTruthy();
     expect(enqueuedRequests).toBe(1);
   });
@@ -200,15 +233,107 @@ describe('shared live job counts', () => {
     await waitFor(() => expect(screen.getAllByRole('link').length).toBeGreaterThan(0));
     const before = commits;
 
-    // Newer than the rows, same Enqueued count, another Failed count: every entry is restamped, only Failed moves.
-    vi.setSystemTime(2_000);
+    // Newer than the rows, same Enqueued count, another Failed count: every entry is versioned anew, only Failed moves.
+    const rowsVersion = useJobCountsStore.getState().counts.enqueued!.version;
     act(() => {
       useDashboardStore.setState({ stats: { ...getDashboardStats(), created: 1305, failed: 999 } });
     });
 
     expect(useJobCountsStore.getState().counts.failed?.count).toBe(999);
-    expect(useJobCountsStore.getState().counts.enqueued).toEqual({ count: 1305, sentAt: 2_000 });
+    expect(useJobCountsStore.getState().counts.enqueued?.count).toBe(1305);
+    expect(useJobCountsStore.getState().counts.enqueued!.version).toBeGreaterThan(rowsVersion);
     expect(commits).toBe(before);
     expect(enqueuedRequests).toBe(1);
+  });
+
+  it('requests sent in the same millisecond resolve in favour of the one sent later, whichever answers last', async () => {
+    // The list is sent first and answers last (with the 1305 it counted); the status sent after it wins. (The other
+    // order, a status sent first and answered last, is the test above.)
+    holdEnqueued = true;
+    renderAt('/jobs/enqueued', false);
+    await waitFor(() => expect(enqueuedRequests).toBe(1));
+    statusCreated = 1310;
+    enqueuedTotal = 1310;
+    await act(() => useDashboardStore.getState().fetchStats());
+    holdEnqueued = false;
+    await releaseEnqueued();
+
+    expect(await screen.findByText('1310 total')).toBeTruthy();
+    expect(useJobCountsStore.getState().counts.enqueued?.count).toBe(1310);
+    // The rows came from the older request, so the page is fetched again, once.
+    await waitFor(() => expect(enqueuedRequests).toBe(2));
+    await settle();
+    expect(enqueuedRequests).toBe(2);
+    expect(screen.getByText('1310 total')).toBeTruthy();
+  });
+
+  it('a count-triggered refetch that failed is tried again at the next count change', async () => {
+    renderAt('/jobs/enqueued', false);
+    expect(await screen.findByText('1305 total')).toBeTruthy();
+
+    failNextEnqueued = true;
+    statusCreated = 1310;
+    await act(() => useDashboardStore.getState().fetchStats());
+    await waitFor(() => expect(enqueuedRequests).toBe(2));
+    await settle();
+    expect(enqueuedRequests).toBe(2);
+
+    statusCreated = 1311;
+    enqueuedTotal = 1311;
+    await act(() => useDashboardStore.getState().fetchStats());
+
+    await waitFor(() => expect(enqueuedRequests).toBe(3));
+    expect(await screen.findByText('1311 total')).toBeTruthy();
+  });
+
+  it('switching to a cached page of another state behind the same status answer fetches it again', async () => {
+    // Nothing goes stale by time here, so only the count can make the cached Failed page fetch again.
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
+    render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter initialEntries={['/jobs/failed']}>
+          <Link to="/jobs/failed">to failed</Link>
+          <Link to="/jobs/enqueued">to enqueued</Link>
+          <Routes>
+            <Route path="/jobs/:state" element={<JobListPage />} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    await screen.findByText(/ total$/);
+    expect(failedRequests).toBe(1);
+    const failedTotal = useJobCountsStore.getState().counts.failed!.count;
+
+    act(() => screen.getByText('to enqueued').click());
+    expect(await screen.findByText('1305 total')).toBeTruthy();
+
+    // One status answer moves both states: Enqueued, on screen, is fetched again for it.
+    enqueuedTotal = 1310;
+    const status = { ...getDashboardStats(), created: 1310, failed: failedTotal + 1 };
+    act(() => {
+      useDashboardStore.setState({ stats: status });
+    });
+    await waitFor(() => expect(enqueuedRequests).toBe(2));
+
+    // The cached Failed page is behind that same answer: it is fetched again too.
+    act(() => screen.getByText('to failed').click());
+    await waitFor(() => expect(failedRequests).toBe(2));
+  });
+
+  it('a hidden tab fetches nothing for a count change, and the page once when it is shown again', async () => {
+    renderAt('/jobs/enqueued', false);
+    expect(await screen.findByText('1305 total')).toBeTruthy();
+
+    act(() => setTabVisibility('hidden'));
+    statusCreated = 1310;
+    enqueuedTotal = 1310;
+    await act(() => useDashboardStore.getState().fetchStats());
+    await settle();
+    expect(enqueuedRequests).toBe(1);
+
+    act(() => setTabVisibility('visible'));
+    await waitFor(() => expect(enqueuedRequests).toBe(2));
+    await settle();
+    expect(enqueuedRequests).toBe(2);
   });
 });

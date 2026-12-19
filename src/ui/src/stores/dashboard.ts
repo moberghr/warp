@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import type { DashboardStatistics } from '@/types';
 import { getStatus } from '@/api';
+import { nextCountVersion, rememberStatsVersion } from '@/lib/countVersion';
 
 export interface RealtimePoint {
   ts: number; // unix seconds
@@ -10,8 +11,6 @@ export interface RealtimePoint {
 
 interface DashboardStore {
   stats: DashboardStatistics | null;
-  /** When the request behind `stats` was sent; set by fetchStats only (stores/jobCounts reads it). */
-  statsSentAt: number | null;
   loading: boolean;
   error: string | null;
   realtimeData: RealtimePoint[];
@@ -30,15 +29,17 @@ export const useDashboardStore = create<DashboardStore>((set, get) => {
 
   return {
     stats: null,
-    statsSentAt: null,
     loading: false,
     error: null,
     realtimeData: [],
     fetchStats: async () => {
       try {
-        const sentAt = Date.now();
+        // Taken when the request is sent and kept with its answer (lib/countVersion), so stores/jobCounts orders it
+        // against the job lists by when each was asked, not by when it arrived.
+        const version = nextCountVersion();
         const stats = await getStatus();
-        set({ stats, statsSentAt: sentAt, loading: false, error: null });
+        rememberStatsVersion(stats, version);
+        set({ stats, loading: false, error: null });
       } catch {
         set({ loading: false, error: 'Unable to connect to Warp API' });
         // Reset the rate-sample baseline so the next sample doesn't compute a

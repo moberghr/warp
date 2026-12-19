@@ -34,6 +34,7 @@ import { State } from '@/types';
 import type { JobModel } from '@/types';
 import { Info } from 'lucide-react';
 import { Hint } from '@/components/ui/tooltip';
+import { isTabHidden, onTabVisible } from '@/lib/visibility';
 import { retentionHint } from '@/lib/allTimeTotals';
 
 type PendingAction =
@@ -114,31 +115,49 @@ export default function JobListPage() {
   const totalCount = data && sharedCount !== undefined ? sharedCount : data?.totalCount;
   const pageCount = data && sharedCount !== undefined ? Math.ceil(sharedCount / pageSize) : (data?.pageCount ?? 0);
   // A newer answer moved the count away from the one the rows on screen came with: fetch this page again so the rows
-  // do not lag the total. Once per change of the count (the refetch writes the count itself, stamped newer than what
-  // it replaces, so it does not set this off again), and not while a fetch is already on its way.
-  const rowsSentAt = data?.sentAt;
+  // do not lag the total. The page subscribes to the version of that newer count, or null while the rows are up to
+  // date (so a status update that leaves this count alone re-renders nothing): every newer differing count changes it,
+  // so a refetch that failed is tried again at the next one. Once per list and version (the refetch writes the count
+  // itself, versioned newer than what it replaces, so it does not set this off again; one status answer versions every
+  // state alike, so the key names the list), not while a fetch is on its way, and not from a hidden tab, which catches
+  // up once when it is shown again, as useRealtimeInvalidation does.
+  const rowsVersion = data?.version;
   const rowsCount = data?.totalCount;
-  const rowsAreBehind = useJobCountsStore((x) => {
+  const behindVersion = useJobCountsStore((x) => {
     const entry = countState && isLiveCountState(countState) ? x.counts[countState] : undefined;
 
-    return !!entry && rowsSentAt !== undefined && entry.sentAt > rowsSentAt && entry.count !== rowsCount;
+    return entry && rowsVersion !== undefined && entry.version > rowsVersion && entry.count !== rowsCount ? entry.version : null;
   });
-  const refetchedFor = useRef<number | null>(null);
+  const refetchedFor = useRef<string | null>(null);
+  const missedWhileHidden = useRef(false);
+  const [shownAgain, setShownAgain] = useState(0);
+  useEffect(() => onTabVisible(() => {
+    if (missedWhileHidden.current) {
+      missedWhileHidden.current = false;
+      setShownAgain((x) => x + 1);
+    }
+  }), []);
   const refetchList = active.refetch;
   const isFetchingList = active.isFetching;
   useEffect(() => {
-    if (!rowsAreBehind || !countState || !isLiveCountState(countState) || isReplacingPage || isFetchingList) {
+    if (behindVersion === null || isReplacingPage || isFetchingList) {
       return;
     }
 
-    const sentAt = useJobCountsStore.getState().counts[countState]?.sentAt ?? null;
-    if (sentAt === null || refetchedFor.current === sentAt) {
+    if (isTabHidden()) {
+      missedWhileHidden.current = true;
+
       return;
     }
 
-    refetchedFor.current = sentAt;
+    const key = `${countState}|${page}|${pageSize}|${behindVersion}`;
+    if (refetchedFor.current === key) {
+      return;
+    }
+
+    refetchedFor.current = key;
     void refetchList();
-  }, [rowsAreBehind, countState, isReplacingPage, isFetchingList, refetchList]);
+  }, [behindVersion, countState, page, pageSize, isReplacingPage, isFetchingList, refetchList, shownAgain]);
   // A row is two lines tall once its job has a handler type, which a plain job gets when a run ends. An estimate
   // for the skeleton: a routed message's job has one from the start, and a job deleted before it ran has none.
   const showsHandler = ['completed', 'failed', 'deleted'].includes(activeState);
