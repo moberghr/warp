@@ -103,8 +103,6 @@ internal sealed class WarpWorkerService<TContext> : IWarpWorkerService
 
     public async Task<bool> GetAndProcessJob(CancellationToken cancellationToken)
     {
-        PerfTrace.Begin();
-
         // Anything still staged belongs to a previous job whose unit of work never committed; drop it.
         ClearStaged();
 
@@ -118,7 +116,6 @@ internal sealed class WarpWorkerService<TContext> : IWarpWorkerService
         // FOR UPDATE SKIP LOCKED / ROWLOCK+UPDLOCK+READPAST baked into the SQL. No SELECT→UPDATE
         // window, no dependency on a regex-rewriting interceptor. Concurrent workers across
         // servers get distinct rows or nothing at all — never the same row.
-        PerfTrace.Mark(PerfTrace.FetchJob);
         var claimed = await _sqlQueries.ClaimEnqueuedJobsAsync(
             workerContext,
             _groupConfiguration.Queues,
@@ -214,8 +211,6 @@ internal sealed class WarpWorkerService<TContext> : IWarpWorkerService
         var handlerReturned = false;
         try
         {
-            PerfTrace.Mark(PerfTrace.ExecuteHandler);
-
             WorkerLog.ExecutingJob(_logger, _workerId, job.Id);
 
             if (_configuration.EnableHandlerLogging)
@@ -312,10 +307,8 @@ internal sealed class WarpWorkerService<TContext> : IWarpWorkerService
 
             WorkerLog.CompletedJob(_logger, _workerId, job.Id);
 
-            PerfTrace.Mark(PerfTrace.CancelKeepAlive);
             monitoring.Dispose();
 
-            PerfTrace.Mark(PerfTrace.BeginTransaction2);
             await using var endTransaction = await BeginFinalizingTransactionAsync(workerContext, job);
 
             // As the attempt leaves them, before its outcome plans a next one (PendingCancellation).
@@ -351,7 +344,6 @@ internal sealed class WarpWorkerService<TContext> : IWarpWorkerService
 
             await SaveProgressRows(workerContext, progressCollector);
 
-            PerfTrace.Mark(PerfTrace.SaveCompleted);
             written = await CommitFinalizationAsync(workerContext, endTransaction, job, ifCancelled);
         }
         catch (ObjectDisposedException) when (!handlerReturned && cancellationToken.IsCancellationRequested && execution is { HandlerMayHaveRun: false } && !NeverRunDecision.Stands(jobContext?.Outcome))
@@ -543,8 +535,6 @@ internal sealed class WarpWorkerService<TContext> : IWarpWorkerService
 
         if (!written)
         {
-            PerfTrace.End();
-
             return true;
         }
 
@@ -571,9 +561,6 @@ internal sealed class WarpWorkerService<TContext> : IWarpWorkerService
             // it has fired by then, and the job is already committed.
             await NotificationDispatch.FireAsync(_notificationTransport, [finalized], CancellationToken.None);
         }
-
-        PerfTrace.Mark(PerfTrace.Done);
-        PerfTrace.End();
 
         return true;
     }
@@ -629,7 +616,6 @@ internal sealed class WarpWorkerService<TContext> : IWarpWorkerService
             return false;
         }
 
-        PerfTrace.Mark(PerfTrace.CommitTransaction2);
         await transaction.CommitAsync(default);
         CommitStagedCounters();
 

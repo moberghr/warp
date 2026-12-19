@@ -154,7 +154,6 @@ internal sealed class WarpDispatcherWorker<TContext> : BackgroundService
 
     private async Task ProcessJob(Job job, CancellationToken cancellationToken)
     {
-        PerfTrace.Begin();
         var processingLog = new DeferredJobLog();
 
         // As the claim stamped the row, before this worker changes it: every later write for this run is
@@ -218,8 +217,6 @@ internal sealed class WarpDispatcherWorker<TContext> : BackgroundService
         var handlerReturned = false;
         try
         {
-            PerfTrace.Mark(PerfTrace.ExecuteHandler);
-
             WorkerLog.ExecutingJob(_logger, _workerId, job.Id);
 
             if (_configuration.EnableHandlerLogging)
@@ -313,7 +310,6 @@ internal sealed class WarpDispatcherWorker<TContext> : BackgroundService
 
             WorkerLog.CompletedJob(_logger, _workerId, job.Id);
 
-            PerfTrace.Mark(PerfTrace.CancelKeepAlive);
             monitoring.Dispose();
 
             // As the attempt leaves them, before its outcome plans a next one (PendingCancellation).
@@ -529,9 +525,6 @@ internal sealed class WarpDispatcherWorker<TContext> : BackgroundService
             JobLogContext.Current = null;
             JobExecutionContext.Current = null;
         }
-
-        PerfTrace.Mark(PerfTrace.Done);
-        PerfTrace.End();
     }
 
     /// <summary>
