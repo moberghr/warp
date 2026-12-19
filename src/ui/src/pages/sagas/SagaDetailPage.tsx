@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback } from 'react';
+import { ExpandableText } from '@/components/ExpandableText';
 import { useParams, useNavigate, Link } from 'react-router-dom';
 import axios from 'axios';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -149,9 +150,9 @@ export default function SagaDetailPage() {
                   {entry.logs.length > 0 && (
                     <div className="mt-1 text-xs text-muted-foreground space-y-0.5">
                       {entry.logs.map(log => (
-                        <div key={log.id}>
-                          <span className="inline-block w-16 text-xs">{log.eventType}</span>
-                          <span>{log.message}</span>
+                        <div key={log.id} className="flex gap-2">
+                          <span className="inline-block w-16 shrink-0 text-xs">{log.eventType}</span>
+                          {log.message && <ExpandableText text={log.message} lines={3} className="flex-1" />}
                         </div>
                       ))}
                     </div>

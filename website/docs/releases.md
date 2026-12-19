@@ -51,6 +51,12 @@ See [Limits](./features/client-observability.md#limits).
 - **Job failure logs** keep at most 4,096 characters of the message and 16,384 of the exception text.
 - **Per-name counter keys** keep the name to 400 characters, so a long error name no longer overflows the key column on SQL Server.
 
+### Dashboard
+
+- **One count per job state.** The nav bar, the Jobs sidebar and a job list show the same count for a state. They could show two different numbers, taken at two moments; now whichever answer is newest sets the count everywhere, and a list whose rows are older than it reloads its page.
+- **Failure messages keep their line breaks.** A job's history keeps the line breaks of a failure message, wraps long names inside the card, and shortens a long message and stack trace behind **Show more** / **Expand**. The background service and saga pages do the same.
+- **A hint beside the Processing total** says why it can briefly be higher than the number of workers: a finished job stays Processing until its worker group writes its completion batch.
+
 ### Fixes
 
 - **A job row must name a job or message type.** The worker resolved the stored type name and read the payload into it before checking what the type was. A name now resolves only to a type implementing `IJob` or `IMessage`, and a handler name only to a handler class; anything else fails as "Unknown type" / "Unknown handler type", as a name that does not exist always did, and the payload is not read. The check is cached with the lookup, so it adds no work per job.
