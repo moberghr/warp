@@ -706,7 +706,7 @@ internal sealed class JobQueryService<TContext> : IJobQueryService
     private async Task<PagedList<JobModel>> ToFinishedPageAsync(IQueryable<Job> jobs, BaseListRequest request)
     {
         var totalCount = await jobs.CountAsync();
-        var skip = PagedListExtensions.SkipFor(request);
+        var skip = PagedListExtensions.SkipFor(request.Page, request.PageSize);
         var window = (int)Math.Min((long)skip + request.PageSize + FinishedOrderMargin, int.MaxValue);
 
         var newest = OrderByCreateTimeDescending(jobs)

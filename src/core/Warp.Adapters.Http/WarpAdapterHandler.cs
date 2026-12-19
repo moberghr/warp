@@ -171,21 +171,6 @@ internal sealed class WarpAdapterHandler : DelegatingHandler
         _ => false,
     };
 
-    internal static string RedactHeaders(
-        IEnumerable<KeyValuePair<string, IEnumerable<string>>> headers,
-        ISet<string> redacted,
-        int maxBytes)
-    {
-        var builder = new StringBuilder();
-        foreach (var header in headers)
-        {
-            var value = redacted.Contains(header.Key) ? "***" : string.Join(", ", header.Value);
-            builder.Append(header.Key).Append(": ").Append(value).Append('\n');
-        }
-
-        return TruncateToBytes(builder.ToString().TrimEnd('\n'), maxBytes);
-    }
-
     internal static string TruncateToBytes(string value, int maxBytes)
     {
         if (maxBytes <= 0 || string.IsNullOrEmpty(value))
@@ -241,15 +226,17 @@ internal sealed class WarpAdapterHandler : DelegatingHandler
             return;
         }
 
-        scope.SetRequestSummary($"{request.Method.Method} {request.RequestUri?.GetLeftPart(UriPartial.Path)}");
+        // Scheme, authority and path only: user info, query and fragment are not part of the summary.
+        var uri = request.RequestUri;
+        scope.SetRequestSummary($"{request.Method.Method} {(uri is null ? null : $"{uri.Scheme}{Uri.SchemeDelimiter}{uri.Authority}{uri.AbsolutePath}")}");
 
         if (ShouldCapture(_recording.CaptureHeaders, isFailure, forceCapture))
         {
-            scope.SetRequestHeaders(RedactHeaders(AllHeaders(request.Headers, request.Content?.Headers), _recording.RedactedHeaders, _recording.MaxCapturedHeaderSize));
+            scope.SetRequestHeaders(CapturedHeaderRedaction.Redact(AllHeaders(request.Headers, request.Content?.Headers), _recording.RedactedHeaders, _recording.RedactedHeaderNameParts, _recording.MaxCapturedHeaderSize));
 
             if (response is not null)
             {
-                scope.SetResponseHeaders(RedactHeaders(AllHeaders(response.Headers, response.Content?.Headers), _recording.RedactedHeaders, _recording.MaxCapturedHeaderSize));
+                scope.SetResponseHeaders(CapturedHeaderRedaction.Redact(AllHeaders(response.Headers, response.Content?.Headers), _recording.RedactedHeaders, _recording.RedactedHeaderNameParts, _recording.MaxCapturedHeaderSize));
             }
         }
 

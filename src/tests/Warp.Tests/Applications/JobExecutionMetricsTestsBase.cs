@@ -240,11 +240,14 @@ public abstract class JobExecutionMetricsTestsBase : IntegrationTestBase
 
     private async Task<int> CountLifetimeJobStatStatisticsAsync()
     {
-        // Lifetime totals = jobstat: keys that are neither hourly history nor a pct bucket.
+        // Lifetime totals = jobstat: keys that are neither history nor a percentile bucket. The tiered percentile
+        // history (pcth) is time-bucketed like hist: rollup merges its fine buckets into an hourly one, so a run that
+        // spans a fine-bucket boundary has fewer pcth rows afterwards.
         return await Fixture.CreateContext().Set<Statistic>()
             .Where(x => x.Key.StartsWith(JobStatsKeys.Prefix + ":"))
             .Where(x => !x.Key.Contains($":{JobStatsKeys.HistoryMarker}:"))
             .Where(x => !x.Key.Contains($":{JobStatsKeys.PctMarker}:"))
+            .Where(x => !x.Key.Contains($":{JobStatsKeys.PctHistoryMarker}:"))
             .CountAsync(Ct);
     }
 }

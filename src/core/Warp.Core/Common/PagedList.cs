@@ -44,16 +44,14 @@ internal static class PagedListExtensions
         };
     }
 
-    /// <summary>
-    /// Rows to skip for <paramref name="request"/>'s page, computed without overflow.
-    /// </summary>
-    /// <remarks>
-    /// <c>Page * PageSize</c> in <see cref="int"/> wraps negative for a large page from a query string
-    /// (<c>?page=4294968&amp;pageSize=500</c>), and both providers reject a negative OFFSET with a 500.
-    /// Saturating at <see cref="int.MaxValue"/> reads as "past the end": an empty page.
-    /// </remarks>
-    public static int SkipFor(BaseListRequest request)
-        => (int)Math.Clamp((long)request.Page * request.PageSize, 0, int.MaxValue);
+    // Page * PageSize in int wraps negative for a large page from a query string (?page=4294968&pageSize=500),
+    // and PostgreSQL and SQL Server reject a negative OFFSET with a 500. Saturating at int.MaxValue reads as
+    // "past the end": an empty page.
+    public static int SkipFor(int page, int pageSize)
+        => (int)Math.Clamp((long)page * pageSize, 0, int.MaxValue);
+
+    private static int SkipFor(BaseListRequest request)
+        => SkipFor(request.Page, request.PageSize);
 }
 
 /// <summary>

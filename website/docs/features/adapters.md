@@ -228,7 +228,7 @@ Adapter call logs can persist request/response bodies and headers, which may con
   | `Always` | on success too |
 
 - **Truncation caps** apply before storage: `MaxCapturedBodySize` (8 KB), `MaxCapturedHeaderSize` (4 KB). Response capture reads only the first `MaxCapturedBodySize` bytes of the body (plus one, to know it was cut) and hands your code a body that replays them before streaming the rest, so a large or endless response is never buffered whole by the adapter. Request capture copies the first `MaxCapturedBodySize` bytes as the transport sends the body, so an upload is neither buffered nor held back, and a streamed request body still streams. In-memory bodies (`StringContent`, `ByteArrayContent`, `FormUrlEncodedContent`, `ReadOnlyMemoryContent`) are read from memory. A body the transport never sent (the call failed first) is not captured. With response capture on, a `ResponseHeadersRead` caller gets its response once that much of the body (or all of it) has arrived; streaming media types (`text/event-stream`, newline-delimited JSON, `application/grpc*`, `multipart/x-mixed-replace`) are never captured, so those feeds are not held back. Leave capture off for other long-poll or slowly trickling endpoints.
-- **Header redaction** runs through the user-owned `RedactedHeaders` denylist — case-insensitive, prepopulated with `Authorization`, `Proxy-Authorization`, `Cookie`, `Set-Cookie`, `X-Api-Key`. Redacted values store as `***`. The denylist is a **default, not a lock**: `Add`, `Remove`, and `Clear` are all yours. (Mandatory `Authorization` redaction was deliberately rejected — the responsibility model puts you in control.)
+- **Header redaction** runs through two case-insensitive sets, both yours to change. `RedactedHeaders` holds exact names: `Authorization`, `Proxy-Authorization`, `Cookie`, `Set-Cookie`, `X-Api-Key` by default. `RedactedHeaderNameParts` holds name parts: a header whose name contains `authorization`, `token`, `secret`, `key`, `password`, `signature`, `cookie` or `credential` is redacted too, so `X-Auth-Token`, `Api-Key` and `Ocp-Apim-Subscription-Key` are covered without being listed. Redacted values store as `***`. Removing a part shows the headers only it hid (remove `key` to see `Idempotency-Key`); clearing the parts leaves only the exact names. Redaction happens when the call is recorded, so rows stored earlier keep what they stored. [Inbound endpoint](./endpoint-observability.md) capture has the same two sets; the response headers of webhook attempts use the webhook options' `RedactedHeaderNameParts`.
 
 ```csharp
 opt.AddAdapter("acme-payments", a =>
@@ -236,8 +236,8 @@ opt.AddAdapter("acme-payments", a =>
     a.Recording.CaptureRequestBodies = CaptureMode.OnFailure;
     a.Recording.CaptureResponseBodies = CaptureMode.OnFailure;
     a.Recording.CaptureHeaders = CaptureMode.OnFailure;
-    a.Recording.RedactedHeaders.Add("X-Acme-Signature");   // add your own
-    a.Recording.RedactedHeaders.Remove("X-Api-Key");        // or opt one back in — your call
+    a.Recording.RedactedHeaders.Add("X-Acme-Session");     // add your own
+    a.Recording.RedactedHeaderNameParts.Remove("key");      // show Idempotency-Key (X-Api-Key stays hidden by name)
 });
 ```
 

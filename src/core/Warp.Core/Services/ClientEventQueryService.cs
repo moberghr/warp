@@ -144,7 +144,7 @@ internal sealed class ClientEventQueryService<TContext> : IClientEventQueryServi
 
         var items = await query
             .OrderByDescending(x => x.Timestamp)
-            .Skip(page * pageSize)
+            .Skip(PagedListExtensions.SkipFor(page, pageSize))
             .Take(pageSize)
             .Select(x =>
                 new ClientEventModel

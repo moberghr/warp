@@ -138,6 +138,9 @@ anonymously.
 If you apply a policy of your own — `.RequireAuthorization("YourPolicy")` — it **replaces** the built-in login
 rather than stacking on top of it, and the SPA stops offering the login form. Requiring both would turn away a
 caller who satisfies your policy for lacking a Warp cookie your setup gives them no way to obtain.
+The login's own endpoints (`auth/login`, `auth/status`, `auth/logout`) stay mapped and anonymous while
+`AddBuiltInLogin<T>()` is registered, and `auth/login` still checks passwords with your validator. When your
+policy has taken over, remove the `AddBuiltInLogin<T>()` call so they are not mapped at all.
 
 `.RequireLocalRequests()` is different: it says where the dashboard may be reached from, not who the caller is,
 so with the built-in login **both apply**. A local caller signs in; a remote caller gets 403. That includes
@@ -346,7 +349,10 @@ Everything under the route prefix. Conventions apply to the SPA shell (`/warp`, 
 The dashboard's own endpoints serve its embedded assets, rather than static-file middleware, because `StaticFileMiddleware` stands down once routing has matched an endpoint and the shell's catch-all route matches every asset path. Conditional requests still work — assets answer `If-None-Match` / `If-Modified-Since` with a 304.
 
 The built-in login is the one deliberate exception: it gates the API and hub but leaves the shell and its
-assets anonymous, because the shell renders the login form and needs its own JavaScript to do so.
+assets anonymous, because the shell renders the login form and needs its own JavaScript to do so. That includes
+dashboard extension files: every embedded resource under an extension's `ResourceNamespace` with a known content
+type is served under `/warp/_ext/{name}/`, so an extension author embeds only the files the browser needs there
+(its built scripts and styles), never settings, source maps or other files under that namespace.
 
 ### Warp owns every path under the prefix
 
