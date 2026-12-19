@@ -116,11 +116,11 @@ export function trendSlots(points: { hour: string; count: number }[], now: Date)
 const NOT_A_JOB_TYPE = new Set(['{other}', 'job']);
 
 /**
- * Where "View affected jobs" goes: the jobs-by-type list of the issue's culprit, or null when there is none to open.
- * Only a job-source issue's culprit is a job type (an endpoint's is a route, an adapter's an operation, a client's a
- * script location, a bridge's a queue). It is the type WITHOUT its assembly, which the list matches against the
- * stored assembly-qualified names (#478), so the link lists every job of that type in any state, not only the
- * ones that hit this issue.
+ * Where "View jobs of this type" goes: the jobs-by-type list of the issue's culprit, or null when there is none to
+ * open. Only a job-source issue's culprit is a job type (an endpoint's is a route, an adapter's an operation, a
+ * client's a script location, a bridge's a queue). It is the type WITHOUT its assembly, which the list matches
+ * against the stored assembly-qualified names (#478). The list holds every job of that type in any state, not the
+ * jobs that hit this issue: those are linked one by one from the recent occurrences (the last 10 only).
  */
 export function affectedJobsLink(issue: { source: ErrorSource; culprit: string | null | undefined }): string | null {
   const culprit = issue.culprit ?? '';

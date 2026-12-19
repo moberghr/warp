@@ -30,6 +30,26 @@ public sealed class ErrorOccurrenceFactoryTests
     }
 
     [Fact]
+    public void FromException_WithAJobId_CarriesIt()
+    {
+        var jobId = Guid.NewGuid();
+
+        var occurrence = ErrorOccurrenceFactory.FromException(
+            ErrorSource.Job, new InvalidOperationException("boom"), "culprit", traceId: null, application: null, timestamp: DateTime.UtcNow, jobId: jobId);
+
+        occurrence.JobId.ShouldBe(jobId);
+    }
+
+    [Fact]
+    public void FromError_NonJobSource_LeavesJobIdNull()
+    {
+        var occurrence = ErrorOccurrenceFactory.FromError(
+            ErrorSource.Adapter, "HttpRequestException", "502", stack: null, "payments.Charge", traceId: null, application: null, timestamp: DateTime.UtcNow);
+
+        occurrence.JobId.ShouldBeNull();
+    }
+
+    [Fact]
     public void FromException_Unwraps_ButKeepsVersion()
     {
         var inner = new InvalidOperationException("npe");

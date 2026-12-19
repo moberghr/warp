@@ -92,7 +92,7 @@ export default function IssueDetailPage() {
             to={affectedJobs}
             className="inline-flex items-center rounded-md border px-3 py-1.5 text-sm font-medium text-primary hover:bg-accent"
           >
-            View affected jobs →
+            View jobs of this type →
           </Link>
         )}
         {data.sampleTraceId && (
@@ -194,7 +194,8 @@ export default function IssueDetailPage() {
 }
 
 // One concrete occurrence in the recent-occurrences timeline: when it fired, the raw message, the
-// build it hit, and (when the row carries one) a jump to the full cross-source trace.
+// build it hit, and (when the row carries them) a jump to the job that hit it and to the full cross-source trace.
+// A sample stored before 10.1, or by an older aggregator, has no job id and shows no job link.
 function SampleRow({ sample, traceLabel }: { sample: ErrorSample; traceLabel: string }) {
   return (
     <div className="flex items-start gap-3 p-3 text-sm">
@@ -206,6 +207,11 @@ function SampleRow({ sample, traceLabel }: { sample: ErrorSample; traceLabel: st
         <span className="inline-flex items-center rounded bg-muted px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground shrink-0">
           {sample.version}
         </span>
+      )}
+      {sample.jobId && (
+        <Link to={`/jobs/detail/${encodeURIComponent(sample.jobId)}`} className="text-xs text-primary hover:underline shrink-0">
+          job →
+        </Link>
       )}
       {sample.traceId && (
         <Link to={`/trace/${sample.traceId}`} className="text-xs text-primary hover:underline shrink-0">

@@ -2137,8 +2137,48 @@ const demoIssueSamples: Record<string, string> = {
   ].join('\n'),
 };
 
+// The job behind a job issue's recent sample: the issue's position among the demo issues and the sample's index in one
+// fixed-shape id, so the job detail can be built back from the issue it belongs to.
+function issueJobId(fingerprint: string, sample: number): string {
+  const issue = demoIssues.findIndex((x) => x.fingerprint === fingerprint);
+
+  return `d3e0c0de-0000-4000-8000-${String(issue).padStart(8, '0')}${String(sample).padStart(4, '0')}`;
+}
+
+/** A failed job of the issue's own type, failing with the issue's exception and message; null for any other id. */
+export function getIssueJobDetailDemo(id: string): UnifiedJobDetailModel | null {
+  const match = /^d3e0c0de-0000-4000-8000-(\d{8})(\d{4})$/.exec(id);
+  if (!match) return null;
+  const issue = demoIssues[Number(match[1])];
+  if (!issue || issue.source !== 1) return null;
+
+  const sample = Number(match[2]);
+  const failure = `${issue.exceptionType}: ${issue.title}`;
+  const stack = demoIssueSamples[issue.fingerprint] ?? `${failure}\n   at ${issue.culprit}Handler.HandleAsync(CancellationToken ct)`;
+  const at = 90 + sample * 150;
+
+  return {
+    ...jobDetailFailed,
+    id,
+    type: issue.culprit,
+    handlerType: `${issue.culprit}Handler`,
+    message: '{}',
+    createTime: ago(at + 3),
+    scheduleTime: ago(at + 3),
+    retriedTimes: 0,
+    maxRetries: 0,
+    metadata: {},
+    logs: [
+      makeLog(`${id}-1`, 'Created', at + 3, null, null),
+      makeLog(`${id}-2`, 'Processing', at + 2, null, null, null, 'Information', IDS.worker1),
+      makeLog(`${id}-3`, 'Failed', at, failure, 420, stack, 'Error', IDS.worker1),
+    ],
+  };
+}
+
 export function getIssueDetailDemo(fingerprint: string) {
   const summary = [...demoIssues, demoChunkIssue].find((x) => x.fingerprint === fingerprint) ?? demoIssues[0];
+  const isJob = summary.source === 1;
   const now = new Date(NOW);
   now.setMinutes(0, 0, 0);
   const trend = Array.from({ length: 24 }, (_, i) => {
@@ -2161,12 +2201,14 @@ export function getIssueDetailDemo(fingerprint: string) {
       { application: summary.application, release: '1.4.2', firstSeenAt: summary.firstSeenAt },
     ],
     environment: 'production',
+    // A job issue's samples name the job that hit them (a failed job of the issue's own type, built by
+    // getIssueJobDetailDemo); the oldest was stored before 10.1 and has none.
     recentSamples: [
-      { traceId: '4bf92f3577b34da6a3ce929d0e0e4736', timestamp: ago(90), message: 'Payment gateway did not respond for order 1017 within 30s', version: '1.5.0' },
-      { traceId: null, timestamp: ago(240), message: 'Payment gateway did not respond for order 1014 within 30s', version: '1.5.0' },
-      { traceId: 'a1b2c3d4e5f60718293a4b5c6d7e8f90', timestamp: ago(430), message: 'Payment gateway did not respond for order 1009 within 30s', version: '1.5.0' },
-      { traceId: null, timestamp: ago(620), message: 'Payment gateway did not respond for order 1003 within 30s', version: '1.4.2' },
-      { traceId: null, timestamp: ago(910), message: 'Payment gateway did not respond for order 998 within 30s', version: '1.4.2' },
+      { traceId: '4bf92f3577b34da6a3ce929d0e0e4736', timestamp: ago(90), message: 'Payment gateway did not respond for order 1017 within 30s', version: '1.5.0', jobId: isJob ? issueJobId(summary.fingerprint, 0) : null },
+      { traceId: null, timestamp: ago(240), message: 'Payment gateway did not respond for order 1014 within 30s', version: '1.5.0', jobId: isJob ? issueJobId(summary.fingerprint, 1) : null },
+      { traceId: 'a1b2c3d4e5f60718293a4b5c6d7e8f90', timestamp: ago(430), message: 'Payment gateway did not respond for order 1009 within 30s', version: '1.5.0', jobId: isJob ? issueJobId(summary.fingerprint, 2) : null },
+      { traceId: null, timestamp: ago(620), message: 'Payment gateway did not respond for order 1003 within 30s', version: '1.4.2', jobId: isJob ? issueJobId(summary.fingerprint, 3) : null },
+      { traceId: null, timestamp: ago(910), message: 'Payment gateway did not respond for order 998 within 30s', version: '1.4.2', jobId: null },
     ],
   };
 }

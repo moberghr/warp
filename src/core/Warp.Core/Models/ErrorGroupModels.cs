@@ -60,6 +60,9 @@ public sealed class ErrorSampleModel
     public string? Message { get; init; }
 
     public string? Version { get; init; }
+
+    /// <summary>The job whose attempt threw, for a job issue; null for other sources and for a sample stored before 10.1.</summary>
+    public Guid? JobId { get; init; }
 }
 
 public sealed class ErrorGroupDetailModel

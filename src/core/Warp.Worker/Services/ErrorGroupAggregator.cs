@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -506,7 +507,7 @@ internal sealed class ErrorGroupAggregator<TContext> : IServerTask
             .OrderByDescending(x => x.Timestamp)
             .Take(MaxSamples)
             .Select(x =>
-                new ErrorSampleEntry(x.TraceId, x.Timestamp, TrimMessage(x.Message), x.Version)),];
+                new ErrorSampleEntry(x.TraceId, x.Timestamp, TrimMessage(x.Message), x.Version, x.JobId)),];
 
     private static List<ErrorSampleEntry> ParseSamples(string? json)
     {
@@ -552,7 +553,14 @@ internal sealed class ErrorGroupAggregator<TContext> : IServerTask
 
     private sealed record SeenRelease(Guid GroupId, string Application, string Release, DateTime FirstSeenAt);
 
-    private sealed record ErrorSampleEntry(Guid? TraceId, DateTime Timestamp, string? Message, string? Version);
+    // JobId is written only when set (a job occurrence from a 10.1 server or later), so other sources' entries keep
+    // their shape and length; an entry stored before it, or by an older aggregator, reads with JobId null.
+    private sealed record ErrorSampleEntry(
+        Guid? TraceId,
+        DateTime Timestamp,
+        string? Message,
+        string? Version,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? JobId = null);
 }
 
 /// <summary>Shared camelCase options for the <c>RecentSamples</c> JSON (§8.29) — non-generic to avoid a static field in a generic type (S2743).</summary>
