@@ -66,6 +66,66 @@ These settings did not lower the idle footprint: `DOTNET_GCgen0MaxBudget`, `DOTN
 `DOTNET_GCConserveMemory`, `DOTNET_GCRegionSize`, Workstation GC, and turning the GC's dynamic adaptation off
 (`DOTNET_GCDynamicAdaptationMode=0`, which raised it).
 
+## After a burst of jobs
+
+The .NET garbage collector runs when allocations pass a threshold it keeps adjusting, when the machine is low on
+physical memory, or when code calls `GC.Collect`. A server that works through a burst of jobs allocates a lot and
+grows its managed heap; once the burst ends it allocates very little, so the collector may not run again for a long
+time. Meanwhile the heap stays the size the burst left it, and the memory the collector committed for it stays with
+the process. On a machine shared with other services, with no swap, that memory is unavailable to them until the
+collector gives it back.
+
+What a host can set, all of it runtime configuration for the whole process:
+
+- **A container memory limit.** Inside a container with a memory limit, the runtime treats the limit as the
+  machine's physical memory, and the GC heap's default hard limit is 75% of it. The collector then works within that
+  budget (see [A server that stays idle](#a-server-that-stays-idle)).
+- **`System.GC.ConserveMemory`** (`DOTNET_GCConserveMemory`), 0 to 9: the higher the value, the harder the collector
+  tries to keep the heap small, at the cost of more frequent collections and possibly longer pauses. It did not lower
+  the idle footprint in the measurements on this page.
+- **Workstation or Server GC** (`System.GC.Server`, the `ServerGarbageCollection` project property). Server GC keeps
+  a heap and a collection thread per logical CPU; Workstation GC is the default for standalone apps, and a host such
+  as ASP.NET Core picks its own default.
+- **DATAS** (dynamic adaptation to application sizes), on by default since .NET 9 as part of Server GC: it adapts
+  the number of heaps to the application's needs. `System.GC.DynamicAdaptationMode` (`DOTNET_GCDynamicAdaptationMode`)
+  set to `0` turns it off; on this page that raised the idle footprint.
+
+## Collecting when idle
+
+Warp knows when its workers are idle, which a host does not easily know. `CollectWhenIdleAfter` (off by default)
+uses that:
+
+```csharp
+builder.Services.AddWarpServer<AppDbContext>(opt =>
+{
+    opt.CollectWhenIdleAfter = TimeSpan.FromMinutes(2);
+});
+```
+
+When the server has run at least one job since its last such collection and then has had no job running for that
+long, it runs one full, blocking, compacting collection that asks the runtime to decommit as much memory as it can
+(`GCCollectionMode.Aggressive`). Then it does nothing more until jobs have run again: an idle server collects once,
+not on every check. It covers every worker group of the server, in both worker modes. A server with
+`DisableWorker()` never collects. The idle time is counted from when the last job's monitoring ends, which is up to
+two `LogFlushInterval` ticks (or `CancellationCheckInterval`, whichever is shorter) after the job finished.
+
+A collection suspends every managed thread of the process while it runs, the threads serving HTTP requests
+included. That suits a dedicated worker service better than a process that also serves requests; in such a process,
+choose a long `CollectWhenIdleAfter`, or leave it off.
+
+Each collection logs one line at `Debug` under the category `Warp.Worker.Services.HeapCollector`:
+
+```text
+Idle collection: heap 412345678 -> 45678901 bytes, committed 520093696 -> 61865984 bytes
+```
+
+- **heap**: before, the bytes the runtime counts as allocated at that moment (`GC.GetTotalMemory(false)`); after,
+  the heap size the collection left (`GCMemoryInfo.HeapSizeBytes`).
+- **committed**: the managed heap's committed bytes, the memory backing it (`GCMemoryInfo.TotalCommittedBytes`),
+  before as the runtime last reported it and after this collection. The gap between committed and heap is
+  roughly what the collector holds beyond the live objects; the drop in committed bytes is what this collection gave
+  back.
+
 ## Settings that reduce it
 
 Each setting below was measured on its own against the same server (Linux x64, idle after a GC / after 2,000 jobs

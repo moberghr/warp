@@ -51,6 +51,10 @@ See [Limits](./features/client-observability.md#limits).
 - **Job failure logs** keep at most 4,096 characters of the message and 16,384 of the exception text.
 - **Per-name counter keys** keep the name to 400 characters, so a long error name no longer overflows the key column on SQL Server.
 
+### Workers: collect after a burst
+
+- **`CollectWhenIdleAfter`** (off by default): a server that has run jobs and then has had none running for that long runs one full, compacting garbage collection that asks the runtime to give memory back, then nothing more until jobs run again. Every worker group, both worker modes; never on a server without a worker. The collection pauses the whole process, so it suits a dedicated worker service. See [Collecting when idle](./operations/memory.md#collecting-when-idle).
+
 ### Fixes
 
 - **A job row must name a job or message type.** The worker resolved the stored type name and read the payload into it before checking what the type was. A name now resolves only to a type implementing `IJob` or `IMessage`, and a handler name only to a handler class; anything else fails as "Unknown type" / "Unknown handler type", as a name that does not exist always did, and the payload is not read. The check is cached with the lookup, so it adds no work per job.
