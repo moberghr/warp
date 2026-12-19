@@ -16,6 +16,8 @@ import {
   DELETE_ONE_DESCRIPTION,
   DELETED_CAN_BE_REQUEUED_MANY,
   DELETED_CAN_BE_REQUEUED_ONE,
+  PROCESSING_TOTAL_HINT,
+  PROCESSING_TOTAL_HINT_LABEL,
   expectedJobListTotal,
 } from './jobsModel';
 import {
@@ -306,7 +308,10 @@ export default function JobListPage() {
 
   const title = activeState.charAt(0).toUpperCase() + activeState.slice(1);
   // Completed and Deleted rows expire, so this total runs below the sidebar's all-time badge; the hint says why.
-  const hint = retentionHint(activeState);
+  // Processing can run briefly above the worker count while finished jobs wait for their completion batch.
+  const retention = retentionHint(activeState);
+  const hint = retention ?? (activeState === 'processing' ? PROCESSING_TOTAL_HINT : null);
+  const hintLabel = retention ? 'Why this total is smaller than the sidebar count' : PROCESSING_TOTAL_HINT_LABEL;
   const handlePageSizeChange = (size: number) => {
     setPageSize(size);
     setPage(0);
@@ -323,7 +328,7 @@ export default function JobListPage() {
           {hint && (
             <Hint text={hint}>
               {/* Icon-only trigger: the tooltip sets aria-describedby only, so the button names itself. */}
-              <button type="button" aria-label="Why this total is smaller than the sidebar count" className="inline-flex hover:text-foreground">
+              <button type="button" aria-label={hintLabel} className="inline-flex hover:text-foreground">
                 <Info className="h-3.5 w-3.5" />
               </button>
             </Hint>

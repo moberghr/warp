@@ -119,3 +119,9 @@ export function expectedJobListTotal(
 export const DELETED_CAN_BE_REQUEUED_ONE = 'It can be requeued from there until it expires.';
 export const DELETED_CAN_BE_REQUEUED_MANY = 'They can be requeued from there until they expire.';
 export const DELETE_ONE_DESCRIPTION = `The job will move to Deleted. ${DELETED_CAN_BE_REQUEUED_ONE}`;
+
+// In dispatcher mode (the default) a worker group writes finished jobs in batches, so a job that has finished stays
+// Processing until its batch is written: up to CompletionFlushInterval (100 ms by default) later, longer under load.
+export const PROCESSING_TOTAL_HINT =
+  'A finished job stays Processing until its worker group writes its completed jobs in one batch, usually within 100 ms (CompletionFlushInterval). So for a moment this total can be higher than the number of workers.';
+export const PROCESSING_TOTAL_HINT_LABEL = 'Why this total can be higher than the number of workers';
