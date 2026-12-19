@@ -10,6 +10,8 @@ export interface RealtimePoint {
 
 interface DashboardStore {
   stats: DashboardStatistics | null;
+  /** When the request behind `stats` was sent; set by fetchStats only (stores/jobCounts reads it). */
+  statsSentAt: number | null;
   loading: boolean;
   error: string | null;
   realtimeData: RealtimePoint[];
@@ -28,13 +30,15 @@ export const useDashboardStore = create<DashboardStore>((set, get) => {
 
   return {
     stats: null,
+    statsSentAt: null,
     loading: false,
     error: null,
     realtimeData: [],
     fetchStats: async () => {
       try {
+        const sentAt = Date.now();
         const stats = await getStatus();
-        set({ stats, loading: false, error: null });
+        set({ stats, statsSentAt: sentAt, loading: false, error: null });
       } catch {
         set({ loading: false, error: 'Unable to connect to Warp API' });
         // Reset the rate-sample baseline so the next sample doesn't compute a

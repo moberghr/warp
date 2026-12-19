@@ -4,7 +4,11 @@ import { toast } from 'sonner';
 import * as api from '@/api';
 import { COUNTDOWN_POLL_MS, queryKeys, queryScopes } from '@/lib/queryClient';
 import { samePagedList } from '@/lib/pagedList';
+import { isLiveCountState, useJobCountsStore } from '@/stores/jobCounts';
 import type { JobModel, PagedList } from '@/types';
+
+/** A job list page, with the time its request was sent (the page compares it with the shared count's). */
+export type JobListPage = PagedList<JobModel> & { sentAt: number };
 
 type StateFetcher = (page: number, pageSize: number) => Promise<PagedList<JobModel>>;
 
@@ -36,17 +40,24 @@ export function useJobList(state: string, type: string | null, page: number, pag
 
   return useQuery({
     queryKey,
-    queryFn: () => {
+    queryFn: async (): Promise<JobListPage> => {
+      const sentAt = Date.now();
       if (failedType !== null) {
-        return api.getFailedJobsByType(failedType, page, pageSize);
+        // Filtered by type: its total is the type's, so it does not write the state's shared count.
+        return { ...(await api.getFailedJobsByType(failedType, page, pageSize)), sentAt };
       }
 
       const fetcher = stateEndpoints[state];
       if (!fetcher) {
-        return Promise.resolve<PagedList<JobModel>>({ items: [], totalCount: 0, pageCount: 0 });
+        return { items: [], totalCount: 0, pageCount: 0, sentAt };
       }
 
-      return fetcher(page, pageSize);
+      const list = await fetcher(page, pageSize);
+      if (isLiveCountState(state)) {
+        useJobCountsStore.getState().write(state, list.totalCount, sentAt);
+      }
+
+      return { ...list, sentAt };
     },
     enabled: state in stateEndpoints,
     // Scheduled and Retrying render a countdown; the other tabs ride JobFinalized, which only
@@ -71,7 +82,13 @@ export function useRetryingJobsCount(enabled: boolean) {
     // fire the backlog scan on every completion (~10/sec under push's 100ms coalesce window). That is
     // the same mistake as putting it on the dashboard poll, only worse.
     queryKey: queryKeys.retryingJobsCount,
-    queryFn: () => api.getRetryingJobsCount(),
+    queryFn: async () => {
+      const sentAt = Date.now();
+      const count = await api.getRetryingJobsCount();
+      useJobCountsStore.getState().write('retrying', count, sentAt);
+
+      return count;
+    },
     staleTime: 30_000,
     enabled,
   });
