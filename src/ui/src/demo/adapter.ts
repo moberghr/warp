@@ -1229,6 +1229,10 @@ function routeGet(url: string, params: Record<string, unknown>): unknown {
 }
 
 function demoJobDetail(id: string) {
+  const issueJob = data.getIssueJobDetailDemo(id);
+  if (issueJob) {
+    return issueJob;
+  }
   if (id === data.IDS.failedJob) {
     return data.jobDetailFailed;
   }

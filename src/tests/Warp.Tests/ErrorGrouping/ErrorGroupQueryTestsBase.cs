@@ -239,6 +239,27 @@ public abstract class ErrorGroupQueryTestsBase : IAsyncLifetime
         sample.TraceId.ShouldBe(Guid.ParseExact("3f2504e04f8941d39a0c0305e82c3301", "N"));
     }
 
+    // A sample stored before 10.1 (or re-written by an older aggregator) has no jobId; it still reads, with JobId null,
+    // beside a newer one that carries it.
+    [TimedFact]
+    public async Task GetGroup_SamplesWithAndWithoutAJobId_ReadBoth()
+    {
+        const string fingerprint = "fp-jobid";
+        var jobId = Guid.Parse("0b9f6c1e-1d2a-4e3b-9c4d-5e6f7a8b9c0d");
+        var group = Group(fingerprint, ErrorSource.Job, ErrorGroupStatus.Unresolved, "shop");
+        group.RecentSamples =
+            """[{"traceId":null,"timestamp":"2026-07-28T10:05:00Z","message":"new","version":"1.5.0","jobId":"0b9f6c1e-1d2a-4e3b-9c4d-5e6f7a8b9c0d"},{"traceId":null,"timestamp":"2026-07-28T10:00:00Z","message":"old","version":"1.4.2"}]""";
+
+        var ctx = _fixture.CreateContext();
+        ctx.Set<ErrorGroup>().Add(group);
+        await ctx.SaveChangesAsync(Ct);
+
+        var detail = await Service().GetGroup(fingerprint, Ct);
+
+        detail.ShouldNotBeNull();
+        detail!.RecentSamples.Select(x => (x.Message, x.JobId)).ShouldBe([("new", (Guid?)jobId), ("old", null)]);
+    }
+
     [TimedFact]
     public async Task GetGroup_MalformedRecentSamples_ReturnsEmptyList_NoThrow()
     {

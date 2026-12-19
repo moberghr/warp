@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Shouldly;
 using Warp.Core.Data.Entities;
@@ -70,5 +71,36 @@ public abstract class ErrorGroupSingleWorkerIntegrationTestsBase : IntegrationTe
             .AsNoTracking()
             .CountAsync(Xunit.TestContext.Current.CancellationToken);
         inboxRemaining.ShouldBe(0);
+    }
+
+    // The occurrence row a failed attempt writes in FinalizeJobState names its job, and the aggregator carries it into
+    // the issue's recent samples (both attempts: the first failure and the failed retry).
+    [TimedFact]
+    public async Task GivenSingleWorkerMode_WhenJobFails_ThenEachOccurrenceAndRecentSampleCarriesTheJobId()
+    {
+        await using var server = await WarpTestServer.StartAsync(Fixture, ConfigureSingleWorker);
+        var publisher = server.CreatePublisher();
+        var jobId = await publisher.Enqueue(new ThrowExceptionRequest());
+        await publisher.SaveChangesAsync(Xunit.TestContext.Current.CancellationToken);
+        await server.WaitForJobState(jobId, State.Failed, TimeSpan.FromSeconds(15));
+
+        var inbox = await Fixture.CreateContext().Set<ErrorOccurrence>()
+            .AsNoTracking()
+            .Select(x => x.JobId)
+            .ToListAsync(Xunit.TestContext.Current.CancellationToken);
+
+        // The aggregator's startup pass may already have drained a row: whatever is left names the job, and the
+        // samples below (which only the rows can have fed) prove both attempts' rows did.
+        inbox.ShouldAllBe(x => x == jobId);
+
+        await server.RunServerTaskOnceAsync<ErrorGroupAggregator<TestContext>>(Xunit.TestContext.Current.CancellationToken);
+
+        var group = (await Fixture.CreateContext().Set<ErrorGroup>()
+                .AsNoTracking()
+                .Where(x => x.Source == ErrorSource.Job)
+                .ToListAsync(Xunit.TestContext.Current.CancellationToken))
+            .ShouldHaveSingleItem();
+        using var doc = JsonDocument.Parse(group.RecentSamples!);
+        doc.RootElement.EnumerateArray().Select(x => x.GetProperty("jobId").GetGuid()).ShouldBe([jobId, jobId]);
     }
 }

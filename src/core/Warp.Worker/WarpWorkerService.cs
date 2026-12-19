@@ -781,7 +781,7 @@ internal sealed class WarpWorkerService<TContext> : IWarpWorkerService
         {
             var culprit = string.IsNullOrEmpty(job.Type) ? "job" : WarpTelemetry.GetShortTypeName(job.Type);
             context.Set<ErrorOccurrence>().Add(
-                ErrorOccurrenceFactory.FromException(ErrorSource.Job, error, culprit, job.TraceId, _configuration.ApplicationName, now, _configuration.ApplicationVersion, _configuration.ApplicationEnvironment));
+                ErrorOccurrenceFactory.FromException(ErrorSource.Job, error, culprit, job.TraceId, _configuration.ApplicationName, now, _configuration.ApplicationVersion, _configuration.ApplicationEnvironment, job.Id));
         }
 
         if (state == State.Completed)

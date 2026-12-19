@@ -52,6 +52,8 @@ export interface ErrorSample {
   timestamp: string;
   message: string | null;
   version: string | null;
+  /** The job whose attempt threw (job issues only). Absent or null for other sources and samples stored before 10.1. */
+  jobId?: string | null;
 }
 
 export interface ErrorGroupRelease {

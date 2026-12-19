@@ -7,6 +7,7 @@ import { createDemoAdapter } from '@/demo/adapter';
 import IssuesPage from './IssuesPage';
 import IssueDetailPage from './IssueDetailPage';
 import JobsByTypePage from '@/pages/jobs/JobsByTypePage';
+import DetailPage from '@/pages/detail/DetailPage';
 import { ErrorGroupKind } from '@/types/issues';
 
 // Navigation coverage for the Issues (error-grouping §8.29) dashboard pages, driven against the demo
@@ -27,6 +28,7 @@ function renderAt(path: string) {
           <Route path="/issues/:fingerprint" element={<IssueDetailPage />} />
           <Route path="/jobs/by-type/:type" element={<JobsByTypePage />} />
           <Route path="/trace/:traceId" element={<div>trace-stub</div>} />
+          <Route path="/jobs/detail/:id" element={<DetailPage />} />
         </Routes>
       </MemoryRouter>
     </QueryClientProvider>,
@@ -117,15 +119,15 @@ describe('issues dashboard navigation', () => {
     expect(await screen.findByText('production')).toBeTruthy();
     expect((await screen.findAllByText(/1\.5\.0/)).length).toBeGreaterThan(0);
 
-    // Job-source issues expose a jump to the affected jobs of that type.
-    expect(await screen.findByRole('link', { name: /View affected jobs/ })).toBeTruthy();
+    // Job-source issues expose a jump to the jobs of that type.
+    expect(await screen.findByRole('link', { name: /View jobs of this type/ })).toBeTruthy();
   });
 
   // #478: the link carried a name the job list could not match, so it always opened an empty list.
-  it('"View affected jobs" opens the list of the culprit type, with its jobs and its metrics', async () => {
+  it('"View jobs of this type" opens the list of the culprit type, with its jobs and its metrics', async () => {
     renderAt('/issues/job-nullref-processorder');
 
-    fireEvent.click(await screen.findByRole('link', { name: /View affected jobs/ }));
+    fireEvent.click(await screen.findByRole('link', { name: /View jobs of this type/ }));
 
     expect(await screen.findByRole('heading', { name: 'Jobs · ProcessOrderRequest' })).toBeTruthy();
     expect((await screen.findAllByRole('link')).some((a) => a.getAttribute('href')?.startsWith('/detail/'))).toBe(true);
@@ -134,12 +136,44 @@ describe('issues dashboard navigation', () => {
     expect(await screen.findByText('Executed')).toBeTruthy();
   });
 
+  // Each recent occurrence of a job issue links to the job that hit it; the oldest demo sample was stored before
+  // 10.1 (no job id) and links to none.
+  it('each recent occurrence of a job issue links to its job, and a sample without a job id to none', async () => {
+    renderAt('/issues/job-nullref-processorder');
+
+    const jobLinks = await screen.findAllByRole('link', { name: 'job →' });
+    expect(jobLinks).toHaveLength(4);
+    expect(screen.getAllByText(/did not respond for order/)).toHaveLength(5);
+  });
+
+  // The job a sample links to is a failed job of the issue's own type, failing with the issue's exception and message.
+  it.each([
+    ['job-nullref-processorder', 'ProcessOrderRequest', 'System.NullReferenceException: Object reference not set to an instance of an object'],
+    ['job-timeout-report', 'GenerateReportRequest', 'System.TimeoutException: The operation has timed out'],
+    ['job-postgres-deadlock', 'SyncInventoryRequest', 'Npgsql.PostgresException: 40P01: deadlock detected'],
+  ])('a recent occurrence of %s opens a failed %s job with the issue\'s failure', async (fingerprint, type, failure) => {
+    renderAt(`/issues/${fingerprint}`);
+
+    fireEvent.click((await screen.findAllByRole('link', { name: 'job →' }))[0]);
+
+    expect((await screen.findAllByText(new RegExp(type))).length).toBeGreaterThan(0);
+    expect((await screen.findAllByText((_, el) => el?.textContent === failure)).length).toBeGreaterThan(0);
+    expect(screen.queryByText(/SendEmailRequest/)).toBeNull();
+  });
+
+  it('occurrences of an issue from another source link to no job', async () => {
+    renderAt('/issues/adapter-payments-502');
+
+    expect((await screen.findAllByText(/did not respond for order/)).length).toBeGreaterThan(0);
+    expect(screen.queryByRole('link', { name: 'job →' })).toBeNull();
+  });
+
   // An endpoint's culprit is a route, an adapter's an operation, a client's a script location: none is a job type.
-  it.each(['client-typeerror-checkout', 'adapter-payments-502', 'endpoint-422-orders'])('issue %s offers no affected-jobs link', async (fingerprint) => {
+  it.each(['client-typeerror-checkout', 'adapter-payments-502', 'endpoint-422-orders'])('issue %s offers no jobs-of-this-type link', async (fingerprint) => {
     renderAt(`/issues/${fingerprint}`);
 
     expect(await screen.findByRole('button', { name: 'Resolve' })).toBeTruthy();
-    expect(screen.queryByRole('link', { name: /View affected jobs/ })).toBeNull();
+    expect(screen.queryByRole('link', { name: /View jobs of this type/ })).toBeNull();
   });
 });
 
@@ -172,7 +206,7 @@ describe('issue to affected jobs, the type the list is asked for', () => {
     requestedTypes.length = 0;
     renderAt('/issues/job-nullref-processorder');
 
-    fireEvent.click(await screen.findByRole('link', { name: /View affected jobs/ }));
+    fireEvent.click(await screen.findByRole('link', { name: /View jobs of this type/ }));
 
     expect(await screen.findByText('No jobs found for this type')).toBeTruthy();
     expect(requestedTypes).toEqual([name]);
