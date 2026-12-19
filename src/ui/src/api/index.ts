@@ -36,23 +36,23 @@ export const getStatus = () => api.get<DashboardStatistics>('/status').then(r =>
 export const getAddons = () => api.get<WarpAddonsInfo>('/addons').then(r => r.data);
 
 // Jobs by state
-export const getEnqueuedJobs = (page = 0, pageSize = 20) =>
-  api.get<PagedList<JobModel>>('/jobs/enqueued', { params: { page, pageSize } }).then(r => r.data);
+export const getEnqueuedJobs = (page = 0, pageSize = 20, signal?: AbortSignal) =>
+  api.get<PagedList<JobModel>>('/jobs/enqueued', { params: { page, pageSize }, signal }).then(r => r.data);
 
-export const getCompletedJobs = (page = 0, pageSize = 20) =>
-  api.get<PagedList<JobModel>>('/jobs/completed', { params: { page, pageSize } }).then(r => r.data);
+export const getCompletedJobs = (page = 0, pageSize = 20, signal?: AbortSignal) =>
+  api.get<PagedList<JobModel>>('/jobs/completed', { params: { page, pageSize }, signal }).then(r => r.data);
 
-export const getFailedJobs = (page = 0, pageSize = 20) =>
-  api.get<PagedList<JobModel>>('/jobs/failed', { params: { page, pageSize } }).then(r => r.data);
+export const getFailedJobs = (page = 0, pageSize = 20, signal?: AbortSignal) =>
+  api.get<PagedList<JobModel>>('/jobs/failed', { params: { page, pageSize }, signal }).then(r => r.data);
 
 export const getFailedJobTypes = () =>
   api.get<TypeCountModel[]>('/jobs/failed/types').then(r => r.data);
 
-export const getFailedJobsByType = (type: string, page = 0, pageSize = 20) =>
-  api.get<PagedList<JobModel>>('/jobs/failed/by-type', { params: { type, page, pageSize } }).then(r => r.data);
+export const getFailedJobsByType = (type: string, page = 0, pageSize = 20, signal?: AbortSignal) =>
+  api.get<PagedList<JobModel>>('/jobs/failed/by-type', { params: { type, page, pageSize }, signal }).then(r => r.data);
 
-export const getJobsByType = (type: string, page = 0, pageSize = 20, state?: string, edge?: JobEdgeFilter) =>
-  api.get<PagedList<JobModel>>('/jobs/by-type', { params: { type, page, pageSize, state, ...edge } }).then(r => r.data);
+export const getJobsByType = (type: string, page = 0, pageSize = 20, state?: string, edge?: JobEdgeFilter, signal?: AbortSignal) =>
+  api.get<PagedList<JobModel>>('/jobs/by-type', { params: { type, page, pageSize, state, ...edge }, signal }).then(r => r.data);
 
 // System topology (§8.35): the graph over a window, aggregated from existing rows.
 export const getTopology = (query: TopologyQuery) =>
@@ -98,23 +98,23 @@ export const deleteFailedJobsByType = (type: string) =>
 export const requeueFailedJobsByType = (type: string) =>
   api.post<BulkResult>('/jobs/failed/requeue-by-type', null, { params: { type } }).then(r => r.data);
 
-export const getProcessingJobs = (page = 0, pageSize = 20) =>
-  api.get<PagedList<JobModel>>('/jobs/processing', { params: { page, pageSize } }).then(r => r.data);
+export const getProcessingJobs = (page = 0, pageSize = 20, signal?: AbortSignal) =>
+  api.get<PagedList<JobModel>>('/jobs/processing', { params: { page, pageSize }, signal }).then(r => r.data);
 
-export const getScheduledJobs = (page = 0, pageSize = 20) =>
-  api.get<PagedList<JobModel>>('/jobs/scheduled', { params: { page, pageSize } }).then(r => r.data);
+export const getScheduledJobs = (page = 0, pageSize = 20, signal?: AbortSignal) =>
+  api.get<PagedList<JobModel>>('/jobs/scheduled', { params: { page, pageSize }, signal }).then(r => r.data);
 
-export const getRetryingJobs = (page = 0, pageSize = 20) =>
-  api.get<PagedList<JobModel>>('/jobs/retrying', { params: { page, pageSize } }).then(r => r.data);
+export const getRetryingJobs = (page = 0, pageSize = 20, signal?: AbortSignal) =>
+  api.get<PagedList<JobModel>>('/jobs/retrying', { params: { page, pageSize }, signal }).then(r => r.data);
 
 export const getRetryingJobsCount = () =>
   api.get<number>('/jobs/retrying/count').then(r => r.data);
 
-export const getAwaitingJobs = (page = 0, pageSize = 20) =>
-  api.get<PagedList<JobModel>>('/jobs/awaiting', { params: { page, pageSize } }).then(r => r.data);
+export const getAwaitingJobs = (page = 0, pageSize = 20, signal?: AbortSignal) =>
+  api.get<PagedList<JobModel>>('/jobs/awaiting', { params: { page, pageSize }, signal }).then(r => r.data);
 
-export const getDeletedJobs = (page = 0, pageSize = 20) =>
-  api.get<PagedList<JobModel>>('/jobs/deleted', { params: { page, pageSize } }).then(r => r.data);
+export const getDeletedJobs = (page = 0, pageSize = 20, signal?: AbortSignal) =>
+  api.get<PagedList<JobModel>>('/jobs/deleted', { params: { page, pageSize }, signal }).then(r => r.data);
 
 // Job details & actions
 export const getSiblingJobs = (jobId: string, page = 0, pageSize = 20) =>
