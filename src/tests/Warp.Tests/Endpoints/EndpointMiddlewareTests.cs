@@ -547,6 +547,34 @@ public class EndpointMiddlewareTests
     }
 
     [TimedFact]
+    public async Task Headers_NamePartRemoved_ShowsAHeaderOnlyThatPartHid()
+    {
+        var (app, client, recorder) = await CreateHost(o =>
+        {
+            o.CaptureHeaders = CaptureMode.Always;
+            o.RedactedHeaderNameParts.Remove("token");
+        });
+
+        try
+        {
+            using var content = new StringContent("x");
+            content.Headers.Add("X-Auth-Token", "request-value");
+            var response = await client.PostAsync("/hdr", content, Xunit.TestContext.Current.CancellationToken);
+
+            response.IsSuccessStatusCode.ShouldBeTrue();
+
+            var headers = recorder.Records.ShouldHaveSingleItem().RequestHeaders;
+            headers.ShouldNotBeNull();
+            headers.ShouldContain("X-Auth-Token: request-value");
+        }
+        finally
+        {
+            client.Dispose();
+            await app.DisposeAsync();
+        }
+    }
+
+    [TimedFact]
     public async Task WarpEndpoint_ClientError4xx_CountedSuccess()
     {
         // 4xx is a client error, not a server failure — it is classified Success (outcome Failed is reserved

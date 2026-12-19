@@ -154,6 +154,36 @@ public abstract class WebhookAttemptLimitsTestsBase : IntegrationTestBase
         handler.VersionPolicy.ShouldBe(HttpVersionPolicy.RequestVersionOrLower);
     }
 
+    [TimedFact]
+    public async Task Send_ResponseHeadersCaptured_HiddenByTheWebhookOptionsNameParts()
+    {
+        var recording = new WarpAdapterOptions { CaptureHeaders = CaptureMode.Always };
+
+        await using var server = await WarpTestServer.StartAsync(
+            Fixture,
+            configure: cfg =>
+            {
+                cfg.Queues = ["default"];
+                cfg.AddAdapters();
+                cfg.AddWebhooks(w => w.RedactedHeaderNameParts.Remove("token"));
+            },
+            configureServices: services =>
+            {
+                services.AddSingleton(new AdapterRegistrationEntry(WebhookConstants.AdapterName, recording, ConfigSummary: null));
+                services.AddHttpClient(WebhookConstants.AdapterName)
+                    .ConfigurePrimaryHttpMessageHandler(() => new HeaderResponseHandler(("X-Session-Token", "token-value"), ("X-Session-Key", "key-value")));
+            });
+
+        var deliveryId = await SendAsync(server, retrySchedule: []);
+
+        await WaitForDeliveryStatusAsync(server, deliveryId, WebhookDeliveryStatus.Delivered);
+
+        var call = await WaitForCallAsync(server, deliveryId);
+        call.ResponseHeaders.ShouldNotBeNull();
+        call.ResponseHeaders.ShouldContain("X-Session-Token: token-value");
+        call.ResponseHeaders.ShouldContain("X-Session-Key: ***");
+    }
+
     private static CancellationToken Ct => Xunit.TestContext.Current.CancellationToken;
 
     private static async Task<Guid> StageDeliveryAsync(WarpTestServer server, string url)
@@ -268,6 +298,25 @@ internal sealed class FixedResponseHandler : HttpMessageHandler
 
     protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = _content() });
+}
+
+/// <summary>Returns 200 with the given response headers.</summary>
+internal sealed class HeaderResponseHandler : HttpMessageHandler
+{
+    private readonly (string Name, string Value)[] _headers;
+
+    public HeaderResponseHandler(params (string Name, string Value)[] headers) => _headers = headers;
+
+    protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+    {
+        var response = new HttpResponseMessage(HttpStatusCode.OK);
+        foreach (var (name, value) in _headers)
+        {
+            response.Headers.Add(name, value);
+        }
+
+        return Task.FromResult(response);
+    }
 }
 
 /// <summary>Returns 200 and keeps the HTTP version and version policy of the last request it saw.</summary>

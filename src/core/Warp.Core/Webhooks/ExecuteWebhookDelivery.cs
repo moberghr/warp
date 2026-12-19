@@ -64,6 +64,7 @@ internal sealed class ExecuteWebhookDeliveryHandler<TContext> : IJobHandler<Exec
     private readonly IEnumerable<IWebhookSigner> _customSigners;
     private readonly IWarpAdapters _adapters;
     private readonly AdapterRegistry _adapterRegistry;
+    private readonly WebhookReadRedaction _redaction;
     private readonly WarpNotifierDispatcher _notifier;
     private readonly IEnumerable<IWebhookEndpointHealthHandler> _endpointHealthHandlers;
     private readonly IServiceScopeFactory _scopeFactory;
@@ -88,6 +89,7 @@ internal sealed class ExecuteWebhookDeliveryHandler<TContext> : IJobHandler<Exec
         IServiceScopeFactory scopeFactory,
         IOptions<WarpConfiguration> configuration,
         IOptions<WebhookSendBehavior> behavior,
+        IOptions<WebhookReadRedaction> redaction,
         ILogger<ExecuteWebhookDeliveryHandler<TContext>> logger)
     {
         _context = context;
@@ -99,6 +101,7 @@ internal sealed class ExecuteWebhookDeliveryHandler<TContext> : IJobHandler<Exec
         _customSigners = customSigners;
         _adapters = adapters;
         _adapterRegistry = adapterRegistry;
+        _redaction = redaction.Value;
         _notifier = notifier;
         _endpointHealthHandlers = endpointHealthHandlers;
         _scopeFactory = scopeFactory;
@@ -660,7 +663,11 @@ internal sealed class ExecuteWebhookDeliveryHandler<TContext> : IJobHandler<Exec
 
         if (HttpCaptureHelpers.ShouldCapture(recording.CaptureHeaders, isFailure))
         {
-            scope.SetResponseHeaders(CapturedHeaderRedaction.Redact(AllHeaders(response.Headers, response.Content?.Headers), recording.RedactedHeaders, recording.MaxCapturedHeaderSize));
+            scope.SetResponseHeaders(CapturedHeaderRedaction.Redact(
+                AllHeaders(response.Headers, response.Content?.Headers),
+                recording.RedactedHeaders,
+                _redaction.NameParts,
+                recording.MaxCapturedHeaderSize));
         }
 
         if (response.Content is not null && HttpCaptureHelpers.ShouldCapture(recording.CaptureResponseBodies, isFailure))

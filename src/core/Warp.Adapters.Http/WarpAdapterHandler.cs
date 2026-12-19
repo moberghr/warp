@@ -232,11 +232,11 @@ internal sealed class WarpAdapterHandler : DelegatingHandler
 
         if (ShouldCapture(_recording.CaptureHeaders, isFailure, forceCapture))
         {
-            scope.SetRequestHeaders(CapturedHeaderRedaction.Redact(AllHeaders(request.Headers, request.Content?.Headers), _recording.RedactedHeaders, _recording.MaxCapturedHeaderSize));
+            scope.SetRequestHeaders(CapturedHeaderRedaction.Redact(AllHeaders(request.Headers, request.Content?.Headers), _recording.RedactedHeaders, _recording.RedactedHeaderNameParts, _recording.MaxCapturedHeaderSize));
 
             if (response is not null)
             {
-                scope.SetResponseHeaders(CapturedHeaderRedaction.Redact(AllHeaders(response.Headers, response.Content?.Headers), _recording.RedactedHeaders, _recording.MaxCapturedHeaderSize));
+                scope.SetResponseHeaders(CapturedHeaderRedaction.Redact(AllHeaders(response.Headers, response.Content?.Headers), _recording.RedactedHeaders, _recording.RedactedHeaderNameParts, _recording.MaxCapturedHeaderSize));
             }
         }
 

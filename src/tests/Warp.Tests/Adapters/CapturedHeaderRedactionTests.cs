@@ -16,18 +16,18 @@ public class CapturedHeaderRedactionTests
     [InlineData("X-Upstream-Credential")]
     [InlineData("X-Password")]
     public void Hides_NameContainsARedactedPart_True(string name)
-        => CapturedHeaderRedaction.Hides(name, new HashSet<string>(StringComparer.OrdinalIgnoreCase)).ShouldBeTrue();
+        => CapturedHeaderRedaction.Hides(name, Names(), CapturedHeaderRedaction.DefaultNameParts).ShouldBeTrue();
 
     [TimedTheory]
     [InlineData("Accept")]
     [InlineData("Content-Type")]
     [InlineData("X-Request-Id")]
     public void Hides_NameWithoutAPartNotInTheSet_False(string name)
-        => CapturedHeaderRedaction.Hides(name, new HashSet<string>(StringComparer.OrdinalIgnoreCase)).ShouldBeFalse();
+        => CapturedHeaderRedaction.Hides(name, Names(), CapturedHeaderRedaction.DefaultNameParts).ShouldBeFalse();
 
     [TimedFact]
     public void Hides_NameInTheSet_True()
-        => CapturedHeaderRedaction.Hides("x-tenant", new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "X-Tenant" }).ShouldBeTrue();
+        => CapturedHeaderRedaction.Hides("x-tenant", Names("X-Tenant"), []).ShouldBeTrue();
 
     [TimedFact]
     public void Redact_ResponseHeaders_MasksNamePartsAndKeepsOthers()
@@ -39,8 +39,14 @@ public class CapturedHeaderRedactionTests
             new KeyValuePair<string, IEnumerable<string>>("Content-Type", ["application/json"]),
         };
 
-        var result = CapturedHeaderRedaction.Redact(headers, new HashSet<string>(StringComparer.OrdinalIgnoreCase), 4096);
+        var result = CapturedHeaderRedaction.Redact(headers, Names(), CapturedHeaderRedaction.DefaultNameParts, 4096);
 
         result.ShouldBe("Set-Cookie: ***\nX-Session-Token: ***\nContent-Type: application/json");
     }
+
+    [TimedFact]
+    public void Hides_NoPartsGiven_OnlyNamesInTheSet()
+        => CapturedHeaderRedaction.Hides("X-Auth-Token", Names("Authorization"), []).ShouldBeFalse();
+
+    private static HashSet<string> Names(params string[] names) => new(names, StringComparer.OrdinalIgnoreCase);
 }

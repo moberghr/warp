@@ -1127,6 +1127,7 @@ public abstract class WebhookExecutionTestsBase : IntegrationTestBase
             scope.ServiceProvider.GetRequiredService<IServiceScopeFactory>(),
             scope.ServiceProvider.GetRequiredService<IOptions<WarpConfiguration>>(),
             scope.ServiceProvider.GetRequiredService<IOptions<WebhookSendBehavior>>(),
+            scope.ServiceProvider.GetRequiredService<IOptions<WebhookReadRedaction>>(),
             NullLogger<ExecuteWebhookDeliveryHandler<TestContext>>.Instance);
 
         // The executor still completes (no-failed-jobs invariant) even though the outcome commit faulted.

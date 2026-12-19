@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.Json;
+using Warp.Core.Adapters;
 
 namespace Warp.Core.Webhooks;
 
@@ -22,17 +23,7 @@ internal sealed class WebhookReadRedaction
         "X-Api-Key",
     ];
 
-    internal static readonly string[] DefaultNameParts =
-    [
-        "authorization",
-        "token",
-        "secret",
-        "key",
-        "password",
-        "signature",
-        "cookie",
-        "credential",
-    ];
+    internal static readonly IReadOnlyList<string> DefaultNameParts = CapturedHeaderRedaction.DefaultNameParts;
 
     public WebhookReadRedaction()
     {

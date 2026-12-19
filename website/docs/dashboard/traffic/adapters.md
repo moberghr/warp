@@ -39,8 +39,8 @@ degrade to empty once retention sweeps them.
 ## Capture and redaction
 
 Metadata is always recorded. Request bodies, response bodies and headers are each independently
-`None` / `OnFailure` / `Always`, truncated, and passed through the `RedactedHeaders` denylist and a fixed list of name parts —
-`Authorization`, `Cookie`, `X-Auth-Token` and friends show as `***`. Payloads may contain user data, so treat this
+`None` / `OnFailure` / `Always`, truncated, and passed through the `RedactedHeaders` names and the `RedactedHeaderNameParts` name parts —
+by default `Authorization`, `Cookie`, `X-Auth-Token` and friends show as `***`; both sets are configurable. Payloads may contain user data, so treat this
 page as PII-bearing and set the capture modes deliberately.
 
 ## See also

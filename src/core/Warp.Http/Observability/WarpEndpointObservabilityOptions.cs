@@ -1,4 +1,5 @@
 using Microsoft.AspNetCore.Http;
+using Warp.Core.Adapters;
 using Warp.Core.Enums;
 using Warp.Core.Observability;
 
@@ -99,9 +100,7 @@ public sealed class WarpEndpointObservabilityOptions
     /// <summary>
     /// Case-insensitive header denylist whose values are stored as <c>***</c> when headers are captured
     /// (§1.2): prepopulated with the common credential-bearing headers; callers may <c>Add</c>/<c>Remove</c>/<c>Clear</c>
-    /// it. Whatever the set holds, a header whose name contains <c>authorization</c>, <c>token</c>, <c>secret</c>,
-    /// <c>key</c>, <c>password</c>, <c>signature</c>, <c>cookie</c> or <c>credential</c> (ignoring case) is stored as
-    /// <c>***</c> too.
+    /// it. A header whose name contains one of <see cref="RedactedHeaderNameParts"/> is stored as <c>***</c> too.
     /// </summary>
     public ISet<string> RedactedHeaders { get; } = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
     {
@@ -111,4 +110,13 @@ public sealed class WarpEndpointObservabilityOptions
         "Set-Cookie",
         "X-Api-Key",
     };
+
+    /// <summary>
+    /// Name parts: a captured header whose name contains one of them, ignoring case, is stored as <c>***</c>, like the
+    /// names in <see cref="RedactedHeaders"/>. Defaults to <c>authorization</c>, <c>token</c>, <c>secret</c>, <c>key</c>,
+    /// <c>password</c>, <c>signature</c>, <c>cookie</c> and <c>credential</c>, so <c>X-Auth-Token</c> or <c>Api-Key</c>
+    /// are hidden without being listed. <c>Remove</c> a part to show the headers only it hid (for example <c>key</c> to
+    /// see <c>Idempotency-Key</c>), or <c>Clear</c> it to hide the names in <see cref="RedactedHeaders"/> only.
+    /// </summary>
+    public ISet<string> RedactedHeaderNameParts { get; } = new HashSet<string>(CapturedHeaderRedaction.DefaultNameParts, StringComparer.OrdinalIgnoreCase);
 }

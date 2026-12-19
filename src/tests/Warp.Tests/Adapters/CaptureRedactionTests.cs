@@ -115,7 +115,7 @@ public class CaptureRedactionTests
     }
 
     [TimedFact]
-    public async Task CaptureHeaders_HeaderRemovedFromDenylist_StillRedactedByItsNamePart()
+    public async Task CaptureHeaders_HeaderRemovedFromDenylist_StillRedactedByItsNamePartByDefault()
     {
         var (adapters, recorder) = Harness();
         var options = new WarpAdapterHttpOptions();
@@ -130,6 +130,49 @@ public class CaptureRedactionTests
         var headers = recorder.Records.ShouldHaveSingleItem().RequestHeaders;
         headers.ShouldNotBeNull();
         headers.ShouldContain("Authorization: ***");
+        headers.ShouldNotContain("hidden-value");
+    }
+
+    [TimedFact]
+    public async Task CaptureHeaders_NamePartRemoved_ShowsAHeaderOnlyThatPartHid()
+    {
+        var (adapters, recorder) = Harness();
+        var options = new WarpAdapterHttpOptions();
+        options.Recording.CaptureHeaders = CaptureMode.Always;
+        options.Recording.RedactedHeaderNameParts.Remove("key");
+
+        var request = Get("https://api.vendor.com/ping");
+        request.Headers.Add("Idempotency-Key", "idem-value");
+        request.Headers.Add("X-Api-Key", "listed-value");
+        request.Headers.Add("X-Auth-Token", "token-value");
+
+        await SendAsync(adapters, options, request, Ok("pong"));
+
+        var headers = recorder.Records.ShouldHaveSingleItem().RequestHeaders;
+        headers.ShouldNotBeNull();
+        headers.ShouldContain("Idempotency-Key: idem-value");
+        headers.ShouldContain("X-Api-Key: ***");
+        headers.ShouldContain("X-Auth-Token: ***");
+    }
+
+    [TimedFact]
+    public async Task CaptureHeaders_NamePartsCleared_OnlyDenylistNamesRedacted()
+    {
+        var (adapters, recorder) = Harness();
+        var options = new WarpAdapterHttpOptions();
+        options.Recording.CaptureHeaders = CaptureMode.Always;
+        options.Recording.RedactedHeaderNameParts.Clear();
+
+        var request = Get("https://api.vendor.com/ping");
+        request.Headers.Add("Authorization", "Bearer hidden-value");
+        request.Headers.Add("X-Auth-Token", "token-value");
+
+        await SendAsync(adapters, options, request, Ok("pong"));
+
+        var headers = recorder.Records.ShouldHaveSingleItem().RequestHeaders;
+        headers.ShouldNotBeNull();
+        headers.ShouldContain("Authorization: ***");
+        headers.ShouldContain("X-Auth-Token: token-value");
         headers.ShouldNotContain("hidden-value");
     }
 
@@ -217,7 +260,7 @@ public class CaptureRedactionTests
     }
 
     [TimedFact]
-    public async Task CaptureHeaders_DenylistCleared_OnlyNamesWithARedactedPartRedacted()
+    public async Task CaptureHeaders_DenylistClearedWithDefaultParts_OnlyNamesWithARedactedPartRedacted()
     {
         var (adapters, recorder) = Harness();
         var options = new WarpAdapterHttpOptions();
@@ -554,7 +597,7 @@ public class CaptureRedactionTests
             new KeyValuePair<string, IEnumerable<string>>("Accept", ["application/json"]),
         };
 
-        var result = CapturedHeaderRedaction.Redact(headers, redacted, 4096);
+        var result = CapturedHeaderRedaction.Redact(headers, redacted, CapturedHeaderRedaction.DefaultNameParts, 4096);
 
         result.ShouldContain("Authorization: ***");
         result.ShouldContain("Accept: application/json");

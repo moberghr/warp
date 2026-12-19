@@ -11,12 +11,12 @@ namespace Warp.Http.Observability;
 /// </summary>
 internal static class HttpCaptureHelpers
 {
-    public static string RedactHeaders(IHeaderDictionary headers, ISet<string> redacted, int maxBytes)
+    public static string RedactHeaders(IHeaderDictionary headers, ISet<string> redacted, ISet<string> redactedNameParts, int maxBytes)
     {
         var builder = new StringBuilder();
         foreach (var header in headers)
         {
-            var value = CapturedHeaderRedaction.Hides(header.Key, redacted) ? CapturedHeaderRedaction.Mask : header.Value.ToString();
+            var value = CapturedHeaderRedaction.Hides(header.Key, redacted, redactedNameParts) ? CapturedHeaderRedaction.Mask : header.Value.ToString();
             builder.Append(header.Key).Append(": ").Append(value).Append('\n');
         }
 
