@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
+import { ExpandableText } from '@/components/ExpandableText';
 import { toast } from 'sonner';
 import { useParams, Link } from 'react-router-dom';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -497,11 +498,20 @@ export default function DetailPage() {
                           {duration && <span className="ml-2 opacity-60">({duration})</span>}
                         </span>
                       </div>
-                      {event.message && <p className="text-sm text-muted-foreground mt-1">{event.message}</p>}
+                      {/* Line breaks kept, long words wrapped, a long message clamped: some libraries put the whole
+                          stack trace into the message, which the exception box below shows again. */}
+                      {event.message && (
+                        <ExpandableText text={event.message} lines={4} className="text-sm text-muted-foreground mt-1" />
+                      )}
                       {event.exception && (
-                        <pre className="text-xs bg-red-100 dark:bg-red-950/50 text-red-800 dark:text-red-300 p-3 rounded-md overflow-auto mt-2 max-h-60">
-                          {event.exception}
-                        </pre>
+                        <ExpandableText
+                          as="pre"
+                          text={event.exception}
+                          lines={12}
+                          moreLabel="Expand"
+                          lessLabel="Collapse"
+                          className="text-xs bg-red-100 dark:bg-red-950/50 text-red-800 dark:text-red-300 p-3 rounded-md mt-2"
+                        />
                       )}
                     </div>
                   );

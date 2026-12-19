@@ -8,6 +8,10 @@ Browse jobs by state using the left sidebar: Enqueued, Scheduled, Processing, Co
 
 Each state shows a count. Bulk requeue or delete with checkboxes.
 
+In dispatcher mode (the default) a finished job stays Processing until its worker group writes its
+[completion batch](/docs/features/batched-completions), usually within 100 ms, so the Processing total can
+briefly be higher than the number of workers.
+
 Under a separator below them sits [Retrying](/docs/dashboard/retrying) — jobs waiting on their next
 attempt. It is a filtered view over Scheduled and Enqueued rather than a state of its own, so those
 rows are counted in both places.

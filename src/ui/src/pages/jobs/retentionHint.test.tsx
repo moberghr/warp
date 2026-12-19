@@ -52,4 +52,16 @@ describe('job list retention hint', () => {
     expect(await screen.findByText(/^\d+ total$/)).toBeTruthy();
     expect(screen.queryByRole('button', { name: ICON })).toBeNull();
   });
+
+  it('puts an info icon beside the processing total saying why it can exceed the worker count', async () => {
+    renderList('processing');
+
+    expect(await screen.findByText(/^\d+ total$/)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: ICON })).toBeNull();
+    const icon = screen.getByRole('button', { name: 'Why this total can be higher than the number of workers' });
+
+    fireEvent.focus(icon);
+
+    expect((await screen.findByText(/stays Processing until its worker group writes/)).textContent).toContain('CompletionFlushInterval');
+  });
 });
