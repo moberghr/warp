@@ -156,4 +156,45 @@ describe('jobs by type: list', () => {
     expect(tbody().hasAttribute('inert')).toBe(false);
     expect(screen.getByRole('table').hasAttribute('aria-busy')).toBe(false);
   });
+
+  it('shows a page visited before dimmed and inert, never its cached rows and total, until it is fetched again', async () => {
+    const type = [...new Set(byTypePool().map((x) => x.type))]
+      .sort((a, b) => jobsOf(b).length - jobsOf(a).length)[0];
+    const before = jobsOf(type);
+    expect(before.length).toBeGreaterThan(PAGE_SIZE * 2);
+    // The list as the server holds it once `drained` of its jobs have gone.
+    let drained = 0;
+    const answer = api.defaults.adapter as (config: InternalAxiosRequestConfig) => Promise<AxiosResponse>;
+    api.defaults.adapter = (config) => {
+      if (!/\/jobs\/by-type$/.test(config.url ?? '')) {
+        return answer(config);
+      }
+
+      const params = (config.params ?? {}) as { page?: number; pageSize?: number };
+      const list = data.paginate(before.slice(drained), Number(params.page ?? 0), Number(params.pageSize ?? PAGE_SIZE));
+
+      return answer(config).then((x) => ({ ...x, data: list }));
+    };
+    const page = (jobs: { id: string }[], index: number) => jobs.slice(index * PAGE_SIZE, (index + 1) * PAGE_SIZE).map((x) => x.id);
+    renderAt(pathFor(type));
+    await waitFor(() => expect(rowIds()).toEqual(page(before, 0)));
+
+    drained = PAGE_SIZE;
+    const after = before.slice(drained);
+    fireEvent.click(screen.getByRole('button', { name: 'Next page' }));
+    await waitFor(() => expect(rowIds()).toEqual(page(after, 1)));
+
+    hold(/\/jobs\/by-type$/);
+    fireEvent.click(screen.getByRole('button', { name: 'Previous page' }));
+
+    await waitFor(() => expect(tbody().hasAttribute('inert')).toBe(true));
+    expect(rowIds()).toEqual(page(after, 1));
+    expect(screen.queryByText(`${before.length} total`)).toBeNull();
+    expect(screen.getByText(`${after.length} total`)).toBeTruthy();
+    expect(screen.getByText(`Page 1 of ${Math.ceil(after.length / PAGE_SIZE)}`)).toBeTruthy();
+
+    await release();
+    await waitFor(() => expect(rowIds()).toEqual(page(after, 0)));
+    expect(tbody().hasAttribute('inert')).toBe(false);
+  });
 });
