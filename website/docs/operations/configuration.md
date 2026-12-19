@@ -324,6 +324,12 @@ Set `UseDispatcher = false` for single-worker mode, where each worker claims, ru
 |--------|------|---------|-------------|
 | `LogFlushInterval` | `TimeSpan` | `1 second` | How often the job monitor drains buffered handler `ILogger` output into the JobLog table. Lower values surface dashboard logs faster at the cost of more DB writes. |
 
+### Memory
+
+| Option | Type | Default | Description |
+|--------|------|---------|-------------|
+| `CollectWhenIdleAfter` | `TimeSpan?` | `null` (off) | After the server has run jobs and then had none running for this long, one full compacting garbage collection so the runtime can give memory back; then nothing until jobs run again. Pauses the whole process. See [Collecting when idle](./memory.md#collecting-when-idle). |
+
 ### Worker Groups
 
 By default, all workers share the same queues and polling interval. Use worker groups for fine-grained control:

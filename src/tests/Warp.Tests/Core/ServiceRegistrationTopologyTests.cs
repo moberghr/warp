@@ -151,6 +151,34 @@ public class ServiceRegistrationTopologyTests
     }
 
     [TimedFact]
+    public void AddWarpServer_CollectWhenIdleAfterSet_RegistersTheIdleCollectionOnce()
+    {
+        var taskTypes = ResolveServerTaskTypes(BuildServices(x => x.CollectWhenIdleAfter = TimeSpan.FromMinutes(1)));
+
+        taskTypes.Count(x => x == typeof(IdleCollectionTask)).ShouldBe(1);
+    }
+
+    [TimedFact]
+    public void AddWarpServer_CollectWhenIdleAfterSetWithoutAWorker_DoesNotRegisterTheIdleCollection()
+    {
+        var taskTypes = ResolveServerTaskTypes(BuildServices(x =>
+        {
+            x.CollectWhenIdleAfter = TimeSpan.FromMinutes(1);
+            x.DisableWorker();
+        }));
+
+        taskTypes.ShouldNotContain(typeof(IdleCollectionTask));
+    }
+
+    [TimedTheory]
+    [InlineData(0)]
+    [InlineData(-1)]
+    public void AddWarpServer_NonPositiveCollectWhenIdleAfter_ThrowsAtRegistration(int seconds)
+    {
+        Should.Throw<InvalidOperationException>(() => BuildServices(x => x.CollectWhenIdleAfter = TimeSpan.FromSeconds(seconds)));
+    }
+
+    [TimedFact]
     public void AddWarpServer_NonPositiveMetricRollupInterval_ThrowsAtRegistration()
     {
         Should.Throw<InvalidOperationException>(() => BuildServices(x => x.MetricRollupInterval = TimeSpan.Zero));

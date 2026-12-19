@@ -116,6 +116,15 @@ public static class ServiceConfiguration
                 + "a non-positive value leaves the flusher spinning instead of waiting.");
         }
 
+        // null is how the idle collection is turned off; zero or a negative value would collect after every
+        // job, which no one means.
+        if (builder.CollectWhenIdleAfter is { } collectWhenIdleAfter && collectWhenIdleAfter <= TimeSpan.Zero)
+        {
+            throw new InvalidOperationException(
+                $"CollectWhenIdleAfter must be greater than zero when set (was {collectWhenIdleAfter}); "
+                + "set it to null to turn the idle collection off.");
+        }
+
         // Fail fast on a non-positive custom-metrics rollup interval. null is the supported way to switch the
         // MetricRollup loop off (like StatisticRollupInterval); zero or a negative value is a typo that would
         // otherwise reach the server-task loop as a delay it cannot honour.
@@ -155,14 +164,15 @@ public static class ServiceConfiguration
         services.TryAddSingleton<IOptions<WarpServerConfiguration>>(Options.Create<WarpServerConfiguration>(builder));
         services.TryAddSingleton<IOptions<WarpConfiguration>>(Options.Create<WarpConfiguration>(builder));
 
-        return AddWarpServerCore<TContext>(services, builder.RunWorker);
+        return AddWarpServerCore<TContext>(services, builder.RunWorker, builder.CollectWhenIdleAfter != null);
     }
 
     // Registers the server-host infrastructure, and — when runWorker is true — the job worker
     // hosts and job-only server tasks on top.
     private static IServiceCollection AddWarpServerCore<TContext>(
         IServiceCollection services,
-        bool runWorker)
+        bool runWorker,
+        bool collectWhenIdle)
         where TContext : DbContext
     {
         // Shared server-host infrastructure (always present): server registration, heartbeat,
@@ -209,6 +219,15 @@ public static class ServiceConfiguration
         services.TryAddEnumerable(ServiceDescriptor.Singleton<IScheduledActivationCadence, ScheduledActivationCadence>());
         services.AddScoped<IServerTask, Orchestrator<TContext>>();
         services.AddScoped<IServerTask, MessageRouter<TContext>>();
+
+        // The worker hosts add each group's running-job monitor here; the idle collection reads it.
+        services.AddSingleton<RunningJobMonitorRegistry>();
+        if (collectWhenIdle)
+        {
+            services.TryAddSingleton<IHeapCollector, HeapCollector>();
+            services.AddSingleton<IdleCollection>();
+            services.AddScoped<IServerTask, IdleCollectionTask>();
+        }
 
         // The job worker hot path. Both no-op when their mode flag is off (UseDispatcher), so both
         // are always registered and self-select at StartAsync. Registered after the shared hosted

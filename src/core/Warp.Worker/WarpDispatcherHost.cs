@@ -40,6 +40,7 @@ internal sealed class WarpDispatcherHost<TContext> : IHostedService
     private readonly GatedStart _gatedStart;
     private readonly List<CompletionFlusher<TContext>> _flushers = [];
     private readonly List<RunningJobMonitor> _monitors = [];
+    private readonly RunningJobMonitorRegistry? _monitorRegistry;
 
     // The 8.0 constructor, kept so code built against it still binds. Without a startup gate the host behaves as
     // if registration had completed in StartAsync (RequireDatabaseAtStartup on).
@@ -73,8 +74,10 @@ internal sealed class WarpDispatcherHost<TContext> : IHostedService
         IDatabaseExceptionClassifier exceptionClassifier,
         WarpCounterBuffer counterBuffer,
         IWarpSqlQueries<TContext> sqlQueries,
-        WarpStartupGate? startupGate)
+        WarpStartupGate? startupGate,
+        RunningJobMonitorRegistry? monitorRegistry = null)
     {
+        _monitorRegistry = monitorRegistry;
         _gatedStart = new GatedStart(startupGate, loggerFactory.CreateLogger<WarpDispatcherHost<TContext>>());
         _counterBuffer = counterBuffer;
         _sqlQueries = sqlQueries;
@@ -178,6 +181,7 @@ internal sealed class WarpDispatcherHost<TContext> : IHostedService
                 _sqlQueries.RenewRunningJobsWithModeAsync,
                 _loggerFactory.CreateLogger<RunningJobMonitor>());
             _monitors.Add(monitor);
+            _monitorRegistry?.Add(monitor);
 
             foreach (var workerId in registration.WorkerIds)
             {

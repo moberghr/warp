@@ -67,7 +67,7 @@ internal sealed class RunningJobMonitor
         _renew = renew;
         _logger = logger;
         _renewEvery = configuration.CancellationCheckInterval;
-        _tick = configuration.LogFlushInterval < _renewEvery ? configuration.LogFlushInterval : _renewEvery;
+        _tick = TickFor(configuration);
     }
 
     /// <summary>
@@ -92,6 +92,20 @@ internal sealed class RunningJobMonitor
         /// </summary>
         CancellationMode RequestedCancellation { get; }
     }
+
+    /// <summary>How often the loop of a monitor built with <paramref name="configuration"/> ticks while it runs.</summary>
+    public static TimeSpan TickFor(WarpServerConfiguration configuration) =>
+        configuration.LogFlushInterval < configuration.CancellationCheckInterval
+            ? configuration.LogFlushInterval
+            : configuration.CancellationCheckInterval;
+
+    /// <summary>
+    /// Whether the loop is running: a job of this group is running, or one was moments ago (up to two ticks),
+    /// or rows of a finished one are still being written. The loop starts with the first job and lives at least
+    /// one tick (<see cref="TickFor"/>), so a reader that looks at least twice per tick sees every job, however
+    /// short. A read only: nothing on the job's path changes for it.
+    /// </summary>
+    public bool IsWatching => Volatile.Read(ref _loop) != null;
 
     /// <summary>
     /// Starts watching a job. Dispose the result when the job's handler has returned, before its

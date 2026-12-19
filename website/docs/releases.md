@@ -63,6 +63,10 @@ See [Limits](./features/client-observability.md#limits).
 - **Failure messages keep their line breaks.** A job's history keeps the line breaks of a failure message, wraps long names inside the card, and shortens a long message and stack trace behind **Show more** / **Expand**. The background service and saga pages do the same.
 - **A hint beside the Processing total** says why it can briefly be higher than the number of workers: a finished job stays Processing until its worker group writes its completion batch.
 
+### Workers: collect after a burst
+
+- **`CollectWhenIdleAfter`** (off by default): a server that has run jobs and then has had none running for that long runs one full, compacting garbage collection that asks the runtime to give memory back, then nothing more until jobs run again. Every worker group, both worker modes; never on a server without a worker. The collection pauses the whole process, so it suits a dedicated worker service. Each collection's heap and committed sizes, before and after, go to one Information log line and one server task log row (`IdleCollection`); nothing is recorded for the checks in between. See [Collecting when idle](./operations/memory.md#collecting-when-idle).
+
 ### Fixes
 
 - **A job row must name a job or message type.** The worker resolved the stored type name and read the payload into it before checking what the type was. A name now resolves only to a type implementing `IJob` or `IMessage`, and a handler name only to a handler class; anything else fails as "Unknown type" / "Unknown handler type", as a name that does not exist always did, and the payload is not read. The check is cached with the lookup, so it adds no work per job.
