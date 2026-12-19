@@ -19,6 +19,8 @@ import JobListPage from './JobListPage';
 const PAGE_SIZE = 10;
 
 let held: (() => void)[] = [];
+// The requests held back, in order, to see whether one was cancelled.
+let heldRequests: InternalAxiosRequestConfig[] = [];
 let holding = false;
 
 function isJobList(config: InternalAxiosRequestConfig) {
@@ -42,11 +44,15 @@ async function release() {
 beforeEach(() => {
   const demo = createDemoAdapter(false);
   held = [];
+  heldRequests = [];
   holding = false;
   localStorage.setItem('warp:pageSize', String(PAGE_SIZE));
   api.defaults.adapter = (config) =>
     holding && isJobList(config)
-      ? new Promise<AxiosResponse>((resolve, reject) => held.push(() => demo(config).then(resolve, reject)))
+      ? new Promise<AxiosResponse>((resolve, reject) => {
+        heldRequests.push(config);
+        held.push(() => demo(config).then(resolve, reject));
+      })
       : demo(config);
 });
 
@@ -200,6 +206,37 @@ describe('jobs list: page changes', () => {
     expect(tbody().hasAttribute('inert')).toBe(false);
   });
 
+  it('drops a page left during its background refresh, and shows it dimmed when the table comes back to it', async () => {
+    const { qc } = renderAt('/jobs/enqueued');
+    await loaded(data.enqueuedJobs, 0);
+    fireEvent.click(screen.getByRole('button', { name: 'Next page' }));
+    await loaded(data.enqueuedJobs, 1);
+
+    hold();
+    act(() => {
+      void qc.invalidateQueries({ queryKey: queryScopes.jobs });
+    });
+    await waitFor(() => expect(held.length).toBe(1));
+    const refresh = heldRequests[0];
+
+    fireEvent.click(screen.getByRole('button', { name: 'Previous page' }));
+    await waitFor(() => expect(tbody().hasAttribute('inert')).toBe(true));
+    fireEvent.click(screen.getByRole('button', { name: 'Next page' }));
+
+    await waitFor(() => expect(screen.getByText('Page 2 of 3')).toBeTruthy());
+    // Its refresh was cancelled, so nothing kept the page cached: it loads like any page, its old rows not current.
+    expect(tbody().hasAttribute('inert')).toBe(true);
+    expect(selectAll().disabled).toBe(true);
+    expect(refresh.signal?.aborted).toBe(true);
+
+    await release();
+    await loaded(data.enqueuedJobs, 1);
+    expect(tbody().hasAttribute('inert')).toBe(false);
+    expect(selectAll().disabled).toBe(false);
+    // The cancelled request is no failure of the list.
+    expect(screen.queryByText('Unable to load jobs')).toBeNull();
+  });
+
   it('does not show skeletons or dim the rows for a background refresh of the page on screen', async () => {
     const { qc } = renderAt('/jobs/enqueued');
     await loaded(data.enqueuedJobs, 0);
@@ -253,7 +290,7 @@ describe('jobs list: another list', () => {
     expect(screen.queryByText('1 selected')).toBeNull();
   });
 
-  it('shows the rows at once when the state was loaded a moment ago', async () => {
+  it('shows skeleton rows, not the rows it held, when switching back to a state loaded a moment ago', async () => {
     renderAt('/jobs/enqueued');
     await loaded(data.enqueuedJobs, 0);
     fireEvent.click(screen.getByRole('link', { name: 'to failed' }));
@@ -263,9 +300,12 @@ describe('jobs list: another list', () => {
     fireEvent.click(screen.getByRole('link', { name: 'to enqueued' }));
 
     await screen.findByRole('heading', { name: 'Enqueued Jobs' });
-    expect(rowIds()).toEqual(idsOfPage(data.enqueuedJobs, 0));
-    expect(skeletonRows()).toHaveLength(0);
-    expect(tbody().hasAttribute('inert')).toBe(false);
+    expect(rowIds()).toEqual([]);
+    expect(skeletonRows()).toHaveLength(PAGE_SIZE);
+    expect(selectAll().disabled).toBe(true);
+
+    await release();
+    await loaded(data.enqueuedJobs, 0);
   });
 
   it('shows skeleton rows on the failed list\'s type filter, as many as the type has jobs', async () => {
@@ -302,5 +342,88 @@ describe('jobs list: another list', () => {
 
     await release();
     await loaded(data.failedJobs, 0);
+  });
+});
+
+// A page visited before used to come back from the query cache as if it were current, and be replaced a moment
+// later: on a draining list, rows of jobs that had already run, undimmed and selectable, and (filtered by type) the
+// count the list had then. A page of these lists is not kept once the table leaves it, so a page visited before
+// loads like any other: the rows on screen stay, dimmed and inert, until its own answer arrives.
+describe('jobs list: a page visited before', () => {
+  // The list as the server holds it after `drained` of its jobs have run.
+  let drained = 0;
+
+  beforeEach(() => {
+    drained = 0;
+    const answer = api.defaults.adapter as (config: InternalAxiosRequestConfig) => Promise<AxiosResponse>;
+    api.defaults.adapter = (config) => {
+      const url = config.url ?? '';
+      const params = (config.params ?? {}) as { page?: number; pageSize?: number; type?: string };
+      const pool = /\/jobs\/enqueued$/.test(url)
+        ? data.enqueuedJobs
+        : /\/jobs\/failed\/by-type$/.test(url)
+          ? data.failedJobs.filter((x) => x.type === params.type)
+          : null;
+      if (!pool) {
+        return answer(config);
+      }
+
+      const list = data.paginate(pool.slice(drained), Number(params.page ?? 0), Number(params.pageSize ?? PAGE_SIZE));
+
+      return answer(config).then((x) => ({ ...x, data: list }));
+    };
+  });
+
+  it('shows the rows on screen dimmed and inert, never its cached rows as current, until it is fetched again', async () => {
+    const before = data.enqueuedJobs;
+    renderAt('/jobs/enqueued');
+    await loaded(before, 0);
+
+    drained = PAGE_SIZE;
+    const after = before.slice(drained);
+    fireEvent.click(screen.getByRole('button', { name: 'Next page' }));
+    await loaded(after, 1);
+
+    hold();
+    fireEvent.click(screen.getByRole('button', { name: 'Previous page' }));
+
+    await waitFor(() => expect(tbody().hasAttribute('inert')).toBe(true));
+    // The page it left, not the jobs the cache held for this one, which have run since.
+    expect(rowIds()).toEqual(idsOfPage(after, 1));
+    expect(tbody().className).toContain('opacity-50');
+    expect(selectAll().disabled).toBe(true);
+    expect(screen.getByText(`Page 1 of ${Math.ceil(after.length / PAGE_SIZE)}`)).toBeTruthy();
+    expect(screen.getByText(`${after.length} total`)).toBeTruthy();
+
+    await release();
+    await loaded(after, 0);
+    expect(tbody().hasAttribute('inert')).toBe(false);
+    expect(selectAll().disabled).toBe(false);
+  });
+
+  it('never shows the count a cached page of the failed list filtered by type held', async () => {
+    const type = data.failedJobTypes.find((x) => x.count > PAGE_SIZE * 2)!.type;
+    const before = data.failedJobs.filter((x) => x.type === type);
+    renderAt(`/jobs/failed?type=${encodeURIComponent(type)}`);
+    await loaded(before, 0);
+    expect(screen.getByText(`${before.length} total`)).toBeTruthy();
+
+    drained = PAGE_SIZE;
+    const after = before.slice(drained);
+    fireEvent.click(screen.getByRole('button', { name: 'Next page' }));
+    await loaded(after, 1);
+
+    hold();
+    fireEvent.click(screen.getByRole('button', { name: 'Previous page' }));
+
+    await waitFor(() => expect(tbody().hasAttribute('inert')).toBe(true));
+    expect(rowIds()).toEqual(idsOfPage(after, 1));
+    expect(screen.queryByText(`${before.length} total`)).toBeNull();
+    expect(screen.getByText(`${after.length} total`)).toBeTruthy();
+    expect(screen.getByText(`Page 1 of ${Math.ceil(after.length / PAGE_SIZE)}`)).toBeTruthy();
+
+    await release();
+    await loaded(after, 0);
+    expect(tbody().hasAttribute('inert')).toBe(false);
   });
 });

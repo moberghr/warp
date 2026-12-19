@@ -3,7 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import * as api from '@/api';
 import { COUNTDOWN_POLL_MS, queryKeys, queryScopes } from '@/lib/queryClient';
-import { samePagedList } from '@/lib/pagedList';
+import { PAGED_LIST_GC_TIME, samePagedList } from '@/lib/pagedList';
 import { nextCountVersion } from '@/lib/countVersion';
 import { isLiveCountState, useJobCountsStore } from '@/stores/jobCounts';
 import type { JobModel, PagedList } from '@/types';
@@ -11,7 +11,7 @@ import type { JobModel, PagedList } from '@/types';
 /** A job list page, with its request's version (lib/countVersion; the page compares it with the shared count's). */
 export type JobListPage = PagedList<JobModel> & { version: number };
 
-type StateFetcher = (page: number, pageSize: number) => Promise<PagedList<JobModel>>;
+type StateFetcher = (page: number, pageSize: number, signal?: AbortSignal) => Promise<PagedList<JobModel>>;
 
 const stateEndpoints: Record<string, StateFetcher> = {
   enqueued: api.getEnqueuedJobs,
@@ -32,6 +32,11 @@ const stateEndpoints: Record<string, StateFetcher> = {
  * skeleton rows instead. It is ONE query for both endpoints so that "previous" is always the list the table last
  * showed; with a query per endpoint, the unfiltered failed list would come back from a type filter showing whichever
  * page it held before the filter was chosen.
+ *
+ * A page the table leaves is not kept (`gcTime: 0`, PAGED_LIST_GC_TIME): coming back to it, or to this list from
+ * another state, loads it like a page never visited, never showing what the cache held then as if it were current.
+ * The query function passes its `signal` on, which is what lets React Query cancel the fetch of a page the table
+ * left: a query still fetching is never collected.
  */
 export function useJobList(state: string, type: string | null, page: number, pageSize: number) {
   const failedType = state === 'failed' ? type : null;
@@ -41,11 +46,11 @@ export function useJobList(state: string, type: string | null, page: number, pag
 
   return useQuery({
     queryKey,
-    queryFn: async (): Promise<JobListPage> => {
+    queryFn: async ({ signal }): Promise<JobListPage> => {
       const version = nextCountVersion();
       if (failedType !== null) {
         // Filtered by type: its total is the type's, so it does not write the state's shared count.
-        return { ...(await api.getFailedJobsByType(failedType, page, pageSize)), version };
+        return { ...(await api.getFailedJobsByType(failedType, page, pageSize, signal)), version };
       }
 
       const fetcher = stateEndpoints[state];
@@ -53,7 +58,7 @@ export function useJobList(state: string, type: string | null, page: number, pag
         return { items: [], totalCount: 0, pageCount: 0, version };
       }
 
-      const list = await fetcher(page, pageSize);
+      const list = await fetcher(page, pageSize, signal);
       if (isLiveCountState(state)) {
         useJobCountsStore.getState().write(state, list.totalCount, version);
       }
@@ -65,6 +70,7 @@ export function useJobList(state: string, type: string | null, page: number, pag
     // arrives on a push-enabled deployment but also carries no instant those tabs are waiting for.
     refetchInterval: state === 'scheduled' || state === 'retrying' ? COUNTDOWN_POLL_MS : undefined,
     placeholderData: (previous, previousQuery) => (samePagedList(previousQuery?.queryKey, queryKey) ? previous : undefined),
+    gcTime: PAGED_LIST_GC_TIME,
   });
 }
 
@@ -101,9 +107,10 @@ export function useJobsByType(type: string, page: number, pageSize: number, stat
 
   return useQuery({
     queryKey,
-    queryFn: () => api.getJobsByType(type, page, pageSize, state, edge),
+    queryFn: ({ signal }) => api.getJobsByType(type, page, pageSize, state, edge, signal),
     enabled: !!type,
     placeholderData: (previous, previousQuery) => (samePagedList(previousQuery?.queryKey, queryKey) ? previous : undefined),
+    gcTime: PAGED_LIST_GC_TIME,
   });
 }
 
