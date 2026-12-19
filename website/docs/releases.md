@@ -4,11 +4,80 @@ sidebar_position: 6
 
 # Releases
 
+## 10.1.0
+
+*DATE*
+
+**Tighter defaults for the dashboard, webhooks and browser ingest. No migration, no API removed; six behaviour changes are listed under [Upgrading](#upgrading) with what to do.** A dashboard mapped without a gate now **warns once and checks the host name on loopback connections**. Webhook reads **hide more headers and the URL's query string**, and the header lists are configurable. The browser ingest **counts a caller by network block** and **limits how many new browser issues open per minute**. Every recorded value is **cut to the length its column holds**. A job row is checked to **name a job or message type before its payload is read**.
+
+### Dashboard: an open dashboard says so
+
+`app.MapWarpDashboard("/warp")` with no gate is still open, as before. What changes is what an open dashboard does. See [Dashboard Auth](./operations/dashboard-auth.md).
+
+- **One warning.** Outside the Development environment, a dashboard with no authorization policy, no built-in login and no fallback policy logs one warning that names the ways to gate it. It appears at the application's first request. A dashboard that is open on purpose says so and the warning stops: `app.MapWarpDashboard("/warp").AllowAnonymous();`
+- **Host names on loopback.** A dashboard without a gate answers a request that arrives over loopback only when it names `localhost`, an address in `127.0.0.0/8` or `[::1]`; any other host name gets `403`. Names listed in ASP.NET Core's `AllowedHosts` setting pass too. A gated dashboard is not checked, and neither are requests from other machines.
+- **`RequireLocalRequests()` and the built-in login both apply.** Together they used to leave only the loopback check. A local caller now signs in, and a remote caller gets `403`, on the login endpoints too.
+- **`RequireLocalRequests()` behind forwarded headers.** When `UseForwardedHeaders()` replaces the remote address, the request counts as local only if the connection it arrived on was loopback as well.
+- **Response headers.** Every response under the dashboard's prefix carries `X-Content-Type-Options: nosniff`, and the shell carries `X-Frame-Options: SAMEORIGIN`. Both are added only when the application has not set the header itself.
+- **The live connection closes when the login expires**, instead of staying open until the page reloads.
+- **Docs** now say plainly that the default is open and that the dashboard has no roles: whoever can open it can do everything it offers.
+
+### Webhooks: what a read shows
+
+See [What a read hides](./features/webhooks.md#what-a-read-hides).
+
+- **More headers are shown as `***`.** Besides the five fixed names (`Authorization`, `Proxy-Authorization`, `Cookie`, `Set-Cookie`, `X-Api-Key`), a stored header is hidden when its name contains `authorization`, `token`, `secret`, `key`, `password`, `signature`, `cookie` or `credential`, ignoring case. `X-Auth-Token`, `Api-Key` and `Ocp-Apim-Subscription-Key` are hidden without being listed.
+- **Both lists are configurable:** `w.RedactedHeaders` (exact names) and `w.RedactedHeaderNameParts` (name fragments) in `AddWebhooks`. Set them in the process that serves the dashboard.
+- **URLs keep scheme, host, port and path.** User-info, the query string and the fragment are shown as `***` in the deliveries list, the delivery detail, the endpoint groups and the attempts' call records. A token in the path itself stays visible; give such a receiver a `GroupName`.
+- **A delivery without a `GroupName` is grouped by its masked URL**, so URLs that differ only in the query string are one endpoint. Filtering by that key and **Cancel all** act on every delivery of the endpoint. The stored URL is still accepted as a key.
+- **Only reads change.** Every attempt sends the stored URL and header values unchanged.
+- **`SendAsync` checks header text.** An `EventId` or a header value with a control character (a tab is allowed), or a header name that is not an HTTP token, throws `ArgumentException`. The message names the header, never its value.
+- **The "delivery exhausted" notification** names the receiver by its group or host, not by its full URL.
+- **Docs:** the signing secret, headers, URL and payload are stored as plain text, and what to do if that matters; and a recommendation to give webhooks [their own queue and worker group](./features/webhooks.md) when the receivers are not yours.
+
+### Client observability: limits on the ingest
+
+See [Limits](./features/client-observability.md#limits).
+
+- **A caller is a network block.** The per-minute request limit counted each exact IP address. An IPv4 address still counts whole; an IPv6 address now counts by its `/64`, and an IPv4 address written as IPv6 counts as the IPv4 address.
+- **A full caller table refuses nobody.** Up to 100,000 callers are tracked. When the table was full, a new caller was refused; now the callers seen least recently are forgotten.
+- **New browser issues per minute.** At most `MaxNewClientIssuesPerMinute` (default 10, `0` = no limit) new client issues open in a minute, for all frontend applications together, per server running the grouping. The rest of that minute's new errors fold into `{other}` without taking a place, and their next occurrence after the minute opens the issue. A burst of new error names therefore fills `MaxDistinctErrorGroups` slowly, not at once. Server-side issues are not limited.
+- **Folded errors are counted.** Occurrences folded into `{other}` by either limit appear on the **System** counters page as `warpsys:records-dropped:issues`, and the aggregator logs one warning per pass.
+
+### Recorded values fit their columns
+
+- **Browser ingest:** every stored field is cut to its column's length (the message to 4,096 characters). An over-long value used to fail the batch it was saved in.
+- **Endpoint observability:** user agent, session, client address, user, group and exception type are cut to their columns. A request with an over-long `User-Agent` used to lose its row.
+- **Job failure logs** keep at most 4,096 characters of the message and 16,384 of the exception text.
+- **Per-name counter keys** keep the name to 400 characters, so a long error name no longer overflows the key column on SQL Server.
+
+### Fixes
+
+- **A job row must name a job or message type.** The worker resolved the stored type name and read the payload into it before checking what the type was. A name now resolves only to a type implementing `IJob` or `IMessage`, and a handler name only to a handler class; anything else fails as "Unknown type" / "Unknown handler type", as a name that does not exist always did, and the payload is not read. The check is cached with the lookup, so it adds no work per job.
+- **Dashboard job search by type:** a `]` in the search text could turn the pattern into one that starts with a wildcard and scans the table. Brackets are now escaped, in the saga key search too.
+- **Outbound adapters:** a URL path segment of 24 or more letters and digits (both present) collapses to `{id}` in the operation name, like numeric and GUID segments. Operation names for such URLs change once; see Upgrading.
+
+### Packaging and CI
+
+- A `nuget.config` in the repository restores from nuget.org only.
+- The workflows run with a read-only token by default, each job naming what it needs; actions are pinned to commits and updated by Dependabot; a release runs only from a version tag on `main`.
+
+### Upgrading
+
+No migration and no configuration is required. Check these six:
+
+1. **A dashboard without a gate behind a same-machine proxy that keeps the public host name** (or reached through Aspire or a forwarded container port under a custom name) now gets `403`. List the name in `AllowedHosts`, or gate the dashboard.
+2. **A dashboard without a gate outside Development** logs a warning at the first request. Gate it, or add `.AllowAnonymous()` if it is open on purpose.
+3. **`RequireLocalRequests()` with `AddBuiltInLogin`** now asks a local caller to sign in.
+4. **Code that reads `IWebhookQueryService`** (`GetDeliveries`, `GetDeliveryDetail`, the endpoint groups) gets the masked URL and more masked headers, and an ungrouped endpoint's key is its masked URL. Code that compared those values with the stored ones must compare the masked form; the stored URL still works as a filter or cancel key.
+5. **`IWebhookDispatcher.SendAsync`** throws `ArgumentException` for an event id or header value with a control character. Remove line breaks from such values before sending.
+6. **Outbound adapter operation names** for URLs with a long token segment change to the `{id}` form, so their metric series and call-log groups start anew under the new name.
+
 ## 10.0.0
 
 *2026-12-17*
 
-**Breaking changes, listed under [Upgrading](#upgrading) with what to do.** Warp's dashboard services, admin managers and background writers **need a Warp provider** (`UsePostgreSql()`, `UseSqlServer()` or `UseSqlite()`): they always run on Warp's own context and never fall back to yours. Warp's **implementation classes are internal** and the public classes not meant to be derived from are sealed: an application uses the interfaces it injects. **No rolling deploy from 7.7:** every server must be on 8.0 or later first. **Cancel and Delete are two actions** on a running job, and a cancelled attempt is never retried, whatever the handler throws. **A frontend needs one line and a script tag**, with no ingest key, has a card on the Applications page and a page of its own, and secrets in its URLs can be kept out of what is stored. **Work that ends while a server stops** is recorded instead of being lost, run twice or written as a failure: a job the server took but never started goes back to the queue. Many fixes to the circuit breaker, cancellation, recurring jobs, database push and webhooks. **One migration**, additive, to apply before any process of this release starts.
+**Breaking changes, listed under [Upgrading](#upgrading-1) with what to do.** Warp's dashboard services, admin managers and background writers **need a Warp provider** (`UsePostgreSql()`, `UseSqlServer()` or `UseSqlite()`): they always run on Warp's own context and never fall back to yours. Warp's **implementation classes are internal** and the public classes not meant to be derived from are sealed: an application uses the interfaces it injects. **No rolling deploy from 7.7:** every server must be on 8.0 or later first. **Cancel and Delete are two actions** on a running job, and a cancelled attempt is never retried, whatever the handler throws. **A frontend needs one line and a script tag**, with no ingest key, has a card on the Applications page and a page of its own, and secrets in its URLs can be kept out of what is stored. **Work that ends while a server stops** is recorded instead of being lost, run twice or written as a failure: a job the server took but never started goes back to the queue. Many fixes to the circuit breaker, cancellation, recurring jobs, database push and webhooks. **One migration**, additive, to apply before any process of this release starts.
 
 ### Breaking: Warp's services need a Warp provider
 
@@ -44,7 +113,7 @@ An application uses Warp through the interfaces it injects, the builders, option
 
 ### Breaking: no rolling deploy from 7.7
 
-Versions 8.0 to 9.1 could run beside 7.7 servers. This release removes that bridge, so a 7.7 server must not run beside it. Side by side, a 7.7 server and a server of this release can run the same server task at once and judge each other's heartbeats on different clocks; on SQL Server with `UseDatabasePush()` they also do not wake each other. What to do depends on where you come from: see [Upgrading](#upgrading).
+Versions 8.0 to 9.1 could run beside 7.7 servers. This release removes that bridge, so a 7.7 server must not run beside it. Side by side, a 7.7 server and a server of this release can run the same server task at once and judge each other's heartbeats on different clocks; on SQL Server with `UseDatabasePush()` they also do not wake each other. What to do depends on where you come from: see [Upgrading](#upgrading-1).
 
 - **API, breaking for a custom `IWarpSqlQueries` only:** `HeartbeatAsync` no longer takes `writeLocalTime` (always write the database's time), and `ClusterTaskClaims` no longer has `LegacyServersAlive`.
 - `Server.CoordinationVersion` stays and is still written, because 8.x and 9.x servers read it during the deploy.
@@ -87,7 +156,7 @@ Versions 8.0 to 9.1 could run beside 7.7 servers. This release removes that brid
 - **Refused events are visible** on the Applications page for 24 hours, by origin and reason, with the line of code that allows the origin, and in the new meter `warp.client.requests.rejected`.
 - **At most `MaxFrontendNames` (50) different names** at a time, so forged requests cannot fill the dashboard. A name that sent nothing for an hour gives its place to a new one.
 - **Names ignore case:** `Shop-Web` and `shop-web` are one frontend, stored as `shop-web`. A `data-app` that equals an ingest key's name in another case is stored with the key's spelling.
-- **Ingest keys are deprecated** (see [Upgrading](#upgrading)): configured keys, `data-key` and a `key` field sent by your own client work as before until a later major version removes them.
+- **Ingest keys are deprecated** (see [Upgrading](#upgrading-1)): configured keys, `data-key` and a `key` field sent by your own client work as before until a later major version removes them.
 
 **Frontends are on the Applications page.** A frontend that reports through client observability has a card there, marked **Client**: whether events are arriving, the last event received, events and errors in the last hour, the latest releases and a link to the Client page, which can now be narrowed to one application (`/client?application=`). A frontend that shares a backend's name, ignoring case, is a separate row in that backend's card. It appears once an event of it is stored and never affects instance counts, deploys or verdicts ([Frontend applications](./features/applications.md#frontend-applications)). Clicking a frontend opens its own page: errors and error-free sessions against the day before, its issues with trends and the release that brought them, releases, web vitals, failed and slow API requests, the server failures behind those requests, and recent sessions with errors ([A frontend's page](./features/applications.md#a-frontends-page)). An issue from the browser lists its stored events, each linked to its session. The page finds an issue's browser errors among the newest 10,000 errors (a stored browser error now keeps the issue it belongs to); errors stored before the upgrade are matched when read, the newest 1,000 of them, until `ClientEventLogRetention` removes them.
 
