@@ -6,6 +6,7 @@ using Warp.Core.Entities;
 using Warp.Core.Enums;
 using Warp.Core.Services;
 using Warp.Tests.Fixtures;
+using Warp.Worker;
 
 namespace Warp.Tests.Admin;
 
@@ -327,6 +328,33 @@ public abstract class JobQueryServiceTestsBase : IAsyncLifetime
         result.Items[0].Id.ShouldBe(oldJobLatestFinish);
         result.Items[1].Id.ShouldBe(midJobMidFinish);
         result.Items[2].Id.ShouldBe(newJobEarliestFinish);
+    }
+
+    [TimedFact]
+    public async Task GetJobsList_JobDeletedWhileRunning_OrdersDeletedByItsCancelledRowsTime()
+    {
+        // A job a delete request ended while it ran ends with the row CancelledFinalization writes (worker
+        // or stale job recovery), whose event type is Cancelled, not Deleted. It was created first and
+        // finished last, so it must come first, not sort by its create time.
+        var ctx = _fixture.CreateContext();
+        var now = new DateTime(2026, 5, 25, 12, 0, 0, DateTimeKind.Utc);
+        var deletedWhileRunning = Guid.NewGuid();
+        var deletedWhileWaiting = Guid.NewGuid();
+
+        ctx.Set<Job>().Add(new Job { Id = deletedWhileRunning, Kind = JobKind.Job, CurrentState = State.Deleted, CreateTime = now, ScheduleTime = now, Queue = "default" });
+        ctx.Set<Job>().Add(new Job { Id = deletedWhileWaiting, Kind = JobKind.Job, CurrentState = State.Deleted, CreateTime = now.AddMinutes(1), ScheduleTime = now.AddMinutes(1), Queue = "default" });
+
+        ctx.Set<JobLog>().Add(new JobLog { Id = Guid.NewGuid(), JobId = deletedWhileRunning, EventType = JobLogEventTypes.Processing, Timestamp = now.AddHours(1), Level = "Information" });
+        var ending = CancelledFinalization.Build(CancellationMode.Graceful, deletedWhileRunning, null, now.AddHours(3), TimeSpan.FromDays(1), null);
+        ctx.Set<JobLog>().Add(ending.Log);
+        ctx.Set<JobLog>().Add(new JobLog { Id = Guid.NewGuid(), JobId = deletedWhileWaiting, EventType = JobLogEventTypes.Deleted, Timestamp = now.AddHours(2), Level = "Information" });
+        await ctx.SaveChangesAsync(Xunit.TestContext.Current.CancellationToken);
+
+        var svc = new JobQueryService<TestContext>(_fixture.CreateContext(), TimeProvider.System);
+        var result = await svc.GetJobsList(new BaseListRequest { Page = 0, PageSize = 20 }, State.Deleted);
+
+        ending.Log.EventType.ShouldBe(JobLogEventTypes.Cancelled);
+        result.Items.Select(x => x.Id).ShouldBe([deletedWhileRunning, deletedWhileWaiting]);
     }
 
     [TimedFact]

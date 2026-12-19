@@ -447,9 +447,11 @@ internal sealed class WarpDispatcherWorker<TContext> : BackgroundService
 
         // Queue-wait SLI (§8.26). The claim that made this job ours is already committed, so the increments go
         // straight to the buffer.
-        foreach (var counter in JobAttempt.QueueWait(job, now, _configuration))
+        // Indexed: a foreach over the interface would allocate its enumerator for every job.
+        var queueWait = JobAttempt.QueueWait(job, now, _configuration);
+        for (var i = 0; i < queueWait.Count; i++)
         {
-            _counterBuffer.Add(counter.Key, counter.Value);
+            _counterBuffer.Add(queueWait[i].Key, queueWait[i].Value);
         }
 
         return true;

@@ -1148,8 +1148,8 @@ internal sealed class JobQueryService<TContext> : IJobQueryService
     }
 }
 
-// Terminal-state event types written by the worker on job finalization. Sourced from
-// the State enum via nameof so adding a new terminal state surfaces the rename here.
+// Event types of the row that ends a job (worker finalization, a delete or cancel request, recovery).
+// Sourced from the State enum via nameof so adding a new terminal state surfaces the rename here.
 // The IsTerminalState helper in JobQueryService is the paired check on the State side.
 // Non-generic peer class because a static field on a generic type would be duplicated
 // per closed type (S2743).
@@ -1160,5 +1160,9 @@ internal static class TerminalEvents
         nameof(State.Completed),
         nameof(State.Failed),
         nameof(State.Deleted),
+
+        // The final row of a running job a delete request ended (CancelledFinalization: the worker's cancelled
+        // arm and StaleJobRecovery). The job is Deleted; its row is not named after the state.
+        JobLogEventTypes.Cancelled,
     ];
 }

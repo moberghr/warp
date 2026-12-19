@@ -148,9 +148,11 @@ internal sealed class WarpWorkerService<TContext> : IWarpWorkerService
 
             // Queue-wait SLI (§8.26): staged and summed into the process counter buffer — no rows on this
             // SaveChanges and no extra round-trip (§0.2/§6.1).
-            foreach (var counter in JobAttempt.QueueWait(job, now, _configuration))
+            // Indexed: a foreach over the interface would allocate its enumerator for every job.
+            var queueWait = JobAttempt.QueueWait(job, now, _configuration);
+            for (var i = 0; i < queueWait.Count; i++)
             {
-                EmitCounter(counter.Key, counter.Value);
+                EmitCounter(queueWait[i].Key, queueWait[i].Value);
             }
 
             // The claim is committed, so the queue-wait increments staged above are real.
