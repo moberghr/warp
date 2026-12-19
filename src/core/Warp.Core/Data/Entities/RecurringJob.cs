@@ -15,7 +15,7 @@ public class RecurringJob : IConcurrencyToken
 
     public string? Cron { get; set; }
 
-    public string Queue { get; set; } = "default";
+    public string Queue { get; set; } = WarpQueues.Default;
 
     public DateTime CreatedAt { get; set; }
 

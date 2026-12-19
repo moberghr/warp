@@ -8,6 +8,7 @@ using Warp.Core.Enums;
 using Warp.Core.Handlers;
 using Warp.Core.Helper;
 using Warp.Core.Logging;
+using Warp.Core.Services;
 
 namespace Warp.Core;
 
@@ -200,7 +201,7 @@ internal sealed class JobStaging
         await _context.Set<JobLog>().AddAsync(new JobLog
         {
             JobId = newJob.Id,
-            EventType = "Created",
+            EventType = JobLogEventTypes.Created,
             Level = "Information",
             Timestamp = now,
             Message = _createdLogMessage.For(newJob.Queue),

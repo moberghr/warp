@@ -149,7 +149,7 @@ internal sealed class WarpWorkerService<TContext> : IWarpWorkerService
             _processingLog.Set(new JobLog
             {
                 JobId = job.Id,
-                EventType = "Processing",
+                EventType = JobLogEventTypes.Processing,
                 Timestamp = now,
                 Level = "Information",
                 Message = $"The job {job.Id} is being processed",

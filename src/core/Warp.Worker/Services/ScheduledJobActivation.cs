@@ -8,6 +8,7 @@ using Warp.Core.Entities;
 using Warp.Core.Enums;
 using Warp.Core.Events;
 using Warp.Core.Notifications;
+using Warp.Core.Services;
 
 namespace Warp.Worker.Services;
 
@@ -105,7 +106,7 @@ internal sealed class ScheduledJobActivation<TContext> : IServerTask
             _context.Set<JobLog>().Add(new JobLog
             {
                 JobId = entry.Id,
-                EventType = "Enqueued",
+                EventType = JobLogEventTypes.Enqueued,
                 Timestamp = now,
                 Level = "Information",
                 Message = "Enqueued from Scheduled — was scheduled at "

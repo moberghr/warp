@@ -15,7 +15,7 @@ internal static class JobHelper
 
     private static Job CreateJobInternal(string message, string type, DateTime? scheduleTime, string? queue, Guid? parentId, State? state, DateTime now, string? metadata = null, string? application = null)
     {
-        var effectiveQueue = queue ?? "default";
+        var effectiveQueue = queue ?? WarpQueues.Default;
         if (effectiveQueue.Contains(QueueSeparatorChar, StringComparison.Ordinal))
         {
             throw new ArgumentException(

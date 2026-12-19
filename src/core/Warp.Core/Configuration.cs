@@ -6,7 +6,7 @@ namespace Warp.Core;
 
 public class WarpConfiguration
 {
-    public string DefaultQueue { get; set; } = "default";
+    public string DefaultQueue { get; set; } = WarpQueues.Default;
 
     /// <summary>
     /// In-memory mediator settings, for example <c>opt.Mediator.ScopePerSend = true</c> to run every

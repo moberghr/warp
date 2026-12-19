@@ -138,7 +138,7 @@ internal sealed class StaleJobRecovery<TContext> : IServerTask
                 _context.Set<JobLog>().Add(new JobLog
                 {
                     JobId = job.Id,
-                    EventType = "Failed",
+                    EventType = JobLogEventTypes.Failed,
                     Timestamp = now,
                     Level = "Warning",
                     Message = "Job was cancelled by user and marked failed by crash recovery; it is not retried",
@@ -158,7 +158,7 @@ internal sealed class StaleJobRecovery<TContext> : IServerTask
                 _context.Set<JobLog>().Add(new JobLog
                 {
                     JobId = job.Id,
-                    EventType = "Deleted",
+                    EventType = JobLogEventTypes.Deleted,
                     Timestamp = now,
                     Level = "Warning",
                     Message = "Cancelled by crash recovery — cancellation was pending when worker stopped",
@@ -177,14 +177,14 @@ internal sealed class StaleJobRecovery<TContext> : IServerTask
                 _context.Set<JobLog>().Add(new JobLog
                 {
                     JobId = job.Id,
-                    EventType = "Requeued",
+                    EventType = JobLogEventTypes.Requeued,
                     Timestamp = now,
                     Level = "Warning",
                     Message = "Requeued by crash recovery — worker stopped responding",
                 });
                 requeued++;
 
-                var queue = string.IsNullOrEmpty(job.Queue) ? "default" : job.Queue;
+                var queue = WarpQueues.OrDefault(job.Queue);
 
                 // Buffered, not emitted — see _pendingRequeueMeters. The always-on meter moves with the DB
                 // counter, per requeue: recovery requeues are one of the two reasons an Otel-only deployment
@@ -206,7 +206,7 @@ internal sealed class StaleJobRecovery<TContext> : IServerTask
                 _context.Set<JobLog>().Add(new JobLog
                 {
                     JobId = job.Id,
-                    EventType = "Failed",
+                    EventType = JobLogEventTypes.Failed,
                     Timestamp = now,
                     Level = "Error",
                     Message = "Failed by crash recovery — job opted out of restart",

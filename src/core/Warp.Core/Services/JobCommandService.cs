@@ -105,7 +105,7 @@ internal sealed class JobCommandService<TContext> : IJobCommandService
         await _context.Set<JobLog>().AddAsync(new JobLog
         {
             JobId = job.Id,
-            EventType = "CancellationRequested",
+            EventType = JobLogEventTypes.CancellationRequested,
             Timestamp = _timeProvider.GetUtcNow().UtcDateTime,
             Level = "Information",
             Message = $"Cancellation requested for job {job.Id}: it will be marked failed and not retried",
@@ -147,7 +147,7 @@ internal sealed class JobCommandService<TContext> : IJobCommandService
             await _context.Set<JobLog>().AddAsync(new JobLog
             {
                 JobId = job.Id,
-                EventType = "CancellationRequested",
+                EventType = JobLogEventTypes.CancellationRequested,
                 Timestamp = now,
                 Level = "Information",
                 Message = $"Graceful cancellation requested for job {job.Id}",
@@ -165,7 +165,7 @@ internal sealed class JobCommandService<TContext> : IJobCommandService
         await _context.Set<JobLog>().AddAsync(new JobLog
         {
             JobId = job.Id,
-            EventType = "Deleted",
+            EventType = JobLogEventTypes.Deleted,
             Timestamp = now,
             Level = "Information",
             Message = $"Job {job.Id} was deleted",
@@ -247,7 +247,7 @@ internal sealed class JobCommandService<TContext> : IJobCommandService
         await _context.Set<JobLog>().AddAsync(new JobLog
         {
             JobId = job.Id,
-            EventType = "Requeued",
+            EventType = JobLogEventTypes.Requeued,
             Timestamp = _timeProvider.GetUtcNow().UtcDateTime,
             Level = "Information",
             Message = $"Job {job.Id} was requeued",
@@ -258,7 +258,7 @@ internal sealed class JobCommandService<TContext> : IJobCommandService
         // The always-on meter moves with the DB counter — a manual requeue is one of the two reasons an
         // Otel-only deployment (JobMetricsSink = Otel, no stats: rows) most needs visible after an incident.
         // Post-commit, so the meter never records a requeue a rollback undid.
-        var queue = string.IsNullOrEmpty(job.Queue) ? "default" : job.Queue;
+        var queue = WarpQueues.OrDefault(job.Queue);
         WarpTelemetry.RecordJobRequeued(
             job.Type,
             queue,
@@ -437,7 +437,7 @@ internal sealed class JobCommandService<TContext> : IJobCommandService
                     _context.Set<JobLog>().Add(new JobLog
                     {
                         JobId = id,
-                        EventType = "CancellationRequested",
+                        EventType = JobLogEventTypes.CancellationRequested,
                         Timestamp = now,
                         Level = "Information",
                         Message = $"Graceful cancellation requested for job {id}",
@@ -458,7 +458,7 @@ internal sealed class JobCommandService<TContext> : IJobCommandService
                     _context.Set<JobLog>().Add(new JobLog
                     {
                         JobId = id,
-                        EventType = "Deleted",
+                        EventType = JobLogEventTypes.Deleted,
                         Timestamp = now,
                         Level = "Information",
                         Message = $"Job {id} was deleted",
@@ -690,7 +690,7 @@ internal sealed class JobCommandService<TContext> : IJobCommandService
         // (Type, Queue) of every row this chunk flips, buffered so the always-on meter fires only
         // after the commit below makes those requeues real.
         var flippedForMeter = new List<(string? Type, string Queue)>();
-        var queueById = requeueable.ToDictionary(x => x.Id, x => string.IsNullOrEmpty(x.Queue) ? "default" : x.Queue);
+        var queueById = requeueable.ToDictionary(x => x.Id, x => WarpQueues.OrDefault(x.Queue));
 
         StartCommand();
         await using var transaction = await _context.Database.BeginTransactionAsync();
@@ -872,12 +872,12 @@ internal sealed class JobCommandService<TContext> : IJobCommandService
         {
             // Buffered for the caller to emit AFTER the chunk's commit — the meter mirrors the counter
             // one-to-one, but must never record a requeue a rollback then undoes.
-            flippedForMeter.Add((job.Type, string.IsNullOrEmpty(job.Queue) ? "default" : job.Queue));
+            flippedForMeter.Add((job.Type, WarpQueues.OrDefault(job.Queue)));
 
             _context.Set<JobLog>().Add(new JobLog
             {
                 JobId = job.Id,
-                EventType = "Requeued",
+                EventType = JobLogEventTypes.Requeued,
                 Timestamp = now,
                 Level = "Information",
                 Message = $"Job {job.Id} was requeued",

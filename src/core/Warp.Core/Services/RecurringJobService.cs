@@ -156,7 +156,7 @@ internal sealed class RecurringJobService<TContext> : IRecurringJobService
         await _context.Set<JobLog>().AddAsync(new JobLog
         {
             JobId = job.Id,
-            EventType = "Created",
+            EventType = JobLogEventTypes.Created,
             Timestamp = now,
             Level = "Information",
             Message = $"Job {job.Id} was created by a manual trigger of recurring job {recurringJob.Id}",

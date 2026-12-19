@@ -8,6 +8,7 @@ using Warp.Core.Entities;
 using Warp.Core.Enums;
 using Warp.Core.Events;
 using Warp.Core.Notifications;
+using Warp.Core.Services;
 
 namespace Warp.Worker.Services;
 
@@ -680,7 +681,7 @@ internal sealed class Orchestrator<TContext> : IServerTask, IScheduledRunAware, 
             _context.Set<JobLog>().Add(new JobLog
             {
                 JobId = child.Id,
-                EventType = "Failed",
+                EventType = JobLogEventTypes.Failed,
                 Timestamp = now,
                 Level = "Warning",
                 Message = "Failed — parent job was deleted",
@@ -708,7 +709,7 @@ internal sealed class Orchestrator<TContext> : IServerTask, IScheduledRunAware, 
                     _context.Set<JobLog>().Add(new JobLog
                     {
                         JobId = batchChildId,
-                        EventType = "Failed",
+                        EventType = JobLogEventTypes.Failed,
                         Timestamp = now,
                         Level = "Warning",
                         Message = "Failed — parent batch was deleted",

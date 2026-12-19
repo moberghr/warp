@@ -3,6 +3,7 @@ using Warp.Core.Entities;
 using Warp.Core.Enums;
 using Warp.Core.Handlers;
 using Warp.Core.Logging;
+using Warp.Core.Services;
 
 namespace Warp.Worker;
 
@@ -52,7 +53,7 @@ internal sealed record PendingCancellation(
     /// Whether <paramref name="log"/> goes when the job is written again: the row of an attempt that will not
     /// happen now, or the final row this one <see cref="Replaces"/>.
     /// </summary>
-    public bool IsReplaced(JobLog log) => log.EventType is "Scheduled" or "Enqueued" || ReferenceEquals(log, Replaces);
+    public bool IsReplaced(JobLog log) => log.EventType is JobLogEventTypes.Scheduled or JobLogEventTypes.Enqueued || ReferenceEquals(log, Replaces);
 
     /// <summary>
     /// What a job already ended as <paramref name="applied"/> asks for if the request changes again before it is

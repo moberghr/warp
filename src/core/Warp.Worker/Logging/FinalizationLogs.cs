@@ -5,6 +5,7 @@ using Warp.Core.Entities;
 using Warp.Core.Enums;
 using Warp.Core.ErrorGrouping;
 using Warp.Core.Handlers;
+using Warp.Core.Services;
 
 namespace Warp.Worker.Logging;
 
@@ -47,7 +48,7 @@ internal static class FinalizationLogs
                 new JobLog
                 {
                     JobId = job.Id,
-                    EventType = "Failed",
+                    EventType = JobLogEventTypes.Failed,
                     Timestamp = now,
                     Level = "Error",
                     Message = Cap(outcome?.LogMessage ?? error.Message, MaxMessageLength),
@@ -58,7 +59,7 @@ internal static class FinalizationLogs
                 new JobLog
                 {
                     JobId = job.Id,
-                    EventType = state == State.Scheduled ? "Scheduled" : "Enqueued",
+                    EventType = state == State.Scheduled ? JobLogEventTypes.Scheduled : JobLogEventTypes.Enqueued,
                     Timestamp = now,
                     Level = "Information",
                     Message = $"Retry scheduled for {scheduledAt}",
@@ -69,11 +70,11 @@ internal static class FinalizationLogs
 
         var eventType = state switch
         {
-            State.Completed => "Completed",
-            State.Failed => "Failed",
-            State.Enqueued => "Enqueued",
-            State.Scheduled => "Scheduled",
-            State.Deleted => "Deleted",
+            State.Completed => JobLogEventTypes.Completed,
+            State.Failed => JobLogEventTypes.Failed,
+            State.Enqueued => JobLogEventTypes.Enqueued,
+            State.Scheduled => JobLogEventTypes.Scheduled,
+            State.Deleted => JobLogEventTypes.Deleted,
             _ => state.ToString(),
         };
 

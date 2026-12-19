@@ -40,7 +40,7 @@ internal readonly record struct CancelledFinalization(State State, DateTime? Exp
                 new JobLog
                 {
                     JobId = jobId,
-                    EventType = "Cancelled",
+                    EventType = JobLogEventTypes.Cancelled,
                     Timestamp = now,
                     Level = "Information",
                     Message = "Job was cancelled by user",
@@ -58,7 +58,7 @@ internal readonly record struct CancelledFinalization(State State, DateTime? Exp
             new JobLog
             {
                 JobId = jobId,
-                EventType = "Failed",
+                EventType = JobLogEventTypes.Failed,
                 Timestamp = now,
                 Level = "Warning",
                 Message = "Job was cancelled by user and marked failed; it is not retried",
