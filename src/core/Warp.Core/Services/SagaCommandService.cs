@@ -47,10 +47,12 @@ internal sealed class SagaCommandService<TContext> : ISagaCommandService
     private readonly IWarpLockProvider _lockProvider;
     private readonly WarpNotifierDispatcher _notifier;
     private readonly ILogger<SagaCommandService<TContext>> _logger;
+    private readonly TimeProvider _timeProvider;
 
     // The Warp context (rule 2.14): AddWarp passes IWarpContext.Context, which is not a TContext.
-    internal SagaCommandService(DbContext context, IWarpLockProvider lockProvider, WarpNotifierDispatcher notifier, ILogger<SagaCommandService<TContext>> logger)
+    internal SagaCommandService(DbContext context, IWarpLockProvider lockProvider, WarpNotifierDispatcher notifier, ILogger<SagaCommandService<TContext>> logger, TimeProvider timeProvider)
     {
+        _timeProvider = timeProvider;
         _context = context;
         _lockProvider = lockProvider;
         _notifier = notifier;
@@ -114,10 +116,10 @@ internal sealed class SagaCommandService<TContext> : ISagaCommandService
         // Counter writes commit in the same SaveChanges as the deletion. Bucketed by hour for
         // the historical chart on the dashboard's Counters page; the operational signal is
         // "how often did an operator have to step in?".
-        var now = DateTime.UtcNow;
-        var hour = now.ToString("yyyy-MM-dd-HH", System.Globalization.CultureInfo.InvariantCulture);
-        _context.Set<Counter>().Add(new Counter { Key = "stats:saga_force_completed", Value = 1 });
-        _context.Set<Counter>().Add(new Counter { Key = $"stats:saga_force_completed:{hour}", Value = 1 });
+        var now = _timeProvider.GetUtcNow().UtcDateTime;
+        var hour = OutcomeStatKeys.HourSuffix(now);
+        _context.Set<Counter>().Add(new Counter { Key = OutcomeStatKeys.SagaForceCompleted, Value = 1 });
+        _context.Set<Counter>().Add(new Counter { Key = OutcomeStatKeys.Hourly(OutcomeStatKeys.SagaForceCompleted, hour), Value = 1 });
 
         await _context.SaveChangesAsync();
 

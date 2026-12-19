@@ -105,7 +105,7 @@ claims-delta: +66 ~0 -0
 - [EXTRACTED] Observability: unconditional `System.Diagnostics` Activity/meters (`AdapterCallScope`, `WarpTelemetry`); DB recording is gated by addons. Evidence: `src/core/Warp.Core/Adapters/AdapterCallScope.cs:25`.
 
 ## 8. Cross-Cutting Concerns
-- [CONVENTION] Time comes from `TimeProvider` (93 files reference it); `DateTime.UtcNow` appears in 2 production files: `Services/SagaCommandService.cs:120` (counter-example) and `ApplicationHeartbeatHost.cs:226` (deliberately inside an EF expression so the database's clock is used). Evidence: `grep -rln "DateTime.UtcNow" --include='*.cs' src/core | grep -v /obj/`.
+- [CONVENTION] Time comes from `TimeProvider` (93 files reference it); `DateTime.UtcNow` appears in 1 production file: `ApplicationHeartbeatHost.cs:226` (deliberately inside an EF expression so the database's clock is used). `SagaCommandService` took a `TimeProvider` in 10.1. Evidence: `grep -rln "DateTime.UtcNow" --include='*.cs' src/core | grep -v /obj/`.
 - [CONVENTION] Operational events go through `IWarpNotifier` (post-commit, failures caught); server tasks buffer post-commit work and fire it from `OnCommittedAsync`. Evidence: `src/core/Warp.Core/Notifiers/IWarpNotifier.cs`, `WarpNotifierDispatcher.cs`, `IServerTask` members in `Services/IServerTask.cs`.
 - [EXTRACTED] Background work: 34 files implement `BackgroundService`/`IHostedService`; user-facing `WarpBackgroundService` with lease-based singleton scope. Evidence: `grep -rlE ": BackgroundService|IHostedService" --include='*.cs' src/core | grep -v /obj/ | wc -l`, `src/core/Warp.Worker/BackgroundServices/BackgroundServiceHost.cs`.
 - [CONVENTION] DI uses `TryAdd*` for library defaults (33 `TryAddScoped`, 69 `TryAddSingleton` vs 43 `AddScoped`, 25 `AddSingleton`). Evidence: `grep -rhoE "(TryAdd|Add)(Scoped|Singleton|Transient)" --include='*.cs' src/core | sort | uniq -c`.
@@ -118,7 +118,6 @@ claims-delta: +66 ~0 -0
 - [EXTRACTED] Inbound: `Warp.Http` generated endpoints and `Warp.Dashboard` REST + SignalR hub. Evidence: `src/core/Warp.Dashboard/Push/DashboardPushServiceConfiguration.cs:20`.
 
 ## 10. Inconsistencies Found
-⚠️ `SagaCommandService.cs:120` uses `DateTime.UtcNow` while the rest of Core uses `TimeProvider`.
 ⚠️ `CancellationMode.None = 0` and `CircuitState.Closed = 0` break the enums-start-at-1 convention.
 ⚠️ `Task.Delay` in 28 test files and 24 production lines despite a no-sleep testing stance (`grep -rn "Task.Delay" --include='*.cs' src/core | grep -v /obj/ | wc -l` = 24).
 ⚠️ `DashboardStatsService` uses `.Include` (3 sites) in a codebase that otherwise projects with `Select`.

@@ -48,8 +48,6 @@ public interface IJobCommandService
 internal sealed class JobCommandService<TContext> : IJobCommandService
     where TContext : DbContext
 {
-    private const string StatsRequeued = "stats:requeued";
-    private const string StatsDeleted = "stats:deleted";
     private const int MaxChunkAttempts = 3;
 
     private readonly DbContext _context;
@@ -160,7 +158,7 @@ internal sealed class JobCommandService<TContext> : IJobCommandService
         job.CurrentState = State.Deleted;
         job.ExpireAt = now.Add(_configuration.JobExpirationTimeout);
 
-        AddStatCounters(StatsDeleted, 1);
+        AddStatCounters(OutcomeStatKeys.Deleted, 1);
 
         await _context.Set<JobLog>().AddAsync(new JobLog
         {
@@ -242,7 +240,7 @@ internal sealed class JobCommandService<TContext> : IJobCommandService
 
         // One Requeued log row ⇒ one requeue event. The counter must agree with the log exactly, which is
         // why every requeue-writing path counts the rows it actually flipped rather than a separate tally.
-        AddRequeueCounters(OutcomeReasonTokens.For(OutcomeReason.Manual), 1);
+        AddRequeueCounters(OutcomeReason.Manual, 1);
 
         await _context.Set<JobLog>().AddAsync(new JobLog
         {
@@ -472,7 +470,7 @@ internal sealed class JobCommandService<TContext> : IJobCommandService
 
                 // Only the delete is counted, once per job deleted. The source state's counter is NOT rewritten —
                 // those jobs really did succeed / fail, and deleting them afterwards does not un-happen it.
-                AddStatCounters(StatsDeleted, ids.Count);
+                AddStatCounters(OutcomeStatKeys.Deleted, ids.Count);
             }
 
             result.Succeeded += TimesPassed(passed, ids);
@@ -866,7 +864,7 @@ internal sealed class JobCommandService<TContext> : IJobCommandService
         // Count what we actually flipped, from the same in-transaction re-query that writes the logs.
         // ApplyRequeueAccounting's `affected` comes from a different statement and can diverge, so deriving
         // the counter from it would break the one-counter-per-Requeued-log invariant.
-        AddRequeueCounters(OutcomeReasonTokens.For(OutcomeReason.Manual), flipped.Count);
+        AddRequeueCounters(OutcomeReason.Manual, flipped.Count);
 
         foreach (var job in flipped)
         {
@@ -894,10 +892,10 @@ internal sealed class JobCommandService<TContext> : IJobCommandService
     /// event actually happened, so deriving the hour at fold time would misattribute any row that outlived a
     /// tick. All four are append-only: a requeue that later succeeds does not un-count anything.
     /// </remarks>
-    private void AddRequeueCounters(string reason, int count)
+    private void AddRequeueCounters(OutcomeReason reason, int count)
     {
-        AddStatCounters(StatsRequeued, count);
-        AddStatCounters($"{StatsRequeued}-{reason}", count);
+        AddStatCounters(OutcomeStatKeys.Requeued, count);
+        AddStatCounters(OutcomeStatKeys.Reason(OutcomeStatKeys.RequeuedToken, reason), count);
     }
 
     /// <summary>
@@ -912,10 +910,10 @@ internal sealed class JobCommandService<TContext> : IJobCommandService
             return;
         }
 
-        var hourSuffix = _timeProvider.GetUtcNow().UtcDateTime.ToString("yyyy-MM-dd-HH", CultureInfo.InvariantCulture);
+        var hourSuffix = OutcomeStatKeys.HourSuffix(_timeProvider.GetUtcNow().UtcDateTime);
 
         _context.Set<Counter>().Add(new Counter { Key = key, Value = count });
-        _context.Set<Counter>().Add(new Counter { Key = $"{key}:{hourSuffix}", Value = count });
+        _context.Set<Counter>().Add(new Counter { Key = OutcomeStatKeys.Hourly(key, hourSuffix), Value = count });
     }
 
     private static void CollectQueues(Guid[] ids, Dictionary<Guid, string> queueById, int affected, HashSet<string> queues)
