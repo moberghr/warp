@@ -37,6 +37,7 @@ public class WebhookExecutorGuardTests
             scopeFactory: null!,
             configuration: Options.Create(new WarpConfiguration()),
             behavior: Options.Create(new WebhookSendBehavior()),
+            redaction: Options.Create(new WebhookReadRedaction()),
             logger: NullLogger<ExecuteWebhookDeliveryHandler<FaultingContext>>.Instance);
 
         await Should.NotThrowAsync(async () =>

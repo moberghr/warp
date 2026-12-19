@@ -227,8 +227,8 @@ internal sealed class WarpInboundObservabilityMiddleware
             var session = Fit(NullIfEmpty(Activity.Current?.GetBaggageItem(WarpTelemetryAttributes.SessionId)), SessionColumn);
             var userAgent = Fit(NullIfEmpty(context.Request.Headers.UserAgent.ToString()), UserAgentColumn);
             var user = Fit(context.User.Identity?.Name, UserColumn);
-            var requestHeaders = captureHeaders ? HttpCaptureHelpers.RedactHeaders(context.Request.Headers, _options.RedactedHeaders, _options.MaxCapturedHeaderSize) : null;
-            var responseHeaders = captureHeaders ? HttpCaptureHelpers.RedactHeaders(context.Response.Headers, _options.RedactedHeaders, _options.MaxCapturedHeaderSize) : null;
+            var requestHeaders = captureHeaders ? HttpCaptureHelpers.RedactHeaders(context.Request.Headers, _options.RedactedHeaders, _options.RedactedHeaderNameParts, _options.MaxCapturedHeaderSize) : null;
+            var responseHeaders = captureHeaders ? HttpCaptureHelpers.RedactHeaders(context.Response.Headers, _options.RedactedHeaders, _options.RedactedHeaderNameParts, _options.MaxCapturedHeaderSize) : null;
             var requestBody = captureReq ? await ReadRequestBodyAsync(context) : null;
             var responseBody = captureBodies ? DecodeCaptured(capture) : null;
 

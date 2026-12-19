@@ -87,7 +87,7 @@ export const getClientEvents = (params: { application?: string; type?: number; s
   api.get<ClientEventPage>('/client/events', { params }).then(r => r.data);
 
 export const getClientEvent = (id: string) =>
-  api.get<ClientEventDetail>(`/client/events/${id}`).then(r => r.data);
+  api.get<ClientEventDetail>(`/client/events/${encodeURIComponent(id)}`).then(r => r.data);
 
 export const getClientSession = (sessionId: string) =>
   api.get<ClientSession>(`/client/sessions/${encodeURIComponent(sessionId)}`).then(r => r.data);
@@ -118,48 +118,48 @@ export const getDeletedJobs = (page = 0, pageSize = 20, signal?: AbortSignal) =>
 
 // Job details & actions
 export const getSiblingJobs = (jobId: string, page = 0, pageSize = 20) =>
-  api.get<PagedList<JobModel>>(`/jobs/${jobId}/siblings`, { params: { page, pageSize } }).then(r => r.data);
+  api.get<PagedList<JobModel>>(`/jobs/${encodeURIComponent(jobId)}/siblings`, { params: { page, pageSize } }).then(r => r.data);
 
 export const getChildJobs = (jobId: string, page = 0, pageSize = 20) =>
-  api.get<PagedList<JobModel>>(`/jobs/${jobId}/children`, { params: { page, pageSize } }).then(r => r.data);
+  api.get<PagedList<JobModel>>(`/jobs/${encodeURIComponent(jobId)}/children`, { params: { page, pageSize } }).then(r => r.data);
 
 export const getTraceJobs = (jobId: string, page = 0, pageSize = 20) =>
-  api.get<PagedList<JobModel>>(`/jobs/${jobId}/trace`, { params: { page, pageSize } }).then(r => r.data);
+  api.get<PagedList<JobModel>>(`/jobs/${encodeURIComponent(jobId)}/trace`, { params: { page, pageSize } }).then(r => r.data);
 
 export const getTraceTree = (traceId: string) =>
-  api.get<TraceGraph>(`/trace/${traceId}`).then(r => r.data);
+  api.get<TraceGraph>(`/trace/${encodeURIComponent(traceId)}`).then(r => r.data);
 
 export const getTrace = (traceId: string) =>
-  api.get<TraceOverview>(`/traces/${traceId}`).then(r => r.data);
+  api.get<TraceOverview>(`/traces/${encodeURIComponent(traceId)}`).then(r => r.data);
 
 export const getDetail = (id: string) =>
-  api.get<UnifiedJobDetailModel>(`/detail/${id}`).then(r => r.data);
+  api.get<UnifiedJobDetailModel>(`/detail/${encodeURIComponent(id)}`).then(r => r.data);
 
 // Handler output, newest first. Kept off /detail/{id} because a chatty job writes tens of thousands of rows.
 export const getJobLogs = (jobId: string, page = 0, pageSize = 100) =>
-  api.get<PagedSlice<JobLogModel>>(`/jobs/${jobId}/logs`, { params: { page, pageSize } }).then(r => r.data);
+  api.get<PagedSlice<JobLogModel>>(`/jobs/${encodeURIComponent(jobId)}/logs`, { params: { page, pageSize } }).then(r => r.data);
 
 // Current value per progress bar. Small and cheap, so the detail page polls it while the job runs.
 export const getJobProgress = (jobId: string) =>
-  api.get<JobProgressModel[]>(`/jobs/${jobId}/progress`).then(r => r.data);
+  api.get<JobProgressModel[]>(`/jobs/${encodeURIComponent(jobId)}/progress`).then(r => r.data);
 
-export const requeueJob = (jobId: string) => api.post(`/jobs/${jobId}/requeue`);
-export const deleteJob = (jobId: string) => api.post(`/jobs/${jobId}/delete`);
+export const requeueJob = (jobId: string) => api.post(`/jobs/${encodeURIComponent(jobId)}/requeue`);
+export const deleteJob = (jobId: string) => api.post(`/jobs/${encodeURIComponent(jobId)}/delete`);
 // Stops a running job and leaves it Failed (not retried). Deleting a running job stops it and leaves it Deleted.
-export const cancelJob = (jobId: string) => api.post(`/jobs/${jobId}/cancel`);
+export const cancelJob = (jobId: string) => api.post(`/jobs/${encodeURIComponent(jobId)}/cancel`);
 
 // Messages
 export const getMessages = (page = 0, pageSize = 20, state?: string) =>
   api.get<PagedList<JobGroupModel>>('/messages', { params: { page, pageSize, state } }).then(r => r.data);
 
 export const getMessageById = (messageId: string) =>
-  api.get<JobGroupDetailModel>(`/messages/${messageId}`).then(r => r.data);
+  api.get<JobGroupDetailModel>(`/messages/${encodeURIComponent(messageId)}`).then(r => r.data);
 
 export const getMessageJobCounts = (messageId: string) =>
-  api.get<Record<string, number>>(`/messages/${messageId}/jobs/counts`).then(r => r.data);
+  api.get<Record<string, number>>(`/messages/${encodeURIComponent(messageId)}/jobs/counts`).then(r => r.data);
 
 export const getMessageJobs = (messageId: string, page = 0, pageSize = 20, state?: string) =>
-  api.get<PagedList<JobModel>>(`/messages/${messageId}/jobs`, { params: { page, pageSize, state } }).then(r => r.data);
+  api.get<PagedList<JobModel>>(`/messages/${encodeURIComponent(messageId)}/jobs`, { params: { page, pageSize, state } }).then(r => r.data);
 
 // Recurring jobs — addressed by the NAME the definition was registered under (the identity
 // IRecurringJobService keys on; the surrogate id is not stable across a delete-and-re-register).
@@ -190,39 +190,39 @@ export const getBatches = (page = 0, pageSize = 20, state?: string) =>
   api.get<PagedList<JobGroupModel>>('/batches', { params: { page, pageSize, state } }).then(r => r.data);
 
 export const getBatchById = (batchId: string) =>
-  api.get<JobGroupDetailModel>(`/batches/${batchId}`).then(r => r.data);
+  api.get<JobGroupDetailModel>(`/batches/${encodeURIComponent(batchId)}`).then(r => r.data);
 
 export const getBatchJobCounts = (batchId: string) =>
-  api.get<Record<string, number>>(`/batches/${batchId}/jobs/counts`).then(r => r.data);
+  api.get<Record<string, number>>(`/batches/${encodeURIComponent(batchId)}/jobs/counts`).then(r => r.data);
 
 export const getBatchJobs = (batchId: string, page = 0, pageSize = 20, state?: string) =>
-  api.get<PagedList<JobModel>>(`/batches/${batchId}/jobs`, { params: { page, pageSize, state } }).then(r => r.data);
+  api.get<PagedList<JobModel>>(`/batches/${encodeURIComponent(batchId)}/jobs`, { params: { page, pageSize, state } }).then(r => r.data);
 
 export const cancelBatch = (batchId: string) =>
-  api.post<BulkResult>(`/batches/${batchId}/cancel`).then(r => r.data);
+  api.post<BulkResult>(`/batches/${encodeURIComponent(batchId)}/cancel`).then(r => r.data);
 
 // Servers
 export const getServers = () => api.get<ServerModel[]>('/servers').then(r => r.data);
 
 export const getServerById = (serverId: string) =>
-  api.get<ServerModel>(`/servers/${serverId}`).then(r => r.data);
+  api.get<ServerModel>(`/servers/${encodeURIComponent(serverId)}`).then(r => r.data);
 
 export const getServerTaskSummaries = (serverId: string) =>
-  api.get<ServerTaskSummary[]>(`/servers/${serverId}/tasks`).then(r => r.data);
+  api.get<ServerTaskSummary[]>(`/servers/${encodeURIComponent(serverId)}/tasks`).then(r => r.data);
 
 export const getServerLogs = (serverId: string, page = 0, pageSize = 20, taskName?: string) =>
-  api.get<PagedList<ServerLogModel>>(`/servers/${serverId}/logs`, { params: { page, pageSize, taskName } }).then(r => r.data);
+  api.get<PagedList<ServerLogModel>>(`/servers/${encodeURIComponent(serverId)}/logs`, { params: { page, pageSize, taskName } }).then(r => r.data);
 
 export const getWorkerById = (workerId: string) =>
-  api.get<WorkerDetailModel>(`/workers/${workerId}`).then(r => r.data);
+  api.get<WorkerDetailModel>(`/workers/${encodeURIComponent(workerId)}`).then(r => r.data);
 
 export const getWorkerJobLogs = (workerId: string, page = 0, pageSize = 20) =>
-  api.get<PagedSlice<WorkerJobLogModel>>(`/workers/${workerId}/logs`, { params: { page, pageSize } }).then(r => r.data);
+  api.get<PagedSlice<WorkerJobLogModel>>(`/workers/${encodeURIComponent(workerId)}/logs`, { params: { page, pageSize } }).then(r => r.data);
 
-export const pauseServer = (serverId: string) => api.post(`/servers/${serverId}/pause`);
-export const resumeServer = (serverId: string) => api.post(`/servers/${serverId}/resume`);
-export const pauseWorkerGroup = (groupId: string) => api.post(`/groups/${groupId}/pause`);
-export const resumeWorkerGroup = (groupId: string) => api.post(`/groups/${groupId}/resume`);
+export const pauseServer = (serverId: string) => api.post(`/servers/${encodeURIComponent(serverId)}/pause`);
+export const resumeServer = (serverId: string) => api.post(`/servers/${encodeURIComponent(serverId)}/resume`);
+export const pauseWorkerGroup = (groupId: string) => api.post(`/groups/${encodeURIComponent(groupId)}/pause`);
+export const resumeWorkerGroup = (groupId: string) => api.post(`/groups/${encodeURIComponent(groupId)}/resume`);
 
 // Applications — multi-app observability roster (§8.19). The renamed Servers surface: IApplicationQueryService
 // is always registered by AddWarp, so these resolve in dashboard-only processes. The {id} path segment is the
@@ -485,14 +485,14 @@ export const setIssueStatus = (fingerprint: string, status: number) =>
 // resolve in dashboard-only processes; the SLO nav is gated on addons.slo.
 export const getSlos = () => api.get<import('@/types/slo').SloList>('/slo').then(r => r.data);
 
-export const getSlo = (id: number) => api.get<import('@/types/slo').SloObjective>(`/slo/${id}`).then(r => r.data);
+export const getSlo = (id: number) => api.get<import('@/types/slo').SloObjective>(`/slo/${encodeURIComponent(id)}`).then(r => r.data);
 
 export const upsertSlo = (body: import('@/types/slo').SloUpsertRequest) =>
   api.post<{ id: number }>('/slo', body).then(r => r.data);
 
-export const deleteSlo = (id: number) => api.delete(`/slo/${id}`);
+export const deleteSlo = (id: number) => api.delete(`/slo/${encodeURIComponent(id)}`);
 
-export const ackSlo = (id: number, minutes: number) => api.post(`/slo/${id}/ack`, { minutes });
+export const ackSlo = (id: number, minutes: number) => api.post(`/slo/${encodeURIComponent(id)}/ack`, { minutes });
 
 // Custom application metrics. IMetricQueryService is registered by AddWarp, so these resolve in
 // dashboard-only processes; the Metrics nav is gated on addons.metrics. The series id is the URL-safe
@@ -518,7 +518,7 @@ export const getMetricBoards = () =>
 export const upsertMetricBoard = (body: import('@/types/metricBoard').MetricBoardUpsert) =>
   api.post<{ id: number }>('/metrics/boards', body).then(r => r.data);
 
-export const deleteMetricBoard = (id: number) => api.delete(`/metrics/boards/${id}`);
+export const deleteMetricBoard = (id: number) => api.delete(`/metrics/boards/${encodeURIComponent(id)}`);
 
 export const getMetricBoardTiles = () =>
   api.get<import('@/types/metricBoard').MetricBoardTile[]>('/metrics/board/tiles').then(r => r.data);
@@ -526,7 +526,7 @@ export const getMetricBoardTiles = () =>
 export const upsertMetricBoardTile = (body: import('@/types/metricBoard').MetricBoardTile) =>
   api.post<{ id: number }>('/metrics/board/tiles', body).then(r => r.data);
 
-export const deleteMetricBoardTile = (id: number) => api.delete(`/metrics/board/tiles/${id}`);
+export const deleteMetricBoardTile = (id: number) => api.delete(`/metrics/board/tiles/${encodeURIComponent(id)}`);
 
 // Metric annotations (#333): known-issue notes on an instrument or an SLO objective. The read takes one target and an
 // optional window (notes overlapping it, ongoing ones included); the upsert's 400 body is a plain message string, a 404
@@ -537,7 +537,7 @@ export const getAnnotations = (params: { instrument?: string; slo?: number; from
 export const upsertAnnotation = (body: import('@/types/annotations').MetricAnnotationUpsert) =>
   api.post<{ id: number }>('/annotations', body).then(r => r.data);
 
-export const deleteAnnotation = (id: number) => api.delete(`/annotations/${id}`);
+export const deleteAnnotation = (id: number) => api.delete(`/annotations/${encodeURIComponent(id)}`);
 
 // Setup of browser frontends (§8.27): refused requests, and the path for the script tag.
 export const getClientSetup = () =>

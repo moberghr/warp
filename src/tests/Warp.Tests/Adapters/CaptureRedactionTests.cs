@@ -115,7 +115,7 @@ public class CaptureRedactionTests
     }
 
     [TimedFact]
-    public async Task CaptureHeaders_HeaderRemovedFromDenylist_NotRedacted()
+    public async Task CaptureHeaders_HeaderRemovedFromDenylist_StillRedactedByItsNamePartByDefault()
     {
         var (adapters, recorder) = Harness();
         var options = new WarpAdapterHttpOptions();
@@ -123,13 +123,97 @@ public class CaptureRedactionTests
         options.Recording.RedactedHeaders.Remove("Authorization");
 
         var request = Get("https://api.vendor.com/ping");
-        request.Headers.Add("Authorization", "Bearer visible-token");
+        request.Headers.Add("Authorization", "Bearer hidden-value");
 
         await SendAsync(adapters, options, request, Ok("pong"));
 
         var headers = recorder.Records.ShouldHaveSingleItem().RequestHeaders;
         headers.ShouldNotBeNull();
-        headers.ShouldContain("visible-token");
+        headers.ShouldContain("Authorization: ***");
+        headers.ShouldNotContain("hidden-value");
+    }
+
+    [TimedFact]
+    public async Task CaptureHeaders_NamePartRemoved_ShowsAHeaderOnlyThatPartHid()
+    {
+        var (adapters, recorder) = Harness();
+        var options = new WarpAdapterHttpOptions();
+        options.Recording.CaptureHeaders = CaptureMode.Always;
+        options.Recording.RedactedHeaderNameParts.Remove("key");
+
+        var request = Get("https://api.vendor.com/ping");
+        request.Headers.Add("Idempotency-Key", "idem-value");
+        request.Headers.Add("X-Api-Key", "listed-value");
+        request.Headers.Add("X-Auth-Token", "token-value");
+
+        await SendAsync(adapters, options, request, Ok("pong"));
+
+        var headers = recorder.Records.ShouldHaveSingleItem().RequestHeaders;
+        headers.ShouldNotBeNull();
+        headers.ShouldContain("Idempotency-Key: idem-value");
+        headers.ShouldContain("X-Api-Key: ***");
+        headers.ShouldContain("X-Auth-Token: ***");
+    }
+
+    [TimedFact]
+    public async Task CaptureHeaders_NamePartsCleared_OnlyDenylistNamesRedacted()
+    {
+        var (adapters, recorder) = Harness();
+        var options = new WarpAdapterHttpOptions();
+        options.Recording.CaptureHeaders = CaptureMode.Always;
+        options.Recording.RedactedHeaderNameParts.Clear();
+
+        var request = Get("https://api.vendor.com/ping");
+        request.Headers.Add("Authorization", "Bearer hidden-value");
+        request.Headers.Add("X-Auth-Token", "token-value");
+
+        await SendAsync(adapters, options, request, Ok("pong"));
+
+        var headers = recorder.Records.ShouldHaveSingleItem().RequestHeaders;
+        headers.ShouldNotBeNull();
+        headers.ShouldContain("Authorization: ***");
+        headers.ShouldContain("X-Auth-Token: token-value");
+        headers.ShouldNotContain("hidden-value");
+    }
+
+    [TimedFact]
+    public async Task Capture_UrlWithUserInfo_SummaryHasNoUserInfo()
+    {
+        var (adapters, recorder) = Harness();
+        var options = new WarpAdapterHttpOptions();
+        options.Recording.CaptureHeaders = CaptureMode.Always;
+
+        await SendAsync(adapters, options, Get("https://user:pass-value@api.vendor.com:8443/orders?q=1"), Ok("pong"));
+
+        recorder.Records.ShouldHaveSingleItem().RequestSummary.ShouldBe("GET https://api.vendor.com:8443/orders");
+    }
+
+    [TimedFact]
+    public async Task CaptureHeaders_NameContainsARedactedPart_RedactedInRequestAndResponse()
+    {
+        var (adapters, recorder) = Harness();
+        var options = new WarpAdapterHttpOptions();
+        options.Recording.CaptureHeaders = CaptureMode.Always;
+
+        var request = Get("https://api.vendor.com/ping");
+        request.Headers.Add("X-Auth-Token", "request-value");
+        request.Headers.Add("Ocp-Apim-Subscription-Key", "subscription-value");
+        request.Headers.Add("X-Trace", "trace-value");
+        var response = Ok("pong");
+        response.Headers.Add("X-Refreshed-Session-Token", "response-value");
+
+        await SendAsync(adapters, options, request, response);
+
+        var record = recorder.Records.ShouldHaveSingleItem();
+        record.RequestHeaders.ShouldNotBeNull();
+        record.RequestHeaders.ShouldContain("X-Auth-Token: ***");
+        record.RequestHeaders.ShouldContain("Ocp-Apim-Subscription-Key: ***");
+        record.RequestHeaders.ShouldContain("X-Trace: trace-value");
+        record.RequestHeaders.ShouldNotContain("request-value");
+        record.RequestHeaders.ShouldNotContain("subscription-value");
+        record.ResponseHeaders.ShouldNotBeNull();
+        record.ResponseHeaders.ShouldContain("X-Refreshed-Session-Token: ***");
+        record.ResponseHeaders.ShouldNotContain("response-value");
     }
 
     [TimedFact]
@@ -176,7 +260,7 @@ public class CaptureRedactionTests
     }
 
     [TimedFact]
-    public async Task CaptureHeaders_DenylistCleared_NothingRedacted()
+    public async Task CaptureHeaders_DenylistClearedWithDefaultParts_OnlyNamesWithARedactedPartRedacted()
     {
         var (adapters, recorder) = Harness();
         var options = new WarpAdapterHttpOptions();
@@ -184,14 +268,16 @@ public class CaptureRedactionTests
         options.Recording.RedactedHeaders.Clear();
 
         var request = Get("https://api.vendor.com/ping");
-        request.Headers.Add("Authorization", "Bearer plain");
+        request.Headers.Add("Authorization", "Bearer hidden-value");
+        request.Headers.Add("X-Trace", "plain");
 
         await SendAsync(adapters, options, request, Ok("pong"));
 
         var headers = recorder.Records.ShouldHaveSingleItem().RequestHeaders;
         headers.ShouldNotBeNull();
-        headers.ShouldContain("plain");
-        headers.ShouldNotContain("***");
+        headers.ShouldContain("Authorization: ***");
+        headers.ShouldContain("X-Trace: plain");
+        headers.ShouldNotContain("hidden-value");
     }
 
     [TimedFact]
@@ -511,7 +597,7 @@ public class CaptureRedactionTests
             new KeyValuePair<string, IEnumerable<string>>("Accept", ["application/json"]),
         };
 
-        var result = WarpAdapterHandler.RedactHeaders(headers, redacted, 4096);
+        var result = CapturedHeaderRedaction.Redact(headers, redacted, CapturedHeaderRedaction.DefaultNameParts, 4096);
 
         result.ShouldContain("Authorization: ***");
         result.ShouldContain("Accept: application/json");

@@ -1,21 +1,22 @@
 using System.Text;
 using Microsoft.AspNetCore.Http;
+using Warp.Core.Adapters;
 
 namespace Warp.Http.Observability;
 
 /// <summary>
 /// Header redaction + byte-bounded truncation for inbound capture — the inbound counterpart of the
-/// capture helpers in <c>Warp.Adapters.Http</c>. Values on the denylist are masked to <c>***</c>; captured
-/// strings are truncated to a byte cap on a UTF-8 boundary (§1.2).
+/// capture helpers in <c>Warp.Adapters.Http</c>. Which values are masked to <c>***</c> is decided by
+/// <see cref="CapturedHeaderRedaction"/>, shared with outbound capture; captured strings are truncated to a byte cap on a UTF-8 boundary (§1.2).
 /// </summary>
 internal static class HttpCaptureHelpers
 {
-    public static string RedactHeaders(IHeaderDictionary headers, ISet<string> redacted, int maxBytes)
+    public static string RedactHeaders(IHeaderDictionary headers, ISet<string> redacted, ISet<string> redactedNameParts, int maxBytes)
     {
         var builder = new StringBuilder();
         foreach (var header in headers)
         {
-            var value = redacted.Contains(header.Key) ? "***" : header.Value.ToString();
+            var value = CapturedHeaderRedaction.Hides(header.Key, redacted, redactedNameParts) ? CapturedHeaderRedaction.Mask : header.Value.ToString();
             builder.Append(header.Key).Append(": ").Append(value).Append('\n');
         }
 
