@@ -4,6 +4,10 @@ public sealed class DashboardStatistics
 {
     public int Total { get; set; }
 
+    /// <summary>
+    /// The same number as <see cref="Created"/>: jobs enqueued and due. Through 10.1 it counted every job whose
+    /// schedule time had passed, in any state, which nothing displayed and which read the whole table.
+    /// </summary>
     public int Pending { get; set; }
 
     public int Scheduled { get; set; }

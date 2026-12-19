@@ -16,6 +16,14 @@ Under a separator below them sits [Retrying](/docs/dashboard/retrying) — jobs 
 attempt. It is a filtered view over Scheduled and Enqueued rather than a state of its own, so those
 rows are counted in both places.
 
+### Order of the lists
+
+Enqueued, Scheduled, Processing and Awaiting list the newest job first, by creation time.
+
+Completed, Failed and Deleted (and the Failed list filtered by type) list the job that finished last first. To keep these lists cheap on a large table, a page does not sort the whole state. Page *n* (from 0) of size *s* takes the `(n + 1) × s + 1,000` newest jobs of the state by creation time and sorts only those by the time they finished. The count above the list is still the whole state's.
+
+This gives the same order as sorting the whole state, unless a job was overtaken by more than 1,000 jobs of the same list: more than 1,000 jobs of the list were created after it and finished before it. A job that waited or ran that long is left out of the pages its finish time belongs on. It shows up only on a later page, or on no page at all. It is still counted, and its detail page opens. Deeper pages cost more, because each page sorts every job above it plus 1,000.
+
 Processing jobs with a cancel or a delete pending display a **"Cancelling..."** badge instead of the normal Processing badge: the request is on the job (`CancellationMode` is `GracefulFail` for a cancel, `Graceful` for a delete) and the handler has not stopped yet. A running job's detail page offers both actions: **Cancel** stops the handler and leaves the job Failed (not retried), **Delete** stops it and leaves the job Deleted. See [Job Cancellation](/docs/features/cancellation).
 
 ### Failed Jobs Type Filter

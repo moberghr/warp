@@ -740,7 +740,9 @@ public static class ServiceConfiguration
 
         // Dashboard listing pages: filter by Kind (+ CurrentState) and page ORDER BY CreateTime DESC.
         // JobQueryService.Jobs() pins Kind = Job and every list adds a state filter, so this index
-        // supplies both the filter and the ordering and the page stops after `take` rows.
+        // supplies both the filter and the ordering and the page stops after `take` rows. The finished lists
+        // (Completed/Failed/Deleted, ordered by finish time) read a window of it: the newest page end + 1,000 rows
+        // (JobQueryService.ToFinishedPageAsync), never the whole state.
         //
         // DO NOT DROP IT to speed up the worker claim. It is tempting: profiling a job backlog shows
         // this index reading ~14,000 tuples per scan and accounting for ~98% of all buffer traffic,

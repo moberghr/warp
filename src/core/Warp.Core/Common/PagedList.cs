@@ -52,7 +52,7 @@ internal static class PagedListExtensions
     /// (<c>?page=4294968&amp;pageSize=500</c>), and both providers reject a negative OFFSET with a 500.
     /// Saturating at <see cref="int.MaxValue"/> reads as "past the end": an empty page.
     /// </remarks>
-    private static int SkipFor(BaseListRequest request)
+    public static int SkipFor(BaseListRequest request)
         => (int)Math.Clamp((long)request.Page * request.PageSize, 0, int.MaxValue);
 }
 

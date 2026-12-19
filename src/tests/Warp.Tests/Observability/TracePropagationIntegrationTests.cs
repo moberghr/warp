@@ -2,6 +2,7 @@ using Microsoft.EntityFrameworkCore;
 using Shouldly;
 using Warp.Core.Entities;
 using Warp.Core.Enums;
+using Warp.Core.Services;
 using Warp.Tests.Fixtures;
 using Warp.Tests.TestData.Handlers;
 
@@ -88,5 +89,31 @@ public abstract class TracePropagationIntegrationTestsBase : IntegrationTestBase
         var batchJob = await ctx.Set<Job>()
             .FirstAsync(j => j.Kind == JobKind.Batch && j.SpawnedByJobId == parentId, Xunit.TestContext.Current.CancellationToken);
         batchJob.SpawnedByJobId.ShouldBe(parentId);
+    }
+
+    [TimedFact]
+    public async Task GivenJobThatSpawnsBatch_ThenItsDetailListsEveryJobItSpawned()
+    {
+        // The detail narrows the spawned read to the spawner's trace (TraceId index); what a real handler spawns
+        // must all be in it, the same rows as reading by SpawnedByJobId alone.
+        await using var server = await WarpTestServer.StartAsync(Fixture);
+        var publisher = server.CreatePublisher();
+        var parentId = await publisher.Enqueue(new SpawnBatchRequest());
+        await publisher.SaveChangesAsync(Xunit.TestContext.Current.CancellationToken);
+
+        await server.WaitForCompletion();
+
+        var spawnedIds = await Fixture.CreateContext().Set<Job>()
+            .Where(j => j.SpawnedByJobId == parentId)
+            .OrderBy(j => j.CreateTime)
+            .Select(j => j.Id)
+            .ToListAsync(Xunit.TestContext.Current.CancellationToken);
+        spawnedIds.Count.ShouldBeGreaterThan(1);
+
+        var detail = await new JobQueryService<TestContext>(Fixture.CreateContext(), TimeProvider.System).GetJobDetailById(parentId);
+
+        detail.ShouldNotBeNull();
+        detail.SpawnedJobCount.ShouldBe(spawnedIds.Count);
+        detail.SpawnedJobs.Select(x => x.Id).ShouldBe(spawnedIds, ignoreOrder: true);
     }
 }
