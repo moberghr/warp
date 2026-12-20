@@ -51,6 +51,49 @@ public abstract class ScheduledJobActivationTaskTestsBase : IAsyncLifetime
         job.CurrentState.ShouldBe(State.Enqueued);
     }
 
+    // A continuation scheduled for later reaches Scheduled through the Orchestrator once its parent completed, and
+    // is activated like any other scheduled job when its time comes.
+    [TimedFact]
+    public async Task Activate_DueContinuationOfACompletedParent_FlipsToEnqueued()
+    {
+        var ctx = _fixture.CreateContext();
+        var now = DateTime.UtcNow;
+        var parentId = Guid.NewGuid();
+        var jobId = Guid.NewGuid();
+        ctx.Set<Job>().Add(new Job
+        {
+            Id = parentId,
+            Kind = JobKind.Job,
+            CurrentState = State.Completed,
+            Queue = "default",
+            Type = "TestType",
+            Message = "{}",
+            CreateTime = now.AddMinutes(-10),
+            ScheduleTime = now.AddMinutes(-10),
+        });
+        ctx.Set<Job>().Add(new Job
+        {
+            Id = jobId,
+            Kind = JobKind.Job,
+            CurrentState = State.Scheduled,
+            Queue = "default",
+            Type = "TestType",
+            Message = "{}",
+            CreateTime = now.AddMinutes(-10),
+            ScheduleTime = now.AddMinutes(-1),
+            ParentJobId = parentId,
+        });
+        await ctx.SaveChangesAsync(Xunit.TestContext.Current.CancellationToken);
+
+        var actCtx = _fixture.CreateContext();
+        var activated = (await Warp.Tests.Helpers.TestTasks.CreateScheduledJobActivation(actCtx, TimeProvider.System).ActivateWithNotifyAsync(CancellationToken.None)).Activated;
+
+        activated.ShouldBe(1);
+        var job = await _fixture.CreateContext().Set<Job>().FindAsync([jobId], Xunit.TestContext.Current.CancellationToken);
+        job.ShouldNotBeNull();
+        job.CurrentState.ShouldBe(State.Enqueued);
+    }
+
     [TimedFact]
     public async Task Activate_WhenScheduleTimeInFuture_LeavesAlone()
     {
