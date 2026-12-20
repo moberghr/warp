@@ -26,7 +26,7 @@ public interface IJobCommandService
     /// </summary>
     /// <remarks>
     /// Has a default implementation so that an implementation written before this member existed keeps
-    /// compiling; it throws <see cref="NotSupportedException"/>.
+    /// compiling; it throws <see cref="NotSupportedException"/>. In 11.0 the default is removed and the member must be implemented.
     /// </remarks>
     Task CancelJob(Guid jobId) => throw new NotSupportedException("This IJobCommandService does not support cancelling a job.");
 

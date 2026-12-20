@@ -177,7 +177,7 @@ public abstract class ServerTaskRunnerTestsBase : IAsyncLifetime
     }
 
     private static ServerTaskInfo OrchestratorInfo<TTask>() =>
-        new(typeof(TTask), "Orchestration", "warp:test:orchestration-" + Guid.NewGuid().ToString("N"), LocksWithTransaction: true, TimeSpan.FromDays(1), RerunImmediately: false, LogOnSuccess: false, []);
+        new(typeof(TTask), "Orchestration", ClusterWide: true, LocksWithTransaction: true, TimeSpan.FromDays(1), RerunImmediately: false, LogOnSuccess: false, []);
 
     // A real container, so the scope disposes the task it created, as the server's does.
     private ServiceProvider OrchestratorServices(ServerTaskSignals<TestContext> signals, bool failAfterExecute)

@@ -97,6 +97,7 @@ const sidebars: SidebarsConfig = {
       type: "category",
       label: "Upgrading & migrating",
       items: [
+        "operations/upgrading-to-11",
         "operations/upgrading-to-8",
         "operations/migrating-from-hangfire",
         "operations/migrating-from-wolverine",

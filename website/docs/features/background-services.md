@@ -128,7 +128,7 @@ Every `WarpBackgroundService` is **always-on** — there is no stop button in v1
 3. For `PerServer` scope: immediately sets status `Running`.
 4. Invokes `ExecuteAsync(ct)`.
 5. On fault (an exception, or a return while the token is not cancelled — see below): sets status `Faulted`, records the exception, waits the backoff interval, then sets status `Restarting` and loops.
-6. On graceful host shutdown: deletes this server's lease and instance rows first (so a waiting server takes a singleton over at once, even if `ExecuteAsync` hangs), cancels the `CancellationToken` passed to `ExecuteAsync`, and waits up to `BackgroundServiceShutdownTimeout` (default 30s) for the method to return. Returning or throwing `OperationCanceledException` are both a normal stop. Log lines written while stopping are not kept: the instance row they belong to is already gone.
+6. On graceful host shutdown: deletes this server's lease and instance rows first (so a waiting server takes a singleton over at once, even if `ExecuteAsync` hangs), cancels the `CancellationToken` passed to `ExecuteAsync`, and waits for the method to return for as long as the host's `HostOptions.ShutdownTimeout` allows (30 s by default on .NET 8 and later). Returning or throwing `OperationCanceledException` are both a normal stop. Log lines written while stopping are not kept: the instance row they belong to is already gone.
 
 **Restart backoff:** exponential 1s → 2s → 4s → 8s → 16s → 30s (capped). The backoff index advances on each fault.
 

@@ -21,7 +21,7 @@ public interface IDispatcherWake
     /// <summary>
     /// Wakes the locally-registered dispatchers that drain <paramref name="queue"/> (exact, ordinal match).
     /// A null <paramref name="queue"/> wakes every dispatcher. The default implementation wakes every
-    /// dispatcher, so an implementation that does not know its dispatchers' queues stays correct.
+    /// dispatcher, so an implementation that does not know its dispatchers' queues stays correct. In 11.0 the default is removed and the member must be implemented.
     /// </summary>
     void Signal(string? queue) => SignalAll();
 }

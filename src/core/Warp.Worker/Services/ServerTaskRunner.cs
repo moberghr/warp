@@ -9,21 +9,21 @@ namespace Warp.Worker.Services;
 internal sealed record ServerTaskInfo(
     Type TaskType,
     string Name,
-    string? LockKey,
+    bool ClusterWide,
     bool LocksWithTransaction,
     TimeSpan Interval,
     bool RerunImmediately,
     bool LogOnSuccess,
     IReadOnlyList<ServerTaskSignal> Signals)
 {
-    /// <summary>A task every server runs for itself (the heartbeat): no lock key, so no lease.</summary>
-    public bool IsLocal => LockKey == null;
+    /// <summary>A task every server runs for itself (the heartbeat): not cluster-wide, so no lease.</summary>
+    public bool IsLocal => !ClusterWide;
 
     public static ServerTaskInfo From(IServerTask task) =>
         new(
             task.GetType(),
             task.Name,
-            task.LockKey,
+            task.ClusterWide,
             task.LocksWithTransaction,
             task.DefaultInterval ?? TimeSpan.Zero,
             task.RerunImmediately,
@@ -38,7 +38,7 @@ internal sealed record ServerTaskInfo(
 /// <list type="bullet">
 /// <item>A task that <see cref="IServerTask.LocksWithTransaction"/> runs inside one transaction, and
 /// <see cref="IServerTask.OnCommittedAsync"/> runs after the commit.</item>
-/// <item>A task that manages its own transactions (the message router) or has no lock key (the heartbeat)
+/// <item>A task that manages its own transactions (the message router) or is not cluster-wide (the heartbeat)
 /// is just executed, and the hook runs after it.</item>
 /// </list>
 /// Which server may run a task is not decided here: the lease is (rule 6.23).
