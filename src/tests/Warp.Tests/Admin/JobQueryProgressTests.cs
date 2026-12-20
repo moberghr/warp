@@ -90,6 +90,9 @@ public abstract class JobQueryProgressTestsBase : IAsyncLifetime
         {
             var spawned = CompletedJob(Guid.NewGuid());
             spawned.SpawnedByJobId = jobId;
+
+            // As a worker stamps it: the spawner has no TraceId, so its Id is the trace.
+            spawned.TraceId = jobId;
             spawned.CreateTime = start.AddSeconds(i);
             ctx.Set<Job>().Add(spawned);
 

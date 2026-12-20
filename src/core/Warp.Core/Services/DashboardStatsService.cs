@@ -60,53 +60,35 @@ internal sealed class DashboardStatsService<TContext> : IDashboardStatsService
 
     public async Task<DashboardStatistics> GetWarpStatus()
     {
-        var total = await GetTotalJobsCount();
-        var pending = await GetPendingJobsCount();
-        var scheduled = await GetScheduledJobsCount();
-        var created = await GetJobsCount(State.Enqueued);
-        var completed = await GetJobsCount(State.Completed);
-        var failed = await GetJobsCount(State.Failed);
-        var processing = await GetProcessingJobsCount();
+        // One grouped count for every (kind, state), index-only on (Kind, CurrentState, CreateTime), instead of a
+        // count per state. The Enqueued count needs its time predicate, so it is its own read, on the claim index.
+        var counts = await _context.Set<Job>()
+            .GroupBy(x =>
+                new
+                {
+                    x.Kind,
+                    x.CurrentState,
+                })
+            .Select(g =>
+                new
+                {
+                    g.Key.Kind,
+                    g.Key.CurrentState,
+                    Count = g.Count(),
+                })
+            .ToListAsync();
 
+        int Count(JobKind kind, params State[] states) => counts
+            .Where(x => x.Kind == kind)
+            .Where(x => states.Contains(x.CurrentState))
+            .Sum(x => x.Count);
+
+        int CountAll(JobKind kind) => counts
+            .Where(x => x.Kind == kind)
+            .Sum(x => x.Count);
+
+        var created = await GetEnqueuedJobsCount();
         var servers = await GetServerCount();
-        var awaiting = await GetJobsCount(State.Awaiting);
-        var deleted = await GetJobsCount(State.Deleted);
-        var messages = await _context.Set<Job>()
-            .Where(x => x.Kind == JobKind.Message)
-            .Where(x => x.CurrentState == State.Enqueued
-                || x.CurrentState == State.Awaiting
-                || x.CurrentState == State.Processing
-                || x.CurrentState == State.Scheduled)
-            .CountAsync();
-        var batches = await _context.Set<Job>()
-            .Where(x => x.Kind == JobKind.Batch && x.CurrentState != State.Deleted)
-            .CountAsync();
-
-        // Per-state batch counts
-        var batchStateCounts = await _context.Set<Job>()
-            .Where(x => x.Kind == JobKind.Batch)
-            .GroupBy(x => x.CurrentState)
-            .Select(g => new { State = g.Key, Count = g.Count() })
-            .ToListAsync();
-
-        var batchesCompleted = batchStateCounts.Where(x => x.State == State.Completed).Sum(x => x.Count);
-        var batchesFailed = batchStateCounts.Where(x => x.State == State.Failed).Sum(x => x.Count);
-        var batchesDeleted = batchStateCounts.Where(x => x.State == State.Deleted).Sum(x => x.Count);
-
-        var batchesProcessing = batchStateCounts.Where(x => x.State == State.Processing).Sum(x => x.Count);
-        var batchesAwaiting = batchStateCounts.Where(x => x.State == State.Awaiting).Sum(x => x.Count);
-
-        // Per-state message counts
-        var messageStateCounts = await _context.Set<Job>()
-            .Where(x => x.Kind == JobKind.Message)
-            .GroupBy(x => x.CurrentState)
-            .Select(g => new { State = g.Key, Count = g.Count() })
-            .ToListAsync();
-
-        var messagesEnqueued = messageStateCounts.Where(x => x.State == State.Enqueued).Sum(x => x.Count);
-        var messagesProcessing = messageStateCounts.Where(x => x.State == State.Processing).Sum(x => x.Count);
-        var messagesCompleted = messageStateCounts.Where(x => x.State == State.Completed).Sum(x => x.Count);
-        var messagesFailed = messageStateCounts.Where(x => x.State == State.Failed).Sum(x => x.Count);
 
         var totalSucceeded = await GetCombinedStatValue(OutcomeStatKeys.Succeeded);
         var totalFailed = await GetCombinedStatValue(OutcomeStatKeys.Failed);
@@ -123,27 +105,27 @@ internal sealed class DashboardStatsService<TContext> : IDashboardStatsService
 
         var model = new DashboardStatistics
         {
-            Total = total,
-            Pending = pending,
-            Scheduled = scheduled,
+            Total = CountAll(JobKind.Job),
+            Pending = created,
+            Scheduled = Count(JobKind.Job, State.Scheduled),
             Created = created,
-            Completed = completed,
-            Failed = failed,
-            Processing = processing,
+            Completed = Count(JobKind.Job, State.Completed),
+            Failed = Count(JobKind.Job, State.Failed),
+            Processing = Count(JobKind.Job, State.Processing),
             Servers = servers,
-            Awaiting = awaiting,
-            Deleted = deleted,
-            Messages = messages,
-            Batches = batches,
-            BatchesProcessing = batchesProcessing,
-            BatchesCompleted = batchesCompleted,
-            BatchesFailed = batchesFailed,
-            BatchesAwaiting = batchesAwaiting,
-            BatchesDeleted = batchesDeleted,
-            MessagesEnqueued = messagesEnqueued,
-            MessagesProcessing = messagesProcessing,
-            MessagesCompleted = messagesCompleted,
-            MessagesFailed = messagesFailed,
+            Awaiting = Count(JobKind.Job, State.Awaiting),
+            Deleted = Count(JobKind.Job, State.Deleted),
+            Messages = Count(JobKind.Message, State.Enqueued, State.Awaiting, State.Processing, State.Scheduled),
+            Batches = CountAll(JobKind.Batch) - Count(JobKind.Batch, State.Deleted),
+            BatchesProcessing = Count(JobKind.Batch, State.Processing),
+            BatchesCompleted = Count(JobKind.Batch, State.Completed),
+            BatchesFailed = Count(JobKind.Batch, State.Failed),
+            BatchesAwaiting = Count(JobKind.Batch, State.Awaiting),
+            BatchesDeleted = Count(JobKind.Batch, State.Deleted),
+            MessagesEnqueued = Count(JobKind.Message, State.Enqueued),
+            MessagesProcessing = Count(JobKind.Message, State.Processing),
+            MessagesCompleted = Count(JobKind.Message, State.Completed),
+            MessagesFailed = Count(JobKind.Message, State.Failed),
             TotalSucceeded = totalSucceeded,
             TotalFailed = totalFailed,
             TotalDeleted = totalDeleted,
@@ -558,38 +540,16 @@ internal sealed class DashboardStatsService<TContext> : IDashboardStatsService
         return _context.Set<Job>().Where(j => j.Kind == JobKind.Job);
     }
 
-    private async Task<int> GetTotalJobsCount()
-    {
-        return await Jobs().CountAsync();
-    }
-
-    private async Task<int> GetPendingJobsCount()
+    // Enqueued and due, as the Enqueued list counts it. The state is a literal (rule 6.15) so SQL Server can read the
+    // claim index, which holds only Enqueued rows; with the state as a parameter it scanned the clustered index.
+    private async Task<int> GetEnqueuedJobsCount()
     {
         var now = _timeProvider.GetUtcNow().UtcDateTime;
+
         return await Jobs()
-            .Where(x => x.ScheduleTime < now)
+            .Where(x => x.CurrentState == State.Enqueued)
+            .Where(x => x.ScheduleTime <= now)
             .CountAsync();
-    }
-
-    private async Task<int> GetScheduledJobsCount()
-    {
-        return await Jobs()
-            .Where(x => x.CurrentState == State.Scheduled)
-            .CountAsync();
-    }
-
-    private async Task<int> GetJobsCount(State state)
-    {
-        var query = Jobs()
-            .Where(x => x.CurrentState == state);
-
-        if (state == State.Enqueued)
-        {
-            var now = _timeProvider.GetUtcNow().UtcDateTime;
-            query = query.Where(x => x.ScheduleTime <= now);
-        }
-
-        return await query.CountAsync();
     }
 
     private string? GetSafeDatabaseConnection() =>
@@ -611,7 +571,10 @@ internal sealed class DashboardStatsService<TContext> : IDashboardStatsService
             .Where(s => s.Id == worker.ServerId)
             .FirstOrDefaultAsync();
 
-        var activeJob = await _context.Set<Job>()
+        // Only a running job of kind Job has a worker. Kind and state as literals let the read stay on the
+        // (Kind, CurrentState, CreateTime) index's Processing range; nothing indexes CurrentWorkerId.
+        var activeJob = await Jobs()
+            .Where(j => j.CurrentState == State.Processing)
             .Where(j => j.CurrentWorkerId == workerId)
             .Select(j => new { j.Id, j.Type })
             .FirstOrDefaultAsync();
@@ -681,12 +644,5 @@ internal sealed class DashboardStatsService<TContext> : IDashboardStatsService
         }
 
         return page;
-    }
-
-    private async Task<int> GetProcessingJobsCount()
-    {
-        return await Jobs()
-            .Where(x => x.CurrentState == State.Processing)
-            .CountAsync();
     }
 }

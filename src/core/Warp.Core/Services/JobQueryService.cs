@@ -89,19 +89,35 @@ internal sealed class JobQueryService<TContext> : IJobQueryService
     /// </summary>
     private const string RetriedTimesPattern = "%\"" + WarpTelemetryAttributes.RetryMetadataRetriedTimesKey + "\"%";
 
+    /// <summary>
+    /// The longest finished list (Completed, Failed, Deleted, failed by type) still ordered by finish time: one job_log
+    /// probe per job in the list. A longer list is ordered by create time (<c>ToFinishedPageAsync</c>).
+    /// </summary>
+    internal const int FinishedOrderLimit = 10_000;
+
     private readonly DbContext _context;
     private readonly TimeProvider _timeProvider;
+    private readonly int _finishedOrderLimit;
 
-    // The Warp context (rule 2.14): AddWarp passes IWarpContext.Context, which is not a TContext.
-    internal JobQueryService(DbContext context, TimeProvider timeProvider)
+    // The Warp context (rule 2.14): AddWarp passes IWarpContext.Context, which is not a TContext. Tests lower the
+    // finished-order limit instead of seeding past it.
+    internal JobQueryService(DbContext context, TimeProvider timeProvider, int finishedOrderLimit = FinishedOrderLimit)
     {
         _context = context;
         _timeProvider = timeProvider;
+        _finishedOrderLimit = finishedOrderLimit;
     }
 
     public async Task<PagedList<JobModel>> GetJobsList(BaseListRequest request, State state, string? application = null)
     {
-        return await GetJobsByState(state, application)
+        var jobs = JobsInState(state, application);
+
+        if (IsTerminalState(state))
+        {
+            return await ToFinishedPageAsync(jobs, request);
+        }
+
+        return await SelectListModel(OrderByCreateTimeDescending(jobs))
             .ToPagedListAsync(request);
     }
 
@@ -173,7 +189,8 @@ internal sealed class JobQueryService<TContext> : IJobQueryService
 
     public async Task<PagedList<JobModel>> GetAwaitingJobs(BaseListRequest request)
     {
-        return await GetJobsByState(State.Awaiting, application: null).ToPagedListAsync(request);
+        return await SelectListModel(OrderByCreateTimeDescending(JobsInState(State.Awaiting, application: null)))
+            .ToPagedListAsync(request);
     }
 
     public async Task<PagedList<JobModel>> GetSiblingJobs(Guid jobId, BaseListRequest request)
@@ -482,8 +499,13 @@ internal sealed class JobQueryService<TContext> : IJobQueryService
             })
             .ToListAsync();
 
-        // Spawned jobs (created by this job's handler)
+        // Spawned jobs (created by this job's handler). Nothing indexes SpawnedByJobId, so the read is narrowed to
+        // this job's trace first (the TraceId index): a job published from a handler takes SpawnedByJobId and
+        // TraceId from the same JobExecutionInfo (JobStaging, BatchPublisher), whose TraceId both workers set to
+        // the running job's TraceId ?? Id. No other code writes SpawnedByJobId, and no code changes a TraceId.
+        var spawnTraceId = job.TraceId ?? job.Id;
         var spawnedQuery = _context.Set<Job>()
+            .Where(x => x.TraceId == spawnTraceId)
             .Where(x => x.SpawnedByJobId == id);
         job.SpawnedJobCount = await spawnedQuery.CountAsync();
         job.SpawnedJobs = await spawnedQuery
@@ -529,21 +551,11 @@ internal sealed class JobQueryService<TContext> : IJobQueryService
 
     public async Task<PagedList<JobModel>> GetFailedJobsByType(BaseListRequest request, string type)
     {
-        var failed = Jobs().Where(x => x.CurrentState == State.Failed && x.Type == type);
+        var failed = Jobs()
+            .Where(x => x.CurrentState == State.Failed)
+            .Where(x => x.Type == type);
 
-        return await OrderByFinishedTimeDescending(failed)
-            .Select(x => new JobModel
-            {
-                Id = x.Id,
-                Type = x.Type,
-                Message = x.Message,
-                CreateTime = x.CreateTime,
-                ScheduleTime = x.ScheduleTime,
-                CurrentState = x.CurrentState,
-                CancellationMode = x.CancellationMode,
-                HandlerType = x.HandlerType,
-            })
-            .ToPagedListAsync(request);
+        return await ToFinishedPageAsync(failed, request);
     }
 
     // #1: all jobs of a given type across states (newest-first by create time), with an optional state
@@ -558,7 +570,7 @@ internal sealed class JobQueryService<TContext> : IJobQueryService
 
         if (filter.State is { } s)
         {
-            jobs = jobs.Where(x => x.CurrentState == s);
+            jobs = jobs.InState(s);
         }
 
         if (!string.IsNullOrEmpty(filter.Application))
@@ -668,18 +680,50 @@ internal sealed class JobQueryService<TContext> : IJobQueryService
             : Jobs().Where(x => x.Type == filter.Type);
     }
 
-    // Orders jobs by latest terminal-event timestamp descending. Translates to
-    // ORDER BY (SELECT MAX(timestamp) FROM job_log WHERE job_id = j.id AND
-    // event_type IN (...)) DESC. Correlated subquery cost is bounded by the composite
-    // (job_id, event_type, timestamp) index on job_log. Only meaningful for terminal-state
-    // listings (see IsTerminalState) where a terminal log row is guaranteed to exist.
+    // Orders jobs by latest terminal-event timestamp descending, then by id so equal times page stably. Translates to
+    // ORDER BY (SELECT MAX(timestamp) FROM job_log WHERE job_id = j.id AND event_type IN (...)) DESC: one probe of
+    // the composite (job_id, event_type, timestamp) index on job_log PER ROW of the list, so it is only applied to a
+    // list of at most FinishedOrderLimit jobs (ToFinishedPageAsync). Only meaningful for terminal-state listings
+    // (see IsTerminalState) where a terminal log row is guaranteed to exist.
     private IOrderedQueryable<Job> OrderByFinishedTimeDescending(IQueryable<Job> jobs)
     {
-        return jobs.OrderByDescending(x =>
-            _context.Set<JobLog>()
-                .Where(l => l.JobId == x.Id)
-                .Where(l => TerminalEvents.EventTypes.Contains(l.EventType))
-                .Max(l => (DateTime?)l.Timestamp) ?? x.CreateTime);
+        return jobs
+            .OrderByDescending(x =>
+                _context.Set<JobLog>()
+                    .Where(l => l.JobId == x.Id)
+                    .Where(l => TerminalEvents.EventTypes.Contains(l.EventType))
+                    .Max(l => (DateTime?)l.Timestamp) ?? x.CreateTime)
+            .ThenByDescending(x => x.Id);
+    }
+
+    // One page of a finished list (Completed, Failed, Deleted, failed by type).
+    //
+    // Ordering by finish time sorts the WHOLE list (a job_log probe per job), so it is done only while the list holds
+    // at most FinishedOrderLimit jobs: then the order is exact, latest finish first. A longer list is ordered by
+    // create time, newest first, read off the listing index (Kind, CurrentState, CreateTime) with no job_log probe.
+    // Both orders end in Id, so paging never repeats or skips a row while the list does not change. A list's order
+    // switches when it grows past the limit. A page at or past the end returns empty after the count, with no
+    // ordering query.
+    private async Task<PagedList<JobModel>> ToFinishedPageAsync(IQueryable<Job> jobs, BaseListRequest request)
+    {
+        var totalCount = await jobs.CountAsync();
+        var pageCount = (int)Math.Ceiling(totalCount / (double)request.PageSize);
+        var skip = PagedListExtensions.SkipFor(request.Page, request.PageSize);
+        if (skip >= totalCount)
+        {
+            return new PagedList<JobModel>(totalCount, [], pageCount);
+        }
+
+        var ordered = totalCount <= _finishedOrderLimit
+            ? OrderByFinishedTimeDescending(jobs)
+            : OrderByCreateTimeDescending(jobs).ThenByDescending(x => x.Id);
+
+        var items = await SelectListModel(ordered)
+            .Skip(skip)
+            .Take(request.PageSize)
+            .ToListAsync();
+
+        return new PagedList<JobModel>(totalCount, items, pageCount);
     }
 
     // Non-terminal-state pages (Enqueued/Processing/Scheduled/Awaiting) never have a
@@ -1012,10 +1056,11 @@ internal sealed class JobQueryService<TContext> : IJobQueryService
         ];
     }
 
-    private IQueryable<JobModel> GetJobsByState(State state, string? application)
+    // The jobs of one state (rule 6.15: the state goes out as a literal), unordered.
+    private IQueryable<Job> JobsInState(State state, string? application)
     {
         var jobs = Jobs()
-            .Where(x => x.CurrentState == state);
+            .InState(state);
 
         // Enqueued: exclude future-scheduled jobs (those show under Scheduled)
         if (state == State.Enqueued)
@@ -1030,11 +1075,12 @@ internal sealed class JobQueryService<TContext> : IJobQueryService
             jobs = jobs.Where(x => x.Application == application);
         }
 
-        var ordered = IsTerminalState(state)
-            ? OrderByFinishedTimeDescending(jobs)
-            : OrderByCreateTimeDescending(jobs);
+        return jobs;
+    }
 
-        return ordered
+    private static IQueryable<JobModel> SelectListModel(IQueryable<Job> jobs)
+    {
+        return jobs
             .Select(x =>
                 new JobModel
                 {

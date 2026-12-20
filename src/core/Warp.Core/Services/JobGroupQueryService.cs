@@ -164,7 +164,7 @@ internal sealed class JobGroupQueryService<TContext> : IJobGroupQueryService
                 ?? throw new ArgumentException("Unknown job state.", nameof(state));
             var parsed = Enum.Parse<State>(name);
 
-            query = query.Where(x => x.CurrentState == parsed);
+            query = query.InState(parsed);
         }
 
         return await query
