@@ -10,8 +10,8 @@ namespace Warp.Tests.Core;
 
 // The 8.0 migration recreates the job table's four partial indexes (rule 6.15; after 10.1 the parent index carries Kind on SQL Server); EF drops and creates them
 // inside the migration's transaction, which locks a large job table for every build. The providers'
-// RecreateWarpJobIndexesOnline replaces those lines. Its SQL is built from the migration's target model,
-// never from hard-coded names, so these pin what it builds for both namings and for a snapshot-shaped model.
+// RecreateWarpJobIndexesOnline replaces those lines. Its names, columns and filters come from the model it is handed,
+// never from hard-coded names (the included columns are Warp's definition), so these pin what it builds for both namings and for a snapshot-shaped model.
 [Trait("Category", "NoDb")]
 public class OnlineJobIndexStatementsTests
 {
@@ -22,7 +22,7 @@ public class OnlineJobIndexStatementsTests
         using var context = new TestContext(options);
         var migrationBuilder = new MigrationBuilder("Npgsql.EntityFrameworkCore.PostgreSQL");
 
-        Warp.Provider.PostgreSql.WarpMigrationBuilderExtensions.RecreateWarpJobIndexesOnline(migrationBuilder, DesignTimeModel(context));
+        Warp.Provider.PostgreSql.WarpMigrationBuilderExtensions.RecreateWarpJobIndexesOnline(migrationBuilder, context.Model);
 
         var operations = migrationBuilder.Operations.Cast<SqlOperation>().ToList();
         operations.Count.ShouldBe(16, "four statements for each of the four indexes");
@@ -41,14 +41,18 @@ public class OnlineJobIndexStatementsTests
         operations.ShouldNotContain(x => x.Sql.Contains("INCLUDE", StringComparison.Ordinal));
     }
 
-    [Fact]
-    public void RecreateWarpJobIndexesOnline_SqlServer_ReplacesEachIndexInPlaceOnlineWhereTheEditionAllows()
+    // A migration hands in its TargetModel (design-time); a host may hand in context.Model (runtime), which drops SQL
+    // Server's INCLUDE annotation. The parent index carries Kind either way: it is Warp's definition.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void RecreateWarpJobIndexesOnline_SqlServer_ReplacesEachIndexInPlaceOnlineWhereTheEditionAllows(bool designTimeModel)
     {
         var options = new DbContextOptionsBuilder<TestContext>().UseSqlServer("Server=dummy").Options;
         using var context = new TestContext(options);
         var migrationBuilder = new MigrationBuilder("Microsoft.EntityFrameworkCore.SqlServer");
 
-        Warp.Provider.SqlServer.WarpMigrationBuilderExtensions.RecreateWarpJobIndexesOnline(migrationBuilder, DesignTimeModel(context));
+        Warp.Provider.SqlServer.WarpMigrationBuilderExtensions.RecreateWarpJobIndexesOnline(migrationBuilder, designTimeModel ? DesignTimeModel(context) : context.Model);
 
         var operations = migrationBuilder.Operations.Cast<SqlOperation>().ToList();
         operations.Count.ShouldBe(4);
@@ -89,31 +93,29 @@ public class OnlineJobIndexStatementsTests
     }
 
     [Fact]
-    public void FindPartial_ASnapshotIndexWithAnInclude_ReadsSqlServersIncludedColumnsByTheirColumnNames()
+    public void FindPartial_ASnapshotWithoutAnIncludeAnnotation_GivesTheParentIndexWarpsIncludedColumnByItsColumnName()
     {
-        // Only SQL Server's annotation is Warp's: a PostgreSQL one (from a host's own configurator) is not rebuilt.
-        foreach (var (annotation, included) in new (string, string[])[] { ("SqlServer:Include", ["k"]), ("Npgsql:IndexInclude", []) })
+        // The included columns are Warp's definition, not read from the model: no annotation, Kind still, by the
+        // model's column name; an index Warp includes nothing in stays empty.
+        var modelBuilder = new ModelBuilder();
+        modelBuilder.Entity("Warp.Core.Entities.Job", x =>
         {
-            var modelBuilder = new ModelBuilder();
-            modelBuilder.Entity("Warp.Core.Entities.Job", x =>
-            {
-                x.Property<Guid>("Id");
-                x.Property<int>("Kind").HasColumnName("k");
-                x.Property<int>("CurrentState").HasColumnName("state");
-                x.Property<Guid?>("ParentJobId").HasColumnName("parent");
-                x.HasKey("Id");
-                x.HasIndex("ParentJobId", "CurrentState").HasDatabaseName("parent_idx").HasFilter("\"parent\" IS NOT NULL").HasAnnotation(annotation, new[] { "Kind" });
-                x.ToTable("jobs", "ops");
-            });
+            x.Property<Guid>("Id");
+            x.Property<int>("Kind").HasColumnName("k");
+            x.Property<int>("CurrentState").HasColumnName("state");
+            x.Property<Guid?>("ParentJobId").HasColumnName("parent");
+            x.Property<DateTime?>("ExpireAt").HasColumnName("expires");
+            x.HasKey("Id");
+            x.HasIndex("ParentJobId", "CurrentState").HasDatabaseName("parent_idx").HasFilter("\"parent\" IS NOT NULL");
+            x.HasIndex("ExpireAt").HasDatabaseName("expiry_idx").HasFilter("\"expires\" IS NOT NULL");
+            x.ToTable("jobs", "ops");
+        });
 
-            var parent = WarpJobIndexes.FindPartial(modelBuilder.FinalizeModel()).ShouldHaveSingleItem(annotation);
+        var indexes = WarpJobIndexes.FindPartial(modelBuilder.FinalizeModel());
 
-            parent.Columns.ShouldBe(["parent", "state"], annotation);
-            parent.IncludedColumns.ShouldBe(included, annotation);
-        }
+        indexes.Select(x => (x.Name, string.Join(",", x.IncludedColumns))).ShouldBe([("parent_idx", "k"), ("expiry_idx", string.Empty)]);
     }
 
-    // What a migration's TargetModel is: the design-time model. The runtime model drops design-time annotations such as
-    // SQL Server's INCLUDE, so it is not what the helper is given.
+    // What a migration's TargetModel is: the design-time model, which keeps design-time annotations.
     private static IModel DesignTimeModel(DbContext context) => context.GetService<IDesignTimeModel>().Model;
 }

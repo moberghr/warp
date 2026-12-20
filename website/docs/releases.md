@@ -12,7 +12,7 @@ The figures below were measured once, on a lab database of 1.1 million jobs (one
 
 ### Dashboard: large-table reads
 
-- **SQL Server: the batch list and a batch's children read the parent index alone.** It now carries each child's `Kind`; before, SQL Server joined it to another job index to find each child's kind, which read about a million index rows even for a small batch. Measured: the batch list 16 to 21 times faster, a 100-child batch's counts, child states and children list 24 to 81 times faster, a 100,000-child batch's 1.5 to 3.5 times faster.
+- **SQL Server: the batch list and a batch's children read the parent index alone.** It now carries each child's `Kind`; before, SQL Server joined it to another job index to find each child's kind, which read about a million index rows even for a small batch. Measured, as the median of seven runs of the database's own execution time: the batch list 16 to 17 times faster, a 100,000-child batch's counts, child states and children list 1.5 to 3.1 times faster. A 100-child batch's reads take under a millisecond after the change, below what SQL Server's timing resolves, so they were timed at the client: 24 to 81 times faster. At the client the batch list was 20 to 21 times faster and the 100,000-child batch 1.5 to 3.5 times.
 - **PostgreSQL: no change.** The same index with `Kind` included was measured there and left out: at best 3 times faster, two reads slower, and the index 4 to 7 times larger.
 - **Finished lists ordered by finish time** (Completed, Failed, Deleted, failed jobs of a type, up to 10,000 jobs): on SQL Server the latest-finish lookup read the job log twice for every job of the list; it reads it once. Measured on the 10,000-job Deleted list: about 45% fewer logical reads and about 1.3 times faster on SQL Server; no change on PostgreSQL. The order is unchanged.
 
@@ -38,6 +38,8 @@ To run it by hand instead, with the default names and no naming convention:
 CREATE INDEX [IX_Job_ParentJobId_CurrentState] ON [warp].[Job] ([ParentJobId], [CurrentState]) INCLUDE ([Kind]) WHERE "ParentJobId" IS NOT NULL WITH (DROP_EXISTING = ON, ONLINE = ON);
 ```
 
+`ONLINE = ON` needs Enterprise or Developer edition, Azure SQL Database or Managed Instance. On other editions remove it (`WITH (DROP_EXISTING = ON)`) and run the statement in a quiet window: writes to the job table wait for the build.
+
 Then keep the generated migration (so the model snapshot matches) with its `Up` emptied, or mark it applied. The build is one command under the migration's command timeout (30 seconds by default): raise it for the run on a large table. A filtered index needs `QUOTED_IDENTIFIER ON` (see the 8.0 upgrade).
 
 ### Optional indexes
@@ -49,7 +51,7 @@ Two indexes help some large installations and cost every installation that has t
 
 ### API (additive)
 
-- `WarpJobIndex.IncludedColumns`: the columns an index carries beside its key on SQL Server, read from the model by `WarpJobIndexes.FindPartial`. The SQL Server `RecreateWarpJobIndexesOnline` builds them.
+- `WarpJobIndex.IncludedColumns`: the columns Warp's definition of an index carries beside its key on SQL Server, as `WarpJobIndexes.FindPartial` gives them in the model's column names. The SQL Server `RecreateWarpJobIndexesOnline` builds them, whether it is handed a migration's `TargetModel` or `context.Model`.
 
 ## 10.1.0
 

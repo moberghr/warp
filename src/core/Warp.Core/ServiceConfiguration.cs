@@ -740,7 +740,7 @@ public static class ServiceConfiguration
         // SQL Server joined the parent index to the listing index to find each child's Kind. SQL Server only, by its own
         // annotation set by name (Core references no provider); PostgreSQL and SQLite ignore it. Not on PostgreSQL:
         // measured, its reads gained 3x at best, two got slower, and the index lost its deduplication (rule 6.15).
-        // WarpJobIndexes reads it back for the SQL Server RecreateWarpJobIndexesOnline.
+        // The included property list is WarpJobIndexes' definition, which RecreateWarpJobIndexesOnline reads directly.
         job.HasIndex(p => new { p.ParentJobId, p.CurrentState })
             .HasAnnotation(WarpJobIndexes.SqlServerIncludeAnnotation, WarpJobIndexes.ParentIndexIncluded);
 
@@ -947,9 +947,10 @@ public static class ServiceConfiguration
         //      reports, retries).
         jobLog.HasIndex(p => new { p.JobId, p.EventType, p.Timestamp });
 
+        jobLog.Metadata.SetSchema(schema);
+
         // No (WorkerId, Timestamp) index for the worker log page: every job would write to it, for one dashboard
         // read (rule 6.15). It is an optional, documented index (operations/optional-indexes.md).
-        jobLog.Metadata.SetSchema(schema);
     }
 
     private static void AddStatisticEntity(ModelBuilder modelBuilder, string? schema)
