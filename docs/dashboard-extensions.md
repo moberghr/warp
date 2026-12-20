@@ -55,6 +55,7 @@ Extensions don't bundle React or UI components. The host SPA exposes shared depe
 - `window.Warp.ReactDOM` — ReactDOM
 - `window.Warp.api` — Pre-configured Axios instance (base URL, auth cookie)
 - `window.Warp.components` — shadcn/ui components (Card, Button, Badge, etc.)
+- `window.Warp.format` — the dashboard's two duration formats: `formatMs(ms)` for measured durations (`"3.4s"`, `"2m 5s"`) and `formatInterval(seconds)` for configured ones such as retry delays or schedules (`"15s"`, `"5m"`, `"6h"`)
 
 ## Building a UI Extension
 
