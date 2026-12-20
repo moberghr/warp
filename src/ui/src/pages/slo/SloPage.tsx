@@ -201,10 +201,10 @@ function ObjectiveRow({
       <td className="px-4 py-3"><SloStatePill state={o.state} enabled={o.enabled} /></td>
       <td className="px-4 py-3 text-right whitespace-nowrap">
         {o.state === SloState.Breaching && (
-          <button type="button" onClick={onAck} className="text-xs text-amber-600 hover:underline mr-3">Ack 1h</button>
+          <button type="button" onClick={onAck} className="text-xs text-amber-600 dark:text-amber-400 hover:underline mr-3">Ack 1h</button>
         )}
-        <button type="button" onClick={onEdit} className="text-xs text-gray-600 hover:underline mr-3">Edit</button>
-        <button type="button" onClick={onDelete} className="text-xs text-red-600 hover:underline">Delete</button>
+        <button type="button" onClick={onEdit} className="text-xs text-primary hover:underline mr-3">Edit</button>
+        <button type="button" onClick={onDelete} className="text-xs text-destructive hover:underline">Delete</button>
       </td>
     </tr>
   );
@@ -348,7 +348,7 @@ function ObjectiveForm({
         {clientError && <p className="mt-4 text-xs text-amber-600">{clientError}</p>}
         {serverError && <p role="alert" className="mt-2 text-sm text-red-600">{serverError}</p>}
         <div className="flex justify-end gap-2 mt-6">
-          <button type="button" onClick={onCancel} className="px-4 py-2 rounded-lg text-sm text-gray-600 hover:bg-gray-100 dark:hover:bg-gray-800">Cancel</button>
+          <button type="button" onClick={onCancel} className="px-4 py-2 rounded-lg text-sm text-muted-foreground hover:text-foreground hover:bg-gray-100 dark:hover:bg-gray-800">Cancel</button>
           <button type="button" onClick={onSave} disabled={saveDisabled} className="px-4 py-2 rounded-lg bg-blue-600 text-white text-sm font-medium hover:bg-blue-700 disabled:opacity-50">
             {saving ? 'Saving…' : 'Save'}
           </button>

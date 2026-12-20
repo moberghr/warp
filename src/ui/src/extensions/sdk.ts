@@ -9,6 +9,7 @@ import api from '@/api/client';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription, CardFooter } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
+import { formatInterval, formatMs } from '@/utils/format';
 
 declare global {
   interface Window {
@@ -30,6 +31,11 @@ export interface WarpSDK {
     Button: typeof Button;
     Badge: typeof Badge;
   };
+  /** The dashboard's two duration formats, so an extension prints durations the way its pages do. */
+  format: {
+    formatMs: typeof formatMs;
+    formatInterval: typeof formatInterval;
+  };
 }
 
 export function initSDK(): void {
@@ -47,5 +53,6 @@ export function initSDK(): void {
       Button,
       Badge,
     },
+    format: { formatMs, formatInterval },
   };
 }

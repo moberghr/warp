@@ -42,6 +42,8 @@ export default function BackgroundServiceDetail() {
 
   // Track highest seen log id for incremental polling
   const maxLogIdRef = useRef<number>(0);
+  // Bumped when a filter resets the tail, so a read started under the old filter is dropped when it lands
+  const logGenerationRef = useRef<number>(0);
 
   const fetchDetail = useCallback(async () => {
     if (!decodedName) {
@@ -93,14 +95,16 @@ export default function BackgroundServiceDetail() {
         opts.fromId = maxLogIdRef.current;
       }
 
+      const generation = logGenerationRef.current;
       const newLogs = await api.getBackgroundServiceLogs(decodedName, opts);
-      if (newLogs.length > 0) {
-        const newMax = Math.max(...newLogs.map(l => l.id));
-        maxLogIdRef.current = newMax;
-        // Prepend new logs (they are newer — API returns newest-first when no fromId;
-        // with fromId it returns rows with id > fromId, also newest-first)
-        setLogs(prev => [...newLogs, ...prev].slice(0, 500));
+      if (generation !== logGenerationRef.current || newLogs.length === 0) {
+        return;
       }
+
+      maxLogIdRef.current = Math.max(maxLogIdRef.current, ...newLogs.map(l => l.id));
+      // Reads overlap (the mount read and StrictMode's second one, or a poll fired while a slow read is
+      // still out), so two can carry the same rows: merge by id rather than prepend blindly.
+      setLogs(prev => mergeNewerLogs(prev, newLogs));
     } catch {
       // Non-critical — log polling failures are silent
     }
@@ -109,12 +113,14 @@ export default function BackgroundServiceDetail() {
   // Reset log cursor when filters change so we re-fetch from scratch
   const handleSourceFilterChange = (val: BackgroundServiceLogSource | 0) => {
     maxLogIdRef.current = 0;
+    logGenerationRef.current++;
     setLogs([]);
     setSourceFilter(val);
   };
 
   const handleLevelFilterChange = (val: LogLevel | -1) => {
     maxLogIdRef.current = 0;
+    logGenerationRef.current++;
     setLogs([]);
     setLevelFilter(val);
   };
@@ -347,6 +353,17 @@ function InstancePanel({ instance }: { instance: BackgroundServiceInstance }) {
       )}
     </div>
   );
+}
+
+/** Adds the rows of `incoming` not already shown, keeping the tail newest-first and at most 500 rows. */
+function mergeNewerLogs(prev: BackgroundServiceLogDto[], incoming: BackgroundServiceLogDto[]): BackgroundServiceLogDto[] {
+  const shown = new Set(prev.map(l => l.id));
+  const fresh = incoming.filter(l => !shown.has(l.id));
+  if (fresh.length === 0) {
+    return prev;
+  }
+
+  return [...fresh, ...prev].sort((a, b) => b.id - a.id).slice(0, 500);
 }
 
 function LogRow({ log }: { log: BackgroundServiceLogDto }) {

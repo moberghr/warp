@@ -7,7 +7,7 @@
  * Uses window.Warp SDK — no bundled React or component library.
  */
 
-const { React, ReactDOM, api, components } = window.Warp;
+const { React, ReactDOM, api, components, format } = window.Warp;
 const { createElement: h, useState, useEffect } = React;
 const { Card, CardContent, CardHeader, CardTitle } = components;
 
@@ -90,12 +90,12 @@ function RetryCard(props) {
         retryDelays && retryDelays.length > 0 &&
           h('div', null,
             h('span', { className: 'text-muted-foreground' }, 'Delays: '),
-            retryDelays.map(function (d) { return d + 's'; }).join(', ')
+            retryDelays.map(format.formatInterval).join(', ')
           ),
         retriedTimes > 0 && retryDelays && retryDelays.length > 0 &&
           h('div', null,
             h('span', { className: 'text-muted-foreground' }, 'Next delay: '),
-            (retryDelays[Math.min(retriedTimes, retryDelays.length - 1)] || retryDelays[retryDelays.length - 1]) + 's'
+            format.formatInterval(retryDelays[Math.min(retriedTimes, retryDelays.length - 1)] || retryDelays[retryDelays.length - 1])
           )
       )
     )

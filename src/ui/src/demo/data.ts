@@ -209,27 +209,34 @@ function makeProgress(
 // in demo (see startRealtimeFeed / isDemoMode), so totalSucceeded/totalFailed never need
 // to advance — keeping them constant stops the chart's Current/Avg/Peak from drifting.
 export function getDashboardStats(): DashboardStatistics {
+  // The state counts are counted from the demo's own rows, so each sidebar count is the number of rows its list
+  // pages through; only the all-time counters below run ahead of them, as they do on a real deployment.
+  const messagesIn = (state: number) => messagesAll.filter((m) => m.currentState === state).length;
+  const batchesIn = (state: number) => batchesAll.filter((b) => b.currentState === state).length;
+  const total = enqueuedJobs.length + scheduledJobs.length + completedJobs.length + failedJobs.length
+    + processingJobs.length + awaitingJobs.length + deletedJobs.length;
+
   return {
-    total: 15847,
-    pending: 23,
-    scheduled: 12,
-    created: 23,
-    completed: 15692,
-    failed: 47,
-    processing: 8,
+    total,
+    pending: enqueuedJobs.length,
+    scheduled: scheduledJobs.length,
+    created: enqueuedJobs.length,
+    completed: completedJobs.length,
+    failed: failedJobs.length,
+    processing: processingJobs.length,
     servers: 2,
-    awaiting: 3,
-    deleted: 62,
-    batchesProcessing: 5,
-    batchesAwaiting: 2,
-    batchesDeleted: 1,
-    batchesCompleted: 23,
-    batchesFailed: 3,
-    messagesEnqueued: 5,
-    messagesProcessing: 3,
-    messagesCompleted: 143,
-    messagesFailed: 5,
-    messages: 156,
+    awaiting: awaitingJobs.length,
+    deleted: deletedJobs.length,
+    batchesProcessing: batchesIn(State.Processing),
+    batchesAwaiting: batchesIn(State.Awaiting),
+    batchesDeleted: batchesIn(State.Deleted),
+    batchesCompleted: batchesIn(State.Completed),
+    batchesFailed: batchesIn(State.Failed),
+    messagesEnqueued: messagesIn(State.Enqueued),
+    messagesProcessing: messagesIn(State.Processing),
+    messagesCompleted: messagesIn(State.Completed),
+    messagesFailed: messagesIn(State.Failed),
+    messages: messagesAll.length,
     // The all-time outcome counters run well ahead of the retained state counts above (completed/deleted rows
     // expire after JobExpirationTimeout; the counters never go down), as on any deployment older than its
     // retention period, so the Completed/Deleted sidebar badges (all time) and the lists' "N total" (retained) read
@@ -242,7 +249,7 @@ export function getDashboardStats(): DashboardStatistics {
     endpointRecordsDropped: 0,
     clientRecordsDropped: 0,
     bridgeRecordsDropped: 0,
-    batches: 34,
+    batches: batchesAll.length,
     // Mirrors the exact shape DashboardStatsService.GetSafeDatabaseConnection builds
     // ("{provider}: Host: {host}, DB: {db}") rather than a bare provider name, so the
     // footer in demo mode reads like a real deployment's does.
@@ -772,7 +779,7 @@ export const processingJobs: JobModel[] = [
 
 
 export const scheduledJobs = Array.from({ length: 12 }, (_, i) =>
-  makeJob(i, State.Enqueued, 120 + i * 30, true),
+  makeJob(i, State.Scheduled, 120 + i * 30, true),
 );
 
 // Retrying is a filter over Scheduled + Enqueued, so these are deliberately drawn from the same
@@ -1473,15 +1480,8 @@ const batchChildJobs: JobModel[] = Array.from({ length: 25 }, (_, i) => ({
   handlerType: 'Acme.Shipping.ShipItemHandler',
 }));
 
-export const batchJobCounts: Record<string, number> = {
-  enqueued: 2,
-  processing: 4,
-  completed: 18,
-  failed: 1,
-  awaiting: 0,
-  deleted: 0,
-  scheduled: 0,
-};
+// Counted from the rows, so the state tabs' counts are the rows each tab pages through.
+export const batchJobCounts: Record<string, number> = countChildrenByState(batchChildJobs);
 
 // Children in one state, by its slug as the sidebar sends it (the server takes any declared state name). An
 // unknown state answers nothing, as the server refuses it, rather than every child.
@@ -1489,6 +1489,12 @@ export function childrenInState(children: JobModel[], state: string): JobModel[]
   const s = STATE_ORDER.find((x) => STATE_META[x].slug === state.toLowerCase());
 
   return s == null ? [] : children.filter((j) => j.currentState === s);
+}
+
+function countChildrenByState(children: JobModel[]): Record<string, number> {
+  const slugs = ['enqueued', 'processing', 'completed', 'failed', 'awaiting', 'deleted', 'scheduled'];
+
+  return Object.fromEntries(slugs.map((slug) => [slug, childrenInState(children, slug).length]));
 }
 
 export function getBatchChildren(state?: string): JobModel[] {
@@ -1552,15 +1558,7 @@ const messageChildJobs: JobModel[] = Array.from({ length: 4 }, (_, i) => ({
       : 'Acme.Notifications.NotifyCustomerHandler',
 }));
 
-export const messageJobCounts: Record<string, number> = {
-  enqueued: 0,
-  processing: 1,
-  completed: 3,
-  failed: 0,
-  awaiting: 0,
-  deleted: 0,
-  scheduled: 0,
-};
+export const messageJobCounts: Record<string, number> = countChildrenByState(messageChildJobs);
 
 export function getMessageChildren(state?: string): JobModel[] {
   if (!state) {
