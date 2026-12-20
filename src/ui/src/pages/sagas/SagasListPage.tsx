@@ -10,6 +10,7 @@ import { usePersistedPageSize } from '@/hooks/usePersistedPageSize';
 import { useSagasList, useSagaTypes, useSagaStats } from '@/api/hooks/useSagas';
 import type { SagaListItem } from '@/types';
 import { PageHeading } from '@/components/PageHeading';
+import { shortType } from '@/utils/format';
 
 export default function SagasListPage() {
   const [typeFilter, setTypeFilter] = useState<string>('');
@@ -29,7 +30,7 @@ export default function SagasListPage() {
       {
         accessorKey: 'type',
         header: 'Type',
-        cell: ({ row }) => <span className="font-medium">{shortName(row.original.type)}</span>,
+        cell: ({ row }) => <span className="font-medium">{shortType(row.original.type)}</span>,
       },
       {
         accessorKey: 'correlationKey',
@@ -118,7 +119,7 @@ export default function SagasListPage() {
           <option value="">All types</option>
           {types.map((t) => (
             <option key={t} value={t}>
-              {shortName(t)}
+              {shortType(t)}
             </option>
           ))}
         </select>
@@ -151,8 +152,3 @@ export default function SagasListPage() {
   );
 }
 
-function shortName(assemblyQualifiedName: string): string {
-  const typeName = assemblyQualifiedName.split(',')[0];
-
-  return typeName.split('.').pop() ?? typeName;
-}

@@ -8,6 +8,7 @@ import { ServiceScope } from '@/types/backgroundServices';
 import type { BackgroundServiceListItem } from '@/types/backgroundServices';
 import { PageHeading } from '@/components/PageHeading';
 import { Hint } from '@/components/ui/tooltip';
+import { shortType } from '@/utils/format';
 
 export default function BackgroundServicesList() {
   const navigate = useNavigate();
@@ -59,7 +60,7 @@ export default function BackgroundServicesList() {
         cell: ({ row }) =>
           row.original.lastErrorType ? (
             <span className="text-red-600 dark:text-red-400 font-mono text-xs">
-              {shortTypeName(row.original.lastErrorType)}
+              {shortType(row.original.lastErrorType)}
             </span>
           ) : (
             <span className="text-muted-foreground">—</span>
@@ -137,8 +138,3 @@ function StatusSummary({ item }: { item: BackgroundServiceListItem }) {
   );
 }
 
-function shortTypeName(fullName: string): string {
-  const withoutAssembly = fullName.split(',')[0].trim();
-
-  return withoutAssembly.split('.').pop() ?? fullName;
-}

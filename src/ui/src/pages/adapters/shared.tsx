@@ -18,19 +18,8 @@ export function formatPercent(rate: number): string {
   return `${pct < 1 ? pct.toFixed(1) : pct.toFixed(pct < 10 ? 1 : 0)}%`;
 }
 
-export function formatMs(ms: number): string {
-  if (ms <= 0) {
-    return '—';
-  }
-  if (ms < 1) {
-    return '<1 ms';
-  }
-  if (ms < 1000) {
-    return `${Math.round(ms)} ms`;
-  }
-
-  return `${(ms / 1000).toFixed(2)} s`;
-}
+// Re-exported so the adapter, endpoint and webhook pages keep one import; zero reads "—" (no calls).
+export { formatPositiveMs as formatMs } from '@/utils/format';
 
 export type AdapterHealth = 'healthy' | 'degraded' | 'unhealthy' | 'idle';
 

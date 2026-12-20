@@ -11,6 +11,7 @@ import { useRealtimeRefetch } from '@/hooks/useRealtimeRefetch';
 import type { SagaDetail, SagaActivityResponse } from '@/types';
 import * as api from '@/api';
 import { Hint } from '@/components/ui/tooltip';
+import { shortType } from '@/utils/format';
 
 export default function SagaDetailPage() {
   const { id } = useParams<{ id: string }>();
@@ -92,7 +93,7 @@ export default function SagaDetailPage() {
       <div className="flex items-center justify-between mb-4">
         <div>
           <Link to="/sagas" className="text-sm text-muted-foreground hover:underline">← Sagas</Link>
-          <h1 className="text-2xl font-bold">{shortName(saga.type)} <span className="font-mono text-base text-muted-foreground">/ {saga.correlationKey}</span></h1>
+          <h1 className="text-2xl font-bold">{shortType(saga.type)} <span className="font-mono text-base text-muted-foreground">/ {saga.correlationKey}</span></h1>
         </div>
         <Button variant="destructive" size="sm" onClick={() => setShowConfirm(true)}>
           Force complete
@@ -200,11 +201,6 @@ export default function SagaDetailPage() {
       )}
     </div>
   );
-}
-
-function shortName(assemblyQualifiedName: string): string {
-  const typeName = assemblyQualifiedName.split(',')[0];
-  return typeName.split('.').pop() ?? typeName;
 }
 
 function prettyJson(json: string): string {

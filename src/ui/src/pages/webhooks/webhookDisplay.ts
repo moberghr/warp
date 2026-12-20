@@ -43,24 +43,6 @@ export const endpointStateStyles: Record<WebhookEndpointState, { label: string; 
   [WebhookEndpointState.Failing]: { label: 'Failing', cls: 'bg-red-100 text-red-800 dark:bg-red-900/30 dark:text-red-400' },
 };
 
-/** A send-to-delivered duration: ms below a second, then seconds, minutes, hours. */
-export function formatDeliveryDuration(ms: number | null | undefined): string {
-  if (ms == null || !Number.isFinite(ms)) {
-    return '—';
-  }
-  if (ms < 1000) {
-    return `${Math.round(ms)} ms`;
-  }
-  if (ms < 60_000) {
-    return `${(ms / 1000).toFixed(1)} s`;
-  }
-  if (ms < 3_600_000) {
-    return `${(ms / 60_000).toFixed(1)} min`;
-  }
-
-  return `${(ms / 3_600_000).toFixed(1)} h`;
-}
-
 export function formatSuccessRate(rate: number | null | undefined): string {
   return rate == null || !Number.isFinite(rate) ? '—' : `${(rate * 100).toFixed(1)}%`;
 }

@@ -134,14 +134,6 @@ export function formatRate(rate: number | null): string {
   return `${(rate * 100).toFixed(rate < 0.1 ? 1 : 0)}%`;
 }
 
-export function formatMs(ms: number | null): string {
-  if (ms === null) return '–';
-  if (ms >= 60_000) return `${(ms / 60_000).toFixed(1)} min`;
-  if (ms >= 1000) return `${(ms / 1000).toFixed(1)} s`;
-
-  return `${Math.round(ms)} ms`;
-}
-
 /** Mirrors TopologyPostProcess.EdgeKey: two job types can be linked by two kinds of edge (published, continuation). */
 export function edgeKey(edge: Pick<TopologyEdge, 'source' | 'target' | 'kind'>): string {
   return `${edge.source}->${edge.target}:${edge.kind}`;

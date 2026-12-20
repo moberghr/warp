@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { WebhookFailureReason } from '@/types/webhooks';
-import { cancellableCount, formatDeliveryDuration, formatSuccessRate, lastResultLabel } from './webhookDisplay';
+import { cancellableCount, formatSuccessRate, lastResultLabel } from './webhookDisplay';
 
 describe('lastResultLabel', () => {
   it.each([
@@ -16,18 +16,6 @@ describe('lastResultLabel', () => {
     [null, null, null],
   ] as const)('status %s, reason %s → %s', (status, reason, expected) => {
     expect(lastResultLabel(status, reason)).toBe(expected);
-  });
-});
-
-describe('formatDeliveryDuration', () => {
-  it.each([
-    [null, '—'],
-    [420, '420 ms'],
-    [2500, '2.5 s'],
-    [90_000, '1.5 min'],
-    [5_400_000, '1.5 h'],
-  ] as const)('%s → %s', (ms, expected) => {
-    expect(formatDeliveryDuration(ms)).toBe(expected);
   });
 });
 

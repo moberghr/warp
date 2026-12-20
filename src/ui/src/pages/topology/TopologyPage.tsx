@@ -32,7 +32,7 @@ import {
   Zap,
 } from 'lucide-react';
 import * as api from '@/api';
-import { DASHBOARD_LOCALE } from '@/utils/format';
+import { DASHBOARD_LOCALE, formatMs } from '@/utils/format';
 import { LoadingState, ErrorState } from '@/components/PageState';
 import { Card, CardContent } from '@/components/ui/card';
 import {
@@ -44,7 +44,6 @@ import {
   edgeWidth,
   errorTone,
   formatCount,
-  formatMs,
   formatRate,
   limitsOf,
   nodeLink,

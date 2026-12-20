@@ -11,7 +11,8 @@ import * as api from '@/api';
 import type { WebhookDeliveryListItem, WebhookDeliveryFilter, WebhookGroupModel } from '@/types/webhooks';
 import { DASHBOARD_LOCALE } from '@/utils/format';
 import { EndpointActions, EndpointHealthBadge, LastResult, WebhookStatusPill } from './WebhookBadges';
-import { formatDeliveryDuration, formatSuccessRate } from './webhookDisplay';
+import { formatSuccessRate } from './webhookDisplay';
+import { formatMs } from '@/utils/format';
 import { queryKeys, WEBHOOK_STATS_STALE_MS } from '@/lib/queryClient';
 
 const PAGE_SIZE = 20;
@@ -196,7 +197,7 @@ function EndpointHealthSummary({ group }: { group: WebhookGroupModel }) {
         <Figure label="Last failure">{group.lastFailureAt ? <RelativeTime date={group.lastFailureAt} /> : '—'}</Figure>
         <Figure label="Parked">{group.parked.toLocaleString(DASHBOARD_LOCALE)}</Figure>
         <Figure label="Success rate (24h)">{formatSuccessRate(group.successRate)}</Figure>
-        <Figure label="p95 send → delivered (24h)">{formatDeliveryDuration(group.p95DeliveryMs)}</Figure>
+        <Figure label="p95 send → delivered (24h)">{formatMs(group.p95DeliveryMs)}</Figure>
       </CardContent>
     </Card>
   );

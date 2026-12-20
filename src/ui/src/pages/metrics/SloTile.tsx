@@ -3,12 +3,12 @@
 // was last evaluated — linking to the SLO page. A tile whose objective was deleted says so and offers to remove it.
 import { Link } from 'react-router-dom';
 import { SloStatePill } from '@/pages/slo/shared';
-import { DASHBOARD_LOCALE } from '@/utils/format';
+import { formatDateTimeSecond } from '@/utils/format';
 import type { MetricBoardTileResult } from '@/types/metricBoard';
 import { tileState, tileStatusClass } from './boardModel';
 import { sloTileView } from './sloTileModel';
 
-const formatInstant = (iso: string) => new Date(iso).toLocaleString(DASHBOARD_LOCALE);
+const formatInstant = (iso: string) => formatDateTimeSecond(iso);
 
 export function SloTileCard({
   result,

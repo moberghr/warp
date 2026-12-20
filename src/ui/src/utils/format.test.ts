@@ -1,11 +1,11 @@
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import {
   shortType, shortId, stateName, formatBytes,
-  formatRelativeTime, formatDateTime, formatDateTimeExact, formatDateTimeMinute, formatDateTimeSecond,
+  formatRelativeTime, formatDateTimeExact, formatDateTimeMinute, formatDateTimeSecond,
   absoluteLabel, DASHBOARD_LOCALE,
   formatCountdown, countdownPhase, formatDurationRough, DUE_GRACE_MS,
   stateColor,
-  httpStatusName,
+  httpStatusName, formatMs, formatPositiveMs, STATE_META,
 } from './format';
 import { State } from '@/types';
 
@@ -95,11 +95,13 @@ describe('formatBytes', () => {
 describe('date formatters', () => {
   afterEach(() => vi.useRealTimers());
 
-  it('formatDateTime / formatDateTimeExact render the yyyy-MM-dd HH:mm:ss.SSS shape', () => {
+  it('formatDateTimeExact renders the yyyy-MM-dd HH:mm:ss.SSS shape in local time', () => {
     // Zone-dependent value → assert the shape, not the exact local time (CI vs local zone differ).
     const shape = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3}$/;
-    expect(formatDateTime('2026-01-02T03:04:05.678Z')).toMatch(shape);
-    expect(formatDateTimeExact('2026-01-02T03:04:05.678Z')).toMatch(shape);
+    const instant = new Date('2026-01-02T03:04:05.678Z');
+    expect(formatDateTimeExact(instant.toISOString())).toMatch(shape);
+    // Local, not UTC: the hour is the viewer's, like every other timestamp on the dashboard.
+    expect(formatDateTimeExact(instant.toISOString()).slice(11, 13)).toBe(String(instant.getHours()).padStart(2, '0'));
   });
 
   it('formatRelativeTime renders English regardless of the host locale', () => {
@@ -209,6 +211,30 @@ describe('locale pinning', () => {
   });
 });
 
+describe('formatMs', () => {
+  it.each([
+    [null, '—'],
+    [undefined, '—'],
+    [Number.NaN, '—'],
+    [0, '0ms'],
+    [0.4, '<1ms'],
+    [420, '420ms'],
+    [999.6, '1.0s'],
+    [1_140, '1.1s'],
+    [59_960, '1m 0s'],
+    [90_000, '1m 30s'],
+    [3_599_500, '1h 0m'],
+    [5_400_000, '1h 30m'],
+  ] as const)('%s → %s', (ms, expected) => {
+    expect(formatMs(ms)).toBe(expected);
+  });
+
+  it('reads zero as no samples where asked to', () => {
+    expect(formatPositiveMs(0)).toBe('—');
+    expect(formatPositiveMs(420)).toBe('420ms');
+  });
+});
+
 describe('formatDurationRough', () => {
   it('picks the largest whole unit and pluralises it', () => {
     expect(formatDurationRough(1_000)).toBe('1 second');
@@ -267,5 +293,14 @@ describe('formatRelativeTime', () => {
     const base = Date.UTC(2026, 4, 25, 11, 0, 0);
     expect(formatRelativeTime(new Date(base - 300_000).toISOString(), base)).toBe('5 minutes ago');
     expect(formatRelativeTime(new Date(base + 600_000).toISOString(), base)).toBe('in 10 minutes');
+  });
+});
+
+describe('STATE_META', () => {
+  it('has a row for every state, its slug the lower-cased name the API returns for child counts', () => {
+    for (const [name, value] of Object.entries(State)) {
+      expect(STATE_META[value as State].slug).toBe(name.toLowerCase());
+      expect(stateName(value as State)).toBe(name);
+    }
   });
 });

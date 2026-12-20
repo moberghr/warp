@@ -5,7 +5,7 @@ import { AnnotationPanel } from '@/pages/metrics/AnnotationPanel';
 import { AddToBoardButton } from '@/pages/metrics/AddToBoardButton';
 import { SloKind, SloKindLabel, SloState, isMetricKind, type SloObjective } from '@/types/slo';
 import { SloStatePill } from './shared';
-import { DASHBOARD_LOCALE } from '@/utils/format';
+import { formatDateTimeSecond } from '@/utils/format';
 import { baselineLabel, describeMetricKind } from './sloForm';
 import { errorMessage } from '@/lib/apiError';
 import { formatBudget, formatObserved, formatTarget, sloValueDisplay } from './sloDisplay';
@@ -109,8 +109,8 @@ export default function SloDetailPage() {
 
       <div className="mt-6 text-xs text-gray-500 space-y-1">
         <div>Window: {Math.round(o.windowSeconds / 60)} min · fast-burn window: {Math.max(5, Math.round(o.windowSeconds / 12 / 60))} min</div>
-        {o.lastEvaluatedAt && <div>Last evaluated: {new Date(o.lastEvaluatedAt).toLocaleString(DASHBOARD_LOCALE)}</div>}
-        {o.acknowledgedUntil && <div>Acknowledged until: {new Date(o.acknowledgedUntil).toLocaleString(DASHBOARD_LOCALE)}</div>}
+        {o.lastEvaluatedAt && <div>Last evaluated: {formatDateTimeSecond(o.lastEvaluatedAt)}</div>}
+        {o.acknowledgedUntil && <div>Acknowledged until: {formatDateTimeSecond(o.acknowledgedUntil)}</div>}
         {isThreshold(o.kind) && <div>Latency/depth objectives compare the windowed observed value to the target (lower is better).</div>}
         {isMetricKind(o.kind) && <div>{describeMetricKind(o.kind)}</div>}
       </div>

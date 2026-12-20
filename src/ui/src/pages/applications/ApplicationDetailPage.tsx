@@ -28,7 +28,7 @@ import { errorMessage } from '@/lib/apiError';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { RelativeTime } from '@/components/RelativeTime';
 import { encodeAppId } from '@/types/applications';
-import { DASHBOARD_LOCALE } from '@/utils/format';
+import { DASHBOARD_LOCALE, formatDateTimeSecond } from '@/utils/format';
 import { INSTANCE_ROSTER_POLL_MS, queryKeys } from '@/lib/queryClient';
 import { useLiveInstanceCount } from '@/hooks/useTicking';
 
@@ -216,7 +216,7 @@ function DeploysTable({ deploys }: { deploys: DeployRow[] }) {
             </TableCell>
             <TableCell className="hidden sm:table-cell text-sm text-muted-foreground">{x.environment ?? '—'}</TableCell>
             <TableCell className="hidden md:table-cell text-sm text-muted-foreground">{x.instanceName ?? x.instanceId}</TableCell>
-            <TableCell className="text-sm text-muted-foreground" title={new Date(x.firstSeenAt).toLocaleString(DASHBOARD_LOCALE)}>
+            <TableCell className="text-sm text-muted-foreground" title={formatDateTimeSecond(x.firstSeenAt)}>
               <RelativeTime date={x.firstSeenAt} />
             </TableCell>
           </TableRow>

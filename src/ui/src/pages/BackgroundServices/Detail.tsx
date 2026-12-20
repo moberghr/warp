@@ -23,6 +23,7 @@ import type {
 import type { GetBackgroundServiceLogsOptions } from '@/api/backgroundServices';
 import * as api from '@/api';
 import { Hint } from '@/components/ui/tooltip';
+import { formatDateTimeExact } from '@/utils/format';
 
 export default function BackgroundServiceDetail() {
   const { name } = useParams<{ name: string }>();
@@ -359,7 +360,7 @@ function LogRow({ log }: { log: BackgroundServiceLogDto }) {
         onClick={hasException ? () => setExpanded(!expanded) : undefined}
       >
         <TableCell className="text-xs text-muted-foreground whitespace-nowrap">
-          {formatTs(log.timestamp)}
+          {formatDateTimeExact(log.timestamp)}
         </TableCell>
         <Hint text={log.serverId}>
           <TableCell className="text-xs text-muted-foreground truncate">
@@ -510,10 +511,3 @@ function shortServerId(serverId: string): string {
   return serverId.length > 8 ? serverId.substring(0, 8) + '…' : serverId;
 }
 
-function formatTs(iso: string): string {
-  try {
-    return new Date(iso).toISOString().replace('T', ' ').substring(0, 23);
-  } catch {
-    return iso;
-  }
-}

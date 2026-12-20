@@ -10,7 +10,7 @@ import { BridgeBadges, BridgeCard } from '@/components/BridgeCard';
 import { FilteredJobsTable } from '@/components/FilteredJobsTable';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { RelativeTime } from '@/components/RelativeTime';
-import { shortType, formatDateTime, shortId } from '@/utils/format';
+import { shortType, formatDateTimeExact, shortId, formatMs } from '@/utils/format';
 import { addonChips } from '@/lib/addonChips';
 import { LoadingState, ErrorState } from '@/components/PageState';
 import { useRealtimeRefetch } from '@/hooks/useRealtimeRefetch';
@@ -53,22 +53,13 @@ const eventColors: Record<string, { border: string; bg: string; text: string }> 
   Failed:    errorRowClasses,
 };
 
-function formatDuration(ms: number): string {
-  if (ms < 1) return '<1ms';
-  if (ms < 1000) return `${Math.round(ms)}ms`;
-  if (ms < 60000) return `${(ms / 1000).toFixed(1)}s`;
-  const mins = Math.floor(ms / 60000);
-  const secs = ((ms % 60000) / 1000).toFixed(0);
-  return `${mins}m ${secs}s`;
-}
-
 function getDuration(logs: JobLogModel[], currentIndex: number): string | null {
   const log = logs[currentIndex];
-  if (log.durationMs != null) return formatDuration(log.durationMs);
+  if (log.durationMs != null) return formatMs(log.durationMs);
   if (currentIndex >= logs.length - 1) return null;
   const current = new Date(logs[currentIndex].timestamp).getTime();
   const previous = new Date(logs[currentIndex + 1].timestamp).getTime();
-  return formatDuration(current - previous);
+  return formatMs(current - previous);
 }
 
 function formatJson(raw: string): string {
@@ -183,7 +174,7 @@ function HandlerOutput({ jobId, jobContext, state, live }: { jobId: string; jobC
                     log.level === 'Warning' ? 'text-yellow-600' :
                     'text-muted-foreground'
                   }`}>
-                    <span className="text-muted-foreground shrink-0">{formatDateTime(log.timestamp)}</span>
+                    <span className="text-muted-foreground shrink-0">{formatDateTimeExact(log.timestamp)}</span>
                     <span className="shrink-0 w-20">[{log.level}]</span>
                     <span className="break-all">{log.message}</span>
                   </div>

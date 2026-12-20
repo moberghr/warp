@@ -16,7 +16,8 @@ import { PageHeading } from '@/components/PageHeading';
 import { Hint } from '@/components/ui/tooltip';
 import { DASHBOARD_LOCALE } from '@/utils/format';
 import { EndpointActions, EndpointHealthBadge, LastResult, WebhookStatusPill } from './WebhookBadges';
-import { formatDeliveryDuration, formatSuccessRate } from './webhookDisplay';
+import { formatSuccessRate } from './webhookDisplay';
+import { formatMs } from '@/utils/format';
 
 const PAGE_SIZE = 20;
 
@@ -343,7 +344,7 @@ function EndpointHealthCard({ groups, onOpen }: { groups: WebhookGroupModel[] | 
                   <TableCell className="text-sm text-muted-foreground">{g.lastSuccessAt ? <RelativeTime date={g.lastSuccessAt} /> : <Dash />}</TableCell>
                   <TableCell className="text-sm text-muted-foreground">{g.lastFailureAt ? <RelativeTime date={g.lastFailureAt} /> : <Dash />}</TableCell>
                   <TableCell className="text-right tabular-nums">{formatSuccessRate(g.successRate)}</TableCell>
-                  <TableCell className="text-right tabular-nums">{formatDeliveryDuration(g.p95DeliveryMs)}</TableCell>
+                  <TableCell className="text-right tabular-nums">{formatMs(g.p95DeliveryMs)}</TableCell>
                   <TableCell className="text-right"><EndpointActions group={g} size="xs" /></TableCell>
                 </TableRow>
               ))
