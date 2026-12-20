@@ -43,7 +43,8 @@ public static class WarpMigrationBuilderExtensions
             var table = string.IsNullOrEmpty(index.Schema) ? Quote(index.Table) : $"{Quote(index.Schema)}.{Quote(index.Table)}";
             var columns = string.Join(", ", index.Columns.Select(Quote));
             var unique = index.IsUnique ? "UNIQUE " : string.Empty;
-            var create = $"CREATE {unique}INDEX {Quote(index.Name)} ON {table} ({columns}) WHERE {index.Filter} WITH (DROP_EXISTING = ";
+            var include = index.IncludedColumns.Count == 0 ? string.Empty : $" INCLUDE ({string.Join(", ", index.IncludedColumns.Select(Quote))})";
+            var create = $"CREATE {unique}INDEX {Quote(index.Name)} ON {table} ({columns}){include} WHERE {index.Filter} WITH (DROP_EXISTING = ";
 
             // Engine editions 3 (Enterprise, Developer, Evaluation), 5 (Azure SQL Database) and 8 (Managed
             // Instance) build indexes online; every other edition rejects ONLINE = ON, so it builds offline.

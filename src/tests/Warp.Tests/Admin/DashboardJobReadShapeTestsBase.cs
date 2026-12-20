@@ -1,8 +1,6 @@
 using System.Data.Common;
 using System.Text.RegularExpressions;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.EntityFrameworkCore.Diagnostics;
-using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.Extensions.Time.Testing;
 using Shouldly;
 using Warp.Core;
@@ -12,6 +10,7 @@ using Warp.Core.Enums;
 using Warp.Core.Models;
 using Warp.Core.Services;
 using Warp.Tests.Fixtures;
+using Warp.Tests.Helpers;
 
 namespace Warp.Tests.Admin;
 
@@ -89,6 +88,23 @@ public abstract class DashboardJobReadShapeTestsBase : IAsyncLifetime
 
         recorder.Statements.Count.ShouldBe(2);
         recorder.Statements.Count(x => MentionsJobLog(x.Sql)).ShouldBe(1, "the page orders by the latest terminal log row");
+    }
+
+    [TimedFact]
+    public async Task GetJobsList_FinishedListUpToTheLimit_PlanReadsTheJobLogOncePerJob()
+    {
+        // The finish time falls back to the create time. Written as COALESCE((subquery), CreateTime), SQL Server expands
+        // it to a CASE that names the subquery twice and probes the job_log index twice per job; the page's plan must
+        // reach job_log through one operator, on every database.
+        var first = NewJob(State.Completed, Noon);
+        await SaveAsync(first, NewJob(State.Completed, Noon.AddMinutes(1)));
+        await SaveLogsAsync([TerminalLog(first.Id, nameof(State.Completed), Noon.AddHours(1))]);
+
+        var recorder = await ObserveAsync(ctx => Queries(ctx, finishedOrderLimit: 2).GetJobsList(new BaseListRequest { Page = 0, PageSize = 20 }, State.Completed));
+
+        var page = recorder.Statements.Single(x => MentionsJobLog(x.Sql));
+        Regex.Count(page.Sql, @"job_?log\b", RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1)).ShouldBe(1, page.Sql);
+        (await JobLogAccessesInPlanAsync(page)).ShouldBe(1, page.Sql);
     }
 
     [TimedFact]
@@ -283,6 +299,24 @@ public abstract class DashboardJobReadShapeTestsBase : IAsyncLifetime
     }
 
     [TimedFact]
+    public async Task GetJobsList_UpToTheLimit_JobWithoutATerminalLogIsOrderedByItsCreateTime()
+    {
+        var finishedFirst = NewJob(State.Completed, Noon);
+        var noLog = NewJob(State.Completed, Noon.AddHours(2));
+        var finishedLast = NewJob(State.Completed, Noon.AddMinutes(1));
+        await SaveAsync(finishedFirst, noLog, finishedLast);
+        await SaveLogsAsync(
+        [
+            TerminalLog(finishedFirst.Id, nameof(State.Completed), Noon.AddHours(1)),
+            TerminalLog(finishedLast.Id, nameof(State.Completed), Noon.AddHours(3)),
+        ]);
+
+        var page = await Queries(_fixture.CreateContext(), finishedOrderLimit: 3).GetJobsList(new BaseListRequest { Page = 0, PageSize = 20 }, State.Completed);
+
+        page.Items.ConvertAll(x => x.Id).ShouldBe([finishedLast.Id, noLog.Id, finishedFirst.Id]);
+    }
+
+    [TimedFact]
     public async Task GetJobsList_PastTheLimit_PagesByCreateTimeDisjointAndComplete()
     {
         // Twelve completed jobs whose finish order is the reverse of their create order; the limit is five.
@@ -321,6 +355,30 @@ public abstract class DashboardJobReadShapeTestsBase : IAsyncLifetime
             ids.ShouldBe(jobs.Select(x => x.Id), ignoreOrder: true, $"limit {limit}");
             again.SelectMany(x => x.Items).Select(x => x.Id).ShouldBe(ids, $"limit {limit}: the same order on every read");
         }
+    }
+
+    [TimedFact]
+    public async Task GetJobsList_PastTheLimitWithOneCreateTime_OrdersTheTiedJobsById()
+    {
+        // Arrange: a batch's children share one create time. Past the limit the list is ordered by create time, then id.
+        await SaveAsync([.. Enumerable.Range(0, 12).Select(_ => NewJob(State.Completed, Noon)), NewJob(State.Completed, Noon.AddMinutes(-1))]);
+
+        // Act
+        await using var queries = _fixture.CreateContext();
+        var page = await Queries(queries, finishedOrderLimit: 5).GetJobsList(new BaseListRequest { Page = 1, PageSize = 5 }, State.Completed);
+
+        // Assert: create time, then id as the database orders ids, both descending, on every database.
+        await using var ctx = _fixture.CreateContext();
+        var expected = await ctx.Set<Job>()
+            .Where(x => x.Kind == JobKind.Job)
+            .Where(x => x.CurrentState == State.Completed)
+            .OrderByDescending(x => x.CreateTime)
+            .ThenByDescending(x => x.Id)
+            .Select(x => x.Id)
+            .Skip(5)
+            .Take(5)
+            .ToListAsync(Ct);
+        page.Items.ConvertAll(x => x.Id).ShouldBe(expected);
     }
 
     [TimedFact]
@@ -452,59 +510,32 @@ public abstract class DashboardJobReadShapeTestsBase : IAsyncLifetime
         return worker.Id;
     }
 
-    private async Task<CommandRecorder> ObserveAsync(Func<TestContext, Task> act)
+    // How many operators of the statement's plan read job_log.
+    private async Task<int> JobLogAccessesInPlanAsync(RecordedStatement statement)
     {
-        var recorder = new CommandRecorder();
-        var options = (DbContextOptions<TestContext>)_fixture.CreateContext().GetService<IDbContextOptions>();
-        await using var ctx = new TestContext(new DbContextOptionsBuilder<TestContext>(options).AddInterceptors(recorder).Options);
+        var (plan, provider) = await PlanAsync(statement);
+        var table = Regex.Escape(JobLogTable());
+        var pattern = provider switch
+        {
+            // One <Object Table="[JobLog]"> per operator that reads the table (an index seek or scan, a lookup).
+            PlanProvider.SqlServer => @"<Object [^>]*Table=""\[" + table + @"\]""",
+            PlanProvider.PostgreSql => @"""Relation Name"":\s*""" + table + @"""",
 
-        await act(ctx);
+            // "SEARCH j0 USING INDEX IX_JobLog_JobId_EventType_Timestamp (...)": the table or one of its indexes.
+            _ => @"^(SCAN|SEARCH) .*" + table,
+        };
 
-        return recorder;
+        return Regex.Count(plan, pattern, RegexOptions.Multiline, TimeSpan.FromSeconds(1));
     }
 
-    private sealed record Statement(string Sql, List<object?> Parameters);
-
-    private sealed class CommandRecorder : DbCommandInterceptor
+    private string JobLogTable()
     {
-        private readonly List<Statement> _statements = [];
+        using var ctx = _fixture.CreateContext();
 
-        public List<Statement> Statements
-        {
-            get
-            {
-                lock (_statements)
-                {
-                    return [.. _statements];
-                }
-            }
-        }
-
-        public override ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(DbCommand command, CommandEventData eventData, InterceptionResult<DbDataReader> result, CancellationToken cancellationToken = default)
-        {
-            Record(command);
-
-            return ValueTask.FromResult(result);
-        }
-
-        public override ValueTask<InterceptionResult<object>> ScalarExecutingAsync(DbCommand command, CommandEventData eventData, InterceptionResult<object> result, CancellationToken cancellationToken = default)
-        {
-            Record(command);
-
-            return ValueTask.FromResult(result);
-        }
-
-        private void Record(DbCommand command)
-        {
-            var parameters = command.Parameters
-                .Cast<DbParameter>()
-                .Select(x => x.Value)
-                .ToList();
-
-            lock (_statements)
-            {
-                _statements.Add(new Statement(command.CommandText, parameters));
-            }
-        }
+        return ctx.Model.FindEntityType(typeof(JobLog))!.GetTableName()!;
     }
+
+    private Task<(string Plan, PlanProvider Provider)> PlanAsync(RecordedStatement statement) => QueryPlans.PlanAsync(_fixture, statement);
+
+    private Task<StatementRecorder> ObserveAsync(Func<TestContext, Task> act) => QueryPlans.ObserveAsync(_fixture, act);
 }

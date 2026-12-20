@@ -600,9 +600,12 @@ internal sealed class DashboardStatsService<TContext> : IDashboardStatsService
     /// One page of the log rows a worker wrote, newest first, with each row's job type.
     /// </summary>
     /// <remarks>
-    /// Paged previous/next with no total: nothing indexes <c>JobLog.WorkerId</c>, so a COUNT read the
-    /// whole of the largest table on every visit, on top of the page itself. The job types are read in
-    /// a second query for just this page's jobs (§5.2) instead of a lookup inside the projection.
+    /// Paged previous/next with no total: Warp's model does not index <c>JobLog.WorkerId</c> (every job
+    /// would write to it, rule 6.15), so a COUNT read the whole of the largest table on every visit, on
+    /// top of the page itself. A large installation can add the optional, documented
+    /// <c>(WorkerId, Timestamp)</c> index (operations/optional-indexes.md), which this read then uses. The
+    /// job types are read in a second query for just this page's jobs (§5.2) instead of a lookup inside
+    /// the projection.
     /// </remarks>
     public async Task<PagedSlice<WorkerJobLogModel>> GetWorkerJobLogs(Guid workerId, BaseListRequest request)
     {
