@@ -748,7 +748,10 @@ public static class ServiceConfiguration
         // JobQueryService.Jobs() pins Kind = Job and every list adds a state filter, so this index
         // supplies both the filter and the ordering and the page stops after `take` rows. The finished lists
         // (Completed/Failed/Deleted) sort by finish time only up to JobQueryService.FinishedOrderLimit jobs; a
-        // longer one is ordered by CreateTime (then Id) off this index (JobQueryService.ToFinishedPageAsync).
+        // longer one is ordered by CreateTime, then Id, off this index (JobQueryService.ToFinishedPageAsync).
+        // Id is its last key so that order is the index's own: the children of a batch share one create time,
+        // and without Id PostgreSQL read every job of such a tie and sorted it to return one page. On SQL Server
+        // the clustered key (Id) already ends every nonclustered index, so the index there is the same either way.
         //
         // DO NOT DROP IT to speed up the worker claim. It is tempting: profiling a job backlog shows
         // this index reading ~14,000 tuples per scan and accounting for ~98% of all buffer traffic,
@@ -770,7 +773,7 @@ public static class ServiceConfiguration
         // misestimate; the claim index IS partial now, rule 6.15, but for write cost, not for this), and
         // plan_cache_mode = force_custom_plan. Reproduce any of it with
         // `Warp.ServerBenchmarks -- load --tune=...`.
-        job.HasIndex(p => new { p.Kind, p.CurrentState, p.CreateTime });
+        job.HasIndex(p => new { p.Kind, p.CurrentState, p.CreateTime, p.Id });
 
         // ScheduledJobActivation's UPDATE ... WHERE CurrentState = Scheduled AND ScheduleTime <= now.
         // It deliberately does NOT filter on Kind — Publisher parks a delayed ITimeoutMessage as

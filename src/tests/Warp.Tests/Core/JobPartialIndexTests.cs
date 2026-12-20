@@ -26,7 +26,7 @@ public class JobPartialIndexTests
             [
                 "CurrentState,ScheduleTime: \"CurrentState\" = 7",
                 "ExpireAt: \"ExpireAt\" IS NOT NULL",
-                "Kind,CurrentState,CreateTime: (none)",
+                "Kind,CurrentState,CreateTime,Id: (none)",
                 "Kind,CurrentState,Queue,ScheduleTime: \"CurrentState\" = 1",
                 "ParentJobId,CurrentState: \"ParentJobId\" IS NOT NULL",
                 "TraceId: (none)",
@@ -47,7 +47,7 @@ public class JobPartialIndexTests
             [
                 "CurrentState,ScheduleTime: \"current_state\" = 7",
                 "ExpireAt: \"expire_at\" IS NOT NULL",
-                "Kind,CurrentState,CreateTime: (none)",
+                "Kind,CurrentState,CreateTime,Id: (none)",
                 "Kind,CurrentState,Queue,ScheduleTime: \"current_state\" = 1",
                 "ParentJobId,CurrentState: \"parent_job_id\" IS NOT NULL",
                 "TraceId: (none)",

@@ -384,6 +384,41 @@ public abstract class DashboardJobReadShapeTestsBase : IAsyncLifetime
     }
 
     [TimedFact]
+    public async Task GetJobsList_PastTheLimitWithOneCreateTime_ReadsTheTiedJobsInIndexOrder()
+    {
+        // Arrange: a batch's children share one create time. Past the limit the list is ordered by create time, then id,
+        // which the listing index (Kind, CurrentState, CreateTime, Id) holds in that order: PostgreSQL walks it and stops
+        // after the page, instead of reading the whole tie and sorting it.
+        await SaveAsync([.. Enumerable.Range(0, 12).Select(_ => NewJob(State.Completed, Noon)), NewJob(State.Completed, Noon.AddMinutes(-1))]);
+
+        // Act
+        PagedList<JobModel>? page = null;
+        var recorder = await ObserveAsync(async ctx => page = await Queries(ctx, finishedOrderLimit: 5).GetJobsList(new BaseListRequest { Page = 1, PageSize = 5 }, State.Completed));
+
+        // Assert: the order is create time, then id as the database orders ids, both descending, on every database.
+        await using var ctx = _fixture.CreateContext();
+        var expected = await ctx.Set<Job>()
+            .Where(x => x.Kind == JobKind.Job)
+            .Where(x => x.CurrentState == State.Completed)
+            .OrderByDescending(x => x.CreateTime)
+            .ThenByDescending(x => x.Id)
+            .Select(x => x.Id)
+            .Skip(5)
+            .Take(5)
+            .ToListAsync(Ct);
+        page.ShouldNotBeNull();
+        page.Items.ConvertAll(x => x.Id).ShouldBe(expected);
+
+        var read = recorder.Statements.Single(x => x.Sql.Contains("ORDER BY", StringComparison.OrdinalIgnoreCase));
+        var (plan, provider) = await PlanAsync(read, withoutSequentialScan: true);
+        if (provider == PlanProvider.PostgreSql)
+        {
+            plan.ShouldContain(ListingIndexName(), Case.Sensitive, read.Sql);
+            Regex.IsMatch(plan, @"""Node Type"":\s*""(Incremental )?Sort""", RegexOptions.ExplicitCapture, TimeSpan.FromSeconds(1)).ShouldBeFalse(plan);
+        }
+    }
+
+    [TimedFact]
     public async Task GetJobDetailById_SpawnerWithATrace_ListsOnlyTheJobsItSpawned()
     {
         // Arrange: two spawned jobs in the spawner's trace, and a job of the same trace it did not spawn.
@@ -449,6 +484,16 @@ public abstract class DashboardJobReadShapeTestsBase : IAsyncLifetime
             Level = "Information",
             WorkerId = workerId,
         };
+    }
+
+    private string ListingIndexName()
+    {
+        using var ctx = _fixture.CreateContext();
+
+        return ctx.Model.FindEntityType(typeof(Job))!
+            .GetIndexes()
+            .Single(x => x.Properties.Select(y => y.Name).SequenceEqual([nameof(Job.Kind), nameof(Job.CurrentState), nameof(Job.CreateTime), nameof(Job.Id)]))
+            .GetDatabaseName()!;
     }
 
     private string WorkerLogIndexName()

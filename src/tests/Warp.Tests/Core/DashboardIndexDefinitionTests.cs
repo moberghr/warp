@@ -8,8 +8,9 @@ namespace Warp.Tests.Core;
 
 /// <summary>
 /// The indexes the dashboard's large-table reads need, as the database holds them after the schema is created from the
-/// model: the job log's worker index is partial (rows with a worker only), and the parent index carries Kind beside its
-/// key on PostgreSQL and SQL Server. SQLite has no INCLUDE: there the parent index is its key columns.
+/// model: the job log's worker index is partial (rows with a worker only), the parent index carries Kind beside its
+/// key on PostgreSQL and SQL Server (SQLite has no INCLUDE: there the parent index is its key columns), and the listing
+/// index ends in Id on every database.
 /// </summary>
 [GenerateDatabaseTests]
 public abstract class DashboardIndexDefinitionTestsBase : IAsyncLifetime
@@ -52,6 +53,20 @@ public abstract class DashboardIndexDefinitionTestsBase : IAsyncLifetime
         definition.Included.ShouldBe(ctx.Database.IsSqlite() ? [] : [Column(job, nameof(Job.Kind))]);
         definition.Filter.ShouldNotBeNull();
         Normalize(definition.Filter).ShouldBe(Normalize($"{Column(job, nameof(Job.ParentJobId))} IS NOT NULL"));
+    }
+
+    [TimedFact]
+    public async Task JobListingIndex_CreatedFromTheModel_EndsInIdAndIsWhole()
+    {
+        await using var ctx = _fixture.CreateContext();
+        var job = ctx.Model.FindEntityType(typeof(Job))!;
+        var index = Index(job, nameof(Job.Kind), nameof(Job.CurrentState), nameof(Job.CreateTime), nameof(Job.Id));
+
+        var definition = await DefinitionAsync(ctx, job, index.GetDatabaseName()!);
+
+        definition.Keys.ShouldBe([.. new[] { nameof(Job.Kind), nameof(Job.CurrentState), nameof(Job.CreateTime), nameof(Job.Id) }.Select(x => Column(job, x))]);
+        definition.Included.ShouldBeEmpty();
+        definition.Filter.ShouldBeNull();
     }
 
     private static Microsoft.EntityFrameworkCore.Metadata.IIndex Index(Microsoft.EntityFrameworkCore.Metadata.IEntityType entity, params string[] properties)
