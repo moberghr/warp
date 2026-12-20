@@ -680,11 +680,15 @@ internal sealed class JobQueryService<TContext> : IJobQueryService
             : Jobs().Where(x => x.Type == filter.Type);
     }
 
-    // Orders jobs by latest terminal-event timestamp descending, then by id so equal times page stably. Translates to
-    // ORDER BY (SELECT MAX(timestamp) FROM job_log WHERE job_id = j.id AND event_type IN (...)) DESC: one probe of
-    // the composite (job_id, event_type, timestamp) index on job_log PER ROW of the list, so it is only applied to a
-    // list of at most FinishedOrderLimit jobs (ToFinishedPageAsync). Only meaningful for terminal-state listings
-    // (see IsTerminalState) where a terminal log row is guaranteed to exist.
+    // Orders jobs by latest terminal-event timestamp descending (the create time when a job has none), then by id so
+    // equal times page stably. One probe of the composite (job_id, event_type, timestamp) index on job_log PER ROW of the
+    // list, so it is only applied to a list of at most FinishedOrderLimit jobs (ToFinishedPageAsync). Only meaningful for
+    // terminal-state listings (see IsTerminalState) where a terminal log row is expected to exist.
+    //
+    // The fallback is inside the subquery: (SELECT TOP 1 COALESCE(l.timestamp, j.create_time) FROM (SELECT 1) LEFT JOIN
+    // terminal rows ORDER BY l.timestamp DESC). No terminal row leaves the one row of NULLs, so the create time. Written
+    // as COALESCE((SELECT MAX(...)), create_time), SQL Server expands the COALESCE to a CASE that names the subquery
+    // twice and probes job_log twice per row (DashboardJobReadShapeTestsBase reads the plan).
     private IOrderedQueryable<Job> OrderByFinishedTimeDescending(IQueryable<Job> jobs)
     {
         return jobs
@@ -692,7 +696,11 @@ internal sealed class JobQueryService<TContext> : IJobQueryService
                 _context.Set<JobLog>()
                     .Where(l => l.JobId == x.Id)
                     .Where(l => TerminalEvents.EventTypes.Contains(l.EventType))
-                    .Max(l => (DateTime?)l.Timestamp) ?? x.CreateTime)
+                    .Select(l => (DateTime?)l.Timestamp)
+                    .DefaultIfEmpty()
+                    .OrderByDescending(y => y)
+                    .Select(y => y ?? x.CreateTime)
+                    .First())
             .ThenByDescending(x => x.Id);
     }
 

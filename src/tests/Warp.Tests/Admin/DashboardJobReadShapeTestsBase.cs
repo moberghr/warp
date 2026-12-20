@@ -92,6 +92,23 @@ public abstract class DashboardJobReadShapeTestsBase : IAsyncLifetime
     }
 
     [TimedFact]
+    public async Task GetJobsList_FinishedListUpToTheLimit_PlanReadsTheJobLogOncePerJob()
+    {
+        // The finish time falls back to the create time. Written as COALESCE((subquery), CreateTime), SQL Server expands
+        // it to a CASE that names the subquery twice and probes the job_log index twice per job; the page's plan must
+        // reach job_log through one operator, on every database.
+        var first = NewJob(State.Completed, Noon);
+        await SaveAsync(first, NewJob(State.Completed, Noon.AddMinutes(1)));
+        await SaveLogsAsync([TerminalLog(first.Id, nameof(State.Completed), Noon.AddHours(1))]);
+
+        var recorder = await ObserveAsync(ctx => Queries(ctx, finishedOrderLimit: 2).GetJobsList(new BaseListRequest { Page = 0, PageSize = 20 }, State.Completed));
+
+        var page = recorder.Statements.Single(x => MentionsJobLog(x.Sql));
+        Regex.Count(page.Sql, @"job_?log\b", RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1)).ShouldBe(1, page.Sql);
+        (await JobLogAccessesInPlanAsync(page)).ShouldBe(1, page.Sql);
+    }
+
+    [TimedFact]
     public async Task GetJobsList_FinishedListPastTheLimit_ReadsNoJobLog()
     {
         await SaveAsync(NewJob(State.Completed, Noon), NewJob(State.Completed, Noon.AddMinutes(1)), NewJob(State.Completed, Noon.AddMinutes(2)));
@@ -283,6 +300,24 @@ public abstract class DashboardJobReadShapeTestsBase : IAsyncLifetime
     }
 
     [TimedFact]
+    public async Task GetJobsList_UpToTheLimit_JobWithoutATerminalLogIsOrderedByItsCreateTime()
+    {
+        var finishedFirst = NewJob(State.Completed, Noon);
+        var noLog = NewJob(State.Completed, Noon.AddHours(2));
+        var finishedLast = NewJob(State.Completed, Noon.AddMinutes(1));
+        await SaveAsync(finishedFirst, noLog, finishedLast);
+        await SaveLogsAsync(
+        [
+            TerminalLog(finishedFirst.Id, nameof(State.Completed), Noon.AddHours(1)),
+            TerminalLog(finishedLast.Id, nameof(State.Completed), Noon.AddHours(3)),
+        ]);
+
+        var page = await Queries(_fixture.CreateContext(), finishedOrderLimit: 3).GetJobsList(new BaseListRequest { Page = 0, PageSize = 20 }, State.Completed);
+
+        page.Items.ConvertAll(x => x.Id).ShouldBe([finishedLast.Id, noLog.Id, finishedFirst.Id]);
+    }
+
+    [TimedFact]
     public async Task GetJobsList_PastTheLimit_PagesByCreateTimeDisjointAndComplete()
     {
         // Twelve completed jobs whose finish order is the reverse of their create order; the limit is five.
@@ -452,6 +487,99 @@ public abstract class DashboardJobReadShapeTestsBase : IAsyncLifetime
         return worker.Id;
     }
 
+    // How many operators of the statement's plan read job_log: SQL Server's actual plan (STATISTICS XML, so the statement
+    // runs), PostgreSQL's EXPLAIN (FORMAT JSON) and SQLite's EXPLAIN QUERY PLAN, each with the statement's own parameters.
+    private async Task<int> JobLogAccessesInPlanAsync(Statement statement)
+    {
+        await using var ctx = _fixture.CreateContext();
+        var table = Regex.Escape(ctx.Model.FindEntityType(typeof(JobLog))!.GetTableName()!);
+        var connection = ctx.Database.GetDbConnection();
+        if (connection.State != System.Data.ConnectionState.Open)
+        {
+            await connection.OpenAsync(Ct);
+        }
+
+        if (ctx.Database.IsSqlServer())
+        {
+            await using (var on = connection.CreateCommand())
+            {
+                on.CommandText = "SET STATISTICS XML ON";
+                await on.ExecuteNonQueryAsync(Ct);
+            }
+
+            // The rows come first, then the plan as a result set of its own.
+            var xml = new System.Text.StringBuilder();
+            await using (var command = CommandFor(connection, statement, statement.Sql))
+            await using (var plans = await command.ExecuteReaderAsync(Ct))
+            {
+                do
+                {
+                    var isPlan = plans.FieldCount == 1 && plans.GetName(0).Contains("Showplan", StringComparison.Ordinal);
+                    while (isPlan && await plans.ReadAsync(Ct))
+                    {
+                        xml.Append(plans.GetString(0));
+                    }
+                }
+                while (await plans.NextResultAsync(Ct));
+            }
+
+            await using (var off = connection.CreateCommand())
+            {
+                off.CommandText = "SET STATISTICS XML OFF";
+                await off.ExecuteNonQueryAsync(Ct);
+            }
+
+            // One <Object Table="[JobLog]"> per operator that reads the table (an index seek or scan, a lookup).
+            return Regex.Count(xml.ToString(), @"<Object [^>]*Table=""\[" + table + @"\]""", RegexOptions.None, TimeSpan.FromSeconds(1));
+        }
+
+        if (ctx.Database.IsNpgsql())
+        {
+            var json = (string)(await ExecuteScalarAsync(connection, statement, "EXPLAIN (FORMAT JSON) " + statement.Sql))!;
+
+            return Regex.Count(json, @"""Relation Name"":\s*""" + table + @"""", RegexOptions.None, TimeSpan.FromSeconds(1));
+        }
+
+        await using var explain = CommandFor(connection, statement, "EXPLAIN QUERY PLAN " + statement.Sql);
+        await using var reader = await explain.ExecuteReaderAsync(Ct);
+        var accesses = 0;
+        while (await reader.ReadAsync(Ct))
+        {
+            var detail = reader.GetString(reader.GetOrdinal("detail"));
+
+            // "SEARCH j0 USING INDEX IX_JobLog_JobId_EventType_Timestamp (...)": the table or one of its indexes.
+            if (Regex.IsMatch(detail, @"^(SCAN|SEARCH) .*" + table, RegexOptions.None, TimeSpan.FromSeconds(1)))
+            {
+                accesses++;
+            }
+        }
+
+        return accesses;
+    }
+
+    private static async Task<object?> ExecuteScalarAsync(DbConnection connection, Statement statement, string sql)
+    {
+        await using var command = CommandFor(connection, statement, sql);
+
+        return await command.ExecuteScalarAsync(Ct);
+    }
+
+    private static DbCommand CommandFor(DbConnection connection, Statement statement, string sql)
+    {
+        var command = connection.CreateCommand();
+        command.CommandText = sql;
+        foreach (var captured in statement.Captured)
+        {
+            var parameter = command.CreateParameter();
+            parameter.ParameterName = captured.Name;
+            parameter.Value = captured.Value ?? DBNull.Value;
+            parameter.DbType = captured.DbType;
+            command.Parameters.Add(parameter);
+        }
+
+        return command;
+    }
+
     private async Task<CommandRecorder> ObserveAsync(Func<TestContext, Task> act)
     {
         var recorder = new CommandRecorder();
@@ -463,7 +591,9 @@ public abstract class DashboardJobReadShapeTestsBase : IAsyncLifetime
         return recorder;
     }
 
-    private sealed record Statement(string Sql, List<object?> Parameters);
+    private sealed record Statement(string Sql, List<object?> Parameters, List<CapturedParameter> Captured);
+
+    private sealed record CapturedParameter(string Name, object? Value, System.Data.DbType DbType);
 
     private sealed class CommandRecorder : DbCommandInterceptor
     {
@@ -501,9 +631,14 @@ public abstract class DashboardJobReadShapeTestsBase : IAsyncLifetime
                 .Select(x => x.Value)
                 .ToList();
 
+            var captured = command.Parameters
+                .Cast<DbParameter>()
+                .Select(x => new CapturedParameter(x.ParameterName, x.Value, x.DbType))
+                .ToList();
+
             lock (_statements)
             {
-                _statements.Add(new Statement(command.CommandText, parameters));
+                _statements.Add(new Statement(command.CommandText, parameters, captured));
             }
         }
     }
