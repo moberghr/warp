@@ -4,6 +4,51 @@ sidebar_position: 6
 
 # Releases
 
+## Unreleased
+
+**One migration: one new index on the job log and one job index rebuilt with an extra column.** Nothing fails without it: the dashboard's worker log page and batch list are slow on a large table until it is applied. A finished job list ordered by finish time reads the job log once per job on SQL Server instead of twice; no schema change for that.
+
+### Dashboard: large-table reads
+
+- **A worker's log page** reads the new job log index, newest first, instead of scanning the job log.
+- **The batch list and a batch's child counts** read the parent index alone on PostgreSQL and SQL Server: it now carries each child's `Kind`. On SQL Server the batch list did one key lookup per child.
+- **Finished lists ordered by finish time** (Completed, Failed, Deleted, failed jobs of a type, up to 10,000 jobs): on SQL Server the latest-finish lookup ran twice for every job of the list. It runs once on every database. The order is unchanged.
+
+### Migration (next release)
+
+Generate it with `dotnet ef migrations add <Name>`. It contains:
+
+| Table | Index | Change |
+|---|---|---|
+| job log (`JobLog`) | `WorkerId`, `Timestamp`, filtered on `WorkerId IS NOT NULL` | new, every database |
+| job (`Job`) | `ParentJobId`, `CurrentState`, filtered on `ParentJobId IS NOT NULL` | dropped and created again with `INCLUDE (Kind)`, PostgreSQL and SQL Server; no change on SQLite |
+
+The worker index holds only rows a worker wrote. Both are ordinary EF index operations, and `RecreateWarpJobIndexesOnline` builds the parent index with its `INCLUDE` too.
+
+**On a large table, build them without blocking writes.** EF runs the generated `CreateIndex` / `DropIndex` inside the migration's transaction: creating the job log index makes writes to the job log wait for the whole build (every job's log rows), and dropping the parent index locks the job table until the migration commits. Either apply the migration in a quiet window, or move the index operations into a migration of their own and replace them:
+
+- **PostgreSQL:** write each build as `migrationBuilder.Sql("CREATE INDEX CONCURRENTLY ...", suppressTransaction: true)`, outside the transaction. For the parent index, build the new one under a temporary name, then `DROP INDEX CONCURRENTLY` the old one and rename the new one, so the batch reads keep an index throughout; or call `migrationBuilder.RecreateWarpJobIndexesOnline(TargetModel)`, which does that for all four partial job indexes (the other three are rebuilt unchanged, which costs build time and nothing else). A concurrent build that fails leaves an invalid index behind: drop it before you try again. `CREATE INDEX CONCURRENTLY` cannot run in an idempotent script or a script run in one transaction.
+- **SQL Server:** add `WITH (ONLINE = ON)` to the job log build, and build the parent index in place with `WITH (DROP_EXISTING = ON, ONLINE = ON)` (or call `RecreateWarpJobIndexesOnline(TargetModel)`), also with `suppressTransaction: true`. Online builds exist on Enterprise and Developer, Azure SQL Database and Managed Instance. On other editions a build lets the table be read but makes writes wait: use a quiet window there.
+- **SQLite:** one host, one write lock for the database file; apply the migration as generated.
+
+With the default names and the snake case naming convention on PostgreSQL, the statements are:
+
+```sql
+CREATE INDEX CONCURRENTLY ix_job_log_worker_id_timestamp ON warp.job_log (worker_id, timestamp) WHERE worker_id IS NOT NULL;
+CREATE INDEX CONCURRENTLY ix_job_parent_job_id_current_state_warp_new ON warp.job (parent_job_id, current_state) INCLUDE (kind) WHERE parent_job_id IS NOT NULL;
+DROP INDEX CONCURRENTLY warp.ix_job_parent_job_id_current_state;
+ALTER INDEX warp.ix_job_parent_job_id_current_state_warp_new RENAME TO ix_job_parent_job_id_current_state;
+```
+
+and on SQL Server without a naming convention:
+
+```sql
+CREATE INDEX [IX_JobLog_WorkerId_Timestamp] ON [warp].[JobLog] ([WorkerId], [Timestamp]) WHERE "WorkerId" IS NOT NULL WITH (ONLINE = ON);
+CREATE INDEX [IX_Job_ParentJobId_CurrentState] ON [warp].[Job] ([ParentJobId], [CurrentState]) INCLUDE ([Kind]) WHERE "ParentJobId" IS NOT NULL WITH (DROP_EXISTING = ON, ONLINE = ON);
+```
+
+Take the names, columns and filters from what EF generated for your schema and naming convention, so the model snapshot still matches. Each build is one command under the migration's command timeout (30 seconds by default): raise it for the run on a large table. See [Option 2](operations/upgrading-to-8.md#option-2-edit-the-migration-to-build-the-indexes-online) of the 8.0 upgrade for splitting a migration and for `QUOTED_IDENTIFIER` with filtered indexes.
+
 ## 10.1.0
 
 *2026-12-19*
