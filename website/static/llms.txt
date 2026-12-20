@@ -85,9 +85,11 @@ Facts an agent should get right:
 - [Dashboard Auth](https://moberghr.github.io/warp/docs/operations/dashboard-auth.md): MapWarpDashboard + RequireAuthorization, built-in cookie login, localhost-only, the X-Warp-Request header and login throttling
 - [Testing Apps That Use Warp](https://moberghr.github.io/warp/docs/operations/testing-apps.md): RemoveWarpHostedServices() for WebApplicationFactory tests, RequireDatabaseAtStartup, tests that need a real database
 - [Multi-Project Source Generation](https://moberghr.github.io/warp/docs/operations/multi-project-source-gen.md): How the source generators find handlers across several projects
+- [Optional Indexes](https://moberghr.github.io/warp/docs/operations/optional-indexes.md): Indexes Warp leaves out of its model (the job log by worker, statistic key prefixes on PostgreSQL): statements, when each is worth its write cost, finding your table and column names
 
 ## Upgrading and migrating
 
+- [Preparing for 11.0](https://moberghr.github.io/warp/docs/operations/upgrading-to-11.md): What 11.0 removes or makes internal (marked obsolete now), and the interface default members it drops, which give no warning
 - [Upgrading to 8.0](https://moberghr.github.io/warp/docs/operations/upgrading-to-8.md): What to change going from 7.7 to 8.0: handler saves, index migration, rolling deploy
 - [Migrating from Hangfire](https://moberghr.github.io/warp/docs/operations/migrating-from-hangfire.md): API mapping, what changes in how a job is written, gradual migration
 - [Migrating from Wolverine](https://moberghr.github.io/warp/docs/operations/migrating-from-wolverine.md): API mapping and wiring differences
