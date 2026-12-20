@@ -6,14 +6,18 @@ sidebar_position: 6
 
 ## Unreleased
 
-**One migration, on SQL Server only: the job table's parent index is recreated to carry `Kind`.** Nothing fails without it: the dashboard's batch list stays slow on a large table until it is applied. PostgreSQL and SQLite need no migration (EF generates an empty one). A finished job list ordered by finish time reads the job log once per job instead of twice on SQL Server; no schema change for that. Two indexes for large installations are [documented as optional](./operations/optional-indexes.md) and are not part of the migration.
+**One migration, on SQL Server only: the job table's parent index is recreated to carry `Kind`. Nothing else in this release needs a migration, and no configuration is required; a few behaviour changes are listed under [Upgrading from 10.1](#upgrading-from-101) with what to do.** A continuation scheduled for later **waits for its time** after its parent releases it. Scheduled activation **works in batches** of `ServerTaskBatchSize`. Captured headers of adapter and endpoint calls are **hidden by name part**, as webhook reads already were. Both worker modes and stale recovery **end a job the same way**. Long finished lists in the dashboard are **ordered by creation time**. What 11.0 removes is **marked obsolete**, and [Preparing for 11.0](./operations/upgrading-to-11.md) lists it.
 
-The figures below were measured once, on a lab database of 1.1 million jobs (one batch of 100,000 children, 53 batches in all), on SQL Server 2025 and PostgreSQL 18, comparing this release with 10.1 on the same data. Treat them as one measurement, not a guarantee for your data.
+**About the migration.** Nothing fails without it: the dashboard's batch list stays slow on a large table until it is applied. PostgreSQL and SQLite need no migration (EF generates an empty one). A finished job list ordered by finish time reads the job log once per job instead of twice on SQL Server; no schema change for that. Two indexes for large installations are [documented as optional](./operations/optional-indexes.md) and are not part of the migration.
 
 ### Dashboard: large-table reads
 
+The figures below were measured once, on a lab database of 1.1 million jobs (one batch of 100,000 children, 53 batches in all), on SQL Server 2025 and PostgreSQL 18, comparing this release with 10.1 on the same data. Treat them as one measurement, not a guarantee for your data.
+
 - **SQL Server: the batch list and a batch's children read the parent index alone.** It now carries each child's `Kind`; before, SQL Server joined it to another job index to find each child's kind, which read about a million index rows even for a small batch. Measured, as the median of seven runs of the database's own execution time: the batch list 16 to 17 times faster, a 100,000-child batch's counts, child states and children list 1.5 to 3.1 times faster. A 100-child batch's reads take under a millisecond after the change, below what SQL Server's timing resolves, so they were timed at the client: 24 to 81 times faster. At the client the batch list was 20 to 21 times faster and the 100,000-child batch 1.5 to 3.5 times.
 - **PostgreSQL: no change.** The same index with `Kind` included was measured there and left out: at best 3 times faster, two reads slower, and the index 4 to 7 times larger.
+- **Finished lists longer than 10,000 jobs are ordered by creation time.** Completed, Failed and Deleted, and the Failed list filtered by type, still show the job that finished last first while the list holds up to 10,000 jobs. A longer list shows the newest job first, by creation time, like the other lists, and reads no job history to sort. A list's order therefore changes when it grows past 10,000 jobs and changes back when it shrinks below. Jobs with the same time are ordered by id, so paging through a list that is not changing shows every job once. See [Order of the lists](./dashboard/jobs.md#order-of-the-lists).
+- **Other reads of the job table.** A job's spawned jobs on its detail page are looked up within its trace first; a worker's current job is read by kind and state; the home page counts jobs with one grouped count by kind and state; and a state chosen at run time goes to the database as a literal, so SQL Server can use its filtered job indexes for the state lists and counts. The results are the same, with one exception: the `Pending` field of the dashboard's status API is no longer counted on its own and repeats `Created`.
 - **Finished lists ordered by finish time** (Completed, Failed, Deleted, failed jobs of a type, up to 10,000 jobs): on SQL Server the latest-finish lookup read the job log twice for every job of the list; it reads it once. Measured on the 10,000-job Deleted list: about 45% fewer logical reads and about 1.3 times faster on SQL Server; no change on PostgreSQL. The order is unchanged.
 
 ### Migration (next release)
@@ -52,6 +56,57 @@ Two indexes help some large installations and cost every installation that has t
 ### API (additive)
 
 - `WarpJobIndex.IncludedColumns`: the columns Warp's definition of an index carries beside its key on SQL Server, as `WarpJobIndexes.FindPartial` gives them in the model's column names. The SQL Server `RecreateWarpJobIndexesOnline` builds them, whether it is handed a migration's `TargetModel` or `context.Model`.
+
+### Scheduling
+
+- **A continuation scheduled for later waits for its time.** A job scheduled under a parent with `Schedule(job, time, parentJobId)` used to run as soon as the parent released it, whatever its time. Now, when the parent releases it (on completion, or on failure where `ContinuationOptions` allow), a continuation whose time is still ahead (by the database's clock) moves to Scheduled, and scheduled activation enqueues it at its time; one that is already due is enqueued at once, as before. Batch children, routed message children and requeued jobs are unchanged. See [Continuations](./patterns/jobs.md#continuations).
+- **Scheduled activation works in batches.** One activation pass enqueues at most `ServerTaskBatchSize` due jobs (default 1,000), the oldest `ScheduleTime` first, on PostgreSQL, SQL Server and SQLite. A pass that activated anything runs again at once, until a pass finds nothing due, so a backlog that falls due together is enqueued as a run of short transactions, each writing its own log rows and waking the workers of its own queues after it commits. A due job that another transaction holds locked is left to a later pass instead of being waited for.
+- **`ServerTaskBatchSize` must be at least 1.** `AddWarpServer` refuses a smaller value at startup with a message naming the setting. The same value bounds the message router and the orchestrator.
+- **Custom providers:** `IWarpSqlQueries<TContext>.ActivateScheduledJobsAsync` takes a `limit`. The PostgreSQL, SQL Server and SQLite providers implement it; a provider of your own adds the parameter and activates at most that many rows, oldest first.
+
+### Workers: one way to end a job
+
+- **Stale recovery ends a cancelled or deleted job as the worker does.** A job whose worker stopped while a cancel or delete was pending gets the same state, counters and log row the worker writes when its handler is stopped. A deleted one now expires after `JobExpirationTimeout`, like any deleted job, instead of after a fixed day, and its log row is the worker's `Cancelled` row, without a worker id; it used to be a `Deleted` row that named recovery.
+- **A failed attempt logs one Warning** with the job id, the exception type and its message, in both worker modes. The dispatcher logged an Error with the stack trace, the single worker an Information line. The stack trace stays on the job's stored log row.
+- **Dispatcher mode: an `ObjectDisposedException` before the handler runs on a running host fails the job**, as in single-worker mode. It used to leave the job in Processing until stale recovery. While the host is stopping, a job whose handler never started still goes back to the queue.
+- **Dispatcher mode: a failed or requeued job keeps no expiry** from the row it was claimed from.
+
+### Captured headers and dashboard inputs
+
+- **Captured headers are hidden by name part.** Outbound adapter calls and inbound endpoint calls store a header as `***` when its name is in `RedactedHeaders` or contains one of the new `RedactedHeaderNameParts`, ignoring case, on `WarpAdapterOptions` and `WarpEndpointObservabilityOptions`. The default parts are those webhooks already use: `authorization`, `token`, `secret`, `key`, `password`, `signature`, `cookie` and `credential`. Remove a part to see the headers only it hid (`key`, to see `Idempotency-Key`), or clear the set to hide the listed names only. Rows captured before the upgrade keep what they stored. See [Adapters](./features/adapters.md) and [Endpoint observability](./features/endpoint-observability.md).
+- **A webhook attempt's captured response headers** follow the webhook options' `RedactedHeaderNameParts`. Set it in every process that runs webhook attempts as well as where the dashboard runs.
+- **An outbound adapter call's request summary** keeps the method, scheme, host, port and path only.
+- **Bounds on dashboard API inputs:** a background service's log read returns 1 to 500 rows; bulk delete and bulk requeue take at most 10,000 job ids and answer `400` for more (the dashboard sends one page's selection); a concurrency limit name over 200 characters (the column's length) answers `400`.
+- **A message's or batch's child list filters by any job state**, by name, ignoring case, so the Scheduled and Deleted children can be listed too. An unknown state name answers `400`; it used to list every state.
+- **The dashboard encodes every id it puts in an API path.**
+- **Bridges:** a message whose type the mapper does not know is recorded as one issue per queue, no longer one per type name, and the type name shown in the issue's reason is cut to 128 characters with control characters replaced by `?`. See [Bridges](./features/bridges.md).
+
+### Dashboard: pages and polling
+
+- **A job list page visited before loads like a new one.** Paging back to a page seen in the last few minutes used to show its old rows as current, then replace them; on a list being worked through, those could be jobs that had already run. Now the rows on screen stay dimmed until the page's own answer arrives, and a list opened again starts from placeholder rows. Updates to the page on screen (push, the countdown poll) still replace it in place.
+- **One duration format on every page:** `850ms`, `3.4s`, `2m 5s`, `1h 3m`. The deploy verdict's reason in the API uses it too: `observed 2.5s vs target 2.0s` where it read `observed 2500 ms vs target 2000 ms`. Its numeric fields are unchanged.
+- **Polling only what is live.** A job's page follows handler output and progress only while the job runs, and re-reads every 5 seconds while it is queued, to see it start. A finished batch or message refreshes its child counts every 30 seconds instead of on every finished job. The services pages refresh every 5 seconds; the Failed list's counts by type and the webhook figures every 30 seconds instead of on every push. The realtime client loads only when realtime push is on.
+- **Display:** background-service log times are shown in local time; SLO, jobs-by-type and application dates use the dashboard's date format; generic type names on the sagas and background-services pages show their type arguments; an acknowledged SLO's budget bar is grey; acknowledging an SLO on its page refreshes the SLO list and the health card; the Counters page files adapter operations and groups whose names contain `:` under their adapter instead of under "other".
+
+### Preparing for 11.0
+
+No behaviour changes: the members and types that 11.0 removes or makes internal are marked `[Obsolete]` and work as before. [Preparing for 11.0](./operations/upgrading-to-11.md) lists them, with what to use instead, and the interface members whose default implementation 11.0 removes (those give no warning).
+
+- **Obsolete, removed in 11.0:** `WarpConfiguration.BackgroundServiceShutdownTimeout` (it never had an effect: a stopping host waits for a background service as long as `HostOptions.ShutdownTimeout` allows), `IServerTask.LockKey` and `IWarpSqlQueries<TContext>.RenewRunningJobsAsync`.
+- **Obsolete, internal in 11.0:** `IBackgroundServiceLogStore`, `IBackgroundServiceStateService`, `RegistrationOutcome`, `IBackgroundServiceLeaseCoordinator`, `IBackgroundServiceLogCollector` and `IWarpWorkerService`.
+- **New: `IServerTask.ClusterWide`**, which takes `LockKey`'s place: `true` for a task one server runs for the cluster, `false` for one every server runs. Its default reads `LockKey`, so an existing task behaves as before.
+
+### Upgrading from 10.1
+
+Apply the [SQL Server migration](#migration-next-release); nothing else needs one. Then check these:
+
+1. **`ServerTaskBatchSize` below 1** now stops `AddWarpServer` at startup. Set it to 1 or more, or remove it for the default.
+2. **A provider of your own** implementing `IWarpSqlQueries<TContext>` adds the `limit` parameter to `ActivateScheduledJobsAsync`.
+3. **A continuation scheduled for later under a parent** now runs at its time, not when the parent releases it. If it relied on running at once, schedule it for now or enqueue it as a plain continuation.
+4. **Captured headers:** removing a name from `RedactedHeaders` no longer shows a header whose name contains a default part. To show it, remove that part from `RedactedHeaderNameParts` too.
+5. **Code that reads the deploy verdict's reason text** sees the new duration format; read the numeric fields instead of parsing the text.
+6. **Log filters or alerts on failed attempts** see one Warning in both worker modes, without the stack trace.
+7. **A build that treats warnings as errors** stops at the new `[Obsolete]` warnings where it uses one of those members. Move to the replacement named in the warning, or suppress `CS0618` for those lines until you do.
 
 ## 10.1.0
 
