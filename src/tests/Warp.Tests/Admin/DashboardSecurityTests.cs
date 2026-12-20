@@ -1,10 +1,12 @@
 using System.Net;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.AspNetCore.TestHost;
+using Microsoft.AspNetCore.WebUtilities;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Time.Testing;
 using Shouldly;
@@ -24,6 +26,7 @@ public class DashboardSecurityTests
 {
     private const string RequestHeader = "X-Warp-Request";
     private const string TestIpHeader = "X-Test-Ip";
+    private const string BrowserCookie = ".Warp.Login";
 
     [TimedFact]
     public async Task StateChangingApiCall_WithoutRequestHeader_IsRejected()
@@ -284,6 +287,281 @@ public class DashboardSecurityTests
     }
 
     [TimedFact]
+    public async Task Login_BrowserThatSignedInBefore_SignsInWhileItsUsernameIsRefusedElsewhere()
+    {
+        await using var host = await StartAsync(AddThrottledLogin, pipeline: StampIpFromHeader);
+        var browser = await SignInAsync(host.Client, ip: "10.0.0.9");
+        (await LoginAsync(host.Client, "admin", "wrong", ip: "10.0.0.1")).StatusCode.ShouldBe(HttpStatusCode.Unauthorized);
+        (await LoginAsync(host.Client, "admin", "wrong", ip: "10.0.0.2")).StatusCode.ShouldBe(HttpStatusCode.Unauthorized);
+        (await LoginAsync(host.Client, "admin", "admin", ip: "10.0.0.3")).StatusCode.ShouldBe(HttpStatusCode.TooManyRequests);
+
+        using var response = await LoginAsync(host.Client, "admin", "admin", ip: "10.0.0.3", cookie: browser);
+
+        response.StatusCode.ShouldBe(HttpStatusCode.OK);
+    }
+
+    [TimedFact]
+    public async Task Login_BrowserThatSignedInBefore_IsCountedApartFromOtherCallers()
+    {
+        await using var host = await StartAsync(AddThrottledLogin, pipeline: StampIpFromHeader);
+        var browser = await SignInAsync(host.Client, ip: "10.0.0.1");
+        (await LoginAsync(host.Client, "admin", "wrong", ip: "10.0.0.1", cookie: browser)).StatusCode.ShouldBe(HttpStatusCode.Unauthorized);
+        (await LoginAsync(host.Client, "admin", "wrong", ip: "10.0.0.1", cookie: browser)).StatusCode.ShouldBe(HttpStatusCode.Unauthorized);
+
+        using var refused = await LoginAsync(host.Client, "admin", "admin", ip: "10.0.0.1", cookie: browser);
+        refused.StatusCode.ShouldBe(HttpStatusCode.TooManyRequests);
+        refused.Headers.RetryAfter.ShouldNotBeNull().Delta.ShouldBe(TimeSpan.FromSeconds(30));
+
+        // Counted apart: neither the username's count nor the address's was charged.
+        using var response = await LoginAsync(host.Client, "admin", "admin", ip: "10.0.0.1");
+
+        response.StatusCode.ShouldBe(HttpStatusCode.OK);
+    }
+
+    [TimedFact]
+    public async Task Login_BrowserThatSignedInBefore_SuccessClearsTheCount()
+    {
+        await using var host = await StartAsync(AddThrottledLogin, pipeline: StampIpFromHeader);
+        var browser = await SignInAsync(host.Client, ip: "10.0.0.1");
+        (await LoginAsync(host.Client, "admin", "wrong", ip: "10.0.0.1", cookie: browser)).StatusCode.ShouldBe(HttpStatusCode.Unauthorized);
+        (await LoginAsync(host.Client, "admin", "admin", ip: "10.0.0.1", cookie: browser)).StatusCode.ShouldBe(HttpStatusCode.OK);
+        (await LoginAsync(host.Client, "admin", "wrong", ip: "10.0.0.1", cookie: browser)).StatusCode.ShouldBe(HttpStatusCode.Unauthorized);
+
+        using var response = await LoginAsync(host.Client, "admin", "wrong", ip: "10.0.0.1", cookie: browser);
+
+        response.StatusCode.ShouldBe(HttpStatusCode.Unauthorized);
+    }
+
+    [TimedFact]
+    public async Task Login_BrowserThatSignedInBefore_IsNotCountedByItsAddress()
+    {
+        // Several callers can share one address (a proxy without forwarded headers, a NAT).
+        await using var host = await StartAsync(AddThrottledLogin, pipeline: StampIpFromHeader);
+        var browser = await SignInAsync(host.Client, ip: "10.0.0.1");
+        (await LoginAsync(host.Client, "alice", "wrong", ip: "10.0.0.1")).StatusCode.ShouldBe(HttpStatusCode.Unauthorized);
+        (await LoginAsync(host.Client, "bob", "wrong", ip: "10.0.0.1")).StatusCode.ShouldBe(HttpStatusCode.Unauthorized);
+        (await LoginAsync(host.Client, "admin", "admin", ip: "10.0.0.1")).StatusCode.ShouldBe(HttpStatusCode.TooManyRequests);
+
+        using var response = await LoginAsync(host.Client, "admin", "admin", ip: "10.0.0.1", cookie: browser);
+
+        response.StatusCode.ShouldBe(HttpStatusCode.OK);
+    }
+
+    [TimedTheory]
+    [InlineData("alice", "issued-for-admin")]
+    [InlineData("ADMIN", "issued-for-admin")]
+    [InlineData("admin", "altered")]
+    [InlineData("admin", "not-base64")]
+    [InlineData("admin", "empty")]
+    public async Task Login_BrowserCookieNotValidForTheUsername_IsCountedByUsername(string username, string cookieKind)
+    {
+        await using var host = await StartAsync(AddThrottledLogin, pipeline: StampIpFromHeader);
+        var browser = await SignInAsync(host.Client, ip: "10.0.0.9");
+        var cookie = cookieKind switch
+        {
+            "altered" => Alter(browser),
+            "not-base64" => BrowserCookie + "=***",
+            "empty" => BrowserCookie + "=",
+            _ => browser,
+        };
+        (await LoginAsync(host.Client, username, "wrong", ip: "10.0.0.1")).StatusCode.ShouldBe(HttpStatusCode.Unauthorized);
+        (await LoginAsync(host.Client, username, "wrong", ip: "10.0.0.2")).StatusCode.ShouldBe(HttpStatusCode.Unauthorized);
+
+        using var response = await LoginAsync(host.Client, username, "admin", ip: "10.0.0.3", cookie: cookie);
+
+        response.StatusCode.ShouldBe(HttpStatusCode.TooManyRequests);
+        response.Headers.RetryAfter.ShouldNotBeNull().Delta.ShouldBe(TimeSpan.FromSeconds(30));
+    }
+
+    [TimedFact]
+    public async Task Login_BrowserCookieOlderThanThirtyDays_IsCountedByUsername()
+    {
+        await using var host = await StartAsync(AddThrottledLogin, pipeline: StampIpFromHeader);
+        var browser = await SignInAsync(host.Client, ip: "10.0.0.9");
+        host.App.Services.GetRequiredService<FakeTimeProvider>().Advance(TimeSpan.FromDays(30));
+        (await LoginAsync(host.Client, "admin", "wrong", ip: "10.0.0.1")).StatusCode.ShouldBe(HttpStatusCode.Unauthorized);
+        (await LoginAsync(host.Client, "admin", "wrong", ip: "10.0.0.2")).StatusCode.ShouldBe(HttpStatusCode.Unauthorized);
+
+        using var response = await LoginAsync(host.Client, "admin", "admin", ip: "10.0.0.3", cookie: browser);
+
+        response.StatusCode.ShouldBe(HttpStatusCode.TooManyRequests);
+    }
+
+    [TimedFact]
+    public async Task Login_BrowserCookieFromAnotherKeyRing_IsCountedByUsername()
+    {
+        await using var issuer = await StartAsync(AddThrottledLoginWithOwnKeys, pipeline: StampIpFromHeader);
+        await using var host = await StartAsync(AddThrottledLoginWithOwnKeys, pipeline: StampIpFromHeader);
+        var browser = await SignInAsync(issuer.Client, ip: "10.0.0.9");
+        (await LoginAsync(host.Client, "admin", "wrong", ip: "10.0.0.1")).StatusCode.ShouldBe(HttpStatusCode.Unauthorized);
+        (await LoginAsync(host.Client, "admin", "wrong", ip: "10.0.0.2")).StatusCode.ShouldBe(HttpStatusCode.Unauthorized);
+
+        using var response = await LoginAsync(host.Client, "admin", "admin", ip: "10.0.0.3", cookie: browser);
+
+        response.StatusCode.ShouldBe(HttpStatusCode.TooManyRequests);
+    }
+
+    [TimedFact]
+    public async Task Logout_KeepsTheBrowserCookie()
+    {
+        await using var host = await StartAsync(AddThrottledLogin, pipeline: StampIpFromHeader);
+        var browser = await SignInAsync(host.Client, ip: "10.0.0.9");
+        using var request = new HttpRequestMessage(HttpMethod.Post, "/warp/api/auth/logout");
+        request.Headers.Add(RequestHeader, "1");
+        request.Headers.Add(TestIpHeader, "10.0.0.9");
+        request.Headers.Add("Cookie", browser);
+
+        using var response = await host.Client.SendAsync(request, Ct);
+
+        response.StatusCode.ShouldBe(HttpStatusCode.OK);
+        var setCookies = response.Headers.TryGetValues("Set-Cookie", out var values) ? values : [];
+        setCookies.ShouldNotContain(x => x.StartsWith(BrowserCookie + "=", StringComparison.Ordinal));
+    }
+
+    [TimedFact]
+    public async Task Login_Success_SetsTheBrowserCookieSecureHttpOnlyStrictAndUnderThePrefix()
+    {
+        await using var host = await StartAsync(AddThrottledLogin, pipeline: StampIpFromHeader);
+
+        using var response = await LoginAsync(host.Client, "admin", "admin", ip: "10.0.0.1");
+
+        var cookie = response.Headers.GetValues("Set-Cookie").Single(x => x.StartsWith(BrowserCookie + "=", StringComparison.Ordinal));
+        cookie.ShouldContain("secure", Case.Insensitive);
+        cookie.ShouldContain("httponly", Case.Insensitive);
+        cookie.ShouldContain("samesite=strict", Case.Insensitive);
+        cookie.ShouldContain("path=/warp", Case.Insensitive);
+    }
+
+    [TimedFact]
+    public async Task Login_BrowsersThatSignedInBefore_ShareOneCountPerUsername()
+    {
+        await using var host = await StartAsync(AddThrottledLogin, pipeline: StampIpFromHeader);
+        var first = await SignInAsync(host.Client, ip: "10.0.0.1");
+        var second = await SignInAsync(host.Client, ip: "10.0.0.2");
+        (await LoginAsync(host.Client, "admin", "wrong", ip: "10.0.0.1", cookie: first)).StatusCode.ShouldBe(HttpStatusCode.Unauthorized);
+        (await LoginAsync(host.Client, "admin", "wrong", ip: "10.0.0.2", cookie: second)).StatusCode.ShouldBe(HttpStatusCode.Unauthorized);
+
+        using var response = await LoginAsync(host.Client, "admin", "admin", ip: "10.0.0.1", cookie: first);
+
+        response.StatusCode.ShouldBe(HttpStatusCode.TooManyRequests);
+        response.Headers.RetryAfter.ShouldNotBeNull().Delta.ShouldBe(TimeSpan.FromSeconds(30));
+    }
+
+    [TimedFact]
+    public async Task Login_AttemptsWithoutTheBrowserCookie_DoNotCountForBrowsersThatSignedInBefore()
+    {
+        await using var host = await StartAsync(AddThrottledLogin, pipeline: StampIpFromHeader);
+        var browser = await SignInAsync(host.Client, ip: "10.0.0.9");
+        (await LoginAsync(host.Client, "admin", "wrong", ip: "10.0.0.1")).StatusCode.ShouldBe(HttpStatusCode.Unauthorized);
+        (await LoginAsync(host.Client, "admin", "wrong", ip: "10.0.0.2")).StatusCode.ShouldBe(HttpStatusCode.Unauthorized);
+        (await LoginAsync(host.Client, "admin", "wrong", ip: "10.0.0.3")).StatusCode.ShouldBe(HttpStatusCode.TooManyRequests);
+
+        // Both of the two attempts are still there.
+        (await LoginAsync(host.Client, "admin", "wrong", ip: "10.0.0.9", cookie: browser)).StatusCode.ShouldBe(HttpStatusCode.Unauthorized);
+        using var response = await LoginAsync(host.Client, "admin", "wrong", ip: "10.0.0.9", cookie: browser);
+
+        response.StatusCode.ShouldBe(HttpStatusCode.Unauthorized);
+    }
+
+    [TimedFact]
+    public async Task Login_SignedInTableFullOfLockouts_KeepsTheLockoutsAndLetsNewUsernamesThrough()
+    {
+        await using var host = await StartAsync(AddTinyThrottleTableForAnyUsername, pipeline: StampIpFromHeader);
+        var alice = await SignInAsync(host.Client, ip: "10.0.0.1", username: "alice");
+        var bob = await SignInAsync(host.Client, ip: "10.0.0.1", username: "bob");
+        var carol = await SignInAsync(host.Client, ip: "10.0.0.1", username: "carol");
+        (await LoginAsync(host.Client, "alice", "wrong", ip: "10.0.0.1", cookie: alice)).StatusCode.ShouldBe(HttpStatusCode.Unauthorized);
+        (await LoginAsync(host.Client, "bob", "wrong", ip: "10.0.0.1", cookie: bob)).StatusCode.ShouldBe(HttpStatusCode.Unauthorized);
+        (await LoginAsync(host.Client, "carol", "wrong", ip: "10.0.0.1", cookie: carol)).StatusCode.ShouldBe(HttpStatusCode.Unauthorized);
+
+        (await LoginAsync(host.Client, "carol", "admin", ip: "10.0.0.1", cookie: carol)).StatusCode.ShouldBe(HttpStatusCode.OK);
+
+        using var response = await LoginAsync(host.Client, "alice", "admin", ip: "10.0.0.1", cookie: alice);
+
+        response.StatusCode.ShouldBe(HttpStatusCode.TooManyRequests);
+    }
+
+    [TimedFact]
+    public async Task Login_BrowserThatSignedInBefore_SuccessLeavesTheAddressCountAlone()
+    {
+        await using var host = await StartAsync(AddThrottledLogin, pipeline: StampIpFromHeader);
+        var browser = await SignInAsync(host.Client, ip: "10.0.0.9");
+        (await LoginAsync(host.Client, "alice", "wrong", ip: "10.0.0.1")).StatusCode.ShouldBe(HttpStatusCode.Unauthorized);
+        (await LoginAsync(host.Client, "admin", "admin", ip: "10.0.0.1", cookie: browser)).StatusCode.ShouldBe(HttpStatusCode.OK);
+        (await LoginAsync(host.Client, "bob", "wrong", ip: "10.0.0.1")).StatusCode.ShouldBe(HttpStatusCode.Unauthorized);
+
+        using var response = await LoginAsync(host.Client, "carol", "wrong", ip: "10.0.0.1");
+
+        response.StatusCode.ShouldBe(HttpStatusCode.TooManyRequests);
+    }
+
+    [TimedFact]
+    public async Task Login_SuccessWithoutTheBrowserCookie_ClearsTheSignedInCount()
+    {
+        await using var host = await StartAsync(AddThrottledLogin, pipeline: StampIpFromHeader);
+        var browser = await SignInAsync(host.Client, ip: "10.0.0.9");
+        (await LoginAsync(host.Client, "admin", "wrong", ip: "10.0.0.9", cookie: browser)).StatusCode.ShouldBe(HttpStatusCode.Unauthorized);
+        (await LoginAsync(host.Client, "admin", "admin", ip: "10.0.0.2")).StatusCode.ShouldBe(HttpStatusCode.OK);
+        (await LoginAsync(host.Client, "admin", "wrong", ip: "10.0.0.9", cookie: browser)).StatusCode.ShouldBe(HttpStatusCode.Unauthorized);
+
+        using var response = await LoginAsync(host.Client, "admin", "wrong", ip: "10.0.0.9", cookie: browser);
+
+        response.StatusCode.ShouldBe(HttpStatusCode.Unauthorized);
+    }
+
+    [TimedTheory]
+    [InlineData("admin")]
+    [InlineData("soon\nadmin")]
+    [InlineData("")]
+    public async Task Login_BrowserCookieWithUnexpectedContent_IsCountedByUsername(string payload)
+    {
+        await using var host = await StartAsync(AddThrottledLogin, pipeline: StampIpFromHeader);
+        var protector = host.App.Services.GetRequiredService<IDataProtectionProvider>().CreateProtector(WarpDashboardKnownBrowser.Purpose);
+        var cookie = BrowserCookie + "=" + WebEncoders.Base64UrlEncode(protector.Protect(System.Text.Encoding.UTF8.GetBytes(payload)));
+        (await LoginAsync(host.Client, "admin", "wrong", ip: "10.0.0.1")).StatusCode.ShouldBe(HttpStatusCode.Unauthorized);
+        (await LoginAsync(host.Client, "admin", "wrong", ip: "10.0.0.2")).StatusCode.ShouldBe(HttpStatusCode.Unauthorized);
+
+        using var response = await LoginAsync(host.Client, "admin", "admin", ip: "10.0.0.3", cookie: cookie);
+
+        response.StatusCode.ShouldBe(HttpStatusCode.TooManyRequests);
+    }
+
+    [TimedFact]
+    public async Task Login_ThrottleDisabled_BrowserCookieChangesNothing()
+    {
+        await using var host = await StartAsync(AddUnthrottledLogin, pipeline: StampIpFromHeader);
+        var browser = await SignInAsync(host.Client, ip: "10.0.0.1");
+        for (var i = 0; i < 3; i++)
+        {
+            (await LoginAsync(host.Client, "admin", "wrong", ip: "10.0.0.1", cookie: browser)).StatusCode.ShouldBe(HttpStatusCode.Unauthorized);
+            (await LoginAsync(host.Client, "admin", "wrong", ip: "10.0.0.1")).StatusCode.ShouldBe(HttpStatusCode.Unauthorized);
+        }
+
+        using var response = await LoginAsync(host.Client, "admin", "admin", ip: "10.0.0.1", cookie: browser);
+
+        response.StatusCode.ShouldBe(HttpStatusCode.OK);
+    }
+
+    [TimedFact]
+    public async Task Login_BrowserThatSignedInBefore_SuccessRenewsTheCookie()
+    {
+        await using var host = await StartAsync(AddThrottledLogin, pipeline: StampIpFromHeader);
+        var time = host.App.Services.GetRequiredService<FakeTimeProvider>();
+        var first = await SignInAsync(host.Client, ip: "10.0.0.9");
+        time.Advance(TimeSpan.FromDays(20));
+        using var renewal = await LoginAsync(host.Client, "admin", "admin", ip: "10.0.0.9", cookie: first);
+        var renewed = BrowserCookieOf(renewal);
+        time.Advance(TimeSpan.FromDays(20));
+        (await LoginAsync(host.Client, "admin", "wrong", ip: "10.0.0.1")).StatusCode.ShouldBe(HttpStatusCode.Unauthorized);
+        (await LoginAsync(host.Client, "admin", "wrong", ip: "10.0.0.2")).StatusCode.ShouldBe(HttpStatusCode.Unauthorized);
+        (await LoginAsync(host.Client, "admin", "admin", ip: "10.0.0.3", cookie: first)).StatusCode.ShouldBe(HttpStatusCode.TooManyRequests);
+
+        using var response = await LoginAsync(host.Client, "admin", "admin", ip: "10.0.0.3", cookie: renewed);
+
+        response.StatusCode.ShouldBe(HttpStatusCode.OK);
+    }
+
+    [TimedFact]
     public async Task Login_OverlongUsername_Returns400()
     {
         await using var host = await StartAsync(AddBuiltInLogin);
@@ -306,11 +584,32 @@ public class DashboardSecurityTests
         services.AddWarpDashboard().AddBuiltInLogin<TestCredentialValidator>(x => x.Throttling.FreeAttempts = 2);
     }
 
+    private static void AddUnthrottledLogin(IServiceCollection services)
+        => services.AddWarpDashboard().AddBuiltInLogin<TestCredentialValidator>(x => x.Throttling.Enabled = false);
+
+    // Each host its own throwaway key ring, as with instances that do not share Data Protection keys.
+    private static void AddThrottledLoginWithOwnKeys(IServiceCollection services)
+    {
+        AddThrottledLogin(services);
+        services.AddDataProtection().UseEphemeralDataProtectionProvider();
+    }
+
     private static void AddTinyThrottleTable(IServiceCollection services)
     {
         services.AddSingleton(new FakeTimeProvider(DateTimeOffset.UtcNow));
         services.AddSingleton<TimeProvider>(x => x.GetRequiredService<FakeTimeProvider>());
         services.AddWarpDashboard().AddBuiltInLogin<TestCredentialValidator>(x =>
+        {
+            x.Throttling.FreeAttempts = 1;
+            x.Throttling.MaxTrackedKeys = 2;
+        });
+    }
+
+    private static void AddTinyThrottleTableForAnyUsername(IServiceCollection services)
+    {
+        services.AddSingleton(new FakeTimeProvider(DateTimeOffset.UtcNow));
+        services.AddSingleton<TimeProvider>(x => x.GetRequiredService<FakeTimeProvider>());
+        services.AddWarpDashboard().AddBuiltInLogin<AnyUsernameValidator>(x =>
         {
             x.Throttling.FreeAttempts = 1;
             x.Throttling.MaxTrackedKeys = 2;
@@ -365,14 +664,39 @@ public class DashboardSecurityTests
             new KeyValuePair<string, string>("password", password),
         ]);
 
-    private static async Task<HttpResponseMessage> LoginAsync(HttpClient client, string username, string password, string? ip = null)
+    private static async Task<HttpResponseMessage> LoginAsync(HttpClient client, string username, string password, string? ip = null, string? cookie = null)
     {
         using var form = Credentials(username, password);
 
-        return await PostLoginAsync(client, form, ip);
+        return await PostLoginAsync(client, form, ip, cookie);
     }
 
-    private static async Task<HttpResponseMessage> PostLoginAsync(HttpClient client, HttpContent body, string? ip = null)
+    // Signs in and returns the browser cookie the login set, as a Cookie header value.
+    private static async Task<string> SignInAsync(HttpClient client, string ip, string username = "admin")
+    {
+        using var response = await LoginAsync(client, username, "admin", ip);
+
+        return BrowserCookieOf(response);
+    }
+
+    private static string BrowserCookieOf(HttpResponseMessage response)
+    {
+        response.StatusCode.ShouldBe(HttpStatusCode.OK);
+
+        return response.Headers.GetValues("Set-Cookie")
+            .Single(x => x.StartsWith(BrowserCookie + "=", StringComparison.Ordinal))
+            .Split(';')[0];
+    }
+
+    private static string Alter(string cookie)
+    {
+        var at = cookie.Length / 2;
+        var replacement = cookie[at] == 'A' ? 'B' : 'A';
+
+        return string.Concat(cookie.AsSpan(0, at), replacement.ToString(), cookie.AsSpan(at + 1));
+    }
+
+    private static async Task<HttpResponseMessage> PostLoginAsync(HttpClient client, HttpContent body, string? ip = null, string? cookie = null)
     {
         using var request = new HttpRequestMessage(HttpMethod.Post, "/warp/api/auth/login") { Content = body };
         request.Headers.Add(RequestHeader, "1");
@@ -381,7 +705,18 @@ public class DashboardSecurityTests
             request.Headers.Add(TestIpHeader, ip);
         }
 
+        if (cookie != null)
+        {
+            request.Headers.Add("Cookie", cookie);
+        }
+
         return await client.SendAsync(request, Ct);
+    }
+
+    private sealed class AnyUsernameValidator : IWarpCredentialValidator
+    {
+        public Task<bool> ValidateAsync(string username, string password)
+            => Task.FromResult(string.Equals(password, "admin", StringComparison.Ordinal));
     }
 
     private sealed class RequestDelegateExtension : IWarpDashboardExtension

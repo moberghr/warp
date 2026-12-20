@@ -1,6 +1,8 @@
 using Microsoft.AspNetCore.Authentication.Cookies;
+using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
 
 namespace Warp.Dashboard;
 
@@ -35,6 +37,10 @@ public sealed class WarpDashboardServiceBuilder
         Services.AddScoped<IWarpCredentialValidator, TValidator>();
         Services.AddSingleton<IWarpDashboardLoginMarker, WarpDashboardLoginMarker>();
         Services.AddSingleton(x => new WarpDashboardLoginThrottle(loginOptions.Throttling, x.GetService<TimeProvider>() ?? TimeProvider.System));
+        Services.AddSingleton(x => new WarpDashboardKnownBrowser(
+            x.GetRequiredService<IDataProtectionProvider>(),
+            x.GetService<TimeProvider>() ?? TimeProvider.System,
+            x.GetRequiredService<IOptionsMonitor<CookieAuthenticationOptions>>()));
 
         Services
             .AddAuthentication()

@@ -210,15 +210,26 @@ builder.Services.AddWarpDashboard().AddBuiltInLogin<MyCredentialValidator>(optio
 });
 ```
 
-Like any lockout, the per-username lockout can be used against you: an anonymous caller who fails on purpose
-can keep a known username (`admin`) locked out, for up to `MaxLockoutDuration` at a time. Other usernames are
-unaffected, and the per-IP budget limits how fast one address can do it. If that matters more than guessing
-resistance, give the account a less guessable name, raise `FreeAttempts`, or turn the throttle off and attach
-your own rate-limiting policy. IPv6 callers are counted per /64, so one subscriber's address block is one
-budget. The tracking table never forgets a lockout to make room; when it is full of locked-out keys, a new caller
-goes untracked in that table (the other one, IP or username, still counts it) rather than being refused, so
-filling the table cannot shut the login for everyone. Usernames over 256 characters and passwords over 1,024 are
-rejected with `400` before they reach the throttle or your validator.
+A browser that has signed in keeps its own attempt count. A successful sign-in also sets a second cookie,
+`.Warp.Login`, which lasts 30 days, is renewed at every sign-in and is kept when signing out (`Secure`,
+`HttpOnly`, `SameSite=Strict`, on the same path as the login cookie). Attempts from browsers that signed in as
+a username within the last 30 days are counted together, with the same limits, apart from everyone else's and
+not by address; a successful sign-in clears both of the username's counts. Failed attempts from other callers
+therefore do not lock such a browser out, and only browsers that signed in as the username within 30 days use up
+the count they share. The cookie is protected with ASP.NET Core Data Protection: an instance that does not share
+the key ring of the one that set it does not recognise it. The cookie lasts 30 days whether or not the browser
+signs out, and revoking the Data Protection keys (or starting from a new key ring) ends every such cookie at
+once.
+
+A browser that has never signed in as the username, or whose cookie has expired or been cleared, is counted by
+username and address as described above, so it waits while that username is locked out, for up to
+`MaxLockoutDuration` at a time. Other usernames are unaffected. If that matters for your setup, give the
+account a less guessable name, raise `FreeAttempts`, or turn the throttle off and attach your own
+rate-limiting policy. IPv6 callers are counted per /64, so one subscriber's address block is one budget. The
+tracking tables never forget a lockout to make room; when one is full of locked-out keys, a new caller goes
+untracked in that table (the other counts still apply) rather than being refused, so filling a table cannot
+shut the login for everyone. Usernames over 256 characters and passwords over 1,024 are rejected with `400`
+before they reach the throttle or your validator.
 
 The throttle is **in memory and per process**: with several instances behind a load balancer each counts on its
 own, and a restart forgets. Behind a reverse proxy, call `UseForwardedHeaders()` so the client's address is
