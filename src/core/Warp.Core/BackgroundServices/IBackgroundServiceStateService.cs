@@ -3,6 +3,9 @@ namespace Warp.Core.BackgroundServices;
 /// <summary>
 /// Outcome of a <see cref="IBackgroundServiceStateService.RegisterAsync"/> call.
 /// </summary>
+#pragma warning disable S1133 // Removed in 11.0; kept until then so code that names it still compiles.
+[Obsolete("Warp's own background-service machinery: an application registers services with opt.AddBackgroundService<T>() and reads their state through IBackgroundServiceQueryService. Will be internal in 11.0.")]
+#pragma warning restore S1133
 public enum RegistrationOutcome
 {
     /// <summary>
@@ -24,6 +27,9 @@ public enum RegistrationOutcome
 /// services running on this server. All methods are scoped to the calling server's
 /// <c>ServerId</c>, resolved via <c>WarpServerConfiguration</c>.
 /// </summary>
+#pragma warning disable S1133 // Removed in 11.0; kept until then so code that names it still compiles.
+[Obsolete("Warp's own background-service machinery: an application registers services with opt.AddBackgroundService<T>() and reads their state through IBackgroundServiceQueryService. Will be internal in 11.0.")]
+#pragma warning restore S1133
 public interface IBackgroundServiceStateService
 {
     /// <summary>

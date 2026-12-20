@@ -34,7 +34,7 @@ public interface IWebhookCommandService
     /// This member has a default implementation so existing implementers keep compiling: it forwards to
     /// <see cref="Redeliver(Guid, CancellationToken)"/> when no secret is given and throws
     /// <see cref="NotSupportedException"/> when one is, rather than silently signing with the old key.
-    /// Warp's own implementation supports both.
+    /// Warp's own implementation supports both. In 11.0 the default is removed and the member must be implemented.
     /// </para>
     /// </summary>
     Task<WebhookRedeliveryResult> Redeliver(Guid deliveryId, WebhookRedeliveryOptions options, CancellationToken ct = default)
@@ -57,7 +57,7 @@ public interface IWebhookCommandService
     /// an attempt already in flight still reaches the receiver, but its outcome is not recorded and no retry follows.
     /// A settled delivery (<c>Delivered</c>, <c>Exhausted</c>, <c>Cancelled</c>) returns
     /// <see cref="WebhookCancelResult.Rejected"/>; an unknown id <see cref="WebhookCancelResult.NotFound"/>.
-    /// Default implementation (for implementers written before 8.1): throws <see cref="NotSupportedException"/>.
+    /// Default implementation (for implementers written before 8.1): throws <see cref="NotSupportedException"/>. In 11.0 the default is removed and the member must be implemented.
     /// </summary>
     Task<WebhookCancelResult> Cancel(Guid deliveryId, CancellationToken ct = default)
         => throw new NotSupportedException($"{GetType().Name} does not support cancelling deliveries.");
@@ -67,7 +67,7 @@ public interface IWebhookCommandService
     /// <paramref name="groupName"/> is the key the endpoint groups view shows: the delivery's group, or its URL when it
     /// was sent without one.
     /// Same per-delivery semantics as <see cref="Cancel(Guid, CancellationToken)"/>. The endpoint's health is left as
-    /// it is. Default implementation: throws <see cref="NotSupportedException"/>.
+    /// it is. Default implementation: throws <see cref="NotSupportedException"/>. In 11.0 the default is removed and the member must be implemented.
     /// </summary>
     Task<int> CancelGroup(string groupName, CancellationToken ct = default)
         => throw new NotSupportedException($"{GetType().Name} does not support cancelling a group.");
@@ -76,7 +76,7 @@ public interface IWebhookCommandService
     /// "Retry now" for a failing endpoint (8.1): probes it at once by re-sending its oldest parked delivery once,
     /// instead of waiting for <c>WebhookEndpointProbeInterval</c>. Success recovers the endpoint and releases the rest
     /// of its parked deliveries; failure parks the delivery again and the next scheduled probe is one interval later.
-    /// Default implementation: throws <see cref="NotSupportedException"/>.
+    /// Default implementation: throws <see cref="NotSupportedException"/>. In 11.0 the default is removed and the member must be implemented.
     /// </summary>
     Task<WebhookProbeResult> ProbeEndpoint(string groupName, CancellationToken ct = default)
         => throw new NotSupportedException($"{GetType().Name} does not support probing endpoints.");

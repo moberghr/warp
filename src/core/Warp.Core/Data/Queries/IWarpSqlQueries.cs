@@ -239,7 +239,11 @@ public interface IWarpSqlQueries<TContext>
     /// <c>LastKeepAlive</c> to <paramref name="now"/> and <c>CurrentWorkerId</c> to the run's worker on
     /// each job of <paramref name="runs"/> that is still <c>Processing</c> and still held by that run
     /// (<see cref="JobRunOwner"/>), and returns those whose <c>CancellationMode</c> asks for cancellation.
+    /// Warp does not call it: the worker calls <see cref="RenewRunningJobsWithModeAsync"/>. Removed in 11.0.
     /// </summary>
+#pragma warning disable S1133 // Removed in 11.0; kept until then so code that names it still compiles.
+    [Obsolete("Warp no longer calls RenewRunningJobsAsync: implement and call RenewRunningJobsWithModeAsync. Removed in 11.0.")]
+#pragma warning restore S1133
     Task<IReadOnlyCollection<Guid>> RenewRunningJobsAsync(
         DbContext context,
         IReadOnlyList<JobRunOwner> runs,
@@ -255,6 +259,7 @@ public interface IWarpSqlQueries<TContext>
     /// <see cref="RenewRunningJobsAsync"/> and reports every cancellation as
     /// <see cref="CancellationMode.Graceful"/>, so on such a provider a cancelled job still stops but ends
     /// <c>Deleted</c>, as it did before the two were told apart. Implement it to return the stored mode.
+    /// In 11.0 this default is removed and every provider must implement the member.
     /// </para>
     /// </summary>
     async Task<IReadOnlyCollection<RunningJobCancellation>> RenewRunningJobsWithModeAsync(
@@ -263,7 +268,9 @@ public interface IWarpSqlQueries<TContext>
         DateTime now,
         CancellationToken ct)
     {
+#pragma warning disable CS0618 // The fallback for a provider written before this member existed; both go in 11.0.
         var cancelled = await RenewRunningJobsAsync(context, runs, now, ct);
+#pragma warning restore CS0618
 
         return [.. cancelled.Select(x => new RunningJobCancellation(x, CancellationMode.Graceful))];
     }
