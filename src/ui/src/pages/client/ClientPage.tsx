@@ -13,6 +13,7 @@ import type { ClientEventItem } from '@/types/client';
 import { PageHeading } from '@/components/PageHeading';
 import { DASHBOARD_LOCALE } from '@/utils/format';
 import { VitalTile } from './VitalTile';
+import { formatClientEventValue } from './clientEventValue';
 import { queryKeys } from '@/lib/queryClient';
 
 // Client (browser) observability (§8.27): errors, logs, web vitals and custom events reported by a frontend
@@ -52,7 +53,7 @@ export default function ClientPage() {
         cell: ({ row }) => (
           <Link to={`/client/events/${row.original.id}`} className="block min-w-0 hover:underline">
             {row.original.name && <span className="font-mono text-xs text-primary">{row.original.name}</span>}
-            {row.original.value != null && <span className="ml-2 text-xs tabular-nums text-muted-foreground">{row.original.value}</span>}
+            {row.original.value != null && <span className="ml-2 text-xs tabular-nums text-muted-foreground">{formatClientEventValue(row.original.type, row.original.name, row.original.value)}</span>}
             {row.original.message && <span className="block truncate text-sm text-muted-foreground">{row.original.message}</span>}
             {!row.original.name && !row.original.message && <span className="text-xs text-primary">(details)</span>}
           </Link>

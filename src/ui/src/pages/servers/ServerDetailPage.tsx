@@ -8,7 +8,7 @@ import { Badge } from '@/components/ui/badge';
 import { Pagination } from '@/components/Pagination';
 import { RelativeTime } from '@/components/RelativeTime';
 import { LoadingState, ErrorState } from '@/components/PageState';
-import { shortId, formatBytes, formatMs } from '@/utils/format';
+import { shortId, formatBytes, formatMs, formatInterval } from '@/utils/format';
 import { useHeartbeatStale, useServerStatusDotColor } from '@/hooks/useTicking';
 import { ChevronDown, ChevronRight, RefreshCw, Pause, Play } from 'lucide-react';
 import type { ServerModel, WorkerModel, ServerTaskSummary, ServerLogModel, PagedList } from '@/types';
@@ -189,8 +189,7 @@ function WorkerGroupSection({ queues, pollingMs, workers, activeCount, groupId, 
 }) {
   const [expanded, setExpanded] = useState(false);
 
-  const handleToggleGroupPause = async (e: React.MouseEvent) => {
-    e.stopPropagation();
+  const handleToggleGroupPause = async () => {
     if (!groupId) return;
     if (groupPausedAt) {
       await api.resumeWorkerGroup(groupId);
@@ -200,45 +199,51 @@ function WorkerGroupSection({ queues, pollingMs, workers, activeCount, groupId, 
     onTogglePause();
   };
 
+  // The row toggle and the pause action are siblings, never one inside the other: a button may not
+  // contain another, and each keeps its own tab stop. The action sits over the row's right edge.
   return (
     <Card>
-      <button
-        className="w-full text-left px-4 py-3 hover:bg-accent/50 rounded-t-lg transition-colors"
-        onClick={() => setExpanded(!expanded)}
-      >
-        <div className="flex items-center gap-3">
-          {expanded ? <ChevronDown className="h-4 w-4 shrink-0" /> : <ChevronRight className="h-4 w-4 shrink-0" />}
-          <span className={`inline-block w-2 h-2 rounded-full ${groupPausedAt ? 'bg-amber-500' : 'bg-green-500'}`} />
-          <span className="font-medium text-sm">{workers.length} workers</span>
-          {groupPausedAt && <Badge variant="outline" className="text-amber-600 border-amber-300 text-xs">Paused</Badge>}
-          {activeCount > 0 && (
-            <span className="text-xs px-2 py-0.5 rounded-full font-medium bg-purple-100 text-purple-700 dark:bg-purple-900 dark:text-purple-300">
-              {activeCount} active
-            </span>
-          )}
-          <span className="text-xs text-muted-foreground">·</span>
-          <span className="text-xs text-muted-foreground">Polling: {formatMs(pollingMs)}</span>
-          <span className="ml-auto">
-            {groupId && (
-              <Hint text={groupPausedAt ? 'Resume group' : 'Pause group'}>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  onClick={handleToggleGroupPause}
-                  aria-label={groupPausedAt ? 'Resume group' : 'Pause group'}
-                  className="h-7 px-2"
-                >
-                  {groupPausedAt ? <Play className="h-3.5 w-3.5" /> : <Pause className="h-3.5 w-3.5" />}
-                </Button>
-              </Hint>
+      <div className="relative">
+        <button
+          type="button"
+          aria-expanded={expanded}
+          className={`w-full text-left px-4 py-3 hover:bg-accent/50 rounded-t-lg transition-colors ${groupId ? 'pr-14' : ''}`}
+          onClick={() => setExpanded(!expanded)}
+        >
+          <div className="flex items-center gap-3">
+            {expanded ? <ChevronDown className="h-4 w-4 shrink-0" /> : <ChevronRight className="h-4 w-4 shrink-0" />}
+            <span className={`inline-block w-2 h-2 rounded-full ${groupPausedAt ? 'bg-amber-500' : 'bg-green-500'}`} />
+            <span className="font-medium text-sm">{workers.length} workers</span>
+            {groupPausedAt && <Badge variant="outline" className="text-amber-600 border-amber-300 text-xs">Paused</Badge>}
+            {activeCount > 0 && (
+              <span className="text-xs px-2 py-0.5 rounded-full font-medium bg-purple-100 text-purple-700 dark:bg-purple-900 dark:text-purple-300">
+                {activeCount} active
+              </span>
             )}
-          </span>
-        </div>
-        <div className="ml-7 mt-1 text-xs text-muted-foreground">
-          Queues: <span className="font-mono">{queues}</span>
-          {groupPausedAt && <span className="ml-3">· Paused since <RelativeTime date={groupPausedAt} /></span>}
-        </div>
-      </button>
+            <span className="text-xs text-muted-foreground">·</span>
+            <span className="text-xs text-muted-foreground">Polling: {formatMs(pollingMs)}</span>
+          </div>
+          <div className="ml-7 mt-1 text-xs text-muted-foreground">
+            Queues: <span className="font-mono">{queues}</span>
+            {groupPausedAt && <span className="ml-3">· Paused since <RelativeTime date={groupPausedAt} /></span>}
+          </div>
+        </button>
+        {groupId && (
+          <div className="absolute right-4 top-2.5">
+            <Hint text={groupPausedAt ? 'Resume group' : 'Pause group'}>
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={handleToggleGroupPause}
+                aria-label={groupPausedAt ? 'Resume group' : 'Pause group'}
+                className="h-7 px-2"
+              >
+                {groupPausedAt ? <Play className="h-3.5 w-3.5" /> : <Pause className="h-3.5 w-3.5" />}
+              </Button>
+            </Hint>
+          </div>
+        )}
+      </div>
 
       {expanded && (
         <CardContent className="pt-0">
@@ -315,7 +320,7 @@ function TaskSection({ serverId, task }: { serverId: string; task: ServerTaskSum
         </div>
         <div className="flex items-center gap-4 text-xs text-muted-foreground shrink-0 whitespace-nowrap">
           {task.intervalSeconds != null ? (
-            <span>every {task.intervalSeconds}s</span>
+            <span>every {formatInterval(task.intervalSeconds)}</span>
           ) : (
             <span className="text-yellow-600 dark:text-yellow-400 font-medium">Disabled</span>
           )}

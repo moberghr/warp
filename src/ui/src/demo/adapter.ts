@@ -1069,7 +1069,7 @@ function routeGet(url: string, params: Record<string, unknown>): unknown {
     return data.retryingJobs.length;
   }
   if (url === '/jobs/completed') {
-    return data.paginate(data.completedJobs, page, pageSize, 15692);
+    return data.paginate(data.completedJobs, page, pageSize);
   }
   if (url === '/jobs/failed') {
     return data.paginate(data.failedJobs, page, pageSize);
@@ -1111,7 +1111,7 @@ function routeGet(url: string, params: Record<string, unknown>): unknown {
     return data.paginate(data.awaitingJobs, page, pageSize);
   }
   if (url === '/jobs/deleted') {
-    return data.paginate(data.deletedJobs, page, pageSize, 62);
+    return data.paginate(data.deletedJobs, page, pageSize);
   }
 
   // Messages

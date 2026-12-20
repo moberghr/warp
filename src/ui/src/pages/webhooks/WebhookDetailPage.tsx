@@ -11,6 +11,7 @@ import { LoadingState, ErrorState } from '@/components/PageState';
 import * as api from '@/api';
 import { WebhookDeliveryStatus, WebhookSigning } from '@/types/webhooks';
 import { OutcomeBadge, formatMs, HttpStatus } from '@/pages/adapters/shared';
+import { formatInterval } from '@/utils/format';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { LastResult, WebhookStatusPill } from './WebhookBadges';
 
@@ -280,21 +281,7 @@ function formatSchedule(seconds: number[]): string {
     return 'Single attempt (no retries)';
   }
 
-  return seconds.map(formatSeconds).join(', ');
-}
-
-function formatSeconds(total: number): string {
-  if (total < 60) {
-    return `${Math.round(total)}s`;
-  }
-  if (total < 3600) {
-    return `${Math.round(total / 60)}m`;
-  }
-  if (total < 86400) {
-    return `${Math.round(total / 3600)}h`;
-  }
-
-  return `${Math.round(total / 86400)}d`;
+  return seconds.map(formatInterval).join(', ');
 }
 
 function prettyJson(json: string): string {

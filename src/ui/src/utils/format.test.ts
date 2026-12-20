@@ -5,7 +5,7 @@ import {
   absoluteLabel, DASHBOARD_LOCALE,
   formatCountdown, countdownPhase, formatDurationRough, DUE_GRACE_MS,
   stateColor,
-  httpStatusName, formatMs, formatPositiveMs, STATE_META, STATE_ORDER,
+  httpStatusName, formatMs, formatPositiveMs, formatInterval, STATE_META, STATE_ORDER,
 } from './format';
 import { State } from '@/types';
 import durationCases from '../../../tests/Warp.Tests/Applications/duration-cases.json';
@@ -315,5 +315,22 @@ describe('STATE_META', () => {
       expect(STATE_META[value as State].slug).toBe(name.toLowerCase());
       expect(stateName(value as State)).toBe(name);
     }
+  });
+});
+
+describe('formatInterval', () => {
+  it('shows a configured round value in its largest whole unit', () => {
+    expect([15, 60, 300, 600, 3600, 21600, 86400].map(formatInterval)).toEqual(['15s', '1m', '5m', '10m', '1h', '6h', '1d']);
+  });
+
+  it('keeps a value that is not a whole unit exact rather than rounding it', () => {
+    expect(formatInterval(90)).toBe('1m 30s');
+    expect(formatInterval(5400)).toBe('90m');
+    expect(formatInterval(0.5)).toBe('500ms');
+  });
+
+  it('reads a missing value as a dash', () => {
+    expect(formatInterval(null)).toBe('—');
+    expect(formatInterval(Number.NaN)).toBe('—');
   });
 });

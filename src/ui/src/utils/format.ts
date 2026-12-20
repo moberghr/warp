@@ -71,6 +71,25 @@ export function formatMs(ms: number | null | undefined): string {
   return `${Math.floor(hours / 24)}d ${hours % 24}h`;
 }
 
+/**
+ * A configured interval in seconds (a schedule, a retry delay, a task's period), the app's second duration format.
+ * The two are kept apart on purpose:
+ * - formatMs is for MEASURED durations (how long something took): "3.4s", "2m 5s".
+ * - formatInterval is for CONFIGURED values someone chose in round units: "15s", "1m", "5m", "6h", "1d".
+ * A value that is a whole number of the largest unit it reaches shows in that unit alone; one that is not
+ * (90 → "1m 30s") falls back to formatMs's split so nothing is rounded away. Null or not a number reads "—".
+ */
+export function formatInterval(seconds: number | null | undefined): string {
+  if (seconds == null || !Number.isFinite(seconds)) return '—';
+  const units: [number, string][] = [[86_400, 'd'], [3_600, 'h'], [60, 'm']];
+  for (const [size, suffix] of units) {
+    if (seconds >= size && seconds % size === 0) return `${seconds / size}${suffix}`;
+  }
+  if (seconds < 60 && Number.isInteger(seconds)) return `${seconds}s`;
+
+  return formatMs(seconds * 1000);
+}
+
 /** formatMs for an aggregate where zero means "no samples": zero or less reads "—". */
 export function formatPositiveMs(ms: number | null | undefined): string {
   return ms != null && ms > 0 ? formatMs(ms) : '—';

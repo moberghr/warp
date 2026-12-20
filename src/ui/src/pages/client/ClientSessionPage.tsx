@@ -11,6 +11,7 @@ import { HttpStatus } from '@/pages/adapters/shared';
 import type { ClientSessionEntry } from '@/types/client';
 import { queryKeys } from '@/lib/queryClient';
 import { formatMs } from '@/utils/format';
+import { formatClientEventValue } from './clientEventValue';
 
 // The unified client<->server session timeline (§8.27): a browser session's client events (errors, logs,
 // vitals, custom events, API requests) merged chronologically with the server endpoint calls they triggered
@@ -100,7 +101,7 @@ function TimelineRow({ entry }: { entry: ClientSessionEntry }) {
                 {entry.type === ClientEventType.Error && entry.traceId && (
                   <Link to={`/trace/${entry.traceId}`} className="text-xs text-primary hover:underline">possibly related trace →</Link>
                 )}
-                {entry.value != null && entry.type === ClientEventType.Vital && <span className="tabular-nums">{entry.value}</span>}
+                {entry.value != null && entry.type === ClientEventType.Vital && <span className="tabular-nums">{formatClientEventValue(entry.type, entry.name, entry.value)}</span>}
               </>
             )}
           </div>

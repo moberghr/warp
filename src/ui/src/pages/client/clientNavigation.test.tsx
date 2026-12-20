@@ -43,6 +43,15 @@ describe('client dashboard navigation', () => {
     expect(links.some(a => a.getAttribute('href')?.includes('/client/events/'))).toBe(true);
   });
 
+  it('formats a request duration and a vital in the events table the way the tiles do', async () => {
+    renderAt('/client');
+
+    const post = (await screen.findAllByRole('link', undefined, { timeout: 5000 })).find(a => a.getAttribute('href') === '/client/events/ce-2')!;
+    const lcp = screen.getAllByRole('link').find(a => a.getAttribute('href') === '/client/events/ce-3')!;
+    expect(post.textContent).toBe('POST240ms');
+    expect(lcp.textContent).toBe('LCP2.4s');
+  });
+
   it('clicking an event row navigates to its detail (stack + message)', async () => {
     renderAt('/client');
 
