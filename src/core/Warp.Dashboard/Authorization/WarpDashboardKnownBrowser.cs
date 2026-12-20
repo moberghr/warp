@@ -19,7 +19,7 @@ internal sealed class WarpDashboardKnownBrowser
 
     internal static readonly TimeSpan Lifetime = TimeSpan.FromDays(30);
 
-    private const string Purpose = "Warp.Dashboard.Login.v1";
+    internal const string Purpose = "Warp.Dashboard.Login.v1";
 
     private readonly IDataProtector _protector;
     private readonly TimeProvider _time;
@@ -57,7 +57,8 @@ internal sealed class WarpDashboardKnownBrowser
             return false;
         }
 
-        return _time.GetUtcNow().ToUnixTimeSeconds() < expires && string.Equals(parts[1], username, StringComparison.OrdinalIgnoreCase);
+        // Ordinal, not ignoring case: a validator may treat names that differ only in case as different accounts.
+        return _time.GetUtcNow().ToUnixTimeSeconds() < expires && string.Equals(parts[1], username, StringComparison.Ordinal);
     }
 
     // Every sign-in renews the cookie, so a browser in use keeps it.

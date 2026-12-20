@@ -217,7 +217,9 @@ a username within the last 30 days are counted together, with the same limits, a
 not by address; a successful sign-in clears both of the username's counts. Failed attempts from other callers
 therefore do not lock such a browser out, and only browsers that signed in as the username within 30 days use up
 the count they share. The cookie is protected with ASP.NET Core Data Protection: an instance that does not share
-the key ring of the one that set it does not recognise it.
+the key ring of the one that set it does not recognise it. The cookie lasts 30 days whether or not the browser
+signs out, and revoking the Data Protection keys (or starting from a new key ring) ends every such cookie at
+once.
 
 A browser that has never signed in as the username, or whose cookie has expired or been cleared, is counted by
 username and address as described above, so it waits while that username is locked out, for up to

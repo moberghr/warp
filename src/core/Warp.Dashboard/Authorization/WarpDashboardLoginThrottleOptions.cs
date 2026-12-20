@@ -36,9 +36,10 @@ public sealed class WarpDashboardLoginThrottleOptions
     public TimeSpan ForgetAfter { get; set; } = TimeSpan.FromMinutes(15);
 
     /// <summary>
-    /// Most IP addresses and, separately, usernames tried from browsers that have signed in tracked at once. Both are caller-controlled, so the table is
-    /// bounded: when it is full, entries that are no longer locked out and past <see cref="ForgetAfter"/> are
-    /// dropped first, then the least recently used. Default 10,000.
+    /// Most keys each of the three tracking tables holds at once: IP addresses, usernames, and usernames tried from
+    /// browsers that have signed in. When a table is full, entries that are no longer locked out and past
+    /// <see cref="ForgetAfter"/> are dropped first, then the least recently used; a locked-out entry is never
+    /// dropped. Default 10,000.
     /// </summary>
     public int MaxTrackedKeys { get; set; } = 10_000;
 }

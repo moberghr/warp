@@ -20,13 +20,16 @@ internal sealed class WarpDashboardLoginThrottle
         _time = time;
         _byIp = new KeyTable(options, StringComparer.Ordinal);
         _byUser = new KeyTable(options, StringComparer.OrdinalIgnoreCase);
-        _bySignedInUser = new KeyTable(options, StringComparer.OrdinalIgnoreCase);
+
+        // Ordinal, like the cookie's own username match (WarpDashboardKnownBrowser), so only a sign-in as exactly
+        // this name resets its count.
+        _bySignedInUser = new KeyTable(options, StringComparer.Ordinal);
     }
 
     // Records an attempt for ip and username, or, when the caller is a browser that has signed in as this username
     // before (WarpDashboardKnownBrowser), for username among such browsers only. Returns how long the caller must
     // wait when what it is counted by is locked out, or null when it may proceed.
-    public TimeSpan? TryBegin(string ip, string username, bool signedInBefore = false)
+    public TimeSpan? TryBegin(string ip, string username, bool signedInBefore)
     {
         if (!_options.Enabled)
         {
@@ -85,7 +88,7 @@ internal sealed class WarpDashboardLoginThrottle
     // would let anyone with one valid account reset their address's budget between guesses at other usernames.
     // An attempt from a browser that had signed in before was not counted by IP, so there is nothing to take back.
     // Both of the username's counts go.
-    public void Succeeded(string ip, string username, bool signedInBefore = false)
+    public void Succeeded(string ip, string username, bool signedInBefore)
     {
         if (!_options.Enabled)
         {
