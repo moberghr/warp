@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata;
+using Warp.Core.Data.Entities;
 using Warp.Core.Entities;
 
 namespace Warp.Core.Data;
@@ -11,7 +12,14 @@ namespace Warp.Core.Data;
 /// <param name="Columns">The indexed columns, in order, as the model names them.</param>
 /// <param name="Filter">The index filter, SQL naming the columns as the model names them.</param>
 /// <param name="IsUnique">Whether the index is unique.</param>
-public sealed record WarpJobIndex(string Name, string? Schema, string Table, IReadOnlyList<string> Columns, string Filter, bool IsUnique);
+public sealed record WarpJobIndex(string Name, string? Schema, string Table, IReadOnlyList<string> Columns, string Filter, bool IsUnique)
+{
+    /// <summary>
+    /// The columns the index carries beside its key (<c>INCLUDE</c> on PostgreSQL and SQL Server), as the model names
+    /// them; empty when it carries none.
+    /// </summary>
+    public IReadOnlyList<string> IncludedColumns { get; init; } = [];
+}
 
 /// <summary>
 /// The job table's partial indexes (rule 6.15), read from a model: the application's, or a migration's
@@ -20,6 +28,16 @@ public sealed record WarpJobIndex(string Name, string? Schema, string Table, IRe
 /// </summary>
 public static class WarpJobIndexes
 {
+    // The providers' INCLUDE annotations, by name: Core references neither provider. Each provider ignores the other's.
+    internal const string NpgsqlIncludeAnnotation = "Npgsql:IndexInclude";
+    internal const string SqlServerIncludeAnnotation = "SqlServer:Include";
+
+    // What the parent index (ParentJobId, CurrentState) carries beside its key.
+    internal static readonly string[] ParentIndexIncluded = [nameof(Job.Kind)];
+
+    // The job log's worker index; WarpPartialIndexes sets its filter (WorkerId IS NOT NULL).
+    internal static readonly string[] WorkerLogIndexProperties = [nameof(JobLog.WorkerId), nameof(JobLog.Timestamp)];
+
     // The property lists of the job table's partial indexes; WarpPartialIndexes sets their filters.
     internal static readonly string[][] PartialIndexProperties =
     [
@@ -62,7 +80,25 @@ public static class WarpJobIndexes
                     [.. x.Properties.Select(y => y.GetColumnName())],
 #endif
                     x.GetFilter()!,
-                    x.IsUnique)),
+                    x.IsUnique)
+                {
+                    IncludedColumns = IncludedColumns(job, x),
+                }),
+        ];
+    }
+
+    // Both annotations name the same properties (ServiceConfiguration); a model holds whichever its provider kept.
+    private static string[] IncludedColumns(IReadOnlyEntityType job, IReadOnlyIndex index)
+    {
+        if ((index[NpgsqlIncludeAnnotation] ?? index[SqlServerIncludeAnnotation]) is not IEnumerable<string> properties)
+        {
+            return [];
+        }
+
+        return
+        [
+            .. properties.Select(x => job.FindProperty(x)?.GetColumnName()
+                ?? throw new InvalidOperationException($"A job table index includes {x}, which the model does not map.")),
         ];
     }
 }

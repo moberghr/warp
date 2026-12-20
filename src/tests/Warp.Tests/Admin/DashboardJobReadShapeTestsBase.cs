@@ -185,6 +185,31 @@ public abstract class DashboardJobReadShapeTestsBase : IAsyncLifetime
     }
 
     [TimedFact]
+    public async Task GetWorkerJobLogs_APage_ReadsThePartialWorkerIndex()
+    {
+        // The index holds only rows with a worker (WorkerId IS NOT NULL); the read's equality implies that, which is
+        // what lets a database use it. A row without a worker and one of another worker sit beside the page.
+        var workerId = await SeedWorkerAsync(currentJobState: State.Processing);
+        var jobId = Guid.NewGuid();
+        await SaveLogsAsync(
+        [
+            WorkerLog(jobId, workerId, Noon),
+            WorkerLog(jobId, workerId, Noon.AddSeconds(1)),
+            WorkerLog(jobId, Guid.NewGuid(), Noon),
+            WorkerLog(jobId, null, Noon),
+        ]);
+
+        PagedSlice<WorkerJobLogModel>? page = null;
+        var recorder = await ObserveAsync(async ctx => page = await Stats(ctx, TimeProvider.System).GetWorkerJobLogs(workerId, new BaseListRequest { Page = 0, PageSize = 20 }));
+
+        page.ShouldNotBeNull();
+        page.Items.Count.ShouldBe(2);
+        var read = recorder.Statements.First(x => MentionsJobLog(x.Sql));
+        var (plan, _) = await PlanAsync(read, withoutSequentialScan: true);
+        plan.ShouldContain(WorkerLogIndexName(), Case.Insensitive, read.Sql);
+    }
+
+    [TimedFact]
     public async Task GetWarpStatus_EveryKindAndState_CountsWhatThePerStateCountsCounted()
     {
         // Arrange: a different number of rows for every (kind, state), and one Enqueued job not yet due.
@@ -413,6 +438,29 @@ public abstract class DashboardJobReadShapeTestsBase : IAsyncLifetime
         };
     }
 
+    private static JobLog WorkerLog(Guid jobId, Guid? workerId, DateTime at)
+    {
+        return new JobLog
+        {
+            Id = Guid.NewGuid(),
+            JobId = jobId,
+            EventType = nameof(State.Processing),
+            Timestamp = at,
+            Level = "Information",
+            WorkerId = workerId,
+        };
+    }
+
+    private string WorkerLogIndexName()
+    {
+        using var ctx = _fixture.CreateContext();
+
+        return ctx.Model.FindEntityType(typeof(JobLog))!
+            .GetIndexes()
+            .Single(x => x.Properties.Select(y => y.Name).SequenceEqual([nameof(JobLog.WorkerId), nameof(JobLog.Timestamp)]))
+            .GetDatabaseName()!;
+    }
+
     private static JobLog TerminalLog(Guid jobId, string eventType, DateTime at)
     {
         return new JobLog
@@ -487,12 +535,30 @@ public abstract class DashboardJobReadShapeTestsBase : IAsyncLifetime
         return worker.Id;
     }
 
-    // How many operators of the statement's plan read job_log: SQL Server's actual plan (STATISTICS XML, so the statement
-    // runs), PostgreSQL's EXPLAIN (FORMAT JSON) and SQLite's EXPLAIN QUERY PLAN, each with the statement's own parameters.
+    // How many operators of the statement's plan read job_log.
     private async Task<int> JobLogAccessesInPlanAsync(Statement statement)
     {
+        var (plan, provider) = await PlanAsync(statement);
+        var table = Regex.Escape(JobLogTable());
+        var pattern = provider switch
+        {
+            // One <Object Table="[JobLog]"> per operator that reads the table (an index seek or scan, a lookup).
+            PlanProvider.SqlServer => @"<Object [^>]*Table=""\[" + table + @"\]""",
+            PlanProvider.PostgreSql => @"""Relation Name"":\s*""" + table + @"""",
+
+            // "SEARCH j0 USING INDEX IX_JobLog_JobId_EventType_Timestamp (...)": the table or one of its indexes.
+            _ => @"^(SCAN|SEARCH) .*" + table,
+        };
+
+        return Regex.Count(plan, pattern, RegexOptions.Multiline, TimeSpan.FromSeconds(1));
+    }
+
+    // The statement's plan with its own parameters: SQL Server's actual plan (STATISTICS XML, so the statement runs),
+    // PostgreSQL's EXPLAIN (FORMAT JSON), SQLite's EXPLAIN QUERY PLAN (one detail per line). On PostgreSQL a sequential
+    // scan can be priced out (enable_seqscan off), so a test's few rows show whether an index CAN serve the read.
+    private async Task<(string Plan, PlanProvider Provider)> PlanAsync(Statement statement, bool withoutSequentialScan = false)
+    {
         await using var ctx = _fixture.CreateContext();
-        var table = Regex.Escape(ctx.Model.FindEntityType(typeof(JobLog))!.GetTableName()!);
         var connection = ctx.Database.GetDbConnection();
         if (connection.State != System.Data.ConnectionState.Open)
         {
@@ -501,11 +567,7 @@ public abstract class DashboardJobReadShapeTestsBase : IAsyncLifetime
 
         if (ctx.Database.IsSqlServer())
         {
-            await using (var on = connection.CreateCommand())
-            {
-                on.CommandText = "SET STATISTICS XML ON";
-                await on.ExecuteNonQueryAsync(Ct);
-            }
+            await ExecuteAsync(connection, "SET STATISTICS XML ON");
 
             // The rows come first, then the plan as a result set of its own.
             var xml = new System.Text.StringBuilder();
@@ -523,38 +585,43 @@ public abstract class DashboardJobReadShapeTestsBase : IAsyncLifetime
                 while (await plans.NextResultAsync(Ct));
             }
 
-            await using (var off = connection.CreateCommand())
-            {
-                off.CommandText = "SET STATISTICS XML OFF";
-                await off.ExecuteNonQueryAsync(Ct);
-            }
+            await ExecuteAsync(connection, "SET STATISTICS XML OFF");
 
-            // One <Object Table="[JobLog]"> per operator that reads the table (an index seek or scan, a lookup).
-            return Regex.Count(xml.ToString(), @"<Object [^>]*Table=""\[" + table + @"\]""", RegexOptions.None, TimeSpan.FromSeconds(1));
+            return (xml.ToString(), PlanProvider.SqlServer);
         }
 
         if (ctx.Database.IsNpgsql())
         {
+            await ExecuteAsync(connection, withoutSequentialScan ? "SET enable_seqscan = off" : "RESET enable_seqscan");
             var json = (string)(await ExecuteScalarAsync(connection, statement, "EXPLAIN (FORMAT JSON) " + statement.Sql))!;
+            await ExecuteAsync(connection, "RESET enable_seqscan");
 
-            return Regex.Count(json, @"""Relation Name"":\s*""" + table + @"""", RegexOptions.None, TimeSpan.FromSeconds(1));
+            return (json, PlanProvider.PostgreSql);
         }
 
         await using var explain = CommandFor(connection, statement, "EXPLAIN QUERY PLAN " + statement.Sql);
         await using var reader = await explain.ExecuteReaderAsync(Ct);
-        var accesses = 0;
+        var details = new List<string>();
         while (await reader.ReadAsync(Ct))
         {
-            var detail = reader.GetString(reader.GetOrdinal("detail"));
-
-            // "SEARCH j0 USING INDEX IX_JobLog_JobId_EventType_Timestamp (...)": the table or one of its indexes.
-            if (Regex.IsMatch(detail, @"^(SCAN|SEARCH) .*" + table, RegexOptions.None, TimeSpan.FromSeconds(1)))
-            {
-                accesses++;
-            }
+            details.Add(reader.GetString(reader.GetOrdinal("detail")));
         }
 
-        return accesses;
+        return (string.Join('\n', details), PlanProvider.Sqlite);
+    }
+
+    private string JobLogTable()
+    {
+        using var ctx = _fixture.CreateContext();
+
+        return ctx.Model.FindEntityType(typeof(JobLog))!.GetTableName()!;
+    }
+
+    private static async Task ExecuteAsync(DbConnection connection, string sql)
+    {
+        await using var command = connection.CreateCommand();
+        command.CommandText = sql;
+        await command.ExecuteNonQueryAsync(Ct);
     }
 
     private static async Task<object?> ExecuteScalarAsync(DbConnection connection, Statement statement, string sql)
@@ -589,6 +656,13 @@ public abstract class DashboardJobReadShapeTestsBase : IAsyncLifetime
         await act(ctx);
 
         return recorder;
+    }
+
+    private enum PlanProvider
+    {
+        SqlServer = 1,
+        PostgreSql = 2,
+        Sqlite = 3,
     }
 
     private sealed record Statement(string Sql, List<object?> Parameters, List<CapturedParameter> Captured);

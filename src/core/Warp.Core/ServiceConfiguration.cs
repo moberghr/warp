@@ -735,8 +735,14 @@ public static class ServiceConfiguration
         // a state transition writes no entry into an index whose readers never look for the new state.
         job.HasIndex(p => new { p.Kind, p.CurrentState, p.Queue, p.ScheduleTime });
 
-        // Child job queries + failed children check during completion
-        job.HasIndex(p => new { p.ParentJobId, p.CurrentState });
+        // Child job queries + failed children check during completion. It also carries Kind (INCLUDE on PostgreSQL and
+        // SQL Server), so the batch list and the child counts, which ask for a parent's children of one kind, read no job
+        // row: on SQL Server the batch list was a key lookup per child. Core references no provider, so the INCLUDE is
+        // the providers' own annotation, by name; each ignores the other's and SQLite has none (as the client event index
+        // below). WarpJobIndexes reads it back for RecreateWarpJobIndexesOnline.
+        job.HasIndex(p => new { p.ParentJobId, p.CurrentState })
+            .HasAnnotation(WarpJobIndexes.NpgsqlIncludeAnnotation, WarpJobIndexes.ParentIndexIncluded)
+            .HasAnnotation(WarpJobIndexes.SqlServerIncludeAnnotation, WarpJobIndexes.ParentIndexIncluded);
 
         // Dashboard listing pages: filter by Kind (+ CurrentState) and page ORDER BY CreateTime DESC.
         // JobQueryService.Jobs() pins Kind = Job and every list adds a state filter, so this index
@@ -940,6 +946,11 @@ public static class ServiceConfiguration
         //      which scales poorly for jobs with many log rows (handler logs, progress
         //      reports, retries).
         jobLog.HasIndex(p => new { p.JobId, p.EventType, p.Timestamp });
+
+        // A worker's log page (DashboardStatsService.GetWorkerJobLogs: WHERE worker_id = @id ORDER BY timestamp DESC).
+        // Partial: only rows a worker wrote (WarpPartialIndexes sets the filter), which the read's equality implies, so
+        // the rows without a worker (created, enqueued, the server's own) cost the index nothing.
+        jobLog.HasIndex(p => new { p.WorkerId, p.Timestamp });
 
         jobLog.Metadata.SetSchema(schema);
     }
