@@ -91,23 +91,6 @@ public abstract class DashboardJobReadShapeTestsBase : IAsyncLifetime
     }
 
     [TimedFact]
-    public async Task GetJobsList_FinishedListUpToTheLimit_PlanReadsTheJobLogOncePerJob()
-    {
-        // The finish time falls back to the create time. Written as COALESCE((subquery), CreateTime), SQL Server expands
-        // it to a CASE that names the subquery twice and probes the job_log index twice per job; the page's plan must
-        // reach job_log through one operator, on every database.
-        var first = NewJob(State.Completed, Noon);
-        await SaveAsync(first, NewJob(State.Completed, Noon.AddMinutes(1)));
-        await SaveLogsAsync([TerminalLog(first.Id, nameof(State.Completed), Noon.AddHours(1))]);
-
-        var recorder = await ObserveAsync(ctx => Queries(ctx, finishedOrderLimit: 2).GetJobsList(new BaseListRequest { Page = 0, PageSize = 20 }, State.Completed));
-
-        var page = recorder.Statements.Single(x => MentionsJobLog(x.Sql));
-        Regex.Count(page.Sql, @"job_?log\b", RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1)).ShouldBe(1, page.Sql);
-        (await JobLogAccessesInPlanAsync(page)).ShouldBe(1, page.Sql);
-    }
-
-    [TimedFact]
     public async Task GetJobsList_FinishedListPastTheLimit_ReadsNoJobLog()
     {
         await SaveAsync(NewJob(State.Completed, Noon), NewJob(State.Completed, Noon.AddMinutes(1)), NewJob(State.Completed, Noon.AddMinutes(2)));
@@ -509,33 +492,6 @@ public abstract class DashboardJobReadShapeTestsBase : IAsyncLifetime
 
         return worker.Id;
     }
-
-    // How many operators of the statement's plan read job_log.
-    private async Task<int> JobLogAccessesInPlanAsync(RecordedStatement statement)
-    {
-        var (plan, provider) = await PlanAsync(statement);
-        var table = Regex.Escape(JobLogTable());
-        var pattern = provider switch
-        {
-            // One <Object Table="[JobLog]"> per operator that reads the table (an index seek or scan, a lookup).
-            PlanProvider.SqlServer => @"<Object [^>]*Table=""\[" + table + @"\]""",
-            PlanProvider.PostgreSql => @"""Relation Name"":\s*""" + table + @"""",
-
-            // "SEARCH j0 USING INDEX IX_JobLog_JobId_EventType_Timestamp (...)": the table or one of its indexes.
-            _ => @"^(SCAN|SEARCH) .*" + table,
-        };
-
-        return Regex.Count(plan, pattern, RegexOptions.Multiline, TimeSpan.FromSeconds(1));
-    }
-
-    private string JobLogTable()
-    {
-        using var ctx = _fixture.CreateContext();
-
-        return ctx.Model.FindEntityType(typeof(JobLog))!.GetTableName()!;
-    }
-
-    private Task<(string Plan, PlanProvider Provider)> PlanAsync(RecordedStatement statement) => QueryPlans.PlanAsync(_fixture, statement);
 
     private Task<StatementRecorder> ObserveAsync(Func<TestContext, Task> act) => QueryPlans.ObserveAsync(_fixture, act);
 }

@@ -682,14 +682,15 @@ internal sealed class JobQueryService<TContext> : IJobQueryService
     }
 
     // Orders jobs by latest terminal-event timestamp descending (the create time when a job has none), then by id so
-    // equal times page stably. One probe of the composite (job_id, event_type, timestamp) index on job_log PER ROW of the
-    // list, so it is only applied to a list of at most FinishedOrderLimit jobs (ToFinishedPageAsync). Only meaningful for
-    // terminal-state listings (see IsTerminalState) where a terminal log row is expected to exist.
+    // equal times page stably. Translates to ORDER BY COALESCE((SELECT MAX(timestamp) FROM job_log WHERE job_id = j.id
+    // AND event_type IN (...)), create_time) DESC: a probe of the composite (job_id, event_type, timestamp) index on
+    // job_log PER ROW of the list, so it is only applied to a list of at most FinishedOrderLimit jobs
+    // (ToFinishedPageAsync). Only meaningful for terminal-state listings (see IsTerminalState) where a terminal log row
+    // is expected to exist.
     //
-    // The fallback is inside the subquery: (SELECT TOP 1 COALESCE(l.timestamp, j.create_time) FROM (SELECT 1) LEFT JOIN
-    // terminal rows ORDER BY l.timestamp DESC). No terminal row leaves the one row of NULLs, so the create time. Written
-    // as COALESCE((SELECT MAX(...)), create_time), SQL Server expands the COALESCE to a CASE that names the subquery
-    // twice and probes job_log twice per row (DashboardJobReadShapeTestsBase reads the plan).
+    // SQL Server expands the COALESCE to a CASE that names the subquery twice (two probes per row). A form with the
+    // fallback inside one subquery (TOP 1 over a LEFT JOIN) was tried and measured on a 1.1M-job lab: SQL Server
+    // 1.0-1.9x, PostgreSQL 0.67-1.10x (no gain, slightly slower), so this, the simpler form, stays.
     private IOrderedQueryable<Job> OrderByFinishedTimeDescending(IQueryable<Job> jobs)
     {
         return jobs
@@ -697,11 +698,7 @@ internal sealed class JobQueryService<TContext> : IJobQueryService
                 _context.Set<JobLog>()
                     .Where(l => l.JobId == x.Id)
                     .Where(l => TerminalEvents.EventTypes.Contains(l.EventType))
-                    .Select(l => (DateTime?)l.Timestamp)
-                    .DefaultIfEmpty()
-                    .OrderByDescending(y => y)
-                    .Select(y => y ?? x.CreateTime)
-                    .First())
+                    .Max(l => (DateTime?)l.Timestamp) ?? x.CreateTime)
             .ThenByDescending(x => x.Id);
     }
 
