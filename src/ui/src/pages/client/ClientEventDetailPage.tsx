@@ -7,6 +7,7 @@ import { LoadingState, ErrorState } from '@/components/PageState';
 import { RelativeTime } from '@/components/RelativeTime';
 import * as api from '@/api';
 import { ClientEventType } from '@/types/client';
+import { queryKeys } from '@/lib/queryClient';
 
 // Detail for one client (browser) event: full message/stack/properties/breadcrumbs plus the session and (for
 // a request) the trace it belongs to — the drill-down from the Client event stream.
@@ -18,7 +19,7 @@ export default function ClientEventDetailPage() {
   }, [rawId]);
 
   const { data, isLoading, isError } = useQuery({
-    queryKey: ['client', 'event', id] as const,
+    queryKey: queryKeys.clientEvent(id),
     queryFn: () => api.getClientEvent(id),
   });
 

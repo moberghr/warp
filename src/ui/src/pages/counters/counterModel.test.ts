@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import keyCases from '../../../../tests/Warp.Tests/Observability/counter-key-cases.json';
 import {
   FAMILIES,
   familyBySlug,
@@ -100,6 +101,18 @@ describe('parseCounterKey', () => {
     expect(parseCounterKey('someaddon:whatever:1')).toBeNull();
     expect(parseCounterKey('jobstat:unknown-dimension:x:count')).toBeNull();
     expect(parseCounterKey('')).toBeNull();
+  });
+});
+
+describe('parseCounterKey on the keys Core builds', () => {
+  // The same cases CounterKeyCasesTests builds and parses with Core's own TryParse.
+  it.each(keyCases.cases.map((x) => [x.key, x] as const))('%s', (key, expected) => {
+    const parsed = parseCounterKey(key);
+
+    expect(parsed).not.toBeNull();
+    expect(parsed!.family).toBe(expected.family === 'adapter' ? 'adapters' : 'endpoints');
+    expect(parsed!.subject).toBe(expected.subject);
+    expect(parsed!.token).toBe(expected.outcome);
   });
 });
 

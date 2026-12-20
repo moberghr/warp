@@ -22,8 +22,13 @@ import { DEMO_DEFAULT_BOARD, demoBoards, demoBoardTiles, demoMetricBoard } from 
 import { demoAnnotationList } from './data/annotations';
 import { demoTopology } from './data/topology';
 import { WebhookDeliveryStatus, type WebhookGroupModel } from '@/types/webhooks';
-import type { ConcurrencyLimitInfo, RateLimitInfo, SagaDetail, SagaStats } from '@/types';
+import type { AuthStatus, ConcurrencyLimitInfo, RateLimitInfo, SagaDetail, SagaStats, WarpAddonsInfo } from '@/types';
 import type { BackgroundServiceLeaseDto } from '@/types/backgroundServices';
+
+/** Set on the response to a GET no demo route answers. */
+export const DEMO_UNHANDLED_HEADER = 'x-warp-demo-unhandled';
+
+const UNHANDLED = Symbol('unhandled demo route');
 
 // Mutable copy so demo upsert/delete feel real across the session.
 const concurrencyLimits: ConcurrencyLimitInfo[] = [...data.demoConcurrencyLimits];
@@ -70,8 +75,8 @@ export function createDemoAdapter(isLoginMode: boolean) {
       return rateLimitResult;
     }
 
-    // Sagas: /addons reports sagas:true in demo mode (see routeGet), so the nav is visible
-    // and these routes return mock data for the screenshots.
+    // Sagas: /addons reports sagas:false in demo mode (see routeGet), so the nav hides them; the page still
+    // renders from these routes by direct URL.
     const sagaResult = routeSagas(method, url, config);
     if (sagaResult !== undefined) {
       return sagaResult;
@@ -161,8 +166,11 @@ export function createDemoAdapter(isLoginMode: boolean) {
       return resolve({}, config);
     }
 
-    // GET routes — return mock data
-    return resolve(routeGet(url, params), config);
+    // GET routes — return mock data. An unknown route answers `{}` (a page then shows its empty state) and is
+    // marked, so adapter.test.ts can fail on every API function that reaches it.
+    const got = routeGet(url, params);
+
+    return got === UNHANDLED ? resolve({}, config, { [DEMO_UNHANDLED_HEADER]: 'true' }) : resolve(got, config);
   };
 }
 
@@ -952,12 +960,13 @@ function parseBody(raw: unknown): unknown {
 function resolve(
   responseData: unknown,
   config: InternalAxiosRequestConfig,
+  headers: Record<string, string> = {},
 ): Promise<AxiosResponse> {
   return Promise.resolve({
     data: responseData,
     status: 200,
     statusText: 'OK',
-    headers: {},
+    headers,
     config,
   } as AxiosResponse);
 }
@@ -967,18 +976,23 @@ function routeGet(url: string, params: Record<string, unknown>): unknown {
   const pageSize = Number(params.pageSize ?? 20);
   const state = params.state as string | undefined;
 
+  // Past the login gate above, the demo session is signed in.
+  if (url === '/auth/status') {
+    return { authenticated: true } satisfies AuthStatus;
+  }
+
   // Extensions
   if (url === '/extensions') {
     return [{ name: 'retry', scriptUrl: '/_ext/retry/index.js', pages: [] }];
   }
 
   // Addons discovery — demo mode reports the addon-conditional nav items (Concurrency,
-  // Rate Limits, Sagas) as OFF so the top nav stays compact in marketing screenshots.
+  // Rate Limits, Sagas, Bridges) as OFF so the top nav stays compact in marketing screenshots.
   // The dedicated pages still render fine via direct URL — this flag only controls
   // whether they appear in the top nav (hide-on-404 pattern). push:false keeps SignalR
   // off in demo (no backend hub).
   if (url === '/addons') {
-    return { retry: true, concurrency: false, rateLimits: false, push: false, sagas: false, services: true, adapters: true, endpoints: true, client: true, webhooks: true, applications: true, slo: true, metrics: true, version: '10.0.0' };
+    return { retry: true, concurrency: false, rateLimits: false, push: false, sagas: false, bridges: false, adapters: true, endpoints: true, client: true, webhooks: true, applications: true, slo: true, metrics: true, version: '10.0.0' } satisfies WarpAddonsInfo;
   }
 
   // Bridge queues (#441): off in the nav like the other addon pages, served by direct URL.
@@ -1225,7 +1239,7 @@ function routeGet(url: string, params: Record<string, unknown>): unknown {
   // Fallback
   console.warn('[Demo] Unhandled GET route:', url);
 
-  return {};
+  return UNHANDLED;
 }
 
 function demoJobDetail(id: string) {

@@ -6,7 +6,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { DataTable } from '@/components/DataTable';
 import { RelativeTime } from '@/components/RelativeTime';
-import { COUNTDOWN_POLL_MS } from '@/lib/queryClient';
+import { COUNTDOWN_POLL_MS, queryKeys, WEBHOOK_STATS_POLL_MS } from '@/lib/queryClient';
 import { LoadingState, ErrorState } from '@/components/PageState';
 import { WebhookDeliveryChart } from '@/components/WebhookDeliveryChart';
 import * as api from '@/api';
@@ -16,7 +16,8 @@ import { PageHeading } from '@/components/PageHeading';
 import { Hint } from '@/components/ui/tooltip';
 import { DASHBOARD_LOCALE } from '@/utils/format';
 import { EndpointActions, EndpointHealthBadge, LastResult, WebhookStatusPill } from './WebhookBadges';
-import { formatDeliveryDuration, formatSuccessRate } from './webhookDisplay';
+import { formatSuccessRate } from './webhookDisplay';
+import { formatMs } from '@/utils/format';
 
 const PAGE_SIZE = 20;
 
@@ -41,28 +42,36 @@ export default function WebhooksPage() {
   }, [statusFilter, referenceFilter]);
 
   const listQuery = useQuery({
-    queryKey: ['webhooks', 'list', filter] as const,
+    queryKey: queryKeys.webhookList(filter),
     queryFn: () => api.getWebhooks(filter),
     refetchInterval: COUNTDOWN_POLL_MS,
   });
 
   const summaryQuery = useQuery({
-    queryKey: ['webhooks', 'summary'] as const,
+    queryKey: queryKeys.webhookSummary,
+    staleTime: WEBHOOK_STATS_POLL_MS,
+    refetchInterval: WEBHOOK_STATS_POLL_MS,
     queryFn: () => api.getWebhookSummary(),
   });
 
   const historyQuery = useQuery({
-    queryKey: ['webhooks', 'history', 'global'] as const,
+    queryKey: queryKeys.webhookHistory('global'),
+    staleTime: WEBHOOK_STATS_POLL_MS,
+    refetchInterval: WEBHOOK_STATS_POLL_MS,
     queryFn: () => api.getWebhookDeliveryHistory(),
   });
 
   const typeGroupsQuery = useQuery({
-    queryKey: ['webhooks', 'groups', 'type'] as const,
+    queryKey: queryKeys.webhookGroups('type'),
+    staleTime: WEBHOOK_STATS_POLL_MS,
+    refetchInterval: WEBHOOK_STATS_POLL_MS,
     queryFn: () => api.getWebhookGroups('type'),
   });
 
   const endpointGroupsQuery = useQuery({
-    queryKey: ['webhooks', 'groups', 'endpoint'] as const,
+    queryKey: queryKeys.webhookGroups('endpoint'),
+    staleTime: WEBHOOK_STATS_POLL_MS,
+    refetchInterval: WEBHOOK_STATS_POLL_MS,
     queryFn: () => api.getWebhookGroups('endpoint'),
   });
 
@@ -339,7 +348,7 @@ function EndpointHealthCard({ groups, onOpen }: { groups: WebhookGroupModel[] | 
                   <TableCell className="text-sm text-muted-foreground">{g.lastSuccessAt ? <RelativeTime date={g.lastSuccessAt} /> : <Dash />}</TableCell>
                   <TableCell className="text-sm text-muted-foreground">{g.lastFailureAt ? <RelativeTime date={g.lastFailureAt} /> : <Dash />}</TableCell>
                   <TableCell className="text-right tabular-nums">{formatSuccessRate(g.successRate)}</TableCell>
-                  <TableCell className="text-right tabular-nums">{formatDeliveryDuration(g.p95DeliveryMs)}</TableCell>
+                  <TableCell className="text-right tabular-nums">{formatMs(g.p95DeliveryMs)}</TableCell>
                   <TableCell className="text-right"><EndpointActions group={g} size="xs" /></TableCell>
                 </TableRow>
               ))

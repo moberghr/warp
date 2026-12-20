@@ -1,4 +1,4 @@
-import { formatBytes } from '@/utils/format';
+import { formatBytes, formatMs } from '@/utils/format';
 import { isStale } from '@/lib/liveness';
 import type { InstanceView } from '@/types/applications';
 import type { ServerModel } from '@/types';
@@ -33,7 +33,7 @@ export function formatMem(bytes: number | null): string {
 export const CLOCK_SKEW_THRESHOLD_MS = 1000;
 
 /**
- * How far a server's clock is from the database's, as a short label ("clock 3.2 s ahead"), or null when it is
+ * How far a server's clock is from the database's, as a short label ("clock 3.2s ahead"), or null when it is
  * within the threshold or unknown. Warp corrects for the offset; the label is there so the clock gets fixed.
  * The offset is database minus server, so a negative one means the server's clock is ahead.
  */
@@ -42,10 +42,7 @@ export function clockSkewLabel(offsetMs: number | null | undefined): string | nu
     return null;
   }
 
-  const seconds = Math.abs(offsetMs) / 1000;
-  const amount = seconds >= 60 ? `${(seconds / 60).toFixed(seconds >= 600 ? 0 : 1)} min` : `${seconds.toFixed(seconds >= 10 ? 0 : 1)} s`;
-
-  return `clock ${amount} ${offsetMs < 0 ? 'ahead' : 'behind'}`;
+  return `clock ${formatMs(Math.abs(offsetMs))} ${offsetMs < 0 ? 'ahead' : 'behind'}`;
 }
 
 /** Map an application-detail InstanceView onto the shared row shape. */

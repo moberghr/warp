@@ -4,7 +4,7 @@ import { useQuery } from '@tanstack/react-query';
 import type { ColumnDef } from '@tanstack/react-table';
 import { StateBadge } from '@/components/StateBadge';
 import { Card, CardContent } from '@/components/ui/card';
-import { shortType, shortId, DASHBOARD_LOCALE } from '@/utils/format';
+import { shortType, shortId, DASHBOARD_LOCALE, formatPositiveMs, formatDateTimeSecond } from '@/utils/format';
 import { RelativeTime } from '@/components/RelativeTime';
 import { ErrorState } from '@/components/PageState';
 import { DataTable } from '@/components/DataTable';
@@ -17,6 +17,7 @@ import type { JobModel } from '@/types';
 import { parseJobListParams, parseMetricsDimension, writeJobListParams, writeMetricsDimension, type JobMetricsDimension } from './jobsModel';
 import { jobTypeStat, type JobTypeStat } from './jobTypeMatch';
 import { parseJobEdgeFilter } from '@/lib/topologyModel';
+import { queryKeys } from '@/lib/queryClient';
 
 // #1: the destination for a clickable job type — every job of a given type across all states.
 export default function JobsByTypePage() {
@@ -53,7 +54,7 @@ export default function JobsByTypePage() {
   // Durable execution metrics (folded Statistic aggregates) for the header — these survive Job-row cleanup,
   // so the numbers stay meaningful even after the live rows below have been expired.
   const metricsQuery = useQuery({
-    queryKey: ['jobs', 'metrics', 'global'] as const,
+    queryKey: queryKeys.jobMetrics,
     queryFn: () => api.getJobMetrics(),
   });
 
@@ -122,7 +123,7 @@ export default function JobsByTypePage() {
           {edge.handler && <span>handled by <span className="font-mono">{shortType(edge.handler)}</span></span>}
           {edge.from && edge.to && (
             <span className="text-muted-foreground">
-              created {new Date(edge.from).toLocaleString(DASHBOARD_LOCALE)} – {new Date(edge.to).toLocaleString(DASHBOARD_LOCALE)}
+              created {formatDateTimeSecond(edge.from)} – {formatDateTimeSecond(edge.to)}
             </span>
           )}
           <button type="button" onClick={clearEdge} className="ml-auto text-primary hover:underline">Show all of this type</button>
@@ -218,7 +219,7 @@ function MetricsHeader({
             value={`${(Math.round(stat.errorRate * 1000) / 10).toFixed(1)}%`}
             emphasis={stat.errorRate > 0 ? 'text-destructive' : undefined}
           />
-          <MetricTile label="Avg" value={formatDuration(stat.avgDurationMs)} />
+          <MetricTile label="Avg" value={formatPositiveMs(stat.avgDurationMs)} />
           <MetricTile label="p95" value={formatPercentile(stat.p95DurationMs, bound)} />
           <MetricTile label="p99" value={formatPercentile(stat.p99DurationMs, bound)} />
         </div>
@@ -261,16 +262,6 @@ function MetricTile({ label, value, emphasis }: { label: string; value: React.Re
 }
 
 function formatPercentile(ms: number, bound: string): string {
-  return ms > 0 ? `${bound}${formatDuration(ms)}` : formatDuration(ms);
+  return ms > 0 ? `${bound}${formatPositiveMs(ms)}` : formatPositiveMs(ms);
 }
 
-function formatDuration(ms: number): string {
-  if (ms <= 0) {
-    return '—';
-  }
-  if (ms < 1000) {
-    return `${Math.round(ms)}ms`;
-  }
-
-  return `${(ms / 1000).toFixed(2)}s`;
-}

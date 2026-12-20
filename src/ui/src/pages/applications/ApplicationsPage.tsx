@@ -81,7 +81,7 @@ function ClientApplicationCard({ app }: { app: ApplicationSummaryModel }) {
 function ApplicationGroup({ app }: { app: ApplicationSummaryModel }) {
   const id = encodeAppId(app.name);
   const detailQuery = useQuery({
-    queryKey: ['applications', 'detail', app.name] as const,
+    queryKey: queryKeys.applicationDetail(app.name),
     queryFn: () => api.getApplicationDetail(id),
     refetchInterval: INSTANCE_ROSTER_POLL_MS,
   });

@@ -15,16 +15,17 @@ import { HealthPill, adapterHealth, Sparkline, formatPercent, formatMs } from '.
 import { PageHeading } from '@/components/PageHeading';
 import { Hint } from '@/components/ui/tooltip';
 import { DASHBOARD_LOCALE } from '@/utils/format';
+import { queryKeys } from '@/lib/queryClient';
 
 export default function AdaptersPage() {
   const navigate = useNavigate();
   const query = useQuery({
-    queryKey: ['adapters', 'list'] as const,
+    queryKey: queryKeys.adapters,
     queryFn: () => api.getAdapters(),
   });
 
   const historyQuery = useQuery({
-    queryKey: ['adapters', 'history', 'global'] as const,
+    queryKey: queryKeys.adaptersHistory,
     queryFn: () => api.getAdapterGlobalHistory(),
   });
 

@@ -11,7 +11,7 @@ import type { InstanceView } from '@/types/applications';
 import { StatusDot, KindBadge } from './shared';
 import { formatCpu, formatMem } from './instanceModel';
 import { useInstanceLive } from '@/hooks/useTicking';
-import { INSTANCE_ROSTER_POLL_MS } from '@/lib/queryClient';
+import { INSTANCE_ROSTER_POLL_MS, queryKeys } from '@/lib/queryClient';
 
 // The word beside the dot reads from the same clock the dot does, so they cannot disagree.
 function LiveWord({ instance }: { instance: InstanceView }) {
@@ -35,7 +35,7 @@ export default function ApplicationInstanceDetailPage() {
   const id = rawId ? decodeURIComponent(rawId) : '';
 
   const query = useQuery({
-    queryKey: ['applications', 'instance', id, instanceId] as const,
+    queryKey: queryKeys.applicationInstance(id, instanceId),
     queryFn: () => api.getInstanceDetail(id, instanceId!),
     enabled: !!id && !!instanceId,
     refetchInterval: INSTANCE_ROSTER_POLL_MS,

@@ -11,6 +11,7 @@ import * as api from '@/api';
 import { directionLabel, formatBucketMs, isSendOnly } from './bridgeQueueModel';
 import { Count, StateBadge, WindowPicker } from './bridgeQueueParts';
 import { RecentMessagesCard } from './RecentMessagesCard';
+import { queryKeys } from '@/lib/queryClient';
 
 const REFRESH_MS = 15_000;
 
@@ -33,7 +34,7 @@ export default function BridgeQueueDetailPage() {
   const [params, setParams] = useSearchParams();
   const hours = Number(params.get('hours')) || 24;
   const { data, isLoading, isError } = useQuery({
-    queryKey: ['bridges', 'queue', id, hours] as const,
+    queryKey: queryKeys.bridgeQueue(id, hours),
     queryFn: () => api.getBridgeQueue(id, hours),
     refetchInterval: REFRESH_MS,
     // A new window keeps the page (picker, charts, the messages card and its loaded pages) while it loads; another

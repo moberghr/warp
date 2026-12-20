@@ -1,5 +1,6 @@
 // Broker-neutral display helpers for bridge sources and targets (#441). The kind is the broker's own string;
 // nothing here knows SQS or SNS beyond the generic address shapes (a URL path or a colon-separated id).
+import { formatMs } from '@/utils/format';
 
 /** "sqs" → "SQS": short broker kinds read as acronyms; longer ones keep their spelling. */
 export function bridgeKindLabel(kind: string): string {
@@ -24,12 +25,5 @@ export function bridgeEndpointLabel(kind: string, address: string): string {
  * and then splits, so a value just under a boundary carries over ("2m 0s", never "1m 60s").
  */
 export function formatBrokerWait(ms: number): string {
-  const millis = Math.round(ms);
-  if (millis < 1000) return `${millis}ms`;
-  const tenths = Math.round(ms / 100);
-  if (tenths < 600) return `${(tenths / 10).toFixed(1)}s`;
-  const seconds = Math.round(ms / 1000);
-  if (seconds < 3600) return `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
-  const minutes = Math.round(ms / 60_000);
-  return `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
+  return formatMs(ms);
 }

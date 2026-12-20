@@ -13,6 +13,7 @@ import { SourceBadge, StatusChip, IssueFlags } from './shared';
 import { affectedJobsLink, trendSlots } from './issuesModel';
 import { HttpStatus } from '@/pages/adapters/shared';
 import { DASHBOARD_LOCALE } from '@/utils/format';
+import { queryKeys, queryScopes } from '@/lib/queryClient';
 
 // Detail for one issue (error group, §8.29): the grouped identity, the most recent captured sample,
 // an hourly volume trend, a jump to a representative trace, and the resolve/ignore workflow — the
@@ -28,14 +29,14 @@ export default function IssueDetailPage() {
   const [searchParams] = useSearchParams();
   const queryClient = useQueryClient();
   const { data, isLoading, isError } = useQuery({
-    queryKey: ['issues', 'detail', fingerprint] as const,
+    queryKey: queryKeys.issueDetail(fingerprint),
     queryFn: () => api.getIssue(fingerprint),
   });
 
   const mutation = useMutation({
     mutationFn: (status: ErrorGroupStatus) => api.setIssueStatus(fingerprint, status),
     onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: ['issues'] });
+      void queryClient.invalidateQueries({ queryKey: queryScopes.issues });
     },
   });
 
@@ -240,7 +241,7 @@ function TrendChart({ points }: { points: ErrorGroupTrendPoint[] }) {
 // The stored browser errors of a client issue: each opens its event (stack, breadcrumbs) or the session it happened in.
 function ClientIssueEvents({ application, fingerprint }: { application: string; fingerprint: string }) {
   const { data, isError } = useQuery({
-    queryKey: ['client', 'issue-events', application, fingerprint] as const,
+    queryKey: queryKeys.clientIssueEvents(application, fingerprint),
     queryFn: () => api.getClientIssueEvents(application, fingerprint),
   });
 

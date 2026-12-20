@@ -5,6 +5,7 @@ import { RelativeTime } from '@/components/RelativeTime';
 import { LoadingState, ErrorState } from '@/components/PageState';
 import * as api from '@/api';
 import { OutcomeBadge, formatMs, HttpStatus, Pane, Field, PayloadPane } from './shared';
+import { queryKeys } from '@/lib/queryClient';
 
 // Full, linkable detail page for a single outbound adapter call (formerly a drawer). The URL
 // carries both the adapter name and the call id, so a call is shareable and survives refresh.
@@ -14,7 +15,7 @@ export default function AdapterCallDetailPage() {
   const callId = rawCallId ? decodeURIComponent(rawCallId) : '';
 
   const query = useQuery({
-    queryKey: ['adapters', 'call', name, callId] as const,
+    queryKey: queryKeys.adapterCall(name, callId),
     queryFn: () => api.getAdapterCall(name, callId),
     enabled: !!name && !!callId,
   });

@@ -8,7 +8,7 @@ import { Badge } from '@/components/ui/badge';
 import { Pagination } from '@/components/Pagination';
 import { RelativeTime } from '@/components/RelativeTime';
 import { LoadingState, ErrorState } from '@/components/PageState';
-import { shortId, formatBytes } from '@/utils/format';
+import { shortId, formatBytes, formatMs } from '@/utils/format';
 import { useHeartbeatStale, useServerStatusDotColor } from '@/hooks/useTicking';
 import { ChevronDown, ChevronRight, RefreshCw, Pause, Play } from 'lucide-react';
 import type { ServerModel, WorkerModel, ServerTaskSummary, ServerLogModel, PagedList } from '@/types';
@@ -217,7 +217,7 @@ function WorkerGroupSection({ queues, pollingMs, workers, activeCount, groupId, 
             </span>
           )}
           <span className="text-xs text-muted-foreground">·</span>
-          <span className="text-xs text-muted-foreground">Polling: {pollingMs >= 1000 ? `${(pollingMs / 1000).toFixed(pollingMs % 1000 === 0 ? 0 : 1)}s` : `${pollingMs}ms`}</span>
+          <span className="text-xs text-muted-foreground">Polling: {formatMs(pollingMs)}</span>
           <span className="ml-auto">
             {groupId && (
               <Hint text={groupPausedAt ? 'Resume group' : 'Pause group'}>
@@ -319,7 +319,7 @@ function TaskSection({ serverId, task }: { serverId: string; task: ServerTaskSum
           ) : (
             <span className="text-yellow-600 dark:text-yellow-400 font-medium">Disabled</span>
           )}
-          {task.lastDurationMs != null && <span>took {task.lastDurationMs.toFixed(0)}ms</span>}
+          {task.lastDurationMs != null && <span>took {formatMs(task.lastDurationMs)}</span>}
           {task.lastRun && (
             <span>
               ran <RelativeTime date={task.lastRun} />
@@ -357,7 +357,7 @@ function TaskSection({ serverId, task }: { serverId: string; task: ServerTaskSum
                         </span>
                       </TableCell>
                       <TableCell className="text-sm text-muted-foreground max-w-[300px] truncate">{log.message ?? '-'}</TableCell>
-                      <TableCell className="text-sm text-muted-foreground">{log.durationMs != null ? `${log.durationMs.toFixed(0)}ms` : '-'}</TableCell>
+                      <TableCell className="text-sm text-muted-foreground">{log.durationMs != null ? formatMs(log.durationMs) : '-'}</TableCell>
                       <TableCell className="text-sm"><RelativeTime date={log.timestamp} /></TableCell>
                     </TableRow>
                   ))}

@@ -97,7 +97,7 @@ describe('jobs by type: metrics header', () => {
     await release();
 
     // p99 of the type in the demo metrics: 1140 ms.
-    expect(await screen.findByText('1.14s')).toBeTruthy();
+    expect(await screen.findByText('1.1s')).toBeTruthy();
     expect(metricsSkeleton()).toBeNull();
     expect(noMetrics()).toBeNull();
   });

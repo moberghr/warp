@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { ExpandableText } from '@/components/ExpandableText';
 import { useLivePoll } from '@/hooks/useLivePoll';
+import { SERVICES_POLL_MS } from '@/api/hooks/useBackgroundServices';
 import { useParams, Link } from 'react-router-dom';
 import axios from 'axios';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -22,6 +23,7 @@ import type {
 import type { GetBackgroundServiceLogsOptions } from '@/api/backgroundServices';
 import * as api from '@/api';
 import { Hint } from '@/components/ui/tooltip';
+import { formatDateTimeExact } from '@/utils/format';
 
 export default function BackgroundServiceDetail() {
   const { name } = useParams<{ name: string }>();
@@ -119,7 +121,7 @@ export default function BackgroundServiceDetail() {
 
   useEffect(() => { void fetchDetail(); }, [fetchDetail]);
   useEffect(() => { void fetchLogs(); }, [fetchLogs]);
-  useLivePoll(() => { void fetchDetail(); }, true, 2000);
+  useLivePoll(() => { void fetchDetail(); }, true, SERVICES_POLL_MS);
   useLivePoll(() => { void fetchLogs(); }, true, 2000);
 
   if (gone) {
@@ -358,7 +360,7 @@ function LogRow({ log }: { log: BackgroundServiceLogDto }) {
         onClick={hasException ? () => setExpanded(!expanded) : undefined}
       >
         <TableCell className="text-xs text-muted-foreground whitespace-nowrap">
-          {formatTs(log.timestamp)}
+          {formatDateTimeExact(log.timestamp)}
         </TableCell>
         <Hint text={log.serverId}>
           <TableCell className="text-xs text-muted-foreground truncate">
@@ -509,10 +511,3 @@ function shortServerId(serverId: string): string {
   return serverId.length > 8 ? serverId.substring(0, 8) + '…' : serverId;
 }
 
-function formatTs(iso: string): string {
-  try {
-    return new Date(iso).toISOString().replace('T', ' ').substring(0, 23);
-  } catch {
-    return iso;
-  }
-}

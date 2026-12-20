@@ -10,6 +10,7 @@ import { shortId, shortType } from '@/utils/format';
 import type { BridgeQueue } from '@/types/bridges';
 import type { State } from '@/types';
 import * as api from '@/api';
+import { queryKeys } from '@/lib/queryClient';
 
 const PAGE_SIZE = 25;
 
@@ -58,7 +59,7 @@ export function RecentMessagesCard({ queue }: { queue: BridgeQueue }) {
 
 function ReceivedList({ queueId }: { queueId: string }) {
   const query = useInfiniteQuery({
-    queryKey: ['bridges', 'queue', queueId, 'received'] as const,
+    queryKey: queryKeys.bridgeReceived(queueId),
     queryFn: ({ pageParam }) => api.getBridgeReceivedMessages(queueId, pageParam, PAGE_SIZE),
     initialPageParam: null as string | null,
     getNextPageParam: (last) => last.next,
@@ -95,7 +96,7 @@ function ReceivedList({ queueId }: { queueId: string }) {
 
 function SentList({ queueId }: { queueId: string }) {
   const query = useInfiniteQuery({
-    queryKey: ['bridges', 'queue', queueId, 'sent'] as const,
+    queryKey: queryKeys.bridgeSent(queueId),
     queryFn: ({ pageParam }) => api.getBridgeSentMessages(queueId, pageParam, PAGE_SIZE),
     initialPageParam: null as string | null,
     getNextPageParam: (last) => last.next,

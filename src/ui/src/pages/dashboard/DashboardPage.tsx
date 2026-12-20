@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useCallback } from 'react';
+import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { useLivePoll } from '@/hooks/useLivePoll';
 import { Chart, LineController, LineElement, PointElement, LinearScale, CategoryScale, Filler, Tooltip as ChartTooltip, Legend } from 'chart.js';
 import { useDashboardStore } from '@/stores/dashboard';
@@ -56,7 +56,7 @@ function padHistory(data: StatsHistoryPoint[], hours: number) {
 }
 
 export default function DashboardPage() {
-  const { stats } = useDashboardStore();
+  const stats = useDashboardStore((x) => x.stats);
 
   // Historical graph — hourly data
   const [history, setHistory] = useState<StatsHistoryPoint[]>([]);
@@ -100,6 +100,10 @@ function Charts({ history, historyHours, onHistoryHours }: {
   historyHours: number;
   onHistoryHours: (hours: number) => void;
 }) {
+  // Memoized: a new array each render would redraw the history chart on every live-stats update,
+  // for data that changes once a minute.
+  const padded = useMemo(() => padHistory(history, historyHours), [history, historyHours]);
+
   return (
     <>
       {/* Realtime Graph */}
@@ -136,7 +140,7 @@ function Charts({ history, historyHours, onHistoryHours }: {
           </div>
         </CardHeader>
         <CardContent>
-          <HistoryChart data={padHistory(history, historyHours)} />
+          <HistoryChart data={padded} />
         </CardContent>
       </Card>
     </>

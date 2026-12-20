@@ -1,4 +1,5 @@
 import { State, CancellationMode } from '@/types';
+import { STATE_META, STATE_ORDER } from '@/utils/format';
 import type { ClientApplicationOverview, ClientIssueEvent } from '@/types/client';
 import type {
   DashboardStatistics,
@@ -1479,22 +1480,22 @@ export const batchJobCounts: Record<string, number> = {
   failed: 1,
   awaiting: 0,
   deleted: 0,
+  scheduled: 0,
 };
+
+// Children in one state, by its slug as the sidebar sends it (the server takes any declared state name). An
+// unknown state answers nothing, as the server refuses it, rather than every child.
+export function childrenInState(children: JobModel[], state: string): JobModel[] {
+  const s = STATE_ORDER.find((x) => STATE_META[x].slug === state.toLowerCase());
+
+  return s == null ? [] : children.filter((j) => j.currentState === s);
+}
 
 export function getBatchChildren(state?: string): JobModel[] {
   if (!state) {
     return batchChildJobs;
   }
-  const stateMap: Record<string, number> = {
-    enqueued: State.Enqueued,
-    processing: State.Processing,
-    completed: State.Completed,
-    failed: State.Failed,
-    awaiting: State.Awaiting,
-    deleted: State.Deleted,
-  };
-  const s = stateMap[state];
-  return s != null ? batchChildJobs.filter((j) => j.currentState === s) : batchChildJobs;
+  return childrenInState(batchChildJobs, state);
 }
 
 // ============================================================
@@ -1558,22 +1559,14 @@ export const messageJobCounts: Record<string, number> = {
   failed: 0,
   awaiting: 0,
   deleted: 0,
+  scheduled: 0,
 };
 
 export function getMessageChildren(state?: string): JobModel[] {
   if (!state) {
     return messageChildJobs;
   }
-  const stateMap: Record<string, number> = {
-    enqueued: State.Enqueued,
-    processing: State.Processing,
-    completed: State.Completed,
-    failed: State.Failed,
-    awaiting: State.Awaiting,
-    deleted: State.Deleted,
-  };
-  const s = stateMap[state];
-  return s != null ? messageChildJobs.filter((j) => j.currentState === s) : messageChildJobs;
+  return childrenInState(messageChildJobs, state);
 }
 
 // ============================================================
@@ -1946,7 +1939,7 @@ export function getClientEventDetailDemo(id: string) {
 // Issues — error grouping (§8.29)
 // ============================================================
 
-// ErrorSource { Job=1, Endpoint=2, Adapter=3, Client=4 }; ErrorGroupKind { Exception=1, StatusCode=2 };
+// ErrorSource { Job=1, Endpoint=2, Adapter=3, Client=4, Bridge=5 }; ErrorGroupKind { Exception=1, StatusCode=2 };
 // ErrorGroupStatus { Unresolved=1, Resolved=2, Ignored=3 } — numeric on the wire (§8.11).
 const demoIssues = [
   {

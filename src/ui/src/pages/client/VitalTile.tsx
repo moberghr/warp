@@ -1,6 +1,6 @@
 import { Card, CardContent } from '@/components/ui/card';
 import type { ClientVitalStat } from '@/types/client';
-import { DASHBOARD_LOCALE } from '@/utils/format';
+import { DASHBOARD_LOCALE, formatMs } from '@/utils/format';
 
 // Google Core Web Vitals p75 thresholds (ms; CLS unitless): good / needs-improvement / poor.
 const THRESHOLDS: Record<string, { good: number; poor: number }> = {
@@ -16,7 +16,7 @@ export function VitalTile({ vital }: { vital: ClientVitalStat }) {
   const rating = !t ? 'muted' : vital.p75Value <= t.good ? 'good' : vital.p75Value <= t.poor ? 'ni' : 'poor';
   const reading = rating === 'good' ? 'good' : rating === 'ni' ? 'needs improvement' : rating === 'poor' ? 'poor' : null;
   const color = rating === 'good' ? 'text-green-600 dark:text-green-400' : rating === 'ni' ? 'text-amber-600 dark:text-amber-400' : rating === 'poor' ? 'text-destructive' : '';
-  const display = vital.name === 'CLS' ? vital.p75Value.toFixed(3) : `${Math.round(vital.p75Value)}ms`;
+  const display = vital.name === 'CLS' ? vital.p75Value.toFixed(3) : formatMs(vital.p75Value);
 
   return (
     <Card>

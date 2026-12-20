@@ -6,7 +6,7 @@ import { Pagination } from '@/components/Pagination';
 import { RelativeTime } from '@/components/RelativeTime';
 import { LoadingState, ErrorState } from '@/components/PageState';
 import { Badge } from '@/components/ui/badge';
-import { shortId, shortType } from '@/utils/format';
+import { shortId, shortType, formatMs } from '@/utils/format';
 import { usePersistedPageSize } from '@/hooks/usePersistedPageSize';
 import type { WorkerDetailModel, WorkerJobLogModel, PagedSlice } from '@/types';
 import * as api from '@/api';
@@ -149,7 +149,7 @@ export default function WorkerDetailPage() {
                     {log.message}
                   </TableCell>
                   <TableCell className="text-sm text-muted-foreground">
-                    {log.durationMs != null ? `${log.durationMs.toFixed(0)}ms` : '-'}
+                    {log.durationMs != null ? formatMs(log.durationMs) : '-'}
                   </TableCell>
                   <TableCell className="text-sm">
                     <RelativeTime date={log.timestamp} />

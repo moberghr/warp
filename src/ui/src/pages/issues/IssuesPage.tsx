@@ -31,7 +31,7 @@ export default function IssuesPage() {
   // nav badge and the dashboard card count (openIssues.ts), not 50 groups of which some are dropped here.
   const kind = show4xx ? undefined : ErrorGroupKind.Exception;
   const query = useQuery({
-    queryKey: ['issues', 'list', source, status, application, kind ?? null] as const,
+    queryKey: queryKeys.issueList(source, status, application, kind),
     queryFn: () => api.getIssues({ source: source ?? undefined, status, application: application ?? undefined, kind }),
     refetchInterval: 30_000,
   });

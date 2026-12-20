@@ -16,11 +16,12 @@ import '@xyflow/react/dist/style.css';
 import dagre from '@dagrejs/dagre';
 import { StateBadge } from '@/components/StateBadge';
 import { cappedChildSlots } from '@/lib/traceLayout';
-import { shortType, shortId } from '@/utils/format';
+import { shortType, shortId, kindLabel } from '@/utils/format';
 import { LoadingState, ErrorState } from '@/components/PageState';
 import { Briefcase, Mail, Layers, Inbox } from 'lucide-react';
 import { brokerNodes, type BrokerNode } from '@/lib/traceBridge';
 import { bridgeEndpointLabel, bridgeEndpointName, bridgeKindLabel, formatBrokerWait } from '@/lib/bridge';
+import { JobKind } from '@/types';
 import type { State } from '@/types';
 import type { TraceJobModel, TraceGraph } from '@/types';
 import * as api from '@/api';
@@ -32,23 +33,18 @@ const GROUP_PADDING = 30;
 const CHILD_GAP = 16;
 
 function kindIcon(kind: number) {
-  if (kind === 3) return <Layers className="h-4 w-4 text-muted-foreground" />;
-  if (kind === 2) return <Mail className="h-4 w-4 text-muted-foreground" />;
+  if (kind === JobKind.Batch) return <Layers className="h-4 w-4 text-muted-foreground" />;
+  if (kind === JobKind.Message) return <Mail className="h-4 w-4 text-muted-foreground" />;
   return <Briefcase className="h-4 w-4 text-muted-foreground" />;
 }
 
-function kindLabel(kind: number) {
-  if (kind === 3) return 'Batch';
-  if (kind === 2) return 'Message';
-  return 'Job';
-}
 
 
 // Is this a parallel child (batch child or message handler)?
 function isParallelChild(child: TraceJobModel, parent: TraceJobModel | undefined): boolean {
   if (!parent) return false;
   // Batch → Job or Message → Job = parallel children
-  return (parent.kind === 3 || parent.kind === 2) && child.kind === 1;
+  return (parent.kind === JobKind.Batch || parent.kind === JobKind.Message) && child.kind === JobKind.Job;
 }
 
 function TraceNode({ data }: NodeProps) {

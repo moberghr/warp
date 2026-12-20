@@ -218,7 +218,7 @@ A **superseded** deploy keeps the settled-over-its-lifetime rule: its window can
 | Success rate, deadline attainment, metric ratio | the good share | the required share | `null` | `observed 99.12% vs target 99.50%` |
 | Metric ratio with a baseline | the drop in ratio (0–1) | the largest drop allowed | `null` | `observed a drop of 1.20 pts vs target a drop of at most 5.00 pts from the 7-day baseline` |
 | Metric volume floor | the volume as a share of the baseline | the smallest share allowed | `null` | `observed 83.00% of baseline vs target ≥ 50.00% of baseline` |
-| Queue-wait and execution latency | the observed percentile, ms | the limit, ms | `null` | `observed 120 ms vs target 200 ms` |
+| Queue-wait and execution latency | the observed percentile, ms | the limit, ms | `null` | `observed 120ms vs target 200ms` |
 | Backlog depth, metric threshold, metric gap | the observed count | the limit | `null` | `observed 12 vs target 100` |
 | Metric latency | the share of events within the threshold | the required share, `percentile / 100` | the threshold, in the instrument's unit | `observed 98.74% ≤ 2 vs target p95 ≤ 2` |
 | Metric gauge threshold | the share of observed time that complied | the required share, `percentile / 100` | the threshold, in the instrument's unit | `observed 99.17% compliant vs target max ≤ 600 in 95%` |

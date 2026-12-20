@@ -101,7 +101,7 @@ export default function MetricBoardPage() {
 
   // Named boards (§8.34): the selected board is in the URL (?board=<url id of its name>); without one, the last board
   // opened here (localStorage, a convenience) or the Default board.
-  const boardsQuery = useQuery({ queryKey: ['metrics', 'boards'] as const, queryFn: api.getMetricBoards });
+  const boardsQuery = useQuery({ queryKey: queryKeys.metricBoards, queryFn: api.getMetricBoards });
   const boards = useMemo(() => boardsQuery.data ?? [], [boardsQuery.data]);
   const [lastOpened] = useState(() => readLastBoard());
   const { board: selected, missing } = useMemo(
@@ -118,7 +118,7 @@ export default function MetricBoardPage() {
   }, [boards, selected, missing]);
 
   const boardQuery = useQuery({
-    queryKey: ['metrics', 'board', readId ?? null, range, custom] as const,
+    queryKey: queryKeys.metricBoard(readId, range, custom),
     queryFn: () => {
       const w = resolveWindow({ range, custom }, Date.now());
 
@@ -133,21 +133,21 @@ export default function MetricBoardPage() {
 
   // Deploys across every application inside the board's window (each tile keeps those of its own application).
   const deploysQuery = useQuery({
-    queryKey: ['metrics', 'board', 'deploys', board?.from, board?.to] as const,
+    queryKey: queryKeys.metricBoardDeploys(board?.from, board?.to),
     queryFn: () => api.getDeploys({ from: board!.from, to: new Date(Date.parse(board!.to) + 1).toISOString() }),
     enabled: board !== undefined,
     placeholderData: keepPreviousData,
   });
   const latestDeployQuery = useQuery({
-    queryKey: ['metrics', 'latest-deploy', null] as const,
+    queryKey: queryKeys.latestDeploy(null),
     queryFn: () => api.getDeploys({}),
     staleTime: 60_000,
   });
   const lastDeploy = latestDeploy(latestDeployQuery.data);
 
   const invalidate = () => Promise.all([
-    queryClient.invalidateQueries({ queryKey: ['metrics', 'board'] }),
-    queryClient.invalidateQueries({ queryKey: ['metrics', 'boards'] }),
+    queryClient.invalidateQueries({ queryKey: queryKeys.metricBoardScope }),
+    queryClient.invalidateQueries({ queryKey: queryKeys.metricBoards }),
   ]);
   const saveMutation = useMutation({
     mutationFn: (d: MetricBoardTile) => api.upsertMetricBoardTile(buildTileRequest(d)),
@@ -714,7 +714,7 @@ export function TileForm({
   const clientError = validateTileDraft(draft, instrumentKind);
   // A new chart, a tile turned into one, or one moved to another board needs room under the chart cap ON THE BOARD IT IS
   // SAVED TO (the server enforces it; this says why early). Every board's tiles, the list "Add to board" reads too.
-  const tilesQuery = useQuery({ queryKey: ['metrics', 'board', 'tiles'] as const, queryFn: api.getMetricBoardTiles, enabled: chart });
+  const tilesQuery = useQuery({ queryKey: queryKeys.metricBoardTiles, queryFn: api.getMetricBoardTiles, enabled: chart });
   const chartsFull = chartCapReached(draft, tilesQuery.data, boards.find((x) => x.isDefault)?.id ?? null);
 
   return (

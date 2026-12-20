@@ -1,7 +1,8 @@
 import { SloComparison, SloGaugeAggregate, SloGaugeAggregateLabel, SloKind, SloState, isRatioKind, type SloObjective } from '@/types/slo';
 import { isCountKind } from './sloForm';
+import { formatMs } from '@/utils/format';
 
-/** Formats a target/observed value per kind: ratio kinds as a %, latency as ms, depth as a count. */
+/** Formats a target/observed value per kind: ratio kinds as a %, latency as a duration (formatMs), depth as a count. */
 export function formatObjectiveValue(kind: SloKind, value: number): string {
   if (isRatioKind(kind)) {
     return `${(value * 100).toFixed(2)}%`;
@@ -9,7 +10,7 @@ export function formatObjectiveValue(kind: SloKind, value: number): string {
   if (isCountKind(kind)) {
     return `${Math.round(value)}`;
   }
-  return `${Math.round(value)} ms`;
+  return formatMs(value);
 }
 
 export function formatBudget(budget: number): string {
@@ -23,6 +24,19 @@ export function formatBudget(budget: number): string {
  *   placeholders, and rendering them would make a NoData objective look healthy;
  * - `values`: real numbers.
  */
+/**
+ * The error-budget bar's colour, from the state the server evaluated (SloMath) rather than a second copy of its
+ * thresholds: an acknowledged objective reads grey beside its "Acknowledged" pill, not red.
+ */
+export function sloBarColor(state: SloState): string {
+  switch (state) {
+    case SloState.Breaching: return 'bg-red-500';
+    case SloState.Warning: return 'bg-amber-500';
+    case SloState.Healthy: return 'bg-green-500';
+    default: return 'bg-gray-400';
+  }
+}
+
 export type SloValueDisplay = 'not-evaluated' | 'no-data' | 'values';
 
 export function sloValueDisplay(objective: Pick<SloObjective, 'evaluated' | 'state'>): SloValueDisplay {

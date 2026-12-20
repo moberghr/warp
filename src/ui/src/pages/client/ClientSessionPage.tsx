@@ -9,6 +9,8 @@ import * as api from '@/api';
 import { ClientEventType } from '@/types/client';
 import { HttpStatus } from '@/pages/adapters/shared';
 import type { ClientSessionEntry } from '@/types/client';
+import { queryKeys } from '@/lib/queryClient';
+import { formatMs } from '@/utils/format';
 
 // The unified client<->server session timeline (§8.27): a browser session's client events (errors, logs,
 // vitals, custom events, API requests) merged chronologically with the server endpoint calls they triggered
@@ -21,7 +23,7 @@ export default function ClientSessionPage() {
   }, [rawId]);
 
   const { data, isLoading, isError } = useQuery({
-    queryKey: ['client', 'session', sessionId] as const,
+    queryKey: queryKeys.clientSession(sessionId),
     queryFn: () => api.getClientSession(sessionId),
   });
 
@@ -79,7 +81,7 @@ function TimelineRow({ entry }: { entry: ClientSessionEntry }) {
           <div className="flex items-center gap-2">
             <span className="font-mono text-xs">{entry.method} {entry.route}</span>
             {entry.statusCode != null && <HttpStatus code={entry.statusCode} className="tabular-nums text-muted-foreground" />}
-            {entry.durationMs != null && <span className="tabular-nums text-muted-foreground">{Math.round(entry.durationMs)}ms</span>}
+            {entry.durationMs != null && <span className="tabular-nums text-muted-foreground">{formatMs(entry.durationMs)}</span>}
             {entry.traceId && <Link to={`/trace/${entry.traceId}`} className="text-xs text-primary hover:underline">trace →</Link>}
           </div>
         ) : (
@@ -87,7 +89,7 @@ function TimelineRow({ entry }: { entry: ClientSessionEntry }) {
             {entry.type === ClientEventType.Request ? (
               <div className="flex items-center gap-2">
                 <span className="font-mono text-xs">{entry.name} {entry.url}</span>
-                {entry.value != null && <span className="tabular-nums text-muted-foreground">{Math.round(entry.value)}ms</span>}
+                {entry.value != null && <span className="tabular-nums text-muted-foreground">{formatMs(entry.value)}</span>}
                 {entry.traceId && <Link to={`/trace/${entry.traceId}`} className="text-xs text-primary hover:underline">trace →</Link>}
               </div>
             ) : (

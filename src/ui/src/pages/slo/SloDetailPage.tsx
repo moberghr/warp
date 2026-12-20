@@ -5,10 +5,11 @@ import { AnnotationPanel } from '@/pages/metrics/AnnotationPanel';
 import { AddToBoardButton } from '@/pages/metrics/AddToBoardButton';
 import { SloKind, SloKindLabel, SloState, isMetricKind, type SloObjective } from '@/types/slo';
 import { SloStatePill } from './shared';
-import { DASHBOARD_LOCALE } from '@/utils/format';
+import { formatDateTimeSecond, formatMs } from '@/utils/format';
 import { baselineLabel, describeMetricKind } from './sloForm';
 import { errorMessage } from '@/lib/apiError';
-import { formatBudget, formatObserved, formatTarget, sloValueDisplay } from './sloDisplay';
+import { formatBudget, formatObserved, formatTarget, sloValueDisplay, sloBarColor } from './sloDisplay';
+import { queryKeys } from '@/lib/queryClient';
 
 export default function SloDetailPage() {
   const { id } = useParams<{ id: string }>();
@@ -16,21 +17,21 @@ export default function SloDetailPage() {
   const queryClient = useQueryClient();
 
   const { data: o, isLoading, isError } = useQuery({
-    queryKey: ['slo', objectiveId],
+    queryKey: queryKeys.slo(objectiveId),
     queryFn: () => getSlo(objectiveId),
     refetchInterval: 30_000,
   });
 
   // Known-issue notes on this objective (#333): every note, newest first (capped by the server).
   const annotationsQuery = useQuery({
-    queryKey: ['annotations', 'slo', objectiveId],
+    queryKey: queryKeys.sloAnnotations(objectiveId),
     queryFn: () => getAnnotations({ slo: objectiveId }),
     enabled: Number.isInteger(objectiveId) && objectiveId > 0,
   });
 
   const ackMutation = useMutation({
     mutationFn: () => ackSlo(objectiveId, 60),
-    onSettled: () => queryClient.invalidateQueries({ queryKey: ['slo', objectiveId] }),
+    onSettled: () => queryClient.invalidateQueries({ queryKey: queryKeys.slos }),
   });
 
   if (isLoading) {
@@ -47,7 +48,7 @@ export default function SloDetailPage() {
 
   const display = sloValueDisplay(o);
   const budget = o.budgetRemaining;
-  const barColor = budget < 0 ? 'bg-red-500' : budget < 0.25 ? 'bg-amber-500' : 'bg-green-500';
+  const barColor = sloBarColor(o.state);
   const width = Math.max(0, Math.min(100, budget * 100));
 
   return (
@@ -107,9 +108,9 @@ export default function SloDetailPage() {
       )}
 
       <div className="mt-6 text-xs text-gray-500 space-y-1">
-        <div>Window: {Math.round(o.windowSeconds / 60)} min · fast-burn window: {Math.max(5, Math.round(o.windowSeconds / 12 / 60))} min</div>
-        {o.lastEvaluatedAt && <div>Last evaluated: {new Date(o.lastEvaluatedAt).toLocaleString(DASHBOARD_LOCALE)}</div>}
-        {o.acknowledgedUntil && <div>Acknowledged until: {new Date(o.acknowledgedUntil).toLocaleString(DASHBOARD_LOCALE)}</div>}
+        <div>Window: {formatMs(o.windowSeconds * 1000)} · fast-burn window: {formatMs(Math.max(5, Math.round(o.windowSeconds / 12 / 60)) * 60_000)}</div>
+        {o.lastEvaluatedAt && <div>Last evaluated: {formatDateTimeSecond(o.lastEvaluatedAt)}</div>}
+        {o.acknowledgedUntil && <div>Acknowledged until: {formatDateTimeSecond(o.acknowledgedUntil)}</div>}
         {isThreshold(o.kind) && <div>Latency/depth objectives compare the windowed observed value to the target (lower is better).</div>}
         {isMetricKind(o.kind) && <div>{describeMetricKind(o.kind)}</div>}
       </div>
@@ -120,7 +121,7 @@ export default function SloDetailPage() {
           annotations={annotationsQuery.data?.items}
           isTruncated={annotationsQuery.data?.isTruncated ?? false}
           isError={annotationsQuery.isError}
-          invalidate={['annotations', 'slo', objectiveId]}
+          invalidate={queryKeys.sloAnnotations(objectiveId)}
         />
       </div>
     </div>

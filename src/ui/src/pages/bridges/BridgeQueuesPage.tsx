@@ -13,6 +13,7 @@ import type { BridgeQueue } from '@/types/bridges';
 import * as api from '@/api';
 import { QUEUE_WINDOWS, directionLabel, formatBucketMs, worstState } from './bridgeQueueModel';
 import { WindowPicker, StateBadge, Count, DepthCell } from './bridgeQueueParts';
+import { queryKeys } from '@/lib/queryClient';
 
 // Bridge queues (#441): every external queue the application receives from or sends to, with its numbers over the
 // chosen window. Each row opens the queue's charts. Counts come from Warp's time-bucketed counters, so they cover
@@ -23,7 +24,7 @@ export default function BridgeQueuesPage() {
   const navigate = useNavigate();
   const [hours, setHours] = useState<number>(24);
   const { data, isLoading, isError } = useQuery({
-    queryKey: ['bridges', 'queues', hours] as const,
+    queryKey: queryKeys.bridgeQueues(hours),
     queryFn: () => api.listBridgeQueues(hours),
     refetchInterval: REFRESH_MS,
     // A new window keeps the table and picker on screen while it loads, instead of a page-wide spinner.

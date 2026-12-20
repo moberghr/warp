@@ -19,7 +19,7 @@ describe('queryKeys', () => {
     expect(queryKeys.dashboardStatus).toEqual(['dashboard', 'status']);
     expect(queryKeys.dashboardStats('7d')).toEqual(['dashboard', 'stats', '7d']);
     expect(queryKeys.statsHistory(48)).toEqual(['stats', 'history', 48]);
-    expect(queryKeys.failedJobTypes).toEqual(['jobs', 'failed', 'types']);
+    expect(queryKeys.failedJobTypes).toEqual(['jobs-failed-types']);
     expect(queryKeys.job('j')).toEqual(['job', 'j']);
     expect(queryKeys.jobLogs('j')).toEqual(['job', 'j', 'logs']);
     expect(queryKeys.messageJobs('m', 0, 20, 'processing')).toEqual(['messages', 'm', 'jobs', 'processing', 0, 20]);
@@ -74,5 +74,42 @@ describe('queryClient retry policy', () => {
     expect(retry(0, { response: { status: 500 } })).toBe(true);
     expect(retry(1, {})).toBe(true);
     expect(retry(2, {})).toBe(false);
+  });
+});
+
+describe('query key spelling', () => {
+  it('every query key and invalidation goes through queryKeys or queryScopes', () => {
+    // A key spelled by hand drifts from the one an invalidation names: ['slo', id] once sat beside
+    // ['slos'], so acknowledging an objective left the list stale. Keys built by metricModel are their
+    // own factory (kept in step with C# by MetricChartQueryKeysSyncTests) and are not array literals.
+    const sources = import.meta.glob('/src/**/*.{ts,tsx}', { query: '?raw', import: 'default', eager: true }) as Record<string, string>;
+    const offenders: string[] = [];
+
+    for (const [path, source] of Object.entries(sources)) {
+      if (path.includes('.test.') || path.endsWith('/lib/queryClient.ts')) {
+        continue;
+      }
+
+      source.split(String.fromCharCode(10)).forEach((line, index) => {
+        // A key handed over as a prop (AnnotationPanel's `invalidate`) counts too.
+        if (/queryKey\s*(:|=)\s*\[/.test(line) || /invalidate\s*=\s*\{\s*\[/.test(line)) {
+          offenders.push(path + ':' + (index + 1));
+        }
+      });
+    }
+
+    expect(Object.keys(sources).length).toBeGreaterThan(50);
+    expect(offenders).toEqual([]);
+  });
+
+  it('keeps the SLO detail under the list key, so refreshing the list refreshes the detail', () => {
+    expect(queryKeys.slo(7).slice(0, 1)).toEqual(queryKeys.slos);
+  });
+
+  it('keeps the whole-table aggregates out of the scopes realtime invalidation sweeps', () => {
+    for (const key of [queryKeys.failedJobTypes, queryKeys.webhookSummary, queryKeys.webhookHistory('global'), queryKeys.webhookGroups('type')]) {
+      expect(key[0]).not.toBe(queryScopes.jobs[0]);
+      expect(key[0]).not.toBe(queryScopes.webhooks[0]);
+    }
   });
 });

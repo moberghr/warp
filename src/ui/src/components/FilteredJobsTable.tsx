@@ -4,29 +4,28 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { Button } from '@/components/ui/button';
 import { StateBadge } from '@/components/StateBadge';
 import { Pagination } from '@/components/Pagination';
-import { shortType, shortId } from '@/utils/format';
+import { shortType, shortId, STATE_META, STATE_ORDER } from '@/utils/format';
 import { RelativeTime } from '@/components/RelativeTime';
 import { State } from '@/types';
 import type { JobModel, PagedList } from '@/types';
 import { useRealtimeRefetch } from '@/hooks/useRealtimeRefetch';
 import * as api from '@/api';
 
-const stateItems = [
-  { key: 'awaiting', label: 'Awaiting', color: 'bg-orange-100 text-orange-700 dark:bg-orange-900 dark:text-orange-300' },
-  { key: 'enqueued', label: 'Enqueued', color: 'bg-blue-100 text-blue-700 dark:bg-blue-900 dark:text-blue-300' },
-  { key: 'processing', label: 'Processing', color: 'bg-purple-100 text-purple-700 dark:bg-purple-900 dark:text-purple-300' },
-  { key: 'completed', label: 'Completed', color: 'bg-green-100 text-green-700 dark:bg-green-900 dark:text-green-300' },
-  { key: 'failed', label: 'Failed', color: 'bg-red-100 text-red-700 dark:bg-red-900 dark:text-red-300' },
-];
+// Every state a child can be in, so the sidebar adds up to the total above it (deleted and scheduled children
+// used to be counted in the total but had no row), in STATE_ORDER.
+const stateItems = STATE_ORDER.map((x) => ({ key: STATE_META[x].slug, label: STATE_META[x].label, color: STATE_META[x].color }));
 
 interface FilteredJobsTableProps {
   title: string;
   fetchJobs: (page: number, pageSize: number, state?: string) => Promise<PagedList<JobModel>>;
   fetchCounts: () => Promise<Record<string, number>>;
   onCountsUpdate?: (counts: Record<string, number>) => void;
+  // False once the parent has finished: its children can no longer move on their own, so the counts stop
+  // following JobFinalized (cluster-wide, up to once a second) and keep only the 30 s safety refresh.
+  live?: boolean;
 }
 
-export function FilteredJobsTable({ title, fetchJobs, fetchCounts, onCountsUpdate }: FilteredJobsTableProps) {
+export function FilteredJobsTable({ title, fetchJobs, fetchCounts, onCountsUpdate, live = true }: FilteredJobsTableProps) {
   const [selectedState, setSelectedState] = useState<string | null>(null);
   const [data, setData] = useState<PagedList<JobModel> | null>(null);
   const [counts, setCounts] = useState<Record<string, number>>({});
@@ -59,7 +58,7 @@ export function FilteredJobsTable({ title, fetchJobs, fetchCounts, onCountsUpdat
   }, []);
 
   useEffect(() => { updateCounts(); }, [updateCounts]);
-  useRealtimeRefetch('JobFinalized', updateCounts);
+  useRealtimeRefetch(live ? 'JobFinalized' : [], updateCounts);
 
   const fetch = useCallback(async () => {
     if (!selectedState) return;

@@ -9,6 +9,7 @@ import type { State } from '@/types';
 import type { EndpointRelatedJob } from '@/types/endpoints';
 import * as api from '@/api';
 import { OutcomeBadge, formatMs, HttpStatus, Pane, Field, PayloadPane, parseTags } from '../adapters/shared';
+import { queryKeys } from '@/lib/queryClient';
 
 // Full, linkable detail page for a single inbound endpoint call (formerly a drawer). The URL
 // carries both the endpoint id and the call id, so a call is shareable and survives refresh.
@@ -18,7 +19,7 @@ export default function EndpointCallDetailPage() {
   const callId = rawCallId ? decodeURIComponent(rawCallId) : '';
 
   const query = useQuery({
-    queryKey: ['endpoints', 'call', id, callId] as const,
+    queryKey: queryKeys.endpointCall(id, callId),
     queryFn: () => api.getEndpointCall(id, callId),
     enabled: !!id && !!callId,
   });

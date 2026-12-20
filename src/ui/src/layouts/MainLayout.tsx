@@ -73,7 +73,8 @@ function resolveIcon(name?: string): React.ComponentType<{ className?: string }>
 }
 
 export default function MainLayout({ extensions = [] }: { extensions?: ExtensionManifest[] }) {
-  const { error, fetchStats } = useDashboardStore();
+  const error = useDashboardStore((x) => x.error);
+  const fetchStats = useDashboardStore((x) => x.fetchStats);
   // The status response with the shared live counts per job state over it (stores/jobCounts): the header badge and
   // the Jobs sidebar show the same numbers as the list page, whichever response answered last.
   const stats = useLiveStats();

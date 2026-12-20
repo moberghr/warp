@@ -1,3 +1,11 @@
+// Mirrors Warp.Core.Enums.JobKind (EnumMirrorTests). Messages and batches are jobs that own child jobs.
+export const JobKind = {
+  Job: 1,
+  Message: 2,
+  Batch: 3,
+} as const;
+export type JobKind = (typeof JobKind)[keyof typeof JobKind];
+
 export const State = {
   Enqueued: 1,
   Awaiting: 2,

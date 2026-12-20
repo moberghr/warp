@@ -12,16 +12,17 @@ import type { EndpointListItem } from '@/types/endpoints';
 import { HealthPill, adapterHealth, formatPercent, formatMs } from '../adapters/shared';
 import { PageHeading } from '@/components/PageHeading';
 import { DASHBOARD_LOCALE } from '@/utils/format';
+import { queryKeys } from '@/lib/queryClient';
 
 export default function EndpointsPage() {
   const navigate = useNavigate();
   const query = useQuery({
-    queryKey: ['endpoints', 'list'] as const,
+    queryKey: queryKeys.endpoints,
     queryFn: () => api.getEndpoints(),
   });
 
   const historyQuery = useQuery({
-    queryKey: ['endpoints', 'history', 'global'] as const,
+    queryKey: queryKeys.endpointsHistory,
     queryFn: () => api.getEndpointGlobalHistory(),
   });
 

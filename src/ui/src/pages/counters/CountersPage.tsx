@@ -21,7 +21,7 @@ import {
 import type { CounterHistoryPoint } from '@/types';
 import { PageHeading } from '@/components/PageHeading';
 import { Hint } from '@/components/ui/tooltip';
-import { DASHBOARD_LOCALE } from '@/utils/format';
+import { DASHBOARD_LOCALE, formatMs, formatPositiveMs } from '@/utils/format';
 
 Chart.register(LineController, LineElement, PointElement, LinearScale, CategoryScale, Filler, ChartTooltip, Legend);
 
@@ -94,25 +94,9 @@ function formatLatency(value: number | null, unitless: boolean): string {
   return formatMs(value);
 }
 
-function formatMs(ms: number | null): string {
-  if (ms === null) return '—';
-  if (ms < 1000) return `${Math.round(ms)}ms`;
-  if (ms < 60000) return `${(ms / 1000).toFixed(2)}s`;
-
-  return `${(ms / 60000).toFixed(1)}m`;
-}
-
-function formatSeconds(seconds: number): string {
-  if (seconds <= 0) return '—';
-  if (seconds < 60) return `${Math.round(seconds)}s`;
-  if (seconds < 3600) return `${Math.floor(seconds / 60)}m ${Math.round(seconds % 60)}s`;
-
-  return `${Math.floor(seconds / 3600)}h ${Math.floor((seconds % 3600) / 60)}m`;
-}
-
 function formatCell(token: string, value: number | undefined): string {
   if (value === undefined) return '—';
-  if (token === 'oldest_age_seconds') return formatSeconds(value);
+  if (token === 'oldest_age_seconds') return formatPositiveMs(value * 1000);
 
   return value.toLocaleString(DASHBOARD_LOCALE);
 }

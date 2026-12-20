@@ -1,7 +1,9 @@
 import { create } from 'zustand';
-import { HubConnection, HubConnectionBuilder, HubConnectionState, LogLevel } from '@microsoft/signalr';
+// SignalR is imported when push is on (connectIfEnabled), so a dashboard without push never downloads it.
+import type { HubConnection } from '@microsoft/signalr';
 import { getHubUrl, type RealtimeEvent } from '@/api/realtime';
 import { emit } from '@/lib/realtimeBus';
+import { loadSignalR } from '@/lib/loadSignalR';
 import { useDashboardStore } from '@/stores/dashboard';
 import { isTabHidden, onTabVisible } from '@/lib/visibility';
 import type { DashboardStatistics } from '@/types';
@@ -117,6 +119,18 @@ export const useRealtimeStore = create<RealtimeStore>((set, get) => ({
     bootInflight = (async () => {
       set({ status: 'connecting' });
 
+      // A chunk that fails to download ends like a connection that fails to start: disabled, so the
+      // layout falls back to polling /status and a later connectIfEnabled can try again.
+      let signalr: Awaited<ReturnType<typeof loadSignalR>>;
+      try {
+        signalr = await loadSignalR();
+      } catch {
+        set({ status: 'disabled', connection: null });
+
+        return;
+      }
+
+      const { HubConnectionBuilder, LogLevel } = signalr;
       const connection = new HubConnectionBuilder()
         .withUrl(getHubUrl(), { withCredentials: true })
         .withAutomaticReconnect()
@@ -162,8 +176,11 @@ export const useRealtimeStore = create<RealtimeStore>((set, get) => ({
   },
   disconnect: async () => {
     const { connection } = get();
-    if (connection && connection.state !== HubConnectionState.Disconnected) {
-      await connection.stop();
+    if (connection) {
+      const { HubConnectionState } = await loadSignalR();
+      if (connection.state !== HubConnectionState.Disconnected) {
+        await connection.stop();
+      }
     }
     set({ status: 'idle', connection: null });
   },

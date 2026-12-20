@@ -1,0 +1,13 @@
+{
+  "comment": "Counter keys built by Core and read by the dashboard's Counters page. CounterKeyCasesTests builds each key with Core's builder and parses it with Core's TryParse; src/ui/src/pages/counters/counterModel.test.ts parses the same key with parseCounterKey. Add a case here when a key shape changes, and both sides run it.",
+  "cases": [
+    { "family": "adapter", "dimension": "total", "name": "billing", "value": "", "outcome": "success", "key": "adapter:billing:success", "subject": "billing" },
+    { "family": "adapter", "dimension": "op", "name": "billing", "value": "charge", "outcome": "failed", "key": "adapter:billing:op:charge:failed", "subject": "billing op=charge" },
+    { "family": "adapter", "dimension": "op", "name": "billing", "value": "GET:/v1/charges", "outcome": "success", "key": "adapter:billing:op:GET:/v1/charges:success", "subject": "billing op=GET:/v1/charges" },
+    { "family": "adapter", "dimension": "grp", "name": "billing", "value": "tenant-a", "outcome": "success", "key": "adapter:billing:grp:tenant-a:success", "subject": "billing grp=tenant-a" },
+    { "family": "adapter", "dimension": "grp", "name": "billing", "value": "eu:west:1", "outcome": "dur", "key": "adapter:billing:grp:eu:west:1:dur", "subject": "billing grp=eu:west:1" },
+    { "family": "endpoint", "dimension": "total", "name": "GET /orders/{id}", "value": "", "outcome": "success", "key": "endpoint:GET /orders/{id}:success", "subject": "GET /orders/{id}" },
+    { "family": "endpoint", "dimension": "grp", "name": "POST /orders", "value": "partner", "outcome": "failed", "key": "endpoint:POST /orders:grp:partner:failed", "subject": "POST /orders grp=partner" },
+    { "family": "endpoint", "dimension": "grp", "name": "POST /orders", "value": "region:eu", "outcome": "success", "key": "endpoint:POST /orders:grp:region:eu:success", "subject": "POST /orders grp=region:eu" }
+  ]
+}

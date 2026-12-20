@@ -1,5 +1,5 @@
 import { DateTime } from 'luxon';
-import { State } from '@/types';
+import { JobKind, State } from '@/types';
 
 // Uses `Date.now()` rather than `new Date()` for the "now" baseline so demo
 // mode can pin the clock via a single `Date.now` override and keep "X ago"
@@ -49,6 +49,33 @@ export function countdownPhase(dateString: string, now: number = Date.now()): Co
 // Largest whole unit, hand-rolled rather than Luxon's `toRelative`, because a countdown needs the
 // same phrasing on both sides of zero: "in 45 seconds" / "overdue by 45 seconds". Stops at days —
 // past that nobody is watching a countdown, and "in 40 days" beats "in 1 month" for a cron preview.
+/**
+ * A millisecond duration, the one format every page uses: "<1ms", "850ms", "3.4s", "2m 5s", "1h 3m", "2d 4h".
+ * DeployVerdictMath.Duration (Core) mirrors it for the verdict's reasons: change both.
+ * Rounds to the unit it shows before it splits, so a value just under a boundary carries over
+ * ("1m 0s", never "60.0s" or "1m 60s"). Null or not a number reads "—".
+ */
+export function formatMs(ms: number | null | undefined): string {
+  if (ms == null || !Number.isFinite(ms)) return '—';
+  if (ms > 0 && ms < 1) return '<1ms';
+  const millis = Math.round(ms);
+  if (millis < 1000) return `${millis}ms`;
+  const tenths = Math.round(ms / 100);
+  if (tenths < 600) return `${(tenths / 10).toFixed(1)}s`;
+  const seconds = Math.round(ms / 1000);
+  if (seconds < 3600) return `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
+  const minutes = Math.round(ms / 60_000);
+  if (minutes < 1440) return `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
+  const hours = Math.round(ms / 3_600_000);
+
+  return `${Math.floor(hours / 24)}d ${hours % 24}h`;
+}
+
+/** formatMs for an aggregate where zero means "no samples": zero or less reads "—". */
+export function formatPositiveMs(ms: number | null | undefined): string {
+  return ms != null && ms > 0 ? formatMs(ms) : '—';
+}
+
 export function formatDurationRough(ms: number): string {
   const seconds = Math.floor(Math.abs(ms) / 1000);
   if (seconds < 60) {
@@ -90,10 +117,6 @@ export function formatCountdown(dateString: string, now: number = Date.now()): s
     default:
       return `overdue by ${formatDurationRough(delta)}`;
   }
-}
-
-export function formatDateTime(dateString: string): string {
-  return DateTime.fromJSDate(new Date(dateString)).toFormat('yyyy-MM-dd HH:mm:ss.SSS');
 }
 
 export function formatDateTimeExact(dateString: string): string {
@@ -165,31 +188,41 @@ function shortClrName(name: string): string {
   return args.length > 0 ? `${base}<${args.map(shortClrName).join(', ')}>` : base;
 }
 
-const stateNames: Record<number, string> = {
-  [State.Enqueued]: 'Enqueued',
-  [State.Awaiting]: 'Awaiting',
-  [State.Processing]: 'Processing',
-  [State.Completed]: 'Completed',
-  [State.Failed]: 'Failed',
-  [State.Deleted]: 'Deleted',
-  [State.Scheduled]: 'Scheduled',
+/**
+ * The one table of job states: the slug the API takes and returns (`?state=failed`, child counts), the label,
+ * and the chip colour every badge and count uses. Listed in the order a state sidebar shows them.
+ */
+// The states in lifecycle order: the order of every list of states (the child sidebar). Object.values(STATE_META)
+// would not do, since a record with numeric keys iterates in key order (Enqueued first, Scheduled last).
+export const STATE_ORDER: readonly State[] = [
+  State.Awaiting, State.Scheduled, State.Enqueued, State.Processing, State.Completed, State.Failed, State.Deleted,
+];
+
+export const STATE_META: Record<State, { slug: string; label: string; color: string }> = {
+  [State.Awaiting]: { slug: 'awaiting', label: 'Awaiting', color: 'bg-yellow-100 text-yellow-800 dark:bg-yellow-900 dark:text-yellow-300' },
+  [State.Scheduled]: { slug: 'scheduled', label: 'Scheduled', color: 'bg-amber-100 text-amber-800 dark:bg-amber-900 dark:text-amber-300' },
+  [State.Enqueued]: { slug: 'enqueued', label: 'Enqueued', color: 'bg-blue-100 text-blue-800 dark:bg-blue-900 dark:text-blue-300' },
+  [State.Processing]: { slug: 'processing', label: 'Processing', color: 'bg-purple-100 text-purple-800 dark:bg-purple-900 dark:text-purple-300' },
+  [State.Completed]: { slug: 'completed', label: 'Completed', color: 'bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-300' },
+  [State.Failed]: { slug: 'failed', label: 'Failed', color: 'bg-red-100 text-red-800 dark:bg-red-900 dark:text-red-300' },
+  [State.Deleted]: { slug: 'deleted', label: 'Deleted', color: 'bg-gray-100 text-gray-800 dark:bg-gray-800 dark:text-gray-300' },
 };
 
+const UNKNOWN_STATE_COLOR = 'bg-gray-100 text-gray-800 dark:bg-gray-800 dark:text-gray-300';
+
+export function kindLabel(kind: number | null | undefined): string {
+  if (kind === JobKind.Batch) return 'Batch';
+  if (kind === JobKind.Message) return 'Message';
+
+  return 'Job';
+}
+
 export function stateName(state: State): string {
-  return stateNames[state] ?? 'Unknown';
+  return STATE_META[state]?.label ?? 'Unknown';
 }
 
 export function stateColor(state: State): string {
-  switch (state) {
-    case State.Enqueued: return 'bg-blue-100 text-blue-800';
-    case State.Awaiting: return 'bg-yellow-100 text-yellow-800';
-    case State.Processing: return 'bg-purple-100 text-purple-800';
-    case State.Completed: return 'bg-green-100 text-green-800';
-    case State.Failed: return 'bg-red-100 text-red-800';
-    case State.Deleted: return 'bg-gray-100 text-gray-800';
-    case State.Scheduled: return 'bg-amber-100 text-amber-800';
-    default: return 'bg-gray-100 text-gray-800';
-  }
+  return STATE_META[state]?.color ?? UNKNOWN_STATE_COLOR;
 }
 
 // Job ids are UUIDv7: the leading 12 hex digits are the creation millisecond, so jobs created close
