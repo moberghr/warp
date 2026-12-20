@@ -1,5 +1,6 @@
 import { create } from 'zustand';
-import { HubConnection, HubConnectionBuilder, HubConnectionState, LogLevel } from '@microsoft/signalr';
+// SignalR is imported when push is on (connectIfEnabled), so a dashboard without push never downloads it.
+import type { HubConnection } from '@microsoft/signalr';
 import { getHubUrl, type RealtimeEvent } from '@/api/realtime';
 import { emit } from '@/lib/realtimeBus';
 import { useDashboardStore } from '@/stores/dashboard';
@@ -117,6 +118,7 @@ export const useRealtimeStore = create<RealtimeStore>((set, get) => ({
     bootInflight = (async () => {
       set({ status: 'connecting' });
 
+      const { HubConnectionBuilder, LogLevel } = await import('@microsoft/signalr');
       const connection = new HubConnectionBuilder()
         .withUrl(getHubUrl(), { withCredentials: true })
         .withAutomaticReconnect()
@@ -162,8 +164,11 @@ export const useRealtimeStore = create<RealtimeStore>((set, get) => ({
   },
   disconnect: async () => {
     const { connection } = get();
-    if (connection && connection.state !== HubConnectionState.Disconnected) {
-      await connection.stop();
+    if (connection) {
+      const { HubConnectionState } = await import('@microsoft/signalr');
+      if (connection.state !== HubConnectionState.Disconnected) {
+        await connection.stop();
+      }
     }
     set({ status: 'idle', connection: null });
   },
