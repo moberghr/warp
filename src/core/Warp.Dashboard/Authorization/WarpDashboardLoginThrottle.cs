@@ -12,7 +12,7 @@ internal sealed class WarpDashboardLoginThrottle
     private readonly TimeProvider _time;
     private readonly KeyTable _byIp;
     private readonly KeyTable _byUser;
-    private readonly KeyTable _byBrowser;
+    private readonly KeyTable _bySignedInUser;
 
     public WarpDashboardLoginThrottle(WarpDashboardLoginThrottleOptions options, TimeProvider time)
     {
@@ -20,13 +20,13 @@ internal sealed class WarpDashboardLoginThrottle
         _time = time;
         _byIp = new KeyTable(options, StringComparer.Ordinal);
         _byUser = new KeyTable(options, StringComparer.OrdinalIgnoreCase);
-        _byBrowser = new KeyTable(options, StringComparer.Ordinal);
+        _bySignedInUser = new KeyTable(options, StringComparer.OrdinalIgnoreCase);
     }
 
-    // Records an attempt for ip and username, or for browser alone when the caller is a browser that has signed in
-    // as this username before (WarpDashboardKnownBrowser). Returns how long the caller must wait when what it is
-    // counted by is locked out, or null when it may proceed.
-    public TimeSpan? TryBegin(string ip, string username, string? browser = null)
+    // Records an attempt for ip and username, or, when the caller is a browser that has signed in as this username
+    // before (WarpDashboardKnownBrowser), for username among such browsers only. Returns how long the caller must
+    // wait when what it is counted by is locked out, or null when it may proceed.
+    public TimeSpan? TryBegin(string ip, string username, bool signedInBefore = false)
     {
         if (!_options.Enabled)
         {
@@ -35,11 +35,12 @@ internal sealed class WarpDashboardLoginThrottle
 
         var now = _time.GetUtcNow();
 
-        // Such a browser keeps its own count, with the same limits, and neither the username's nor the address's
-        // count applies to it. Its ids come only from successful sign-ins, so its table gains rows no other way.
-        if (browser != null)
+        // Such browsers share one count per username, with the same limits, and the username's and the address's
+        // counts do not apply to them. Only a successful sign-in makes such a browser, so this table gains rows no
+        // other way.
+        if (signedInBefore)
         {
-            return _byBrowser.TryCount(browser, now);
+            return _bySignedInUser.TryCount(username, now);
         }
 
         // Look at both lockouts before counting anything, so an attempt refused for its username does not also
@@ -82,24 +83,22 @@ internal sealed class WarpDashboardLoginThrottle
 
     // A success clears the username's count but only takes back this attempt from the IP's: wiping the IP count
     // would let anyone with one valid account reset their address's budget between guesses at other usernames.
-    // An attempt counted by its browser was not counted by IP, so there is nothing to take back; its count goes.
-    public void Succeeded(string ip, string username, string? browser = null)
+    // An attempt from a browser that had signed in before was not counted by IP, so there is nothing to take back.
+    // Both of the username's counts go.
+    public void Succeeded(string ip, string username, bool signedInBefore = false)
     {
         if (!_options.Enabled)
         {
             return;
         }
 
-        if (browser != null)
-        {
-            _byBrowser.Reset(browser);
-        }
-        else
+        if (!signedInBefore)
         {
             _byIp.Refund(ip, _time.GetUtcNow());
         }
 
         _byUser.Reset(username);
+        _bySignedInUser.Reset(username);
     }
 
     private static TimeSpan? Longer(TimeSpan? a, TimeSpan? b)

@@ -61,9 +61,9 @@ internal static class WarpAuthEndpoints
 
                 var ip = WarpDashboardLoginThrottle.IpKey(context.Connection.RemoteIpAddress);
 
-                var browser = knownBrowser.Read(context.Request, username);
+                var signedInBefore = knownBrowser.HasSignedIn(context.Request, username);
 
-                var wait = throttle.TryBegin(ip, username, browser);
+                var wait = throttle.TryBegin(ip, username, signedInBefore);
                 if (wait != null)
                 {
                     context.Response.Headers.RetryAfter = Math.Ceiling(wait.Value.TotalSeconds).ToString(CultureInfo.InvariantCulture);
@@ -76,7 +76,7 @@ internal static class WarpAuthEndpoints
                     return Results.Unauthorized();
                 }
 
-                throttle.Succeeded(ip, username, browser);
+                throttle.Succeeded(ip, username, signedInBefore);
 
                 var identity = new ClaimsIdentity([new Claim(ClaimTypes.Name, username)], WarpDashboardDefaults.AuthenticationScheme);
                 await context.SignInAsync(WarpDashboardDefaults.AuthenticationScheme, new ClaimsPrincipal(identity));

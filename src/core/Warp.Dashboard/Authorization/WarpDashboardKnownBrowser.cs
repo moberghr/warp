@@ -10,7 +10,7 @@ using Microsoft.Extensions.Options;
 namespace Warp.Dashboard;
 
 // A browser that has signed in carries a cookie, protected by Data Protection, naming the username it signed in
-// as and a random id. The login counts that browser's attempts for that username by the id
+// as. The login counts attempts from such browsers for that username together, apart from everyone else's
 // (WarpDashboardLoginThrottle). A cookie that does not unprotect (tampered, malformed, from another key ring), has
 // expired or names another username is read exactly like no cookie.
 internal sealed class WarpDashboardKnownBrowser
@@ -32,12 +32,12 @@ internal sealed class WarpDashboardKnownBrowser
         _cookieOptions = cookieOptions;
     }
 
-    // The browser's id when the request carries a cookie issued for username, otherwise null.
-    public string? Read(HttpRequest request, string username)
+    // Whether the request carries a cookie issued for username.
+    public bool HasSignedIn(HttpRequest request, string username)
     {
         if (!request.Cookies.TryGetValue(CookieName, out var value) || string.IsNullOrEmpty(value))
         {
-            return null;
+            return false;
         }
 
         string payload;
@@ -47,31 +47,24 @@ internal sealed class WarpDashboardKnownBrowser
         }
         catch (Exception ex) when (ex is CryptographicException or FormatException)
         {
-            return null;
+            return false;
         }
 
-        // "{expiry, Unix seconds}\n{id}\n{username}": the username goes last, so a line break in it cannot move the
-        // other two.
-        var parts = payload.Split('\n', 3);
-        if (parts.Length != 3 || !long.TryParse(parts[0], NumberStyles.None, CultureInfo.InvariantCulture, out var expires))
+        // "{expiry, Unix seconds}\n{username}": the username goes last, so a line break in it cannot move the expiry.
+        var parts = payload.Split('\n', 2);
+        if (parts.Length != 2 || !long.TryParse(parts[0], NumberStyles.None, CultureInfo.InvariantCulture, out var expires))
         {
-            return null;
+            return false;
         }
 
-        if (_time.GetUtcNow().ToUnixTimeSeconds() >= expires)
-        {
-            return null;
-        }
-
-        return string.Equals(parts[2], username, StringComparison.OrdinalIgnoreCase) ? parts[1] : null;
+        return _time.GetUtcNow().ToUnixTimeSeconds() < expires && string.Equals(parts[1], username, StringComparison.OrdinalIgnoreCase);
     }
 
-    // A new id on every sign-in: the old one's count was reset by the same sign-in, so nothing carries over.
+    // Every sign-in renews the cookie, so a browser in use keeps it.
     public void Issue(HttpResponse response, string username)
     {
         var expires = _time.GetUtcNow() + Lifetime;
-        var id = WebEncoders.Base64UrlEncode(RandomNumberGenerator.GetBytes(16));
-        var payload = string.Create(CultureInfo.InvariantCulture, $"{expires.ToUnixTimeSeconds()}\n{id}\n{username}");
+        var payload = string.Create(CultureInfo.InvariantCulture, $"{expires.ToUnixTimeSeconds()}\n{username}");
         var value = WebEncoders.Base64UrlEncode(_protector.Protect(Encoding.UTF8.GetBytes(payload)));
 
         response.Cookies.Append(
