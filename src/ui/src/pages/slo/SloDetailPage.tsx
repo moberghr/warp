@@ -8,7 +8,7 @@ import { SloStatePill } from './shared';
 import { formatDateTimeSecond } from '@/utils/format';
 import { baselineLabel, describeMetricKind } from './sloForm';
 import { errorMessage } from '@/lib/apiError';
-import { formatBudget, formatObserved, formatTarget, sloValueDisplay } from './sloDisplay';
+import { formatBudget, formatObserved, formatTarget, sloValueDisplay, sloBarColor } from './sloDisplay';
 import { queryKeys } from '@/lib/queryClient';
 
 export default function SloDetailPage() {
@@ -48,7 +48,7 @@ export default function SloDetailPage() {
 
   const display = sloValueDisplay(o);
   const budget = o.budgetRemaining;
-  const barColor = budget < 0 ? 'bg-red-500' : budget < 0.25 ? 'bg-amber-500' : 'bg-green-500';
+  const barColor = sloBarColor(o.state);
   const width = Math.max(0, Math.min(100, budget * 100));
 
   return (

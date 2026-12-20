@@ -31,7 +31,7 @@ import {
   selectableInstruments,
   validateMetricDraft,
 } from './sloForm';
-import { formatBudget, formatObserved, formatTarget, showsSloValues } from './sloDisplay';
+import { formatBudget, formatObserved, formatTarget, showsSloValues, sloBarColor } from './sloDisplay';
 
 const emptyDraft: SloUpsertRequest = {
   id: 0,
@@ -172,7 +172,7 @@ function ObjectiveRow({
   const o = objective;
   const hasValues = showsSloValues(o);
   const budget = o.budgetRemaining;
-  const barColor = budget < 0 ? 'bg-red-500' : budget < 0.25 ? 'bg-amber-500' : 'bg-green-500';
+  const barColor = sloBarColor(o.state);
   const width = Math.max(0, Math.min(100, budget * 100));
 
   return (

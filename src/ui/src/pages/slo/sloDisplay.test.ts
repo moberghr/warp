@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { SloComparison, SloGaugeAggregate, SloKind, SloState } from '@/types/slo';
-import { checkTarget, checkThreshold, formatObserved, formatTarget, showsSloValues, sloValueDisplay } from './sloDisplay';
+import { checkTarget, checkThreshold, formatObserved, formatTarget, showsSloValues, sloValueDisplay, sloBarColor } from './sloDisplay';
 
 describe('sloValueDisplay', () => {
   it('reports not-evaluated before the first evaluation, whatever the state', () => {
@@ -85,5 +85,14 @@ describe('checkTarget / checkThreshold (the verdict check numbers)', () => {
   ])('kind %s, target %s, percentile %s → target %s, threshold %s', (kind, targetValue, percentile, target, threshold) => {
     expect(checkTarget({ kind, targetValue, percentile })).toBe(target);
     expect(checkThreshold({ kind, targetValue })).toBe(threshold);
+  });
+});
+
+describe('sloBarColor', () => {
+  it('follows the evaluated state, so an acknowledged objective with no budget left is not red', () => {
+    expect(sloBarColor(SloState.Breaching)).toBe('bg-red-500');
+    expect(sloBarColor(SloState.Warning)).toBe('bg-amber-500');
+    expect(sloBarColor(SloState.Healthy)).toBe('bg-green-500');
+    expect(sloBarColor(SloState.Acknowledged)).toBe('bg-gray-400');
   });
 });

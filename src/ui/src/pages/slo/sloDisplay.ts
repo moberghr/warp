@@ -23,6 +23,19 @@ export function formatBudget(budget: number): string {
  *   placeholders, and rendering them would make a NoData objective look healthy;
  * - `values`: real numbers.
  */
+/**
+ * The error-budget bar's colour, from the state the server evaluated (SloMath) rather than a second copy of its
+ * thresholds: an acknowledged objective reads grey beside its "Acknowledged" pill, not red.
+ */
+export function sloBarColor(state: SloState): string {
+  switch (state) {
+    case SloState.Breaching: return 'bg-red-500';
+    case SloState.Warning: return 'bg-amber-500';
+    case SloState.Healthy: return 'bg-green-500';
+    default: return 'bg-gray-400';
+  }
+}
+
 export type SloValueDisplay = 'not-evaluated' | 'no-data' | 'values';
 
 export function sloValueDisplay(objective: Pick<SloObjective, 'evaluated' | 'state'>): SloValueDisplay {
