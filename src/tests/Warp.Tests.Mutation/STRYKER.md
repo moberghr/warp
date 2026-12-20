@@ -4,7 +4,7 @@
 
 Mutation testing for Warp runs two sets of tests, neither of which needs Docker:
 
-- **The SQLite runners** in this project (`Warp.Tests.Mutation`): 342 tests, none skipped, about 16 seconds.
+- **The SQLite runners** in this project (`Warp.Tests.Mutation`): 500 tests (494 run, 6 skipped by their bases on SQLite), about 10 seconds.
 - **The `Category=NoDb` tests of `Warp.Tests`**: 2,593 tests in 226 classes, about 40 seconds. They are most of the coverage of the pure-logic files (`ServerTaskSignals`, `MetricTiers`, `FinalizedParentsPayload` and the like). See [How the NoDb tests are included](#how-the-nodb-tests-are-included).
 
 Other details:
@@ -195,7 +195,7 @@ Notes on the table:
 
 - **Killed** includes timeouts (25 in the Core after run).
 - The Core after run was made before the equivalent marks, which change 10 of its mutants.
-- The Worker config was not re-run here. Its scores still measure little, because the worker execute path needs provider SQL. See [Dropped runners](#dropped-runners-2026-11-30).
+- The Worker config was not re-run here. Its scores still measure little, because the worker execute path needed provider SQL that SQLite did not have then. See [Runners brought back](#runners-brought-back-2026-12-20).
 
 The top surviving mutator kinds in the whole Core run, which is where phase-2 tests pay off most:
 
@@ -249,7 +249,6 @@ What is left (11 mutants), and why:
 
 - **`Warp.Tests.Mutation/`**: a separate test project with only the SQLite fixture. No Testcontainers, no Docker.
 - **`SqliteTestRunners.cs`**: a hand-curated list of `Warp.Tests` abstract bases, each run as a `_Sqlite` class on `SqliteFixture`.
-- **`Fixtures/SkipOnSqliteAttribute.cs`**: skips named inherited tests of a runner whose base is mostly SQLite-compatible. The tests are named with `nameof(Base.Method)`, so a rename breaks the build instead of silently un-skipping a test.
 - **`run-stryker.sh`**: the entry point. It builds the NoDb filter and calls `dotnet stryker` (see [How the NoDb tests are included](#how-the-nodb-tests-are-included)).
 - **`stryker-config.json`**: the Core config. It mutates `Warp.Core` and excludes entities, DTOs and interfaces. It also holds the ignore policy and the SQLite-only default filter.
 - **`stryker-config.worker.json`**: the Worker config. It mutates `Warp.Worker`, has lower thresholds, and shares the ignore policy and default filter.
@@ -257,20 +256,22 @@ What is left (11 mutants), and why:
   - It declares its only solution platform as `AnyCPU` (no space). Stryker 5.2 passes the solution platform unchanged to its Buildalyzer analysis. With the default `Any CPU`, Warp.Worker then resolves Warp.Core's reference assembly at `obj/Any CPU/...`, which the real build never writes, and the Worker config dies with `FileNotFoundException`.
   - With `solution` set, Stryker 5.1+ refuses `test-projects` ("Test projects cannot be specified when running Stryker in solution context"). The test projects are found through the solution.
   - Building the solution builds `Warp.Tests` for both TFMs, so the .NET 11 SDK is needed. Stryker itself uses `net10.0` (`target-framework`).
-- **`SqliteFixture`**: in-memory SQLite with `schema: null` (SQLite has no schema support). A named shared-cache memory database (`Mode=Memory;Cache=Shared`) that the fixture's open connection keeps alive, not `:memory:`: tests that build an `AddWarp` host from the fixture's connection string need a new connection to reach the same database, and the SQLite provider refuses one private to its connection.
+- **`SqliteFixture`**: `Warp.Tests`' own `SqliteClassFixture`, shared by the whole `SqliteCollection`: a temporary database file, a connection per context behind Warp's write gate, and Respawn between tests. A runner therefore behaves as the base's generated `_Sqlite` class does in `Warp.Tests`, `SqliteSkip.When` skips included.
 
-## Dropped runners (2026-11-30)
+## Runners brought back (2026-12-20)
 
-Since 3.0, the worker claim, the message claim and every row lock are provider SQL (`IWarpSqlQueries`). The row locks cover requeue, delete, stale-job recovery and server cleanup. When these runners were dropped, only PostgreSQL and SQL Server implemented it and `TestTasks.QueriesFor` handed any non-Npgsql context the SQL Server implementation, so on SQLite these paths failed with T-SQL syntax errors or a `SqlParameter` cast. The runners whose tests mostly reached that SQL were removed:
+On 2026-11-30, 18 runners were dropped and 32 tests of the kept ones were skipped, because the worker claim, the message claim and every row lock were provider SQL (`IWarpSqlQueries`) that only PostgreSQL and SQL Server implemented. `Warp.Provider.Sqlite` now implements it (`SqliteWarpSqlQueries`, which `TestTasks.QueriesFor` picks for a SQLite context), so the skips were removed and the dropped runners are back:
 
 `ActivityTrace`, `CancellationMode`, `CrashRecovery`, `HandlerLog`, `JobExpirationTimeout`, `JobLog`, `MessageRoutingError`, `MessageRoutingTask`, `Mutex`, `Pipeline`, `Priority`, `RequeueEdgeCase`, `Retention`, `RetentionEdgeCase`, `Retry`, `StatCounter`, `Worker`, `WorkerIdLog`.
 
-`Warp.Provider.Sqlite` now ships `SqliteWarpSqlQueries`, and `TestTasks.QueriesFor` picks it for a SQLite context, so that SQL runs here. The 32 tests the kept runners skipped for it (`BackgroundTask` 4, `FailedJobTypeFilter` 2, `HourlyStats` 2, `JobCommandService` 21, `RecurringJobBug` 1, `SpanPropagation` 2) run again and pass. The dropped runners have not been added back yet, so `MessageRouter` and the worker execute path (`WarpWorkerService`, the dispatcher, the retry and concurrency pipelines) are still mostly **NoCoverage** under Stryker. Those paths are covered by the PostgreSQL, SQL Server and SQLite suites in `Warp.Tests`, which Stryker does not run.
+Two of their tests needed the fixture to change, not the tests. The old fixture handed every context one open in-memory connection: `Mutex.SemaphoreSlotsHeldByThisProcess_MutexOnSameKey_StillAcquires` runs three workers at once, and their transactions met on that connection. And `SqliteSkip.When` did not recognize it, so six `CancellationMode` tests that `Warp.Tests` skips on SQLite (deadlock injection, a second writer inside the bulk delete's write transaction) ran and failed. `SqliteFixture` is now `SqliteClassFixture`, which fixes both.
+
+`JobCommandService`, `StaleJobRecovery`, `MessageRouter` and the worker execute path (`WarpWorkerService`, the dispatcher, the retry and concurrency pipelines) are therefore reachable by Stryker now. The CI slice and the baseline above were measured before this change.
 
 ## Adding tests for new code
 
 - **A NoDb test** (`[Trait("Category", "NoDb")]` in `Warp.Tests`) is picked up by the next `run-stryker.sh` run. Nothing to do here. Keep a class's tests all NoDb: the script refuses a class that mixes categories.
-- **A new SQLite-compatible abstract base** in `Warp.Tests` (no nested transactions, no PostgreSQL or SQL Server SQL in the test itself) needs one entry in `SqliteTestRunners.cs`:
+- **A new SQLite-compatible abstract base** in `Warp.Tests` (any base whose generated `_Sqlite` class passes in `Warp.Tests`) needs one entry in `SqliteTestRunners.cs`:
 
 ```csharp
 [Collection<SqliteCollection>]
@@ -278,11 +279,7 @@ Since 3.0, the worker claim, the message claim and every row lock are provider S
 public sealed class NewTests_Sqlite(SqliteFixture fixture) : NewTestsBase(fixture);
 ```
 
-If a few of its tests cannot run on SQLite, skip them by name with the reason:
-
-```csharp
-[SkipOnSqlite("The test injects a deadlock with SQL Server SQL", nameof(NewTestsBase.Requeue_Something))]
-```
+A test that cannot run on SQLite is skipped in the base with `SqliteSkip.When(_fixture, "reason")`, which applies here too. There is no skip list of this project's own.
 
 Then run `dotnet run` and confirm the project has 0 failures.
 
@@ -305,14 +302,12 @@ CI passes `--break-at 0` (report only), so the break value applies only to local
 
 - The `$schema` URL was dropped from both configs. Its old path (`.../src/Stryker.Core/Stryker.Core/stryker-config.schema.json`) returns 404, and Stryker.NET no longer publishes a schema.
 - 5.1 aborts on conflicting options, which is why `test-projects` was removed (see Architecture).
-- `test-case-filter` with the MTP runner is applied by Stryker itself for xUnit v3, and supports only `FullyQualifiedName`, `Name`, `DisplayName` and `ClassName` (see [How the NoDb tests are included](#how-the-nodb-tests-are-included)). `[SkipOnSqlite]` skips, when a runner has any, live in the test project, so that `dotnet run` and Stryker agree.
+- `test-case-filter` with the MTP runner is applied by Stryker itself for xUnit v3, and supports only `FullyQualifiedName`, `Name`, `DisplayName` and `ClassName` (see [How the NoDb tests are included](#how-the-nodb-tests-are-included)). The SQLite skips are `SqliteSkip.When` calls inside the tests, so `dotnet run` and Stryker agree.
 - `language-version` is deprecated (use `LangVersion` in the csproj). `--diag` replaces `dev-mode`.
 
 ### Known limitations
 
-- Some runners were dropped when provider SQL could not run on SQLite. See [Dropped runners](#dropped-runners-2026-11-30).
-- SQLite has no schema support, so `TestContext` uses `schema: null`.
-- SQLite doesn't support nested transactions.
+- SQLite has one writer at a time, so tests of deadlocks and of a second writer inside a write transaction are skipped (`SqliteSkip.When` in the base).
 - The Stryker log shows several hundred `CompileError` mutants (for example around the `WarpMeterCollector` struct fields). Stryker's safe mode removes them, and they do not count toward the score.
 - The filter is about 15 KB of command line. That is fine on Linux and macOS, but on Windows it is half of `CreateProcess`'s 32K limit.
 - Kill the LSP (`csharp-ls`) before running if the IDE has the worktree open, because it locks `SourceGenerator.dll`.

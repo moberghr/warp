@@ -188,7 +188,7 @@ jobs:
             --report-trx --report-trx-filename refit11-test-results.trx \
             --results-directory "$GITHUB_WORKSPACE/test-results"
 
-      # The mutation project's plain test pass (its SQLite runners over Warp.Tests bases, an in-memory database, no
+      # The mutation project's plain test pass (its SQLite runners over Warp.Tests bases, a temporary SQLite file, no
       # container), so a base change that breaks it fails here and not first in the weekly Stryker run, whose
       # initial test run must be green. The project targets net10.0 only: once per run, in the net11.0 SQLite row.
       - name: Test mutation project (SQLite, net10.0)
