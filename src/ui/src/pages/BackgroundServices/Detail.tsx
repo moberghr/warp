@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { ExpandableText } from '@/components/ExpandableText';
 import { useLivePoll } from '@/hooks/useLivePoll';
+import { SERVICES_POLL_MS } from '@/api/hooks/useBackgroundServices';
 import { useParams, Link } from 'react-router-dom';
 import axios from 'axios';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -119,7 +120,7 @@ export default function BackgroundServiceDetail() {
 
   useEffect(() => { void fetchDetail(); }, [fetchDetail]);
   useEffect(() => { void fetchLogs(); }, [fetchLogs]);
-  useLivePoll(() => { void fetchDetail(); }, true, 2000);
+  useLivePoll(() => { void fetchDetail(); }, true, SERVICES_POLL_MS);
   useLivePoll(() => { void fetchLogs(); }, true, 2000);
 
   if (gone) {

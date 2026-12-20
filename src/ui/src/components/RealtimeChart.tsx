@@ -13,6 +13,8 @@ import { useDashboardStore } from '@/stores/dashboard';
 
 Chart.register(LineController, LineElement, PointElement, LinearScale, TimeScale, Filler);
 
+const FRAME_MS = 1000 / 30;
+
 export function RealtimeChart({ height = 200 }: { height?: number }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const chartRef = useRef<Chart | null>(null);
@@ -89,10 +91,18 @@ export function RealtimeChart({ height = 200 }: { height?: number }) {
       },
     });
 
-    // Scroll at 30fps — enough for smooth appearance, less CPU than 60fps
+    // Scroll at 30fps — enough for smooth appearance, less CPU than 60fps. requestAnimationFrame
+    // runs at the display's rate, so frames closer than FRAME_MS to the last update are skipped.
+    let lastUpdate = 0;
     const scroll = () => {
       if (!chartRef.current) return;
       const t = Date.now();
+      if (t - lastUpdate < FRAME_MS) {
+        rafId.current = requestAnimationFrame(scroll);
+        return;
+      }
+
+      lastUpdate = t;
       const xScale = chartRef.current.options.scales!.x!;
       xScale.min = t - 62000;
       xScale.max = t - 2000;

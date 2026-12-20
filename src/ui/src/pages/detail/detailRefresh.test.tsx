@@ -77,6 +77,41 @@ describe('job detail refresh', () => {
     await waitFor(() => expect(counter.requests).toBe(2));
   });
 
+  it('stops following JobFinalized for the child counts once the batch has finished', async () => {
+    const counts = { requests: 0 };
+    const detailState = { value: State.Processing as State };
+    const detailRequests = { value: 0 };
+    renderJob(data.IDS.batch1, (config) => {
+      if (/\/jobs\/counts$/.test(config.url ?? '')) {
+        counts.requests++;
+      }
+
+      if (isDetail(config)) {
+        detailRequests.value++;
+      }
+
+      const response = demo(config);
+
+      return isDetail(config)
+        ? response.then((r) => ({ ...r, data: { ...(r.data as object), currentState: detailState.value } }))
+        : response;
+    });
+    await waitFor(() => expect(counts.requests).toBe(1));
+
+    act(() => emit('JobFinalized'));
+    await waitFor(() => expect(counts.requests).toBe(2));
+
+    detailState.value = State.Completed;
+    act(() => emit('JobFinalized'));
+    await waitFor(() => expect(counts.requests).toBe(3));
+    await waitFor(() => expect(detailRequests.value).toBe(3));
+    await act(async () => {});
+    act(() => emit('JobFinalized'));
+    await act(async () => {});
+
+    expect(counts.requests).toBe(3);
+  });
+
   it('refreshes straight after a requeue, without waiting for an event', async () => {
     const { counter, adapter } = countingDetail();
     renderJob(data.IDS.completedJobWithTrace, adapter);

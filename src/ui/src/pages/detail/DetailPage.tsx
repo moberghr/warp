@@ -108,21 +108,25 @@ function ExpandableJsonBlock({ heading, content }: { heading: string; content: s
 // persists both about once a second, so faster than this shows nothing new.
 const LIVE_POLL_MS = 2_000;
 
+// How often the detail of an Enqueued job is re-read, so the page notices it start and begins
+// tailing. No event announces a start (JobFinalized only covers the end of a run).
+const START_POLL_MS = 5_000;
+
 // Handler output is fetched separately from the detail, newest first and paged: a chatty
 // job can write tens of thousands of rows, which used to ship (and render) in one response.
 // The server returns no total (counting every line on each poll is the cost paging avoids), so
 // paging is previous/next on `hasMore`.
 //
-// While the job is `live` (not yet finished) the first page is re-read every LIVE_POLL_MS, so
-// new lines appear at the top as the handler writes them. `live` rather than "processing": the
-// detail only learns a job started on its next refresh, which for a short job is the finalize,
-// so gating on Processing would miss the whole run. Later pages are not polled, since new lines
-// would shift every row down by one under the reader. When the job finishes the page is read
-// once more and then goes quiet; a requeue makes it live again.
+// While the job is `live` (Processing) the first page is re-read every LIVE_POLL_MS, so new lines
+// appear at the top as the handler writes them. A job that has not started writes nothing, so it is
+// not tailed; the page re-reads its detail every START_POLL_MS while it is Enqueued (see DetailPage)
+// and starts tailing once it sees Processing. Every state change reads the first page once more, so
+// a short run the page only saw as Enqueued -> Completed still shows its output. Later pages are not
+// polled, since new lines would shift every row down by one under the reader.
 //
 // The slot wrapper always renders so a UI extension targeting `detail.logs` finds it on first
 // paint, whether or not the job has output.
-function HandlerOutput({ jobId, jobContext, live }: { jobId: string; jobContext: string; live: boolean }) {
+function HandlerOutput({ jobId, jobContext, state, live }: { jobId: string; jobContext: string; state: State; live: boolean }) {
   const [loaded, setLoaded] = useState<PagedSlice<JobLogModel> | null>(null);
   const [failed, setFailed] = useState(false);
   const [page, setPage] = useState(0);
@@ -145,7 +149,7 @@ function HandlerOutput({ jobId, jobContext, live }: { jobId: string; jobContext:
       });
   }, [jobId, page, pageSize]);
 
-  useEffect(() => { fetchLogs(); }, [fetchLogs, live]);
+  useEffect(() => { fetchLogs(); }, [fetchLogs, state]);
   useLivePoll(fetchLogs, live && page === 0, LIVE_POLL_MS);
 
   // What is on screen must be the page the pager names. While the requested page is loading the
@@ -204,10 +208,9 @@ function HandlerOutput({ jobId, jobContext, live }: { jobId: string; jobContext:
 }
 
 // Reported progress has its own small endpoint (latest value per bar) so the bars can move while
-// the job runs without refetching the whole detail. Polls while `live` (see HandlerOutput for why
-// not "processing"); when that flips it reads once more, so a finished job shows its final values
-// and then goes quiet.
-function ReportedProgress({ jobId, jobContext, live }: { jobId: string; jobContext: string; live: boolean }) {
+// the job runs without refetching the whole detail. Polls while `live` (Processing) and reads once
+// more on every state change, so a finished job shows its final values and then goes quiet.
+function ReportedProgress({ jobId, jobContext, state, live }: { jobId: string; jobContext: string; state: State; live: boolean }) {
   const [bars, setBars] = useState<JobProgressModel[] | null>(null);
   const [failed, setFailed] = useState(false);
   const latestRequest = useRef(0);
@@ -226,7 +229,7 @@ function ReportedProgress({ jobId, jobContext, live }: { jobId: string; jobConte
       });
   }, [jobId]);
 
-  useEffect(() => { fetchProgress(); }, [fetchProgress, live]);
+  useEffect(() => { fetchProgress(); }, [fetchProgress, state]);
   useLivePoll(fetchProgress, live, LIVE_POLL_MS);
 
   return (
@@ -303,6 +306,7 @@ export default function DetailPage() {
   const finished = job != null
     && (job.currentState === State.Completed || job.currentState === State.Failed || job.currentState === State.Deleted);
   useRealtimeRefetch(finished ? [] : 'JobFinalized', refresh);
+  useLivePoll(refresh, job?.kind === 1 && job.currentState === State.Enqueued, START_POLL_MS);
 
   const handleCountsUpdate = useCallback((counts: Record<string, number>) => {
     setJobCounts(counts);
@@ -329,10 +333,9 @@ export default function DetailPage() {
   const isJob = job.kind === 1;
 
   const jobContext = JSON.stringify({ jobId: job.id });
-  // A job that has not finished can still write output and progress, so those cards keep polling.
-  // Batches and messages never write either, so they are read once and not polled.
-  const isLive = isJob
-    && job.currentState !== State.Completed && job.currentState !== State.Failed && job.currentState !== State.Deleted;
+  // Only a running job writes output and progress, so only then do those cards poll. Batches and
+  // messages never write either, so they are read on state changes and not polled.
+  const isLive = isJob && job.currentState === State.Processing;
 
   return (
     <div>
@@ -476,6 +479,7 @@ export default function DetailPage() {
             key={`progress-${job.id}`}
             jobId={job.id}
             jobContext={jobContext}
+            state={job.currentState}
             live={isLive}
           />
 
@@ -525,6 +529,7 @@ export default function DetailPage() {
             key={`logs-${job.id}`}
             jobId={job.id}
             jobContext={jobContext}
+            state={job.currentState}
             live={isLive}
           />
         </div>
@@ -536,6 +541,7 @@ export default function DetailPage() {
           <FilteredJobsTable
             key={job.id}
             title="Jobs"
+            live={!finished}
             fetchJobs={(page, pageSize, state) =>
               job.kind === 3
                 ? api.getBatchJobs(job.id, page, pageSize, state)

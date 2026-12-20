@@ -153,16 +153,40 @@ describe('handler output', () => {
     expect(counter.requests).toBeGreaterThanOrEqual(before + 2);
   });
 
-  it('tails a job the page still believes is enqueued, so a run that starts later is not missed', async () => {
+  it('does not tail a job that has not started, and re-reads its detail to notice the start', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
+    let detailRequests = 0;
     const { counter, adapter } = counting(isLogs);
-    renderJob(data.IDS.processingJob, withState(adapter, State.Enqueued));
+    renderJob(data.IDS.processingJob, withState((config) => {
+      if (/\/detail\//.test(config.url ?? '')) {
+        detailRequests++;
+      }
+
+      return adapter(config);
+    }, State.Enqueued));
+    await screen.findByText('Page 1');
+    const logsBefore = counter.requests;
+    const detailBefore = detailRequests;
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+
+    expect(counter.requests).toBe(logsBefore);
+    expect(detailRequests).toBe(detailBefore + 2);
+  });
+
+  it('reads the output once more when the job changes state, without having seen it run', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    let state: State = State.Enqueued;
+    const { counter, adapter } = counting(isLogs);
+    renderJob(data.IDS.processingJob, (config) => withState(adapter, state)(config));
     await screen.findByText('Page 1');
     const before = counter.requests;
 
-    await act(async () => { await vi.advanceTimersByTimeAsync(4_000); });
+    state = State.Completed;
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
 
-    expect(counter.requests).toBeGreaterThanOrEqual(before + 2);
+    expect(counter.requests).toBe(before + 1);
   });
 
   it('does not poll a later page, so rows do not shift under the reader', async () => {

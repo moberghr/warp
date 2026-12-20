@@ -68,7 +68,10 @@ export function startRealtimeFeed() {
     return;
   }
 
+  // A hidden tab skips the sample: nobody sees the chart, and the store write would re-render every
+  // subscriber. The first sample after the tab returns re-establishes the baseline (sampleRate).
   samplerId = setInterval(() => {
+    if (isTabHidden()) return;
     useDashboardStore.getState().sampleRate();
   }, SAMPLE_INTERVAL_MS);
 

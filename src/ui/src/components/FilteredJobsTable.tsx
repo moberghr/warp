@@ -24,9 +24,12 @@ interface FilteredJobsTableProps {
   fetchJobs: (page: number, pageSize: number, state?: string) => Promise<PagedList<JobModel>>;
   fetchCounts: () => Promise<Record<string, number>>;
   onCountsUpdate?: (counts: Record<string, number>) => void;
+  // False once the parent has finished: its children can no longer move on their own, so the counts stop
+  // following JobFinalized (cluster-wide, up to once a second) and keep only the 30 s safety refresh.
+  live?: boolean;
 }
 
-export function FilteredJobsTable({ title, fetchJobs, fetchCounts, onCountsUpdate }: FilteredJobsTableProps) {
+export function FilteredJobsTable({ title, fetchJobs, fetchCounts, onCountsUpdate, live = true }: FilteredJobsTableProps) {
   const [selectedState, setSelectedState] = useState<string | null>(null);
   const [data, setData] = useState<PagedList<JobModel> | null>(null);
   const [counts, setCounts] = useState<Record<string, number>>({});
@@ -59,7 +62,7 @@ export function FilteredJobsTable({ title, fetchJobs, fetchCounts, onCountsUpdat
   }, []);
 
   useEffect(() => { updateCounts(); }, [updateCounts]);
-  useRealtimeRefetch('JobFinalized', updateCounts);
+  useRealtimeRefetch(live ? 'JobFinalized' : [], updateCounts);
 
   const fetch = useCallback(async () => {
     if (!selectedState) return;

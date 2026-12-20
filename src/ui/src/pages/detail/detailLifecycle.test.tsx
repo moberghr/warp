@@ -11,8 +11,8 @@ import * as data from '@/demo/data';
 import { State } from '@/types';
 import DetailPage from './DetailPage';
 
-// How the detail page's live cards follow the job's state: output and progress poll while a job can
-// still write them, read once more when it finishes, go quiet, and resume after a requeue.
+// How the detail page's live cards follow the job's state: output and progress poll while a job
+// runs, read once more when it finishes, go quiet, and resume once a requeued job runs again.
 const demo = createDemoAdapter(false);
 
 afterEach(() => {
@@ -87,10 +87,15 @@ describe('job detail live cards', () => {
     expect(server.logs).toBe(settled.logs);
     expect(server.progress).toBe(settled.progress);
 
-    // Requeued from the page: live again.
+    // Requeued from the page: read once more, quiet while Enqueued, live again once it runs.
     fireEvent.click(screen.getByRole('button', { name: 'Requeue' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Requeue' }));
     await waitFor(() => expect(server.logs).toBeGreaterThan(settled.logs));
+    const requeued = server.logs;
+    await act(async () => { await vi.advanceTimersByTimeAsync(4_000); });
+    expect(server.logs).toBe(requeued);
+    server.state = State.Processing;
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
     const resumed = server.logs;
     await act(async () => { await vi.advanceTimersByTimeAsync(4_000); });
     expect(server.logs).toBeGreaterThan(resumed);
