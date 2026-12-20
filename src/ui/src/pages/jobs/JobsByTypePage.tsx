@@ -17,6 +17,7 @@ import type { JobModel } from '@/types';
 import { parseJobListParams, parseMetricsDimension, writeJobListParams, writeMetricsDimension, type JobMetricsDimension } from './jobsModel';
 import { jobTypeStat, type JobTypeStat } from './jobTypeMatch';
 import { parseJobEdgeFilter } from '@/lib/topologyModel';
+import { queryKeys } from '@/lib/queryClient';
 
 // #1: the destination for a clickable job type — every job of a given type across all states.
 export default function JobsByTypePage() {
@@ -53,7 +54,7 @@ export default function JobsByTypePage() {
   // Durable execution metrics (folded Statistic aggregates) for the header — these survive Job-row cleanup,
   // so the numbers stay meaningful even after the live rows below have been expired.
   const metricsQuery = useQuery({
-    queryKey: ['jobs', 'metrics', 'global'] as const,
+    queryKey: queryKeys.jobMetrics,
     queryFn: () => api.getJobMetrics(),
   });
 

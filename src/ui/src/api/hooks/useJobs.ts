@@ -2,7 +2,7 @@ import type { JobEdgeFilter } from '@/types/topology';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import * as api from '@/api';
-import { COUNTDOWN_POLL_MS, queryKeys, queryScopes } from '@/lib/queryClient';
+import { COUNTDOWN_POLL_MS, FAILED_TYPES_POLL_MS, queryKeys, queryScopes } from '@/lib/queryClient';
 import { PAGED_LIST_GC_TIME, samePagedList } from '@/lib/pagedList';
 import { nextCountVersion } from '@/lib/countVersion';
 import { isLiveCountState, useJobCountsStore } from '@/stores/jobCounts';
@@ -103,7 +103,7 @@ export function useRetryingJobsCount(enabled: boolean) {
 
 export function useJobsByType(type: string, page: number, pageSize: number, state?: string, edge?: JobEdgeFilter) {
   // Page and page size last, like the other paged keys: what comes before them is the list (samePagedList).
-  const queryKey = ['jobsByType', type, state ?? null, edge ?? null, page, pageSize] as const;
+  const queryKey = queryKeys.jobsByType(type, state ?? null, edge ?? null, page, pageSize);
 
   return useQuery({
     queryKey,
@@ -118,6 +118,7 @@ export function useFailedJobTypes(enabled: boolean) {
   return useQuery({
     queryKey: queryKeys.failedJobTypes,
     queryFn: () => api.getFailedJobTypes(),
+    refetchInterval: FAILED_TYPES_POLL_MS,
     enabled,
   });
 }
@@ -132,6 +133,7 @@ export function useJobDetail(id: string | undefined) {
 
 function invalidateJobs(qc: ReturnType<typeof useQueryClient>) {
   qc.invalidateQueries({ queryKey: queryScopes.jobs });
+  qc.invalidateQueries({ queryKey: queryKeys.failedJobTypes });
   qc.invalidateQueries({ queryKey: queryScopes.detail });
   qc.invalidateQueries({ queryKey: queryScopes.dashboard });
 }

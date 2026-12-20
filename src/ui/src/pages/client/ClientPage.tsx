@@ -13,6 +13,7 @@ import type { ClientEventItem } from '@/types/client';
 import { PageHeading } from '@/components/PageHeading';
 import { DASHBOARD_LOCALE } from '@/utils/format';
 import { VitalTile } from './VitalTile';
+import { queryKeys } from '@/lib/queryClient';
 
 // Client (browser) observability (§8.27): errors, logs, web vitals and custom events reported by a frontend
 // app through the Warp ingest endpoint. Summary tiles + web-vital p75s (Google-colored) come from the durable
@@ -26,13 +27,13 @@ export default function ClientPage() {
   const application = searchParams.get('application') || undefined;
 
   const summary = useQuery({
-    queryKey: ['client', 'summary', application] as const,
+    queryKey: queryKeys.clientSummary(application),
     queryFn: () => api.getClientSummary(application),
     refetchInterval: 30_000,
   });
 
   const events = useQuery({
-    queryKey: ['client', 'events', type, application] as const,
+    queryKey: queryKeys.clientEvents(type, application),
     queryFn: () => api.getClientEvents({ type, application, pageSize: 50 }),
     refetchInterval: 30_000,
   });

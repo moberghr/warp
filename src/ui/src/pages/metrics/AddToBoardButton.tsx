@@ -12,6 +12,7 @@ import { MAX_TILES } from './boardModel';
 import { writeBoardParam } from './boardsModel';
 import { addToBoardError, boardTileCounts } from './chartTileModel';
 import { addToBoardName, addToBoardTile, type AddToBoardSource } from './sloTileModel';
+import { queryKeys } from '@/lib/queryClient';
 
 const buttonClass = 'h-8 rounded-md border border-border px-3 text-sm text-muted-foreground hover:bg-muted';
 
@@ -40,7 +41,7 @@ export function AddToBoardButton({ source }: { source: AddToBoardSource }) {
 }
 
 function AddedLink({ board }: { board: MetricBoardSummary }) {
-  const boards = useQuery({ queryKey: ['metrics', 'boards'] as const, queryFn: api.getMetricBoards }).data ?? [board];
+  const boards = useQuery({ queryKey: queryKeys.metricBoards, queryFn: api.getMetricBoards }).data ?? [board];
   const search = writeBoardParam(new URLSearchParams(), boards, board).toString();
 
   return (
@@ -60,8 +61,8 @@ function AddToBoardDialog({
   onAdded: (board: MetricBoardSummary) => void;
 }) {
   const queryClient = useQueryClient();
-  const boardsQuery = useQuery({ queryKey: ['metrics', 'boards'] as const, queryFn: api.getMetricBoards });
-  const tilesQuery = useQuery({ queryKey: ['metrics', 'board', 'tiles'] as const, queryFn: api.getMetricBoardTiles });
+  const boardsQuery = useQuery({ queryKey: queryKeys.metricBoards, queryFn: api.getMetricBoards });
+  const tilesQuery = useQuery({ queryKey: queryKeys.metricBoardTiles, queryFn: api.getMetricBoardTiles });
   const boards = useMemo(() => boardsQuery.data ?? [], [boardsQuery.data]);
   const [name, setName] = useState(() => addToBoardName(source));
   const [picked, setPicked] = useState<number | null>(null);
@@ -76,8 +77,8 @@ function AddToBoardDialog({
   const save = useMutation({
     mutationFn: () => api.upsertMetricBoardTile(addToBoardTile(source, name, board!.id)),
     onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: ['metrics', 'board'] });
-      void queryClient.invalidateQueries({ queryKey: ['metrics', 'boards'] });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.metricBoardScope });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.metricBoards });
       onAdded(board!);
     },
   });

@@ -52,6 +52,7 @@ import {
 } from '@/lib/topologyModel';
 import { layoutTopology, NODE_HEIGHT, NODE_WIDTH } from '@/lib/topologyLayout';
 import type { TopologyEdge, TopologyGraph, TopologyNode, TopologyNodeKind, TopologyRange } from '@/types/topology';
+import { queryKeys } from '@/lib/queryClient';
 
 const RANGES: { value: TopologyRange; label: string; seconds: number }[] = [
   { value: '15m', label: '15 min', seconds: 900 },
@@ -199,7 +200,7 @@ export default function TopologyPage() {
     }, { replace: true });
 
   const query = useQuery({
-    queryKey: ['topology', range, application, compare] as const,
+    queryKey: queryKeys.topology(range, application, compare),
     queryFn: () => api.getTopology({ range, application: application || undefined, compare }),
     refetchInterval: REFRESH_MS,
     refetchIntervalInBackground: false,

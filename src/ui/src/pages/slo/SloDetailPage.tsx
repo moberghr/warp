@@ -9,6 +9,7 @@ import { DASHBOARD_LOCALE } from '@/utils/format';
 import { baselineLabel, describeMetricKind } from './sloForm';
 import { errorMessage } from '@/lib/apiError';
 import { formatBudget, formatObserved, formatTarget, sloValueDisplay } from './sloDisplay';
+import { queryKeys } from '@/lib/queryClient';
 
 export default function SloDetailPage() {
   const { id } = useParams<{ id: string }>();
@@ -16,21 +17,21 @@ export default function SloDetailPage() {
   const queryClient = useQueryClient();
 
   const { data: o, isLoading, isError } = useQuery({
-    queryKey: ['slo', objectiveId],
+    queryKey: queryKeys.slo(objectiveId),
     queryFn: () => getSlo(objectiveId),
     refetchInterval: 30_000,
   });
 
   // Known-issue notes on this objective (#333): every note, newest first (capped by the server).
   const annotationsQuery = useQuery({
-    queryKey: ['annotations', 'slo', objectiveId],
+    queryKey: queryKeys.sloAnnotations(objectiveId),
     queryFn: () => getAnnotations({ slo: objectiveId }),
     enabled: Number.isInteger(objectiveId) && objectiveId > 0,
   });
 
   const ackMutation = useMutation({
     mutationFn: () => ackSlo(objectiveId, 60),
-    onSettled: () => queryClient.invalidateQueries({ queryKey: ['slo', objectiveId] }),
+    onSettled: () => queryClient.invalidateQueries({ queryKey: queryKeys.slos }),
   });
 
   if (isLoading) {
@@ -120,7 +121,7 @@ export default function SloDetailPage() {
           annotations={annotationsQuery.data?.items}
           isTruncated={annotationsQuery.data?.isTruncated ?? false}
           isError={annotationsQuery.isError}
-          invalidate={['annotations', 'slo', objectiveId]}
+          invalidate={queryKeys.sloAnnotations(objectiveId)}
         />
       </div>
     </div>

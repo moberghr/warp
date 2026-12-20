@@ -29,7 +29,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { RelativeTime } from '@/components/RelativeTime';
 import { encodeAppId } from '@/types/applications';
 import { DASHBOARD_LOCALE } from '@/utils/format';
-import { INSTANCE_ROSTER_POLL_MS } from '@/lib/queryClient';
+import { INSTANCE_ROSTER_POLL_MS, queryKeys } from '@/lib/queryClient';
 import { useLiveInstanceCount } from '@/hooks/useTicking';
 
 export default function ApplicationDetailPage() {
@@ -37,7 +37,7 @@ export default function ApplicationDetailPage() {
   const id = rawId ? decodeURIComponent(rawId) : '';
 
   const detailQuery = useQuery({
-    queryKey: ['applications', 'detail', 'byId', id] as const,
+    queryKey: queryKeys.applicationById(id),
     queryFn: () => api.getApplicationDetail(id),
     enabled: !!id,
     refetchInterval: INSTANCE_ROSTER_POLL_MS,
@@ -50,14 +50,14 @@ export default function ApplicationDetailPage() {
 
   // Rolled-up per-type execution metrics for this application (durable, survive Job-row cleanup).
   const statsQuery = useQuery({
-    queryKey: ['applications', 'jobstats', applicationId] as const,
+    queryKey: queryKeys.applicationJobStats(applicationId),
     queryFn: () => api.getApplicationJobStats(applicationId),
     enabled: !!applicationId,
   });
 
   // Detected deploys (#325) — first instance of each new version; kept after the instances are gone.
   const deploysQuery = useQuery({
-    queryKey: ['applications', 'deploys', applicationId] as const,
+    queryKey: queryKeys.applicationDeploys(applicationId),
     queryFn: () => api.getApplicationDeploys(applicationId),
     enabled: !!applicationId,
   });
@@ -71,7 +71,7 @@ export default function ApplicationDetailPage() {
   // processes are gone): never because the history failed to load.
   const clientOnly = !!detailQuery.data && isClientOnly(detailQuery.data, detailQuery.data.instances.length);
   const verdictQuery = useQuery({
-    queryKey: ['applications', 'verdict', applicationName] as const,
+    queryKey: queryKeys.applicationVerdict(applicationName),
     queryFn: () => api.getDeployVerdict({ application: applicationName! }),
     enabled: shouldLoadVerdict(applicationName, { isError: deploysQuery.isError && !clientOnly, count: deploys.length }),
     refetchInterval: (query) => verdictRefetchMs(query.state.data?.verdict),

@@ -8,6 +8,7 @@ import * as api from '@/api';
 import type { WebhookDeliveryStatus, WebhookEndpointState, WebhookFailureReason, WebhookGroupModel } from '@/types/webhooks';
 import { WebhookEndpointState as EndpointState } from '@/types/webhooks';
 import { cancellableCount, deliveryStatusStyles, endpointStateStyles, lastResultLabel, unknownStatusStyle } from './webhookDisplay';
+import { queryScopes } from '@/lib/queryClient';
 
 const pillClass = 'inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium';
 
@@ -69,7 +70,10 @@ export function EndpointActions({ group, size = 'sm' }: { group: WebhookGroupMod
     return null;
   }
 
-  const refresh = () => queryClient.invalidateQueries({ queryKey: ['webhooks'] });
+  const refresh = () => Promise.all([
+    queryClient.invalidateQueries({ queryKey: queryScopes.webhooks }),
+    queryClient.invalidateQueries({ queryKey: queryScopes.webhookStats }),
+  ]);
 
   const retry = async () => {
     setBusy(true);

@@ -12,6 +12,7 @@ import type { WebhookDeliveryListItem, WebhookDeliveryFilter, WebhookGroupModel 
 import { DASHBOARD_LOCALE } from '@/utils/format';
 import { EndpointActions, EndpointHealthBadge, LastResult, WebhookStatusPill } from './WebhookBadges';
 import { formatDeliveryDuration, formatSuccessRate } from './webhookDisplay';
+import { queryKeys, WEBHOOK_STATS_STALE_MS } from '@/lib/queryClient';
 
 const PAGE_SIZE = 20;
 
@@ -40,19 +41,21 @@ export default function WebhookGroupDetailPage() {
   );
 
   const groupsQuery = useQuery({
-    queryKey: ['webhooks', 'groups', isEndpoint ? 'endpoint' : 'type'] as const,
+    queryKey: queryKeys.webhookGroups(isEndpoint ? 'endpoint' : 'type'),
+    staleTime: WEBHOOK_STATS_STALE_MS,
     queryFn: () => api.getWebhookGroups(isEndpoint ? 'endpoint' : 'type'),
     enabled: !!key,
   });
 
   const historyQuery = useQuery({
-    queryKey: ['webhooks', 'history', scope] as const,
+    queryKey: queryKeys.webhookHistory(scope),
+    staleTime: WEBHOOK_STATS_STALE_MS,
     queryFn: () => api.getWebhookDeliveryHistory(scope),
     enabled: !!key,
   });
 
   const listQuery = useQuery({
-    queryKey: ['webhooks', 'group-list', filter] as const,
+    queryKey: queryKeys.webhookGroupList(filter),
     queryFn: () => api.getWebhooks(filter),
     enabled: !!key,
   });

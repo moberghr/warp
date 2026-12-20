@@ -12,6 +12,7 @@ import * as api from '@/api';
 import { HealthPill, adapterHealth, OutcomeBadge, HttpStatus, formatPercent, formatMs, parseTags } from './shared';
 import { Hint } from '@/components/ui/tooltip';
 import { DASHBOARD_LOCALE } from '@/utils/format';
+import { queryKeys } from '@/lib/queryClient';
 
 const PAGE_SIZE = 15;
 
@@ -26,7 +27,7 @@ export default function AdapterDetailPage() {
   const [page, setPage] = useState(0);
 
   const detailQuery = useQuery({
-    queryKey: ['adapters', 'detail', name] as const,
+    queryKey: queryKeys.adapterDetail(name),
     queryFn: () => api.getAdapterDetail(name),
     enabled: !!name,
   });

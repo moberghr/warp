@@ -6,7 +6,7 @@ import { toast } from 'sonner';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { RelativeTime } from '@/components/RelativeTime';
-import { COUNTDOWN_POLL_MS } from '@/lib/queryClient';
+import { COUNTDOWN_POLL_MS, queryKeys } from '@/lib/queryClient';
 import { LoadingState, ErrorState } from '@/components/PageState';
 import * as api from '@/api';
 import { WebhookDeliveryStatus, WebhookSigning } from '@/types/webhooks';
@@ -21,7 +21,7 @@ export default function WebhookDetailPage() {
   const [confirmCancel, setConfirmCancel] = useState(false);
 
   const detailQuery = useQuery({
-    queryKey: ['webhooks', 'detail', id] as const,
+    queryKey: queryKeys.webhookDetail(id),
     queryFn: () => api.getWebhookDetail(id!),
     enabled: !!id,
     refetchInterval: COUNTDOWN_POLL_MS,

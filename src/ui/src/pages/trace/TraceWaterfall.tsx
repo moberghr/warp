@@ -7,13 +7,14 @@ import * as api from '@/api';
 import type { TraceSpan, TraceSpanSource } from '@/types/trace';
 import { Hint } from '@/components/ui/tooltip';
 import { bridgeEndpointLabel } from '@/lib/bridge';
+import { queryKeys } from '@/lib/queryClient';
 
 // The unified trace waterfall (§8.28): everything for a trace id — browser request, server endpoint call, the
 // jobs it spawned, and the outbound calls those jobs made — on one time axis. Built from the rows Warp already
 // persists (no span store); each row links to its own detail where one exists.
 export default function TraceWaterfall({ traceId }: { traceId: string }) {
   const { data, isLoading, isError, error } = useQuery({
-    queryKey: ['trace', 'overview', traceId] as const,
+    queryKey: queryKeys.traceOverview(traceId),
     queryFn: () => api.getTrace(traceId),
     retry: false,
   });

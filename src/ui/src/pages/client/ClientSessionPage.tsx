@@ -9,6 +9,7 @@ import * as api from '@/api';
 import { ClientEventType } from '@/types/client';
 import { HttpStatus } from '@/pages/adapters/shared';
 import type { ClientSessionEntry } from '@/types/client';
+import { queryKeys } from '@/lib/queryClient';
 
 // The unified client<->server session timeline (§8.27): a browser session's client events (errors, logs,
 // vitals, custom events, API requests) merged chronologically with the server endpoint calls they triggered
@@ -21,7 +22,7 @@ export default function ClientSessionPage() {
   }, [rawId]);
 
   const { data, isLoading, isError } = useQuery({
-    queryKey: ['client', 'session', sessionId] as const,
+    queryKey: queryKeys.clientSession(sessionId),
     queryFn: () => api.getClientSession(sessionId),
   });
 

@@ -174,7 +174,7 @@ export default function MetricDetailPage() {
   // "Since last deploy" starts at the newest deploy of the selected application, or of any application when the
   // page has no application selected (the read is newest first, so latestDeploy is a guard, not a sort).
   const latestDeployQuery = useQuery({
-    queryKey: ['metrics', 'latest-deploy', controls.application] as const,
+    queryKey: queryKeys.latestDeploy(controls.application),
     queryFn: () => api.getDeploys({ application: controls.application ?? undefined }),
     enabled: name !== null && instrument !== undefined,
     staleTime: 60_000,

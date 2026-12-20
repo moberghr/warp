@@ -14,6 +14,7 @@ import { VitalTile } from '@/pages/client/VitalTile';
 import { IssueFlags, SourceBadge } from '@/pages/issues/shared';
 import { DEFAULT_ISSUES_FILTERS, writeIssuesParams } from '@/pages/issues/issuesModel';
 import { countChange, errorFreeSessions, floorPercent, shareChange, sortIssues, type Change, type IssueSort } from './clientOverviewModel';
+import { queryKeys } from '@/lib/queryClient';
 
 const number = (value: number) => value.toLocaleString(DASHBOARD_LOCALE);
 
@@ -23,7 +24,7 @@ const number = (value: number) => value.toLocaleString(DASHBOARD_LOCALE);
  */
 export function ClientOverviewSection({ application }: { application: string }) {
   const { data, isError } = useQuery({
-    queryKey: ['client', 'overview', application] as const,
+    queryKey: queryKeys.clientOverview(application),
     queryFn: () => api.getClientOverview(application),
     refetchInterval: 60_000,
   });

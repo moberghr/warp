@@ -12,6 +12,7 @@ import * as api from '@/api';
 import { HealthPill, adapterHealth, OutcomeBadge, HttpStatus, formatPercent, formatMs } from '../adapters/shared';
 import { Hint } from '@/components/ui/tooltip';
 import { DASHBOARD_LOCALE } from '@/utils/format';
+import { queryKeys } from '@/lib/queryClient';
 
 const PAGE_SIZE = 15;
 
@@ -25,7 +26,7 @@ export default function EndpointDetailPage() {
   const [page, setPage] = useState(0);
 
   const detailQuery = useQuery({
-    queryKey: ['endpoints', 'detail', id] as const,
+    queryKey: queryKeys.endpointDetail(id),
     queryFn: () => api.getEndpointDetail(id),
     enabled: !!id,
   });
