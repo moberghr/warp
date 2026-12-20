@@ -9,7 +9,7 @@ import { RelativeTime } from '@/components/RelativeTime';
 import * as api from '@/api';
 import type { ClientApplicationOverview, ClientIssue } from '@/types/client';
 import { ErrorSource } from '@/types/issues';
-import { DASHBOARD_LOCALE } from '@/utils/format';
+import { DASHBOARD_LOCALE, formatMs } from '@/utils/format';
 import { VitalTile } from '@/pages/client/VitalTile';
 import { IssueFlags, SourceBadge } from '@/pages/issues/shared';
 import { DEFAULT_ISSUES_FILTERS, writeIssuesParams } from '@/pages/issues/issuesModel';
@@ -297,7 +297,7 @@ function Requests({ data }: { data: ClientApplicationOverview }) {
               </TableCell>
               <TableCell className={`text-right tabular-nums ${x.failedCount > 0 ? 'text-destructive font-medium' : ''}`}>{number(x.failedCount)}</TableCell>
               <TableCell className="text-right tabular-nums">{number(x.count)}</TableCell>
-              <TableCell className="text-right tabular-nums">{number(Math.round(x.p75Ms))} ms</TableCell>
+              <TableCell className="text-right tabular-nums">{formatMs(x.p75Ms)}</TableCell>
             </TableRow>
           ))}
         </TableBody>

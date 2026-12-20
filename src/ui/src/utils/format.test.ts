@@ -5,9 +5,10 @@ import {
   absoluteLabel, DASHBOARD_LOCALE,
   formatCountdown, countdownPhase, formatDurationRough, DUE_GRACE_MS,
   stateColor,
-  httpStatusName, formatMs, formatPositiveMs, STATE_META,
+  httpStatusName, formatMs, formatPositiveMs, STATE_META, STATE_ORDER,
 } from './format';
 import { State } from '@/types';
+import durationCases from '../../../tests/Warp.Tests/Applications/duration-cases.json';
 
 describe('shortType', () => {
   it('returns the em-dash placeholder for null/empty', () => {
@@ -224,8 +225,12 @@ describe('formatMs', () => {
     [59_960, '1m 0s'],
     [90_000, '1m 30s'],
     [3_599_500, '1h 0m'],
-    [5_400_000, '1h 30m'],
   ] as const)('%s → %s', (ms, expected) => {
+    expect(formatMs(ms)).toBe(expected);
+  });
+
+  // The same cases Core's DeployVerdictMath.Duration is tested with, so a verdict reason reads like the page.
+  it.each(durationCases.cases.map((x) => [x.ms, x.text] as const))('%s → %s, as Core writes it', (ms, expected) => {
     expect(formatMs(ms)).toBe(expected);
   });
 
@@ -293,6 +298,14 @@ describe('formatRelativeTime', () => {
     const base = Date.UTC(2026, 4, 25, 11, 0, 0);
     expect(formatRelativeTime(new Date(base - 300_000).toISOString(), base)).toBe('5 minutes ago');
     expect(formatRelativeTime(new Date(base + 600_000).toISOString(), base)).toBe('in 10 minutes');
+  });
+});
+
+describe('STATE_ORDER', () => {
+  it('lists every state once, in lifecycle order', () => {
+    expect([...STATE_ORDER].sort()).toEqual(Object.values(State).sort());
+    expect(STATE_ORDER.map((x) => STATE_META[x].slug))
+      .toEqual(['awaiting', 'scheduled', 'enqueued', 'processing', 'completed', 'failed', 'deleted']);
   });
 });
 

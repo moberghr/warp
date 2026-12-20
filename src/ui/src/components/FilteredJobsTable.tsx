@@ -4,7 +4,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { Button } from '@/components/ui/button';
 import { StateBadge } from '@/components/StateBadge';
 import { Pagination } from '@/components/Pagination';
-import { shortType, shortId, STATE_META } from '@/utils/format';
+import { shortType, shortId, STATE_META, STATE_ORDER } from '@/utils/format';
 import { RelativeTime } from '@/components/RelativeTime';
 import { State } from '@/types';
 import type { JobModel, PagedList } from '@/types';
@@ -12,8 +12,8 @@ import { useRealtimeRefetch } from '@/hooks/useRealtimeRefetch';
 import * as api from '@/api';
 
 // Every state a child can be in, so the sidebar adds up to the total above it (deleted and scheduled children
-// used to be counted in the total but had no row).
-const stateItems = Object.values(STATE_META).map((x) => ({ key: x.slug, label: x.label, color: x.color }));
+// used to be counted in the total but had no row), in STATE_ORDER.
+const stateItems = STATE_ORDER.map((x) => ({ key: STATE_META[x].slug, label: STATE_META[x].label, color: STATE_META[x].color }));
 
 interface FilteredJobsTableProps {
   title: string;

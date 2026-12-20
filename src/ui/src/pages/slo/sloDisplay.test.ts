@@ -39,7 +39,7 @@ describe('formatTarget / formatObserved', () => {
 
   it('formats the other kinds as before', () => {
     expect(formatTarget({ kind: SloKind.SuccessRate, targetValue: 0.995, percentile: null })).toBe('99.50%');
-    expect(formatObserved({ kind: SloKind.ExecutionLatency, targetValue: 500, attainment: 420.4 })).toBe('420 ms');
+    expect(formatObserved({ kind: SloKind.ExecutionLatency, targetValue: 500, attainment: 420.4 })).toBe('420ms');
     expect(formatObserved({ kind: SloKind.MetricThreshold, targetValue: 0, attainment: 3 })).toBe('3');
   });
 });

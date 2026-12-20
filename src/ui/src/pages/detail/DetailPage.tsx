@@ -99,13 +99,44 @@ function ExpandableJsonBlock({ heading, content }: { heading: string; content: s
 // persists both about once a second, so faster than this shows nothing new.
 const LIVE_POLL_MS = 2_000;
 
-// How often the detail of a job that has not started (Enqueued, Scheduled or Awaiting, retries included) is
-// re-read, so the page notices it start and begins tailing. No event announces a start (JobFinalized only
-// covers the end of a run), and a Scheduled job is activated up to ScheduledActivationInterval after the
-// countdown's due signal has already re-read it.
+// How often the detail of a job that has not started (Enqueued or Awaiting, or Scheduled once its time has
+// passed; retries included) is re-read, so the page notices it start and begins tailing. No event announces a
+// start (JobFinalized only covers the end of a run). A Scheduled job is activated up to
+// ScheduledActivationInterval after its time, so the countdown's own re-read can still see it Scheduled; one
+// whose time is still ahead is not polled, since it can wait for hours.
 const START_POLL_MS = 5_000;
 
-const NOT_STARTED: ReadonlySet<State> = new Set([State.Enqueued, State.Scheduled, State.Awaiting]);
+function awaitingStart(job: UnifiedJobDetailModel | null, scheduledDue: boolean): boolean {
+  if (job?.kind !== JobKind.Job) return false;
+
+  return job.currentState === State.Enqueued
+    || job.currentState === State.Awaiting
+    || (job.currentState === State.Scheduled && scheduledDue);
+}
+
+// True once `time` has passed (no time: true). Re-renders at that moment, so a page left open on a Scheduled
+// job starts polling when it falls due without waiting for another read.
+function useIsPast(time: string | null): boolean {
+  const at = time ? Date.parse(time) : Number.NaN;
+  const [past, setPast] = useState(() => Number.isNaN(at) || at <= Date.now());
+
+  useEffect(() => {
+    const wait = Number.isNaN(at) ? 0 : at - Date.now();
+    if (wait <= 0) {
+      setPast(true);
+
+      return;
+    }
+
+    setPast(false);
+    // setTimeout overflows past ~24.8 days; a page open that long re-arms on its next read.
+    const timer = setTimeout(() => setPast(true), Math.min(wait, 2_147_483_647));
+
+    return () => clearTimeout(timer);
+  }, [at]);
+
+  return past;
+}
 
 // Handler output is fetched separately from the detail, newest first and paged: a chatty
 // job can write tens of thousands of rows, which used to ship (and render) in one response.
@@ -296,7 +327,8 @@ export default function DetailPage() {
   const finished = job != null
     && (job.currentState === State.Completed || job.currentState === State.Failed || job.currentState === State.Deleted);
   useRealtimeRefetch(finished ? [] : 'JobFinalized', refresh);
-  useLivePoll(refresh, job?.kind === JobKind.Job && NOT_STARTED.has(job.currentState), START_POLL_MS);
+  const scheduledDue = useIsPast(job?.currentState === State.Scheduled ? job.scheduleTime : null);
+  useLivePoll(refresh, awaitingStart(job, scheduledDue), START_POLL_MS);
 
   const handleCountsUpdate = useCallback((counts: Record<string, number>) => {
     setJobCounts(counts);

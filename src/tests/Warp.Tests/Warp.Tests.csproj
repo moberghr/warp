@@ -34,6 +34,7 @@
 		<None Update="ClientObservability\client-url-cases.json" CopyToOutputDirectory="PreserveNewest" />
 		<!-- Shared with the Counters page tests (src/ui/src/pages/counters/counterModel.test.ts). -->
 		<None Update="Observability\counter-key-cases.json" CopyToOutputDirectory="PreserveNewest" />
+		<None Update="Applications\duration-cases.json" CopyToOutputDirectory="PreserveNewest" />
 		<!-- ClientEventPurgeDocsTests runs the SQL this page prints. -->
 		<None Include="..\..\..\website\docs\features\client-observability.md" Link="ClientObservability\client-observability.md" CopyToOutputDirectory="PreserveNewest" />
 	</ItemGroup>

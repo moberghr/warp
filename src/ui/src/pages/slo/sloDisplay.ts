@@ -1,7 +1,8 @@
 import { SloComparison, SloGaugeAggregate, SloGaugeAggregateLabel, SloKind, SloState, isRatioKind, type SloObjective } from '@/types/slo';
 import { isCountKind } from './sloForm';
+import { formatMs } from '@/utils/format';
 
-/** Formats a target/observed value per kind: ratio kinds as a %, latency as ms, depth as a count. */
+/** Formats a target/observed value per kind: ratio kinds as a %, latency as a duration (formatMs), depth as a count. */
 export function formatObjectiveValue(kind: SloKind, value: number): string {
   if (isRatioKind(kind)) {
     return `${(value * 100).toFixed(2)}%`;
@@ -9,7 +10,7 @@ export function formatObjectiveValue(kind: SloKind, value: number): string {
   if (isCountKind(kind)) {
     return `${Math.round(value)}`;
   }
-  return `${Math.round(value)} ms`;
+  return formatMs(value);
 }
 
 export function formatBudget(budget: number): string {

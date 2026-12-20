@@ -8,6 +8,7 @@ import type { TraceSpan, TraceSpanSource } from '@/types/trace';
 import { Hint } from '@/components/ui/tooltip';
 import { bridgeEndpointLabel } from '@/lib/bridge';
 import { queryKeys } from '@/lib/queryClient';
+import { formatMs } from '@/utils/format';
 
 // The unified trace waterfall (§8.28): everything for a trace id — browser request, server endpoint call, the
 // jobs it spawned, and the outbound calls those jobs made — on one time axis. Built from the rows Warp already
@@ -117,7 +118,7 @@ function WaterfallRow({ row }: { row: Row }) {
         {detail ? <Link to={detail} className="text-primary hover:underline">{name}</Link> : name}
       </div>
       <div className="relative flex-1 h-4">
-        <Hint text={`${span.status}${span.durationMs != null ? ` · ${Math.round(span.durationMs)}ms` : ''}`}>
+        <Hint text={`${span.status}${span.durationMs != null ? ` · ${formatMs(span.durationMs)}` : ''}`}>
           <div
             className={`absolute top-0.5 h-3 rounded ${span.isError ? 'bg-destructive' : s.bar}`}
             style={{ left: `${leftPct}%`, width: `${widthPct}%` }}
@@ -125,7 +126,7 @@ function WaterfallRow({ row }: { row: Row }) {
         </Hint>
       </div>
       <div className="w-20 shrink-0 text-right text-xs tabular-nums text-muted-foreground">
-        {span.durationMs != null ? `${Math.round(span.durationMs)}ms` : '—'}
+        {formatMs(span.durationMs)}
       </div>
     </div>
   );

@@ -440,12 +440,12 @@ internal static class DeployVerdictMath
     // The kinds whose attainment is the share of events (latency) or observed time (gauge) on the right side of a threshold.
     private static bool SharesWithinThreshold(SloKind kind) => kind is SloKind.MetricLatency or SloKind.MetricGaugeThreshold or SloKind.WebhookDeliveryLatency;
 
-    // sloDisplay.formatObjectiveValue: rate kinds as a percentage, count kinds rounded, the job latency kinds in ms.
+    // sloDisplay.formatObjectiveValue: rate kinds as a percentage, count kinds rounded, the job latency kinds as a duration.
     private static string ObjectiveValue(SloKind kind, double value) => kind switch
     {
         SloKind.SuccessRate or SloKind.DeadlineAttainment or SloKind.MetricRatio or SloKind.MetricVolumeFloor => Percent(value),
         SloKind.MetricThreshold or SloKind.MetricGap or SloKind.BacklogDepth => Rounded(value),
-        _ => $"{Rounded(value)} ms",
+        _ => Duration(value),
     };
 
     private static string GaugeAggregate(SloGaugeAggregate? aggregate) => aggregate switch
@@ -462,6 +462,51 @@ internal static class DeployVerdictMath
         => double.IsFinite(fraction) ? $"{(fraction * 100).ToString("F2", CultureInfo.InvariantCulture)} pts" : "n/a";
 
     private static string Plain(double value) => double.IsFinite(value) ? value.ToString("G7", CultureInfo.InvariantCulture) : "n/a";
+
+    // The dashboard's formatMs (src/ui/src/utils/format.ts), so a reason reads like the page beside it: "850ms",
+    // "3.4s", "2m 5s", "1h 3m", "2d 4h". Change both.
+    internal static string Duration(double ms)
+    {
+        if (!double.IsFinite(ms))
+        {
+            return "n/a";
+        }
+
+        if (ms > 0 && ms < 1)
+        {
+            return "<1ms";
+        }
+
+        var millis = RoundHalfUp(ms);
+        if (millis < 1000)
+        {
+            return $"{millis.ToString(CultureInfo.InvariantCulture)}ms";
+        }
+
+        var tenths = RoundHalfUp(ms / 100);
+        if (tenths < 600)
+        {
+            return $"{(tenths / 10).ToString("F1", CultureInfo.InvariantCulture)}s";
+        }
+
+        var seconds = RoundHalfUp(ms / 1000);
+        if (seconds < 3600)
+        {
+            return string.Create(CultureInfo.InvariantCulture, $"{Math.Floor(seconds / 60)}m {seconds % 60}s");
+        }
+
+        var minutes = RoundHalfUp(ms / 60_000);
+        if (minutes < 1440)
+        {
+            return string.Create(CultureInfo.InvariantCulture, $"{Math.Floor(minutes / 60)}h {minutes % 60}m");
+        }
+
+        var hours = RoundHalfUp(ms / 3_600_000);
+
+        return string.Create(CultureInfo.InvariantCulture, $"{Math.Floor(hours / 24)}d {hours % 24}h");
+    }
+
+    private static double RoundHalfUp(double value) => Math.Floor(value + 0.5);
 
     // Math.round in the UI: halves round up (towards +∞), not to even.
     private static string Rounded(double value)

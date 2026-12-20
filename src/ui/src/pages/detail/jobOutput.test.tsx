@@ -42,14 +42,14 @@ function counting(matches: (config: InternalAxiosRequestConfig) => boolean) {
 }
 
 // Serves the detail with its state overridden, e.g. a page that has not yet seen the job start.
-function withState(adapter: AxiosAdapter, currentState: State): AxiosAdapter {
+function withState(adapter: AxiosAdapter, currentState: State, extra: object = {}): AxiosAdapter {
   return (config) => {
     const response = adapter(config);
     if (!/\/detail\//.test(config.url ?? '')) {
       return response;
     }
 
-    return response.then((r) => ({ ...r, data: { ...(r.data as object), currentState } }));
+    return response.then((r) => ({ ...r, data: { ...(r.data as object), currentState, ...extra } }));
   };
 }
 
@@ -155,7 +155,7 @@ describe('handler output', () => {
 
   it.each([
     ['Enqueued', State.Enqueued],
-    ['Scheduled', State.Scheduled],
+    ['due Scheduled', State.Scheduled],
     ['Awaiting', State.Awaiting],
   ] as const)('does not tail a %s job, and re-reads its detail to notice the start', async (_, notStarted) => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
@@ -167,7 +167,7 @@ describe('handler output', () => {
       }
 
       return adapter(config);
-    }, notStarted));
+    }, notStarted, { scheduleTime: new Date(Date.now() - 1_000).toISOString() }));
     await screen.findByText('Page 1');
     const logsBefore = counter.requests;
     const detailBefore = detailRequests;
@@ -176,6 +176,30 @@ describe('handler output', () => {
 
     expect(counter.requests).toBe(logsBefore);
     expect(detailRequests).toBe(detailBefore + 2);
+  });
+
+  it('does not poll a Scheduled job whose time is ahead, and starts once it falls due', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    let detailRequests = 0;
+    const scheduleTime = new Date(Date.now() + 60_000).toISOString();
+    renderJob(data.IDS.processingJob, withState((config) => {
+      if (/\/detail\//.test(config.url ?? '')) {
+        detailRequests++;
+      }
+
+      return demo(config);
+    }, State.Scheduled, { scheduleTime }));
+    await screen.findByText('Page 1');
+    const before = detailRequests;
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+    const whileAhead = detailRequests - before;
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(40_000); });
+
+    // Ahead: no start poll (the 30 s safety refresh may read once). Due at 60 s: the 5 s poll from then on.
+    expect(whileAhead).toBeLessThanOrEqual(1);
+    expect(detailRequests - before - whileAhead).toBeGreaterThanOrEqual(2);
   });
 
   it('reads the output once more when the job changes state, without having seen it run', async () => {

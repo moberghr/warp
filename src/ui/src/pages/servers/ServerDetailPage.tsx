@@ -217,7 +217,7 @@ function WorkerGroupSection({ queues, pollingMs, workers, activeCount, groupId, 
             </span>
           )}
           <span className="text-xs text-muted-foreground">·</span>
-          <span className="text-xs text-muted-foreground">Polling: {pollingMs >= 1000 ? `${(pollingMs / 1000).toFixed(pollingMs % 1000 === 0 ? 0 : 1)}s` : `${pollingMs}ms`}</span>
+          <span className="text-xs text-muted-foreground">Polling: {formatMs(pollingMs)}</span>
           <span className="ml-auto">
             {groupId && (
               <Hint text={groupPausedAt ? 'Resume group' : 'Pause group'}>

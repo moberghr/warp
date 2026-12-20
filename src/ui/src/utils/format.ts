@@ -50,7 +50,8 @@ export function countdownPhase(dateString: string, now: number = Date.now()): Co
 // same phrasing on both sides of zero: "in 45 seconds" / "overdue by 45 seconds". Stops at days —
 // past that nobody is watching a countdown, and "in 40 days" beats "in 1 month" for a cron preview.
 /**
- * A millisecond duration, the one format every page uses: "<1ms", "850ms", "3.4s", "2m 5s", "1h 3m".
+ * A millisecond duration, the one format every page uses: "<1ms", "850ms", "3.4s", "2m 5s", "1h 3m", "2d 4h".
+ * DeployVerdictMath.Duration (Core) mirrors it for the verdict's reasons: change both.
  * Rounds to the unit it shows before it splits, so a value just under a boundary carries over
  * ("1m 0s", never "60.0s" or "1m 60s"). Null or not a number reads "—".
  */
@@ -64,8 +65,10 @@ export function formatMs(ms: number | null | undefined): string {
   const seconds = Math.round(ms / 1000);
   if (seconds < 3600) return `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
   const minutes = Math.round(ms / 60_000);
+  if (minutes < 1440) return `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
+  const hours = Math.round(ms / 3_600_000);
 
-  return `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
+  return `${Math.floor(hours / 24)}d ${hours % 24}h`;
 }
 
 /** formatMs for an aggregate where zero means "no samples": zero or less reads "—". */
@@ -189,6 +192,12 @@ function shortClrName(name: string): string {
  * The one table of job states: the slug the API takes and returns (`?state=failed`, child counts), the label,
  * and the chip colour every badge and count uses. Listed in the order a state sidebar shows them.
  */
+// The states in lifecycle order: the order of every list of states (the child sidebar). Object.values(STATE_META)
+// would not do, since a record with numeric keys iterates in key order (Enqueued first, Scheduled last).
+export const STATE_ORDER: readonly State[] = [
+  State.Awaiting, State.Scheduled, State.Enqueued, State.Processing, State.Completed, State.Failed, State.Deleted,
+];
+
 export const STATE_META: Record<State, { slug: string; label: string; color: string }> = {
   [State.Awaiting]: { slug: 'awaiting', label: 'Awaiting', color: 'bg-yellow-100 text-yellow-800 dark:bg-yellow-900 dark:text-yellow-300' },
   [State.Scheduled]: { slug: 'scheduled', label: 'Scheduled', color: 'bg-amber-100 text-amber-800 dark:bg-amber-900 dark:text-amber-300' },
