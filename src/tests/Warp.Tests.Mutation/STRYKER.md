@@ -4,7 +4,7 @@
 
 Mutation testing for Warp runs two sets of tests, neither of which needs Docker:
 
-- **The SQLite runners** in this project (`Warp.Tests.Mutation`): 307 tests (275 run, 32 skipped on SQLite), about 12 seconds.
+- **The SQLite runners** in this project (`Warp.Tests.Mutation`): 342 tests, none skipped, about 16 seconds.
 - **The `Category=NoDb` tests of `Warp.Tests`**: 2,593 tests in 226 classes, about 40 seconds. They are most of the coverage of the pure-logic files (`ServerTaskSignals`, `MetricTiers`, `FinalizedParentsPayload` and the like). See [How the NoDb tests are included](#how-the-nodb-tests-are-included).
 
 Other details:
@@ -261,27 +261,16 @@ What is left (11 mutants), and why:
 
 ## Dropped runners (2026-11-30)
 
-Since 3.0, the worker claim, the message claim and every row lock are provider SQL (`IWarpSqlQueries`, implemented for PostgreSQL and SQL Server only). The row locks cover requeue, delete, stale-job recovery and server cleanup. `TestTasks.QueriesFor` hands any non-Npgsql context the SQL Server implementation, so on SQLite these paths fail with T-SQL syntax errors or a `SqlParameter` cast. Production code is never changed for SQLite, and a third SQL implementation in test code would mutate-test SQL that ships nowhere. These runners were therefore removed, because most or all of their tests reach that SQL:
+Since 3.0, the worker claim, the message claim and every row lock are provider SQL (`IWarpSqlQueries`). The row locks cover requeue, delete, stale-job recovery and server cleanup. When these runners were dropped, only PostgreSQL and SQL Server implemented it and `TestTasks.QueriesFor` handed any non-Npgsql context the SQL Server implementation, so on SQLite these paths failed with T-SQL syntax errors or a `SqlParameter` cast. The runners whose tests mostly reached that SQL were removed:
 
 `ActivityTrace`, `CancellationMode`, `CrashRecovery`, `HandlerLog`, `JobExpirationTimeout`, `JobLog`, `MessageRoutingError`, `MessageRoutingTask`, `Mutex`, `Pipeline`, `Priority`, `RequeueEdgeCase`, `Retention`, `RetentionEdgeCase`, `Retry`, `StatCounter`, `Worker`, `WorkerIdLog`.
 
-These runners stay, with `[SkipOnSqlite]` on the tests that reach provider SQL:
-
-| Runner | Skipped | Why |
-|---|---|---|
-| `BackgroundTask` | 4 | Server cleanup and stale-job recovery row locks |
-| `FailedJobTypeFilter` | 2 | Requeue row lock |
-| `HourlyStats` | 2 | Worker claim |
-| `JobCommandService` | 20 | Requeue and delete row locks |
-| `RecurringJobBug` | 1 | Requeue row lock |
-| `SpanPropagation` | 2 | Message claim |
-
-As a result, `JobCommandService`, `StaleJobRecovery`, `MessageRouter` and the worker execute path (`WarpWorkerService`, the dispatcher, the retry and concurrency pipelines) are still mostly **NoCoverage** under Stryker, NoDb tests or not. Those paths are covered by the PostgreSQL and SQL Server suites in `Warp.Tests`, which Stryker does not run.
+`Warp.Provider.Sqlite` now ships `SqliteWarpSqlQueries`, and `TestTasks.QueriesFor` picks it for a SQLite context, so that SQL runs here. The 32 tests the kept runners skipped for it (`BackgroundTask` 4, `FailedJobTypeFilter` 2, `HourlyStats` 2, `JobCommandService` 21, `RecurringJobBug` 1, `SpanPropagation` 2) run again and pass. The dropped runners have not been added back yet, so `MessageRouter` and the worker execute path (`WarpWorkerService`, the dispatcher, the retry and concurrency pipelines) are still mostly **NoCoverage** under Stryker. Those paths are covered by the PostgreSQL, SQL Server and SQLite suites in `Warp.Tests`, which Stryker does not run.
 
 ## Adding tests for new code
 
 - **A NoDb test** (`[Trait("Category", "NoDb")]` in `Warp.Tests`) is picked up by the next `run-stryker.sh` run. Nothing to do here. Keep a class's tests all NoDb: the script refuses a class that mixes categories.
-- **A new SQLite-compatible abstract base** in `Warp.Tests` (no worker claim, no row locks, no nested transactions) needs one entry in `SqliteTestRunners.cs`:
+- **A new SQLite-compatible abstract base** in `Warp.Tests` (no nested transactions, no PostgreSQL or SQL Server SQL in the test itself) needs one entry in `SqliteTestRunners.cs`:
 
 ```csharp
 [Collection<SqliteCollection>]
@@ -289,10 +278,10 @@ As a result, `JobCommandService`, `StaleJobRecovery`, `MessageRouter` and the wo
 public sealed class NewTests_Sqlite(SqliteFixture fixture) : NewTestsBase(fixture);
 ```
 
-If a few of its tests reach provider SQL, skip them by name:
+If a few of its tests cannot run on SQLite, skip them by name with the reason:
 
 ```csharp
-[SkipOnSqlite("Requeue locks job rows with provider SQL", nameof(NewTestsBase.Requeue_Something))]
+[SkipOnSqlite("The test injects a deadlock with SQL Server SQL", nameof(NewTestsBase.Requeue_Something))]
 ```
 
 Then run `dotnet run` and confirm the project has 0 failures.
@@ -316,12 +305,12 @@ CI passes `--break-at 0` (report only), so the break value applies only to local
 
 - The `$schema` URL was dropped from both configs. Its old path (`.../src/Stryker.Core/Stryker.Core/stryker-config.schema.json`) returns 404, and Stryker.NET no longer publishes a schema.
 - 5.1 aborts on conflicting options, which is why `test-projects` was removed (see Architecture).
-- `test-case-filter` with the MTP runner is applied by Stryker itself for xUnit v3, and supports only `FullyQualifiedName`, `Name`, `DisplayName` and `ClassName` (see [How the NoDb tests are included](#how-the-nodb-tests-are-included)). The SQLite runners' skips still live in the test project, so that `dotnet run` and Stryker agree.
+- `test-case-filter` with the MTP runner is applied by Stryker itself for xUnit v3, and supports only `FullyQualifiedName`, `Name`, `DisplayName` and `ClassName` (see [How the NoDb tests are included](#how-the-nodb-tests-are-included)). `[SkipOnSqlite]` skips, when a runner has any, live in the test project, so that `dotnet run` and Stryker agree.
 - `language-version` is deprecated (use `LangVersion` in the csproj). `--diag` replaces `dev-mode`.
 
 ### Known limitations
 
-- Provider SQL (claim, row locks) cannot run on SQLite. See [Dropped runners](#dropped-runners-2026-11-30).
+- Some runners were dropped when provider SQL could not run on SQLite. See [Dropped runners](#dropped-runners-2026-11-30).
 - SQLite has no schema support, so `TestContext` uses `schema: null`.
 - SQLite doesn't support nested transactions.
 - The Stryker log shows several hundred `CompileError` mutants (for example around the `WarpMeterCollector` struct fields). Stryker's safe mode removes them, and they do not count toward the score.

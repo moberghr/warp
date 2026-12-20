@@ -6,8 +6,8 @@ namespace Warp.Tests.Mutation.Fixtures;
 /// <summary>
 /// Skips the named inherited test methods on a SQLite runner. A runner inherits every
 /// <c>[Fact]</c>/<c>[Theory]</c> of its base, so this is how a base that is mostly
-/// SQLite-compatible keeps its runner while the few tests that reach provider-specific raw SQL
-/// (claim, row-lock, <c>UPDLOCK</c>/<c>FOR UPDATE</c> shapes) are skipped. Name methods with
+/// SQLite-compatible keeps its runner while the few tests that cannot run on SQLite (SQL of
+/// another provider in the test itself, nested transactions) are skipped. Name methods with
 /// <c>nameof(Base.Method)</c> so a rename breaks the build instead of silently un-skipping.
 /// </summary>
 [AttributeUsage(AttributeTargets.Class, AllowMultiple = true)]
