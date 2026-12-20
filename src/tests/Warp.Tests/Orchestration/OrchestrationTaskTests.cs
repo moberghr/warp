@@ -453,6 +453,36 @@ public abstract class OrchestrationTaskTestsBase : IAsyncLifetime
         wakes.ShouldBe(1, "one continuation released, one queue: exactly one wake");
     }
 
+    // IPublisher.Schedule with a parent: the continuation is Awaiting with a future ScheduleTime. Released to
+    // Enqueued it ran at once, because the claim does not look at ScheduleTime; it goes to Scheduled, where
+    // ScheduledJobActivation takes it up when its time comes, and nothing is announced to the workers yet.
+    [TimedFact]
+    public async Task RunOrchestration_ContinuationScheduledForLater_MovesToScheduledWithoutAWake()
+    {
+        var (_, childId) = await AddCompletedParentWithAwaitingChildAsync(DateTime.UtcNow.AddHours(1));
+        var signals = new ServerTaskSignals<TestContext>();
+        var wakes = 0;
+        using var subscription = signals.Subscribe(ServerTaskSignal.JobEnqueued, () => Interlocked.Increment(ref wakes));
+
+        var workDone = await Warp.Tests.Helpers.TestTasks.CreateOrchestrator(_fixture.CreateContext(), TimeProvider.System, TimeSpan.FromDays(1), signals: signals).RunOrchestrationCoreAsync(CancellationToken.None);
+
+        workDone.ShouldBeTrue();
+        var child = await _fixture.CreateContext().Set<Job>().FirstAsync(j => j.Id == childId, Xunit.TestContext.Current.CancellationToken);
+        child.CurrentState.ShouldBe(State.Scheduled);
+        wakes.ShouldBe(0, "nothing became runnable");
+    }
+
+    [TimedFact]
+    public async Task RunOrchestration_ContinuationScheduledInThePast_IsEnqueued()
+    {
+        var (_, childId) = await AddCompletedParentWithAwaitingChildAsync(DateTime.UtcNow.AddMinutes(-1));
+
+        await Warp.Tests.Helpers.TestTasks.CreateOrchestrator(_fixture.CreateContext(), TimeProvider.System, TimeSpan.FromDays(1)).RunOrchestrationCoreAsync(CancellationToken.None);
+
+        var child = await _fixture.CreateContext().Set<Job>().FirstAsync(j => j.Id == childId, Xunit.TestContext.Current.CancellationToken);
+        child.CurrentState.ShouldBe(State.Enqueued);
+    }
+
     // Rule 6.11. Two messages are ready; a finished job named only the first. The pass finalizes that
     // one and leaves the other for the sweep, which is the point: it did not read every parent.
     [TimedFact]
@@ -1328,5 +1358,34 @@ public abstract class OrchestrationTaskTestsBase : IAsyncLifetime
         var continuation = await readCtx.Set<Job>().FindAsync([continuationId], Xunit.TestContext.Current.CancellationToken);
         continuation.ShouldNotBeNull();
         continuation.CurrentState.ShouldBe(State.Failed);
+    }
+
+    private async Task<(Guid ParentId, Guid ChildId)> AddCompletedParentWithAwaitingChildAsync(DateTime childScheduleTime)
+    {
+        var ctx = _fixture.CreateContext();
+        var parentId = Guid.NewGuid();
+        var childId = Guid.NewGuid();
+        ctx.Set<Job>().Add(new Job
+        {
+            Id = parentId,
+            Kind = JobKind.Job,
+            CurrentState = State.Completed,
+            CreateTime = DateTime.UtcNow,
+            ScheduleTime = DateTime.UtcNow,
+            Queue = "default",
+        });
+        ctx.Set<Job>().Add(new Job
+        {
+            Id = childId,
+            Kind = JobKind.Job,
+            CurrentState = State.Awaiting,
+            CreateTime = DateTime.UtcNow,
+            ScheduleTime = childScheduleTime,
+            Queue = "default",
+            ParentJobId = parentId,
+        });
+        await ctx.SaveChangesAsync(Xunit.TestContext.Current.CancellationToken);
+
+        return (parentId, childId);
     }
 }

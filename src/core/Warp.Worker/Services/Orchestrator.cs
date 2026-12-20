@@ -575,6 +575,8 @@ internal sealed class Orchestrator<TContext> : IServerTask, IScheduledRunAware, 
             _signals.NoteFinalized([], readyParents);
         }
 
+        // The database's clock (rule 2.20), as ScheduledJobActivation compares ScheduleTime with it.
+        var now = _time.GetUtcNow().UtcDateTime;
         var activated = 0;
         var queues = new HashSet<string>(StringComparer.Ordinal);
         foreach (var child in awaitingChildren)
@@ -588,6 +590,8 @@ internal sealed class Orchestrator<TContext> : IServerTask, IScheduledRunAware, 
 
                 // The batch's children are what become runnable, and they may sit on other queues than
                 // the batch row; read theirs before the flip, while the Awaiting filter still finds them.
+                // No ScheduleTime check here: a batch child is created due (BatchPublisher), so it is never
+                // in the future by the time its batch is released.
                 var childQueues = await _context.Set<Job>()
                     .AsNoTracking()
                     .Where(x => x.ParentJobId == childId && x.CurrentState == State.Awaiting && x.Kind == JobKind.Job)
@@ -608,11 +612,15 @@ internal sealed class Orchestrator<TContext> : IServerTask, IScheduledRunAware, 
             }
             else
             {
+                // A continuation scheduled for later (IPublisher.Schedule with a parent) waits for its time in
+                // Scheduled, where ScheduledJobActivation takes it up: the claim does not look at ScheduleTime, so
+                // Enqueued would run it at once. Decided from the row already read, so no statement is added.
+                var released = child.ScheduleTime > now ? State.Scheduled : State.Enqueued;
                 var flipped = await _context.Set<Job>()
                     .Where(x => x.Id == childId && x.CurrentState == State.Awaiting)
-                    .ExecuteUpdateAsync(x => x.SetProperty(p => p.CurrentState, State.Enqueued), ct);
+                    .ExecuteUpdateAsync(x => x.SetProperty(p => p.CurrentState, released), ct);
 
-                if (flipped > 0)
+                if (flipped > 0 && released == State.Enqueued)
                 {
                     queues.Add(child.Queue);
                 }
