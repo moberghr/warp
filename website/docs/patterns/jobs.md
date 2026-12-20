@@ -147,6 +147,12 @@ var parentId = await publisher.Enqueue(new ProcessPayment { OrderId = 1 });
 await publisher.Enqueue(new SendReceipt { OrderId = 1 }, parentId); // Runs after parent completes
 ```
 
+A continuation can also wait for a time. It runs once its parent has completed **and** its time has come: if the parent completes first, the job waits in `Scheduled` until then.
+
+```csharp
+await publisher.Schedule(new SendSurvey { OrderId = 1 }, DateTime.UtcNow.AddDays(1), parentId);
+```
+
 ## Batches
 
 Batches use `IBatchPublisher` — a separate service from `IPublisher`. Inject it directly:

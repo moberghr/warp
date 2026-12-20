@@ -1,7 +1,9 @@
 using Microsoft.EntityFrameworkCore;
+using Shouldly;
 using Warp.Core.Entities;
 using Warp.Core.Enums;
 using Warp.Tests.Fixtures;
+using Warp.Tests.TestData.Handlers;
 
 namespace Warp.Tests.Scheduling;
 
@@ -50,5 +52,24 @@ public abstract class ScheduledJobActivationIntegrationTestsBase : IntegrationTe
 
         Task<int> ScheduledAsync() => Fixture.CreateContext().Set<Job>().CountAsync(x => x.CurrentState == State.Scheduled, Ct);
         await WarpTestServer.WaitUntil("every due job is activated", async () => await ScheduledAsync() == 0, TimeSpan.FromSeconds(5), Ct);
+    }
+
+    // A job scheduled for later under a parent ran as soon as the parent completed: the Orchestrator released it to
+    // Enqueued and the claim does not look at ScheduleTime. It waits in Scheduled for ScheduledJobActivation instead.
+    [TimedFact]
+    public async Task Schedule_UnderAParentThatCompletes_WaitsInScheduledForItsTime()
+    {
+        await using var server = await WarpTestServer.StartAsync(Fixture);
+        var publisher = server.CreatePublisher();
+        var parentId = await publisher.Enqueue(new CounterRequest());
+        var scheduleTime = DateTime.UtcNow.AddHours(1);
+        var childId = await publisher.Schedule(new CounterRequest(), scheduleTime, parentId);
+        await publisher.SaveChangesAsync(Ct);
+
+        await server.WaitForJobState(parentId, State.Completed);
+        await server.WaitForJobState(childId, State.Scheduled);
+
+        var child = await Fixture.CreateContext().Set<Job>().FirstAsync(x => x.Id == childId, Ct);
+        child.ScheduleTime.ShouldBe(scheduleTime, TimeSpan.FromMilliseconds(1));
     }
 }
