@@ -2,7 +2,7 @@ import { Link } from 'react-router-dom';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { StateBadge } from '@/components/StateBadge';
-import { DASHBOARD_LOCALE, shortId, shortType } from '@/utils/format';
+import { DASHBOARD_LOCALE, shortId, shortType, kindLabel } from '@/utils/format';
 import type { ContinuationInfo } from '@/types';
 
 interface FlowCardProps {
@@ -18,11 +18,6 @@ interface FlowCardProps {
   spawnedJobCount: number;
 }
 
-function kindLabel(kind: number | null | undefined) {
-  if (kind === 3) return 'Batch';
-  if (kind === 2) return 'Message';
-  return 'Job';
-}
 
 function FlowRow({ item }: { item: ContinuationInfo }) {
   return (

@@ -1,5 +1,5 @@
 import { DateTime } from 'luxon';
-import { State } from '@/types';
+import { JobKind, State } from '@/types';
 
 // Uses `Date.now()` rather than `new Date()` for the "now" baseline so demo
 // mode can pin the clock via a single `Date.now` override and keep "X ago"
@@ -200,6 +200,13 @@ export const STATE_META: Record<State, { slug: string; label: string; color: str
 };
 
 const UNKNOWN_STATE_COLOR = 'bg-gray-100 text-gray-800 dark:bg-gray-800 dark:text-gray-300';
+
+export function kindLabel(kind: number | null | undefined): string {
+  if (kind === JobKind.Batch) return 'Batch';
+  if (kind === JobKind.Message) return 'Message';
+
+  return 'Job';
+}
 
 export function stateName(state: State): string {
   return STATE_META[state]?.label ?? 'Unknown';

@@ -86,10 +86,11 @@ function dimensional(
   let rest = parts.slice(from + 1);
 
   // Adapters and endpoints carry an optional second axis (`op:`/`grp:`) between the name and the token. Folding
-  // it into the subject keeps one row per real dimension instead of spilling those keys into `other`.
+  // it into the subject keeps one row per real dimension instead of spilling those keys into `other`. The value
+  // may itself hold ':', so it runs to the trailing token, as Core's TryParse reads it (counter-key-cases.json).
   if (rest.length > 2 && subKeys.includes(rest[0])) {
-    subject = `${subject} ${rest[0]}=${rest[1]}`;
-    rest = rest.slice(2);
+    subject = `${subject} ${rest[0]}=${rest.slice(1, -1).join(':')}`;
+    rest = rest.slice(-1);
   }
 
   const tail = parseTail(rest);

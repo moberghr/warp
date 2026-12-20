@@ -10,12 +10,12 @@ import { BridgeBadges, BridgeCard } from '@/components/BridgeCard';
 import { FilteredJobsTable } from '@/components/FilteredJobsTable';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { RelativeTime } from '@/components/RelativeTime';
-import { shortType, formatDateTimeExact, shortId, formatMs } from '@/utils/format';
+import { shortType, formatDateTimeExact, shortId, formatMs, kindLabel } from '@/utils/format';
 import { addonChips } from '@/lib/addonChips';
 import { LoadingState, ErrorState } from '@/components/PageState';
 import { useRealtimeRefetch } from '@/hooks/useRealtimeRefetch';
 import { useLivePoll } from '@/hooks/useLivePoll';
-import { State } from '@/types';
+import { JobKind, State } from '@/types';
 import type { UnifiedJobDetailModel, JobLogModel, JobProgressModel, PagedSlice } from '@/types';
 import * as api from '@/api';
 import { Hint } from '@/components/ui/tooltip';
@@ -267,11 +267,6 @@ function ReportedProgress({ jobId, jobContext, state, live }: { jobId: string; j
   );
 }
 
-function kindLabel(kind: number) {
-  if (kind === 3) return 'Batch';
-  if (kind === 2) return 'Message';
-  return 'Job';
-}
 
 
 export default function DetailPage() {
@@ -297,7 +292,7 @@ export default function DetailPage() {
   const finished = job != null
     && (job.currentState === State.Completed || job.currentState === State.Failed || job.currentState === State.Deleted);
   useRealtimeRefetch(finished ? [] : 'JobFinalized', refresh);
-  useLivePoll(refresh, job?.kind === 1 && job.currentState === State.Enqueued, START_POLL_MS);
+  useLivePoll(refresh, job?.kind === JobKind.Job && job.currentState === State.Enqueued, START_POLL_MS);
 
   const handleCountsUpdate = useCallback((counts: Record<string, number>) => {
     setJobCounts(counts);
@@ -320,8 +315,8 @@ export default function DetailPage() {
   const redPct = totalJobs > 0 ? (failedJobs / totalJobs) * 100 : 0;
 
   // Is this a container (batch/message) with child jobs?
-  const hasChildJobs = job.kind === 2 || job.kind === 3;
-  const isJob = job.kind === 1;
+  const hasChildJobs = job.kind === JobKind.Message || job.kind === JobKind.Batch;
+  const isJob = job.kind === JobKind.Job;
 
   const jobContext = JSON.stringify({ jobId: job.id });
   // Only a running job writes output and progress, so only then do those cards poll. Batches and
@@ -355,7 +350,7 @@ export default function DetailPage() {
               <Button variant="destructive" size="sm" onClick={() => setPending('delete')}>Delete</Button>
             )}
           </>
-        ) : job.kind === 3 && (job.currentState === State.Processing || job.currentState === State.Awaiting) ? (
+        ) : job.kind === JobKind.Batch && (job.currentState === State.Processing || job.currentState === State.Awaiting) ? (
           <Button variant="destructive" size="sm" onClick={() => setPending('cancelBatch')}>Cancel batch</Button>
         ) : null}
       </div>
@@ -534,12 +529,12 @@ export default function DetailPage() {
             title="Jobs"
             live={!finished}
             fetchJobs={(page, pageSize, state) =>
-              job.kind === 3
+              job.kind === JobKind.Batch
                 ? api.getBatchJobs(job.id, page, pageSize, state)
                 : api.getMessageJobs(job.id, page, pageSize, state)
             }
             fetchCounts={() =>
-              job.kind === 3
+              job.kind === JobKind.Batch
                 ? api.getBatchJobCounts(job.id)
                 : api.getMessageJobCounts(job.id)
             }
