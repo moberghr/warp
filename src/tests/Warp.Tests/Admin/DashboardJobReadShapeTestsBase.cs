@@ -1,8 +1,6 @@
 using System.Data.Common;
 using System.Text.RegularExpressions;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.EntityFrameworkCore.Diagnostics;
-using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.Extensions.Time.Testing;
 using Shouldly;
 using Warp.Core;
@@ -12,6 +10,7 @@ using Warp.Core.Enums;
 using Warp.Core.Models;
 using Warp.Core.Services;
 using Warp.Tests.Fixtures;
+using Warp.Tests.Helpers;
 
 namespace Warp.Tests.Admin;
 
@@ -182,31 +181,6 @@ public abstract class DashboardJobReadShapeTestsBase : IAsyncLifetime
         var current = recorder.Statements.Single(x => Mentions(x.Sql, nameof(Job.CurrentWorkerId)));
         ComparesToLiteral(current.Sql, nameof(Job.Kind), (int)JobKind.Job).ShouldBeTrue(current.Sql);
         ComparesToLiteral(current.Sql, nameof(Job.CurrentState), (int)State.Processing).ShouldBeTrue(current.Sql);
-    }
-
-    [TimedFact]
-    public async Task GetWorkerJobLogs_APage_ReadsThePartialWorkerIndex()
-    {
-        // The index holds only rows with a worker (WorkerId IS NOT NULL); the read's equality implies that, which is
-        // what lets a database use it. A row without a worker and one of another worker sit beside the page.
-        var workerId = await SeedWorkerAsync(currentJobState: State.Processing);
-        var jobId = Guid.NewGuid();
-        await SaveLogsAsync(
-        [
-            WorkerLog(jobId, workerId, Noon),
-            WorkerLog(jobId, workerId, Noon.AddSeconds(1)),
-            WorkerLog(jobId, Guid.NewGuid(), Noon),
-            WorkerLog(jobId, null, Noon),
-        ]);
-
-        PagedSlice<WorkerJobLogModel>? page = null;
-        var recorder = await ObserveAsync(async ctx => page = await Stats(ctx, TimeProvider.System).GetWorkerJobLogs(workerId, new BaseListRequest { Page = 0, PageSize = 20 }));
-
-        page.ShouldNotBeNull();
-        page.Items.Count.ShouldBe(2);
-        var read = recorder.Statements.First(x => MentionsJobLog(x.Sql));
-        var (plan, _) = await PlanAsync(read, withoutSequentialScan: true);
-        plan.ShouldContain(WorkerLogIndexName(), Case.Insensitive, read.Sql);
     }
 
     [TimedFact]
@@ -384,18 +358,16 @@ public abstract class DashboardJobReadShapeTestsBase : IAsyncLifetime
     }
 
     [TimedFact]
-    public async Task GetJobsList_PastTheLimitWithOneCreateTime_ReadsTheTiedJobsInIndexOrder()
+    public async Task GetJobsList_PastTheLimitWithOneCreateTime_OrdersTheTiedJobsById()
     {
-        // Arrange: a batch's children share one create time. Past the limit the list is ordered by create time, then id,
-        // which the listing index (Kind, CurrentState, CreateTime, Id) holds in that order: PostgreSQL walks it and stops
-        // after the page, instead of reading the whole tie and sorting it.
+        // Arrange: a batch's children share one create time. Past the limit the list is ordered by create time, then id.
         await SaveAsync([.. Enumerable.Range(0, 12).Select(_ => NewJob(State.Completed, Noon)), NewJob(State.Completed, Noon.AddMinutes(-1))]);
 
         // Act
-        PagedList<JobModel>? page = null;
-        var recorder = await ObserveAsync(async ctx => page = await Queries(ctx, finishedOrderLimit: 5).GetJobsList(new BaseListRequest { Page = 1, PageSize = 5 }, State.Completed));
+        await using var queries = _fixture.CreateContext();
+        var page = await Queries(queries, finishedOrderLimit: 5).GetJobsList(new BaseListRequest { Page = 1, PageSize = 5 }, State.Completed);
 
-        // Assert: the order is create time, then id as the database orders ids, both descending, on every database.
+        // Assert: create time, then id as the database orders ids, both descending, on every database.
         await using var ctx = _fixture.CreateContext();
         var expected = await ctx.Set<Job>()
             .Where(x => x.Kind == JobKind.Job)
@@ -406,16 +378,7 @@ public abstract class DashboardJobReadShapeTestsBase : IAsyncLifetime
             .Skip(5)
             .Take(5)
             .ToListAsync(Ct);
-        page.ShouldNotBeNull();
         page.Items.ConvertAll(x => x.Id).ShouldBe(expected);
-
-        var read = recorder.Statements.Single(x => x.Sql.Contains("ORDER BY", StringComparison.OrdinalIgnoreCase));
-        var (plan, provider) = await PlanAsync(read, withoutSequentialScan: true);
-        if (provider == PlanProvider.PostgreSql)
-        {
-            plan.ShouldContain(ListingIndexName(), Case.Sensitive, read.Sql);
-            Regex.IsMatch(plan, @"""Node Type"":\s*""(Incremental )?Sort""", RegexOptions.ExplicitCapture, TimeSpan.FromSeconds(1)).ShouldBeFalse(plan);
-        }
     }
 
     [TimedFact]
@@ -471,39 +434,6 @@ public abstract class DashboardJobReadShapeTestsBase : IAsyncLifetime
             TraceId = traceId,
             SpawnedByJobId = spawnedBy,
         };
-    }
-
-    private static JobLog WorkerLog(Guid jobId, Guid? workerId, DateTime at)
-    {
-        return new JobLog
-        {
-            Id = Guid.NewGuid(),
-            JobId = jobId,
-            EventType = nameof(State.Processing),
-            Timestamp = at,
-            Level = "Information",
-            WorkerId = workerId,
-        };
-    }
-
-    private string ListingIndexName()
-    {
-        using var ctx = _fixture.CreateContext();
-
-        return ctx.Model.FindEntityType(typeof(Job))!
-            .GetIndexes()
-            .Single(x => x.Properties.Select(y => y.Name).SequenceEqual([nameof(Job.Kind), nameof(Job.CurrentState), nameof(Job.CreateTime), nameof(Job.Id)]))
-            .GetDatabaseName()!;
-    }
-
-    private string WorkerLogIndexName()
-    {
-        using var ctx = _fixture.CreateContext();
-
-        return ctx.Model.FindEntityType(typeof(JobLog))!
-            .GetIndexes()
-            .Single(x => x.Properties.Select(y => y.Name).SequenceEqual([nameof(JobLog.WorkerId), nameof(JobLog.Timestamp)]))
-            .GetDatabaseName()!;
     }
 
     private static JobLog TerminalLog(Guid jobId, string eventType, DateTime at)
@@ -581,7 +511,7 @@ public abstract class DashboardJobReadShapeTestsBase : IAsyncLifetime
     }
 
     // How many operators of the statement's plan read job_log.
-    private async Task<int> JobLogAccessesInPlanAsync(Statement statement)
+    private async Task<int> JobLogAccessesInPlanAsync(RecordedStatement statement)
     {
         var (plan, provider) = await PlanAsync(statement);
         var table = Regex.Escape(JobLogTable());
@@ -598,63 +528,6 @@ public abstract class DashboardJobReadShapeTestsBase : IAsyncLifetime
         return Regex.Count(plan, pattern, RegexOptions.Multiline, TimeSpan.FromSeconds(1));
     }
 
-    // The statement's plan with its own parameters: SQL Server's actual plan (STATISTICS XML, so the statement runs),
-    // PostgreSQL's EXPLAIN (FORMAT JSON), SQLite's EXPLAIN QUERY PLAN (one detail per line). On PostgreSQL a sequential
-    // scan can be priced out (enable_seqscan off), so a test's few rows show whether an index CAN serve the read.
-    private async Task<(string Plan, PlanProvider Provider)> PlanAsync(Statement statement, bool withoutSequentialScan = false)
-    {
-        await using var ctx = _fixture.CreateContext();
-        var connection = ctx.Database.GetDbConnection();
-        if (connection.State != System.Data.ConnectionState.Open)
-        {
-            await connection.OpenAsync(Ct);
-        }
-
-        if (ctx.Database.IsSqlServer())
-        {
-            await ExecuteAsync(connection, "SET STATISTICS XML ON");
-
-            // The rows come first, then the plan as a result set of its own.
-            var xml = new System.Text.StringBuilder();
-            await using (var command = CommandFor(connection, statement, statement.Sql))
-            await using (var plans = await command.ExecuteReaderAsync(Ct))
-            {
-                do
-                {
-                    var isPlan = plans.FieldCount == 1 && plans.GetName(0).Contains("Showplan", StringComparison.Ordinal);
-                    while (isPlan && await plans.ReadAsync(Ct))
-                    {
-                        xml.Append(plans.GetString(0));
-                    }
-                }
-                while (await plans.NextResultAsync(Ct));
-            }
-
-            await ExecuteAsync(connection, "SET STATISTICS XML OFF");
-
-            return (xml.ToString(), PlanProvider.SqlServer);
-        }
-
-        if (ctx.Database.IsNpgsql())
-        {
-            await ExecuteAsync(connection, withoutSequentialScan ? "SET enable_seqscan = off" : "RESET enable_seqscan");
-            var json = (string)(await ExecuteScalarAsync(connection, statement, "EXPLAIN (FORMAT JSON) " + statement.Sql))!;
-            await ExecuteAsync(connection, "RESET enable_seqscan");
-
-            return (json, PlanProvider.PostgreSql);
-        }
-
-        await using var explain = CommandFor(connection, statement, "EXPLAIN QUERY PLAN " + statement.Sql);
-        await using var reader = await explain.ExecuteReaderAsync(Ct);
-        var details = new List<string>();
-        while (await reader.ReadAsync(Ct))
-        {
-            details.Add(reader.GetString(reader.GetOrdinal("detail")));
-        }
-
-        return (string.Join('\n', details), PlanProvider.Sqlite);
-    }
-
     private string JobLogTable()
     {
         using var ctx = _fixture.CreateContext();
@@ -662,103 +535,7 @@ public abstract class DashboardJobReadShapeTestsBase : IAsyncLifetime
         return ctx.Model.FindEntityType(typeof(JobLog))!.GetTableName()!;
     }
 
-    private static async Task ExecuteAsync(DbConnection connection, string sql)
-    {
-        await using var command = connection.CreateCommand();
-        command.CommandText = sql;
-        await command.ExecuteNonQueryAsync(Ct);
-    }
+    private Task<(string Plan, PlanProvider Provider)> PlanAsync(RecordedStatement statement) => QueryPlans.PlanAsync(_fixture, statement);
 
-    private static async Task<object?> ExecuteScalarAsync(DbConnection connection, Statement statement, string sql)
-    {
-        await using var command = CommandFor(connection, statement, sql);
-
-        return await command.ExecuteScalarAsync(Ct);
-    }
-
-    private static DbCommand CommandFor(DbConnection connection, Statement statement, string sql)
-    {
-        var command = connection.CreateCommand();
-        command.CommandText = sql;
-        foreach (var captured in statement.Captured)
-        {
-            var parameter = command.CreateParameter();
-            parameter.ParameterName = captured.Name;
-            parameter.Value = captured.Value ?? DBNull.Value;
-            parameter.DbType = captured.DbType;
-            command.Parameters.Add(parameter);
-        }
-
-        return command;
-    }
-
-    private async Task<CommandRecorder> ObserveAsync(Func<TestContext, Task> act)
-    {
-        var recorder = new CommandRecorder();
-        var options = (DbContextOptions<TestContext>)_fixture.CreateContext().GetService<IDbContextOptions>();
-        await using var ctx = new TestContext(new DbContextOptionsBuilder<TestContext>(options).AddInterceptors(recorder).Options);
-
-        await act(ctx);
-
-        return recorder;
-    }
-
-    private enum PlanProvider
-    {
-        SqlServer = 1,
-        PostgreSql = 2,
-        Sqlite = 3,
-    }
-
-    private sealed record Statement(string Sql, List<object?> Parameters, List<CapturedParameter> Captured);
-
-    private sealed record CapturedParameter(string Name, object? Value, System.Data.DbType DbType);
-
-    private sealed class CommandRecorder : DbCommandInterceptor
-    {
-        private readonly List<Statement> _statements = [];
-
-        public List<Statement> Statements
-        {
-            get
-            {
-                lock (_statements)
-                {
-                    return [.. _statements];
-                }
-            }
-        }
-
-        public override ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(DbCommand command, CommandEventData eventData, InterceptionResult<DbDataReader> result, CancellationToken cancellationToken = default)
-        {
-            Record(command);
-
-            return ValueTask.FromResult(result);
-        }
-
-        public override ValueTask<InterceptionResult<object>> ScalarExecutingAsync(DbCommand command, CommandEventData eventData, InterceptionResult<object> result, CancellationToken cancellationToken = default)
-        {
-            Record(command);
-
-            return ValueTask.FromResult(result);
-        }
-
-        private void Record(DbCommand command)
-        {
-            var parameters = command.Parameters
-                .Cast<DbParameter>()
-                .Select(x => x.Value)
-                .ToList();
-
-            var captured = command.Parameters
-                .Cast<DbParameter>()
-                .Select(x => new CapturedParameter(x.ParameterName, x.Value, x.DbType))
-                .ToList();
-
-            lock (_statements)
-            {
-                _statements.Add(new Statement(command.CommandText, parameters, captured));
-            }
-        }
-    }
+    private Task<StatementRecorder> ObserveAsync(Func<TestContext, Task> act) => QueryPlans.ObserveAsync(_fixture, act);
 }

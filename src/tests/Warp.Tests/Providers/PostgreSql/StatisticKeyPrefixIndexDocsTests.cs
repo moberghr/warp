@@ -7,11 +7,12 @@ using Shouldly;
 using Warp.Core.Data.Entities;
 using Warp.Core.Services;
 using Warp.Tests.Fixtures;
+using Warp.Tests.Helpers;
 
 namespace Warp.Tests.Providers.PostgreSql;
 
 /// <summary>
-/// The optional statistic key index of <c>operations/postgresql.md</c>, run as the page prints it: afterwards the status
+/// The optional statistic key index of <c>operations/optional-indexes.md</c>, run as the page prints it: afterwards the status
 /// page's prefix read of the statistic table (the dropped-record counts) can use it. The test database's collation is not
 /// C, where the primary key cannot serve a LIKE; before the statement that read scans the table.
 /// </summary>
@@ -55,10 +56,7 @@ public class StatisticKeyPrefixIndexDocsTests : IClassFixture<PostgreSqlClassFix
 
     private static string DocumentedStatement()
     {
-        var page = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Providers", "PostgreSql", "postgresql.md")).ReplaceLineEndings("\n");
-        var start = page.IndexOf(Heading, StringComparison.Ordinal);
-        start.ShouldBeGreaterThan(0);
-        var statement = page[(start + Heading.Length)..].Split("\n```", 2)[0].Trim();
+        var statement = OptionalIndexesPage.Statement(Heading);
         statement.ShouldStartWith("CREATE INDEX CONCURRENTLY");
 
         return statement;

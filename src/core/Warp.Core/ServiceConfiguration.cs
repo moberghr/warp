@@ -748,10 +748,7 @@ public static class ServiceConfiguration
         // JobQueryService.Jobs() pins Kind = Job and every list adds a state filter, so this index
         // supplies both the filter and the ordering and the page stops after `take` rows. The finished lists
         // (Completed/Failed/Deleted) sort by finish time only up to JobQueryService.FinishedOrderLimit jobs; a
-        // longer one is ordered by CreateTime, then Id, off this index (JobQueryService.ToFinishedPageAsync).
-        // Id is its last key so that order is the index's own: the children of a batch share one create time,
-        // and without Id PostgreSQL read every job of such a tie and sorted it to return one page. On SQL Server
-        // the clustered key (Id) already ends every nonclustered index, so the index there is the same either way.
+        // longer one is ordered by CreateTime (then Id) off this index (JobQueryService.ToFinishedPageAsync).
         //
         // DO NOT DROP IT to speed up the worker claim. It is tempting: profiling a job backlog shows
         // this index reading ~14,000 tuples per scan and accounting for ~98% of all buffer traffic,
@@ -773,7 +770,7 @@ public static class ServiceConfiguration
         // misestimate; the claim index IS partial now, rule 6.15, but for write cost, not for this), and
         // plan_cache_mode = force_custom_plan. Reproduce any of it with
         // `Warp.ServerBenchmarks -- load --tune=...`.
-        job.HasIndex(p => new { p.Kind, p.CurrentState, p.CreateTime, p.Id });
+        job.HasIndex(p => new { p.Kind, p.CurrentState, p.CreateTime });
 
         // ScheduledJobActivation's UPDATE ... WHERE CurrentState = Scheduled AND ScheduleTime <= now.
         // It deliberately does NOT filter on Kind — Publisher parks a delayed ITimeoutMessage as
@@ -950,11 +947,8 @@ public static class ServiceConfiguration
         //      reports, retries).
         jobLog.HasIndex(p => new { p.JobId, p.EventType, p.Timestamp });
 
-        // A worker's log page (DashboardStatsService.GetWorkerJobLogs: WHERE worker_id = @id ORDER BY timestamp DESC).
-        // Partial: only rows a worker wrote (WarpPartialIndexes sets the filter), which the read's equality implies, so
-        // the rows without a worker (created, enqueued, the server's own) cost the index nothing.
-        jobLog.HasIndex(p => new { p.WorkerId, p.Timestamp });
-
+        // No (WorkerId, Timestamp) index for the worker log page: every job would write to it, for one dashboard
+        // read (rule 6.15). It is an optional, documented index (operations/optional-indexes.md).
         jobLog.Metadata.SetSchema(schema);
     }
 

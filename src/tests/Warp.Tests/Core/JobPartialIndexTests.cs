@@ -26,11 +26,27 @@ public class JobPartialIndexTests
             [
                 "CurrentState,ScheduleTime: \"CurrentState\" = 7",
                 "ExpireAt: \"ExpireAt\" IS NOT NULL",
-                "Kind,CurrentState,CreateTime,Id: (none)",
+                "Kind,CurrentState,CreateTime: (none)",
                 "Kind,CurrentState,Queue,ScheduleTime: \"CurrentState\" = 1",
                 "ParentJobId,CurrentState: \"ParentJobId\" IS NOT NULL",
                 "TraceId: (none)",
             ]);
+    }
+
+    [Fact]
+    public void JobLogIndexes_TheModel_HasNoWorkerIndex()
+    {
+        // Every job writes job log rows: a (WorkerId, Timestamp) index in the model cost every job write work for one
+        // dashboard read (rule 6.15). It is an optional, documented index; JobLogWorkerIndexDocsTestsBase runs it.
+        var options = new DbContextOptionsBuilder<TestContext>()
+            .UseSqlServer("Server=dummy")
+            .Options;
+
+        using var context = new TestContext(options);
+
+        context.Model.FindEntityType(typeof(Warp.Core.Data.Entities.JobLog))!
+            .GetIndexes()
+            .ShouldNotContain(x => x.Properties.Any(y => y.Name == nameof(Warp.Core.Data.Entities.JobLog.WorkerId)));
     }
 
     [Fact]
@@ -47,7 +63,7 @@ public class JobPartialIndexTests
             [
                 "CurrentState,ScheduleTime: \"current_state\" = 7",
                 "ExpireAt: \"expire_at\" IS NOT NULL",
-                "Kind,CurrentState,CreateTime,Id: (none)",
+                "Kind,CurrentState,CreateTime: (none)",
                 "Kind,CurrentState,Queue,ScheduleTime: \"current_state\" = 1",
                 "ParentJobId,CurrentState: \"parent_job_id\" IS NOT NULL",
                 "TraceId: (none)",

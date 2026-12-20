@@ -92,46 +92,6 @@ public abstract class OnlineJobIndexMigrationTestsBase : IAsyncLifetime
         }
     }
 
-    [TimedFact]
-    public async Task RecreateWarpJobIndexesOnline_The101ListingIndex_ReplacesItWithTheOneEndingInId()
-    {
-        // Arrange: the listing index as 10.1 created it, (Kind, CurrentState, CreateTime) under its own name, in place of
-        // the one the model now has.
-        await using var context = _fixture.CreateContext();
-        var sqlServer = IsSqlServer(context);
-        var listing = WarpJobIndexes.FindRecreatable(context.Model)[^1];
-        listing.PreviousName.ShouldNotBeNull();
-        var old = listing with { Name = listing.PreviousName, Columns = [.. listing.Columns.SkipLast(1)] };
-        var replace = sqlServer
-            ? $"DROP INDEX [{listing.Name}] ON [{listing.Schema}].[{listing.Table}]; CREATE INDEX [{old.Name}] ON [{old.Schema}].[{old.Table}] ({string.Join(", ", old.Columns.Select(x => $"[{x}]"))});"
-            : $"DROP INDEX \"{listing.Schema}\".\"{listing.Name}\"; CREATE INDEX \"{old.Name}\" ON \"{old.Schema}\".\"{old.Table}\" ({string.Join(", ", old.Columns.Select(x => $"\"{x}\""))});";
-        await context.Database.ExecuteSqlRawAsync(replace, Ct);
-
-        // Act
-        var migrationBuilder = new MigrationBuilder(context.Database.ProviderName);
-        if (sqlServer)
-        {
-            Warp.Provider.SqlServer.WarpMigrationBuilderExtensions.RecreateWarpJobIndexesOnline(migrationBuilder, context.Model);
-        }
-        else
-        {
-            Warp.Provider.PostgreSql.WarpMigrationBuilderExtensions.RecreateWarpJobIndexesOnline(migrationBuilder, context.Model);
-        }
-
-        foreach (var operation in migrationBuilder.Operations.Cast<SqlOperation>())
-        {
-            await context.Database.ExecuteSqlRawAsync(operation.Sql, Ct);
-        }
-
-        // Assert
-        var sql = sqlServer
-            ? "SELECT i.name AS [Value] FROM sys.indexes i WHERE i.object_id = OBJECT_ID(N'[warp].[Job]') AND i.name IS NOT NULL"
-            : "SELECT indexname AS \"Value\" FROM pg_indexes WHERE schemaname = 'warp' AND tablename = '" + listing.Table + "'";
-        var names = await context.Database.SqlQueryRaw<string>(sql).ToListAsync(Ct);
-        names.ShouldContain(listing.Name);
-        names.ShouldNotContain(old.Name);
-    }
-
     private static bool IsSqlServer(DbContext context) =>
         context.Database.ProviderName?.Contains("SqlServer", StringComparison.Ordinal) == true;
 

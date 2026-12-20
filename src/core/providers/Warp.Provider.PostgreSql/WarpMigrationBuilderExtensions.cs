@@ -12,13 +12,12 @@ public static class WarpMigrationBuilderExtensions
     private const string TemporarySuffix = "_warp_new";
 
     /// <summary>
-    /// Recreates the job table's four partial indexes (8.0, rule 6.15) and its listing index without locking the
-    /// table: each is built with <c>CREATE INDEX CONCURRENTLY</c> under a temporary name, the old one is dropped with
-    /// <c>DROP INDEX CONCURRENTLY</c>, and the new one renamed. The listing index changed its name when <c>Id</c>
-    /// joined its key: the index of the old name is dropped too, once the new one is built. Call it from the
-    /// migration in place of the generated <c>DropIndex</c> / <c>CreateIndex</c> pairs for those indexes, passing
-    /// the migration's <c>TargetModel</c>: the index names, columns, included columns and filters are read from it
-    /// (<see cref="WarpJobIndexes.FindRecreatable"/>), so they match your schema and naming convention.
+    /// Recreates the job table's four partial indexes (8.0, rule 6.15) without locking the table: each is
+    /// built with <c>CREATE INDEX CONCURRENTLY</c> under a temporary name, the old one is dropped with
+    /// <c>DROP INDEX CONCURRENTLY</c>, and the new one renamed. Call it from the migration in place of the
+    /// generated <c>DropIndex</c> / <c>CreateIndex</c> pairs for those indexes, passing the migration's
+    /// <c>TargetModel</c>: the index names, columns and filters are read from it, so they match your schema
+    /// and naming convention.
     /// <para>
     /// Every statement runs outside the migration's transaction (<c>suppressTransaction</c>), as concurrent
     /// index builds must. If one fails, the statements before it stay applied; running the migration again
@@ -43,21 +42,16 @@ public static class WarpMigrationBuilderExtensions
     internal static IReadOnlyList<string> BuildStatements(IReadOnlyModel targetModel)
     {
         var statements = new List<string>();
-        foreach (var index in WarpJobIndexes.FindRecreatable(targetModel))
+        foreach (var index in WarpJobIndexes.FindPartial(targetModel))
         {
             var temporary = TemporaryName(index.Name);
             var columns = string.Join(", ", index.Columns.Select(Quote));
             var unique = index.IsUnique ? "UNIQUE " : string.Empty;
             var include = index.IncludedColumns.Count == 0 ? string.Empty : $" INCLUDE ({string.Join(", ", index.IncludedColumns.Select(Quote))})";
-            var where = index.Filter == null ? string.Empty : $" WHERE {index.Filter}";
             statements.Add($"DROP INDEX CONCURRENTLY IF EXISTS {Qualified(index.Schema, temporary)};");
-            statements.Add($"CREATE {unique}INDEX CONCURRENTLY {Quote(temporary)} ON {Qualified(index.Schema, index.Table)} ({columns}){include}{where};");
+            statements.Add($"CREATE {unique}INDEX CONCURRENTLY {Quote(temporary)} ON {Qualified(index.Schema, index.Table)} ({columns}){include} WHERE {index.Filter};");
             statements.Add($"DROP INDEX CONCURRENTLY IF EXISTS {Qualified(index.Schema, index.Name)};");
             statements.Add($"ALTER INDEX {Qualified(index.Schema, temporary)} RENAME TO {Quote(index.Name)};");
-            if (index.PreviousName != null)
-            {
-                statements.Add($"DROP INDEX CONCURRENTLY IF EXISTS {Qualified(index.Schema, index.PreviousName)};");
-            }
         }
 
         return statements;

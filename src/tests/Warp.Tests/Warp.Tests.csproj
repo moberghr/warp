@@ -34,7 +34,7 @@
 		<None Update="ClientObservability\client-url-cases.json" CopyToOutputDirectory="PreserveNewest" />
 		<!-- ClientEventPurgeDocsTests runs the SQL this page prints. -->
 		<None Include="..\..\..\website\docs\features\client-observability.md" Link="ClientObservability\client-observability.md" CopyToOutputDirectory="PreserveNewest" />
-		<None Include="..\..\..\website\docs\operations\postgresql.md" Link="Providers\PostgreSql\postgresql.md" CopyToOutputDirectory="PreserveNewest" />
+		<None Include="..\..\..\website\docs\operations\optional-indexes.md" Link="Docs\optional-indexes.md" CopyToOutputDirectory="PreserveNewest" />
 	</ItemGroup>
 
 	<ItemGroup>

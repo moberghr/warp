@@ -1,13 +1,12 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata;
-using Warp.Core.Data.Entities;
 using Warp.Core.Entities;
 using Warp.Core.Enums;
 
 namespace Warp.Core.Data;
 
 /// <summary>
-/// Narrows the job table's indexes, and the job log's worker index, to the rows their readers look for (rule 6.15).
+/// Narrows the job table's indexes to the rows their readers look for (rule 6.15).
 /// <para>
 /// An update that changes an indexed column (every state transition does) writes a new entry into
 /// EVERY index of the table, unless the index is partial and the new row falls outside it. A job is
@@ -36,13 +35,7 @@ internal static class WarpPartialIndexes
             return;
         }
 
-        var jobLog = modelBuilder.Model.FindEntityType(typeof(JobLog));
-        if (jobLog != null)
-        {
-            SetFilter(jobLog, WarpJobIndexes.WorkerLogIndexProperties, $"{QuotedColumn(jobLog, nameof(JobLog.WorkerId))} IS NOT NULL");
-        }
-
-        string Column(string property) => QuotedColumn(job, property);
+        string Column(string property) => $"\"{job.FindProperty(property)!.GetColumnName()}\"";
 
         // The property lists are WarpJobIndexes', which the providers' online index helpers read back.
         var state = Column(nameof(Job.CurrentState));
@@ -53,11 +46,9 @@ internal static class WarpPartialIndexes
         SetFilter(job, properties[3], $"{Column(nameof(Job.ExpireAt))} IS NOT NULL");
     }
 
-    private static string QuotedColumn(IMutableEntityType entity, string property) => $"\"{entity.FindProperty(property)!.GetColumnName()}\"";
-
-    private static void SetFilter(IMutableEntityType entity, string[] properties, string filter)
+    private static void SetFilter(IMutableEntityType job, string[] properties, string filter)
     {
-        var index = entity.GetIndexes()
+        var index = job.GetIndexes()
             .SingleOrDefault(x => x.Properties.Select(y => y.Name).SequenceEqual(properties, StringComparer.Ordinal));
 
         // A host that removed one of Warp's indexes keeps its choice.
