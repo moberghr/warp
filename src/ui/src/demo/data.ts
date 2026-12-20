@@ -1946,7 +1946,7 @@ export function getClientEventDetailDemo(id: string) {
 // Issues — error grouping (§8.29)
 // ============================================================
 
-// ErrorSource { Job=1, Endpoint=2, Adapter=3, Client=4 }; ErrorGroupKind { Exception=1, StatusCode=2 };
+// ErrorSource { Job=1, Endpoint=2, Adapter=3, Client=4, Bridge=5 }; ErrorGroupKind { Exception=1, StatusCode=2 };
 // ErrorGroupStatus { Unresolved=1, Resolved=2, Ignored=3 } — numeric on the wire (§8.11).
 const demoIssues = [
   {
