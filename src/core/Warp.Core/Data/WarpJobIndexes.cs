@@ -14,8 +14,9 @@ namespace Warp.Core.Data;
 public sealed record WarpJobIndex(string Name, string? Schema, string Table, IReadOnlyList<string> Columns, string Filter, bool IsUnique)
 {
     /// <summary>
-    /// The columns the index carries beside its key (<c>INCLUDE</c> on PostgreSQL and SQL Server), as the model names
-    /// them; empty when it carries none.
+    /// The columns the index carries beside its key on SQL Server (<c>INCLUDE</c>, the <c>SqlServer:Include</c>
+    /// annotation), as the model names them; empty when it carries none. Only the SQL Server helper builds them:
+    /// PostgreSQL's job indexes carry no included columns (rule 6.15).
     /// </summary>
     public IReadOnlyList<string> IncludedColumns { get; init; } = [];
 }
@@ -27,11 +28,10 @@ public sealed record WarpJobIndex(string Name, string? Schema, string Table, IRe
 /// </summary>
 public static class WarpJobIndexes
 {
-    // The providers' INCLUDE annotations, by name: Core references neither provider. Each provider ignores the other's.
-    internal const string NpgsqlIncludeAnnotation = "Npgsql:IndexInclude";
+    // SQL Server's INCLUDE annotation, by name: Core references no provider. PostgreSQL and SQLite ignore it.
     internal const string SqlServerIncludeAnnotation = "SqlServer:Include";
 
-    // What the parent index (ParentJobId, CurrentState) carries beside its key.
+    // What the parent index (ParentJobId, CurrentState) carries beside its key on SQL Server.
     internal static readonly string[] ParentIndexIncluded = [nameof(Job.Kind)];
 
     // The property lists of the job table's partial indexes; WarpPartialIndexes sets their filters.
@@ -83,10 +83,10 @@ public static class WarpJobIndexes
         ];
     }
 
-    // Both annotations name the same properties (ServiceConfiguration); a model holds whichever its provider kept.
+    // Every provider's model carries the annotation (it is set by name); only the SQL Server helper reads the result.
     private static string[] IncludedColumns(IReadOnlyEntityType job, IReadOnlyIndex index)
     {
-        if ((index[NpgsqlIncludeAnnotation] ?? index[SqlServerIncludeAnnotation]) is not IEnumerable<string> properties)
+        if (index[SqlServerIncludeAnnotation] is not IEnumerable<string> properties)
         {
             return [];
         }

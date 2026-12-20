@@ -735,13 +735,13 @@ public static class ServiceConfiguration
         // a state transition writes no entry into an index whose readers never look for the new state.
         job.HasIndex(p => new { p.Kind, p.CurrentState, p.Queue, p.ScheduleTime });
 
-        // Child job queries + failed children check during completion. It also carries Kind (INCLUDE on PostgreSQL and
-        // SQL Server), so the batch list and the child counts, which ask for a parent's children of one kind, read no job
-        // row: on SQL Server the batch list was a key lookup per child. Core references no provider, so the INCLUDE is
-        // the providers' own annotation, by name; each ignores the other's and SQLite has none (as the client event index
-        // below). WarpJobIndexes reads it back for RecreateWarpJobIndexesOnline.
+        // Child job queries + failed children check during completion. On SQL Server it also carries Kind (INCLUDE), so
+        // the batch list and the child counts, which ask for a parent's children of one kind, read no job row: without it
+        // SQL Server joined the parent index to the listing index to find each child's Kind. SQL Server only, by its own
+        // annotation set by name (Core references no provider); PostgreSQL and SQLite ignore it. Not on PostgreSQL:
+        // measured, its reads gained 3x at best, two got slower, and the index lost its deduplication (rule 6.15).
+        // WarpJobIndexes reads it back for the SQL Server RecreateWarpJobIndexesOnline.
         job.HasIndex(p => new { p.ParentJobId, p.CurrentState })
-            .HasAnnotation(WarpJobIndexes.NpgsqlIncludeAnnotation, WarpJobIndexes.ParentIndexIncluded)
             .HasAnnotation(WarpJobIndexes.SqlServerIncludeAnnotation, WarpJobIndexes.ParentIndexIncluded);
 
         // Dashboard listing pages: filter by Kind (+ CurrentState) and page ORDER BY CreateTime DESC.

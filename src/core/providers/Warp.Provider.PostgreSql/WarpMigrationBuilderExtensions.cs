@@ -47,9 +47,8 @@ public static class WarpMigrationBuilderExtensions
             var temporary = TemporaryName(index.Name);
             var columns = string.Join(", ", index.Columns.Select(Quote));
             var unique = index.IsUnique ? "UNIQUE " : string.Empty;
-            var include = index.IncludedColumns.Count == 0 ? string.Empty : $" INCLUDE ({string.Join(", ", index.IncludedColumns.Select(Quote))})";
             statements.Add($"DROP INDEX CONCURRENTLY IF EXISTS {Qualified(index.Schema, temporary)};");
-            statements.Add($"CREATE {unique}INDEX CONCURRENTLY {Quote(temporary)} ON {Qualified(index.Schema, index.Table)} ({columns}){include} WHERE {index.Filter};");
+            statements.Add($"CREATE {unique}INDEX CONCURRENTLY {Quote(temporary)} ON {Qualified(index.Schema, index.Table)} ({columns}) WHERE {index.Filter};");
             statements.Add($"DROP INDEX CONCURRENTLY IF EXISTS {Qualified(index.Schema, index.Name)};");
             statements.Add($"ALTER INDEX {Qualified(index.Schema, temporary)} RENAME TO {Quote(index.Name)};");
         }

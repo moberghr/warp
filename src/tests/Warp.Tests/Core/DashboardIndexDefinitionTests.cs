@@ -8,8 +8,8 @@ namespace Warp.Tests.Core;
 
 /// <summary>
 /// The indexes the dashboard's large-table reads need, as the database holds them after the schema is created from the
-/// model: the parent index carries Kind beside its key on PostgreSQL and SQL Server. SQLite has no INCLUDE: there the
-/// parent index is its key columns.
+/// model: the parent index carries Kind beside its key on SQL Server only; on PostgreSQL and SQLite it is its key columns
+/// (rule 6.15).
 /// </summary>
 [GenerateDatabaseTests]
 public abstract class DashboardIndexDefinitionTestsBase : IAsyncLifetime
@@ -25,7 +25,7 @@ public abstract class DashboardIndexDefinitionTestsBase : IAsyncLifetime
     public ValueTask DisposeAsync() => ValueTask.CompletedTask;
 
     [TimedFact]
-    public async Task JobParentIndex_CreatedFromTheModel_CarriesKindWhereTheDatabaseCanInclude()
+    public async Task JobParentIndex_CreatedFromTheModel_CarriesKindOnlyOnSqlServer()
     {
         await using var ctx = _fixture.CreateContext();
         var job = ctx.Model.FindEntityType(typeof(Job))!;
@@ -34,7 +34,7 @@ public abstract class DashboardIndexDefinitionTestsBase : IAsyncLifetime
         var definition = await DefinitionAsync(ctx, job, index.GetDatabaseName()!);
 
         definition.Keys.ShouldBe([Column(job, nameof(Job.ParentJobId)), Column(job, nameof(Job.CurrentState))]);
-        definition.Included.ShouldBe(ctx.Database.IsSqlite() ? [] : [Column(job, nameof(Job.Kind))]);
+        definition.Included.ShouldBe(ctx.Database.IsSqlServer() ? [Column(job, nameof(Job.Kind))] : []);
         definition.Filter.ShouldNotBeNull();
         Normalize(definition.Filter).ShouldBe(Normalize($"{Column(job, nameof(Job.ParentJobId))} IS NOT NULL"));
     }

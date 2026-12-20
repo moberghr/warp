@@ -6,16 +6,22 @@ sidebar_position: 6
 
 ## Unreleased
 
-**One migration on PostgreSQL and SQL Server: the job table's parent index is recreated to carry `Kind`.** Nothing fails without it: the dashboard's batch list stays slower on a large table until it is applied. SQLite needs no migration. A finished job list ordered by finish time reads the job log once per job on SQL Server instead of twice; no schema change for that. Two indexes for large installations are [documented as optional](./operations/optional-indexes.md) and are not part of the migration.
+**One migration, on SQL Server only: the job table's parent index is recreated to carry `Kind`.** Nothing fails without it: the dashboard's batch list stays slow on a large table until it is applied. PostgreSQL and SQLite need no migration (EF generates an empty one). A finished job list ordered by finish time reads the job log once per job instead of twice on SQL Server; no schema change for that. Two indexes for large installations are [documented as optional](./operations/optional-indexes.md) and are not part of the migration.
+
+The figures below were measured once, on a lab database of 1.1 million jobs (one batch of 100,000 children, 53 batches in all), on SQL Server 2025 and PostgreSQL 18, comparing this release with 10.1 on the same data. Treat them as one measurement, not a guarantee for your data.
 
 ### Dashboard: large-table reads
 
-- **The batch list and a batch's child counts** read the parent index alone on PostgreSQL and SQL Server: it now carries each child's `Kind`. On SQL Server the batch list did one key lookup per child.
-- **Finished lists ordered by finish time** (Completed, Failed, Deleted, failed jobs of a type, up to 10,000 jobs): on SQL Server the latest-finish lookup ran twice for every job of the list. It runs once on every database. The order is unchanged.
+- **SQL Server: the batch list and a batch's children read the parent index alone.** It now carries each child's `Kind`; before, SQL Server joined it to another job index to find each child's kind, which read about a million index rows even for a small batch. Measured: the batch list 16 to 21 times faster, a 100-child batch's counts, child states and children list 24 to 81 times faster, a 100,000-child batch's 1.5 to 3.5 times faster.
+- **PostgreSQL: no change.** The same index with `Kind` included was measured there and left out: at best 3 times faster, two reads slower, and the index 4 to 7 times larger.
+- **Finished lists ordered by finish time** (Completed, Failed, Deleted, failed jobs of a type, up to 10,000 jobs): on SQL Server the latest-finish lookup read the job log twice for every job of the list; it reads it once. Measured on the 10,000-job Deleted list: about 45% fewer logical reads and about 1.3 times faster on SQL Server; no change on PostgreSQL. The order is unchanged.
 
 ### Migration (next release)
 
-Generate it with `dotnet ef migrations add <Name>`. On PostgreSQL and SQL Server EF generates two operations on the job table's parent index (`ParentJobId`, `CurrentState`): `DropIndex`, then `CreateIndex` under the same name, still filtered on `ParentJobId IS NOT NULL`, now with `INCLUDE (Kind)` (the `Npgsql:IndexInclude` or `SqlServer:Include` annotation). On SQLite EF generates an empty migration: SQLite has no `INCLUDE`, and the model has not changed there.
+Generate it with `dotnet ef migrations add <Name>`.
+
+- **SQL Server:** two operations on the job table's parent index (`ParentJobId`, `CurrentState`): `DropIndex`, then `CreateIndex` under the same name, still filtered on `ParentJobId IS NOT NULL`, now with `INCLUDE (Kind)` (the `SqlServer:Include` annotation). Measured: the index 9% larger; log written per job within run-to-run noise (about 1.5% more, inside the spread of the runs).
+- **PostgreSQL and SQLite:** an empty migration. Their model snapshot gains a `SqlServer:Include` annotation on the parent index, which their providers ignore.
 
 **On a large job table, rebuild it without blocking writes.** EF runs both operations inside the migration's transaction, so the job table stays locked from the drop until the build commits, and the batch reads have no index in between. Either apply the migration in a quiet window, or replace the two operations in the generated migration with:
 
@@ -23,34 +29,27 @@ Generate it with `dotnet ef migrations add <Name>`. On PostgreSQL and SQL Server
 migrationBuilder.RecreateWarpJobIndexesOnline(TargetModel);
 ```
 
-from `Warp.Provider.PostgreSql` or `Warp.Provider.SqlServer`. It rebuilds the four partial job indexes from `TargetModel` (names, columns, included columns and filters, so they match your schema and naming convention) without locking the table: on PostgreSQL each is built with `CREATE INDEX CONCURRENTLY` under a temporary name, the old one dropped concurrently and the new one renamed; on SQL Server each is rebuilt in place with `DROP_EXISTING = ON, ONLINE = ON` (Enterprise and Developer editions, Azure SQL Database and Managed Instance; other editions rebuild offline, so use a quiet window there). The parent index gains its `INCLUDE`; the other three are rebuilt unchanged, which costs build time only. On PostgreSQL the helper's statements must run outside a transaction, so it cannot be part of an idempotent script or a script run as one transaction. See [Option 2](operations/upgrading-to-8.md#option-2-edit-the-migration-to-build-the-indexes-online) of the 8.0 upgrade for how to split index operations into a migration of their own.
+from `Warp.Provider.SqlServer`. It rebuilds the four partial job indexes from `TargetModel` (names, columns, included columns and filters, so they match your schema and naming convention) in place with `DROP_EXISTING = ON, ONLINE = ON` (Enterprise and Developer editions, Azure SQL Database and Managed Instance; other editions rebuild offline, so use a quiet window there). The parent index gains its `INCLUDE`; the other three are rebuilt unchanged, which costs build time only.
 
-To run it by hand instead, with the default names (snake case naming on PostgreSQL, none on SQL Server):
-
-```sql
--- PostgreSQL
-CREATE INDEX CONCURRENTLY ix_job_parent_job_id_current_state_warp_new ON warp.job (parent_job_id, current_state) INCLUDE (kind) WHERE parent_job_id IS NOT NULL;
-DROP INDEX CONCURRENTLY warp.ix_job_parent_job_id_current_state;
-ALTER INDEX warp.ix_job_parent_job_id_current_state_warp_new RENAME TO ix_job_parent_job_id_current_state;
-```
+To run it by hand instead, with the default names and no naming convention:
 
 ```sql
 -- SQL Server
 CREATE INDEX [IX_Job_ParentJobId_CurrentState] ON [warp].[Job] ([ParentJobId], [CurrentState]) INCLUDE ([Kind]) WHERE "ParentJobId" IS NOT NULL WITH (DROP_EXISTING = ON, ONLINE = ON);
 ```
 
-Then keep the generated migration (so the model snapshot matches) with its `Up` emptied, or mark it applied. Each build is one command under the migration's command timeout (30 seconds by default): raise it for the run on a large table. A filtered index on SQL Server needs `QUOTED_IDENTIFIER ON` (see the 8.0 upgrade).
+Then keep the generated migration (so the model snapshot matches) with its `Up` emptied, or mark it applied. The build is one command under the migration's command timeout (30 seconds by default): raise it for the run on a large table. A filtered index needs `QUOTED_IDENTIFIER ON` (see the 8.0 upgrade).
 
 ### Optional indexes
 
-Two indexes help large installations and cost every installation write work, so they are not in Warp's model: EF neither creates nor drops them, and no migration touches them. [Optional indexes](./operations/optional-indexes.md) gives the statements, when each is worth it and how to find your table and column names.
+Two indexes help some large installations and cost every installation that has them write work, so they are not in Warp's model: EF neither creates nor drops them, and no migration touches them. [Optional indexes](./operations/optional-indexes.md) gives the statements, what was measured for each, when each is worth it and how to find your table and column names.
 
 - **The job log by worker** (PostgreSQL, SQL Server, SQLite): for a slow worker page on a large job log. Every job writes to it.
 - **Statistic key prefixes** (PostgreSQL only): for slow status and queue-metric pages on a large statistic table, in a database whose collation is not `C`.
 
 ### API (additive)
 
-- `WarpJobIndex.IncludedColumns`: the columns an index carries beside its key, read from the model by `WarpJobIndexes.FindPartial`. `RecreateWarpJobIndexesOnline` builds them.
+- `WarpJobIndex.IncludedColumns`: the columns an index carries beside its key on SQL Server, read from the model by `WarpJobIndexes.FindPartial`. The SQL Server `RecreateWarpJobIndexesOnline` builds them.
 
 ## 10.1.0
 

@@ -12,9 +12,9 @@ The statements below use the default schema (`warp`). On PostgreSQL they use the
 
 ## The job log by worker
 
-**Speeds up:** the dashboard's worker page, which lists the log of one worker newest first. Without this index that read scans the whole job log.
+**Speeds up:** the dashboard's worker page, which lists the log of one worker newest first. Without this index that read scans the whole job log; with it, the read is a seek on the worker. How much faster depends on the size of your job log: the gain was not measured as a figure.
 
-**Costs:** each job writes several job log rows, and the rows a worker writes go into this index. That adds about 3% to the write-ahead log written per job on PostgreSQL, and comparable write work on the other databases.
+**Costs:** each job writes several job log rows, and the rows a worker writes go into this index. Measured once, in Warp's performance workflow on PostgreSQL: about 3% more write-ahead log per job. The write cost on SQL Server and SQLite was not measured.
 
 **Worth adding when** the worker page is slow on a large job log and you use it. The index holds only rows that carry a worker (`WorkerId IS NOT NULL`), so it stays smaller than the job log.
 
@@ -48,7 +48,7 @@ CREATE INDEX IF NOT EXISTS "IX_JobLog_WorkerId_Timestamp" ON "JobLog" ("WorkerId
 SELECT datcollate FROM pg_database WHERE datname = current_database();
 ```
 
-With the `C` collation, or a small table, leave it out. It costs one more index entry for every statistic row the counter fold inserts. SQL Server and SQLite do not need it.
+With the `C` collation, or a small table, leave it out. It costs one more index entry for every statistic row the counter fold inserts. Neither the gain nor the write cost was measured as a figure: what is checked is that the read uses the index instead of scanning the table. SQL Server and SQLite do not need it.
 
 ```sql
 -- PostgreSQL: statistic key prefix index
