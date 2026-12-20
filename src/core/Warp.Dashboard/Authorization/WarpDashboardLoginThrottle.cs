@@ -12,6 +12,7 @@ internal sealed class WarpDashboardLoginThrottle
     private readonly TimeProvider _time;
     private readonly KeyTable _byIp;
     private readonly KeyTable _byUser;
+    private readonly KeyTable _byBrowser;
 
     public WarpDashboardLoginThrottle(WarpDashboardLoginThrottleOptions options, TimeProvider time)
     {
@@ -19,11 +20,13 @@ internal sealed class WarpDashboardLoginThrottle
         _time = time;
         _byIp = new KeyTable(options, StringComparer.Ordinal);
         _byUser = new KeyTable(options, StringComparer.OrdinalIgnoreCase);
+        _byBrowser = new KeyTable(options, StringComparer.Ordinal);
     }
 
-    // Records an attempt for ip and username. Returns how long the caller must wait when either is locked out, or
-    // null when it may proceed.
-    public TimeSpan? TryBegin(string ip, string username)
+    // Records an attempt for ip and username, or for browser alone when the caller is a browser that has signed in
+    // as this username before (WarpDashboardKnownBrowser). Returns how long the caller must wait when what it is
+    // counted by is locked out, or null when it may proceed.
+    public TimeSpan? TryBegin(string ip, string username, string? browser = null)
     {
         if (!_options.Enabled)
         {
@@ -31,6 +34,13 @@ internal sealed class WarpDashboardLoginThrottle
         }
 
         var now = _time.GetUtcNow();
+
+        // Such a browser keeps its own count, with the same limits, and neither the username's nor the address's
+        // count applies to it. Its ids come only from successful sign-ins, so its table gains rows no other way.
+        if (browser != null)
+        {
+            return _byBrowser.TryCount(browser, now);
+        }
 
         // Look at both lockouts before counting anything, so an attempt refused for its username does not also
         // charge (and escalate) its IP, which behind a NAT is everyone's.
@@ -72,14 +82,23 @@ internal sealed class WarpDashboardLoginThrottle
 
     // A success clears the username's count but only takes back this attempt from the IP's: wiping the IP count
     // would let anyone with one valid account reset their address's budget between guesses at other usernames.
-    public void Succeeded(string ip, string username)
+    // An attempt counted by its browser was not counted by IP, so there is nothing to take back; its count goes.
+    public void Succeeded(string ip, string username, string? browser = null)
     {
         if (!_options.Enabled)
         {
             return;
         }
 
-        _byIp.Refund(ip, _time.GetUtcNow());
+        if (browser != null)
+        {
+            _byBrowser.Reset(browser);
+        }
+        else
+        {
+            _byIp.Refund(ip, _time.GetUtcNow());
+        }
+
         _byUser.Reset(username);
     }
 

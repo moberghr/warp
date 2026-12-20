@@ -220,6 +220,15 @@ goes untracked in that table (the other one, IP or username, still counts it) ra
 filling the table cannot shut the login for everyone. Usernames over 256 characters and passwords over 1,024 are
 rejected with `400` before they reach the throttle or your validator.
 
+A browser that has signed in keeps its own attempt count. A successful sign-in also sets a second cookie,
+`.Warp.Login`, which lasts 30 days, is renewed at every sign-in and is kept when signing out (`Secure`,
+`HttpOnly`, `SameSite=Strict`, on the same path as the login cookie). That browser's attempts for the same
+username are counted on their own, with the same limits, and not by username or address; a successful sign-in
+clears its count. A browser that has never signed in, or whose cookie has expired or been cleared, is counted by
+username and address as above. The cookie is protected with ASP.NET Core Data Protection, so an instance that
+does not share the key ring of the one that set it does not recognise it, and counts that browser by username
+and address.
+
 The throttle is **in memory and per process**: with several instances behind a load balancer each counts on its
 own, and a restart forgets. Behind a reverse proxy, call `UseForwardedHeaders()` so the client's address is
 seen; otherwise every caller shares the proxy's address and one budget. For a limit shared across instances,

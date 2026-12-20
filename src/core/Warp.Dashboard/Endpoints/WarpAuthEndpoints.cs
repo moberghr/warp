@@ -41,7 +41,7 @@ internal static class WarpAuthEndpoints
             .AllowAnonymous();
 
         apiGroup
-            .MapPost("auth/login", async (HttpContext context, IWarpCredentialValidator validator, WarpDashboardLoginThrottle throttle) =>
+            .MapPost("auth/login", async (HttpContext context, IWarpCredentialValidator validator, WarpDashboardLoginThrottle throttle, WarpDashboardKnownBrowser knownBrowser) =>
             {
                 var form = await ReadFormAsync(context.Request, context.RequestAborted);
                 if (form == null)
@@ -61,7 +61,9 @@ internal static class WarpAuthEndpoints
 
                 var ip = WarpDashboardLoginThrottle.IpKey(context.Connection.RemoteIpAddress);
 
-                var wait = throttle.TryBegin(ip, username);
+                var browser = knownBrowser.Read(context.Request, username);
+
+                var wait = throttle.TryBegin(ip, username, browser);
                 if (wait != null)
                 {
                     context.Response.Headers.RetryAfter = Math.Ceiling(wait.Value.TotalSeconds).ToString(CultureInfo.InvariantCulture);
@@ -74,10 +76,11 @@ internal static class WarpAuthEndpoints
                     return Results.Unauthorized();
                 }
 
-                throttle.Succeeded(ip, username);
+                throttle.Succeeded(ip, username, browser);
 
                 var identity = new ClaimsIdentity([new Claim(ClaimTypes.Name, username)], WarpDashboardDefaults.AuthenticationScheme);
                 await context.SignInAsync(WarpDashboardDefaults.AuthenticationScheme, new ClaimsPrincipal(identity));
+                knownBrowser.Issue(context.Response, username);
 
                 return Results.Ok();
             })
