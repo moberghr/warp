@@ -6,7 +6,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { DataTable } from '@/components/DataTable';
 import { RelativeTime } from '@/components/RelativeTime';
-import { COUNTDOWN_POLL_MS, queryKeys, WEBHOOK_STATS_STALE_MS } from '@/lib/queryClient';
+import { COUNTDOWN_POLL_MS, queryKeys, WEBHOOK_STATS_POLL_MS } from '@/lib/queryClient';
 import { LoadingState, ErrorState } from '@/components/PageState';
 import { WebhookDeliveryChart } from '@/components/WebhookDeliveryChart';
 import * as api from '@/api';
@@ -49,25 +49,29 @@ export default function WebhooksPage() {
 
   const summaryQuery = useQuery({
     queryKey: queryKeys.webhookSummary,
-    staleTime: WEBHOOK_STATS_STALE_MS,
+    staleTime: WEBHOOK_STATS_POLL_MS,
+    refetchInterval: WEBHOOK_STATS_POLL_MS,
     queryFn: () => api.getWebhookSummary(),
   });
 
   const historyQuery = useQuery({
     queryKey: queryKeys.webhookHistory('global'),
-    staleTime: WEBHOOK_STATS_STALE_MS,
+    staleTime: WEBHOOK_STATS_POLL_MS,
+    refetchInterval: WEBHOOK_STATS_POLL_MS,
     queryFn: () => api.getWebhookDeliveryHistory(),
   });
 
   const typeGroupsQuery = useQuery({
     queryKey: queryKeys.webhookGroups('type'),
-    staleTime: WEBHOOK_STATS_STALE_MS,
+    staleTime: WEBHOOK_STATS_POLL_MS,
+    refetchInterval: WEBHOOK_STATS_POLL_MS,
     queryFn: () => api.getWebhookGroups('type'),
   });
 
   const endpointGroupsQuery = useQuery({
     queryKey: queryKeys.webhookGroups('endpoint'),
-    staleTime: WEBHOOK_STATS_STALE_MS,
+    staleTime: WEBHOOK_STATS_POLL_MS,
+    refetchInterval: WEBHOOK_STATS_POLL_MS,
     queryFn: () => api.getWebhookGroups('endpoint'),
   });
 

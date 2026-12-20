@@ -141,7 +141,7 @@ export const queryKeys = {
   /**
    * The webhook aggregates (summary, delivery history, groups) are whole-table GROUP BYs, so they sit outside
    * ['webhooks']: the countdown signal invalidates that scope whenever a retry falls due, up to once a second.
-   * They refresh on their own stale time (WEBHOOK_STATS_STALE_MS) and after the page's own actions.
+   * They refresh every WEBHOOK_STATS_POLL_MS while shown and after the page's own actions.
    */
   webhookSummary: ['webhook-stats', 'summary'] as const,
   webhookHistory: (scope: unknown) => ['webhook-stats', 'history', scope] as const,
@@ -169,7 +169,7 @@ export const COUNTDOWN_POLL_MS = 15_000;
 
 export const FAILED_TYPES_POLL_MS = 30_000;
 
-export const WEBHOOK_STATS_STALE_MS = 30_000;
+export const WEBHOOK_STATS_POLL_MS = 30_000;
 
 export const queryScopes = {
   jobs: ['jobs'] as const,

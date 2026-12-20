@@ -28,6 +28,12 @@ vi.mock('@microsoft/signalr', () => {
   return { HubConnectionBuilder, HubConnectionState: { Disconnected: 'Disconnected' }, LogLevel: { Warning: 3 } };
 });
 
+// The loader goes through the fake above by default; a test can make it reject, as a failed chunk download would.
+const loader = vi.hoisted(() => ({ fail: false }));
+vi.mock('@/lib/loadSignalR', () => ({
+  loadSignalR: () => (loader.fail ? Promise.reject(new Error('chunk failed to load')) : import('@microsoft/signalr')),
+}));
+
 import { useRealtimeStore, resetStatsFallbackForTests } from './realtime';
 import { setTabVisibility } from '@/lib/visibility.testUtils';
 import { useDashboardStore } from '@/stores/dashboard';
@@ -55,9 +61,24 @@ beforeEach(() => {
   useRealtimeStore.setState({ status: 'idle', connection: null, lastEventAt: null });
   useDashboardStore.setState({ stats: null, fetchStats: realFetchStats });
   resetStatsFallbackForTests();
+  loader.fail = false;
 });
 
 describe('realtime store', () => {
+  it('ends disabled, not connecting, when the SignalR chunk fails to load, and can try again', async () => {
+    loader.fail = true;
+
+    await useRealtimeStore.getState().connectIfEnabled(true);
+
+    expect(useRealtimeStore.getState().status).toBe('disabled');
+    expect(h.conn.start).not.toHaveBeenCalled();
+
+    loader.fail = false;
+    await useRealtimeStore.getState().connectIfEnabled(true);
+
+    expect(useRealtimeStore.getState().status).toBe('connected');
+  });
+
   it('marks status disabled without connecting when push is off', async () => {
     await useRealtimeStore.getState().connectIfEnabled(false);
 

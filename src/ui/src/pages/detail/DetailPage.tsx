@@ -99,9 +99,13 @@ function ExpandableJsonBlock({ heading, content }: { heading: string; content: s
 // persists both about once a second, so faster than this shows nothing new.
 const LIVE_POLL_MS = 2_000;
 
-// How often the detail of an Enqueued job is re-read, so the page notices it start and begins
-// tailing. No event announces a start (JobFinalized only covers the end of a run).
+// How often the detail of a job that has not started (Enqueued, Scheduled or Awaiting, retries included) is
+// re-read, so the page notices it start and begins tailing. No event announces a start (JobFinalized only
+// covers the end of a run), and a Scheduled job is activated up to ScheduledActivationInterval after the
+// countdown's due signal has already re-read it.
 const START_POLL_MS = 5_000;
+
+const NOT_STARTED: ReadonlySet<State> = new Set([State.Enqueued, State.Scheduled, State.Awaiting]);
 
 // Handler output is fetched separately from the detail, newest first and paged: a chatty
 // job can write tens of thousands of rows, which used to ship (and render) in one response.
@@ -110,7 +114,7 @@ const START_POLL_MS = 5_000;
 //
 // While the job is `live` (Processing) the first page is re-read every LIVE_POLL_MS, so new lines
 // appear at the top as the handler writes them. A job that has not started writes nothing, so it is
-// not tailed; the page re-reads its detail every START_POLL_MS while it is Enqueued (see DetailPage)
+// not tailed; the page re-reads its detail every START_POLL_MS until it starts (see DetailPage)
 // and starts tailing once it sees Processing. Every state change reads the first page once more, so
 // a short run the page only saw as Enqueued -> Completed still shows its output. Later pages are not
 // polled, since new lines would shift every row down by one under the reader.
@@ -292,7 +296,7 @@ export default function DetailPage() {
   const finished = job != null
     && (job.currentState === State.Completed || job.currentState === State.Failed || job.currentState === State.Deleted);
   useRealtimeRefetch(finished ? [] : 'JobFinalized', refresh);
-  useLivePoll(refresh, job?.kind === JobKind.Job && job.currentState === State.Enqueued, START_POLL_MS);
+  useLivePoll(refresh, job?.kind === JobKind.Job && NOT_STARTED.has(job.currentState), START_POLL_MS);
 
   const handleCountsUpdate = useCallback((counts: Record<string, number>) => {
     setJobCounts(counts);

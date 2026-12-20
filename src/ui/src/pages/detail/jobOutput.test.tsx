@@ -153,7 +153,11 @@ describe('handler output', () => {
     expect(counter.requests).toBeGreaterThanOrEqual(before + 2);
   });
 
-  it('does not tail a job that has not started, and re-reads its detail to notice the start', async () => {
+  it.each([
+    ['Enqueued', State.Enqueued],
+    ['Scheduled', State.Scheduled],
+    ['Awaiting', State.Awaiting],
+  ] as const)('does not tail a %s job, and re-reads its detail to notice the start', async (_, notStarted) => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     let detailRequests = 0;
     const { counter, adapter } = counting(isLogs);
@@ -163,7 +167,7 @@ describe('handler output', () => {
       }
 
       return adapter(config);
-    }, State.Enqueued));
+    }, notStarted));
     await screen.findByText('Page 1');
     const logsBefore = counter.requests;
     const detailBefore = detailRequests;

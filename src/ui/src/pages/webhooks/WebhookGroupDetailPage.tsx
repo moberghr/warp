@@ -13,7 +13,7 @@ import { DASHBOARD_LOCALE } from '@/utils/format';
 import { EndpointActions, EndpointHealthBadge, LastResult, WebhookStatusPill } from './WebhookBadges';
 import { formatSuccessRate } from './webhookDisplay';
 import { formatMs } from '@/utils/format';
-import { queryKeys, WEBHOOK_STATS_STALE_MS } from '@/lib/queryClient';
+import { queryKeys, WEBHOOK_STATS_POLL_MS } from '@/lib/queryClient';
 
 const PAGE_SIZE = 20;
 
@@ -43,14 +43,16 @@ export default function WebhookGroupDetailPage() {
 
   const groupsQuery = useQuery({
     queryKey: queryKeys.webhookGroups(isEndpoint ? 'endpoint' : 'type'),
-    staleTime: WEBHOOK_STATS_STALE_MS,
+    staleTime: WEBHOOK_STATS_POLL_MS,
+    refetchInterval: WEBHOOK_STATS_POLL_MS,
     queryFn: () => api.getWebhookGroups(isEndpoint ? 'endpoint' : 'type'),
     enabled: !!key,
   });
 
   const historyQuery = useQuery({
     queryKey: queryKeys.webhookHistory(scope),
-    staleTime: WEBHOOK_STATS_STALE_MS,
+    staleTime: WEBHOOK_STATS_POLL_MS,
+    refetchInterval: WEBHOOK_STATS_POLL_MS,
     queryFn: () => api.getWebhookDeliveryHistory(scope),
     enabled: !!key,
   });
