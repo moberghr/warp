@@ -257,7 +257,7 @@ What is left (11 mutants), and why:
   - It declares its only solution platform as `AnyCPU` (no space). Stryker 5.2 passes the solution platform unchanged to its Buildalyzer analysis. With the default `Any CPU`, Warp.Worker then resolves Warp.Core's reference assembly at `obj/Any CPU/...`, which the real build never writes, and the Worker config dies with `FileNotFoundException`.
   - With `solution` set, Stryker 5.1+ refuses `test-projects` ("Test projects cannot be specified when running Stryker in solution context"). The test projects are found through the solution.
   - Building the solution builds `Warp.Tests` for both TFMs, so the .NET 11 SDK is needed. Stryker itself uses `net10.0` (`target-framework`).
-- **`SqliteFixture`**: in-memory SQLite with `schema: null` (SQLite has no schema support).
+- **`SqliteFixture`**: in-memory SQLite with `schema: null` (SQLite has no schema support). A named shared-cache memory database (`Mode=Memory;Cache=Shared`) that the fixture's open connection keeps alive, not `:memory:`: tests that build an `AddWarp` host from the fixture's connection string need a new connection to reach the same database, and the SQLite provider refuses one private to its connection.
 
 ## Dropped runners (2026-11-30)
 
