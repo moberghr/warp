@@ -4,7 +4,10 @@ sidebar_position: 5
 
 # Preparing for 11.0
 
-11.0 removes the members and types listed here, or makes them internal. They are marked `[Obsolete]` now and still work until 11.0 exactly as they did before, so nothing changes until you upgrade. Clear the compiler warnings on 10.x and the upgrade to 11.0 needs no code change for these.
+11.0 changes two kinds of API, and only the first gives a compiler warning on 10.x. Clearing the warnings is not enough on its own: an implementation of your own that relies on one of the default members below gets no warning today and stops compiling in 11.0.
+
+1. **[Obsolete in this release](#obsolete-in-this-release): the compiler warns.** These members and types are removed or made internal in 11.0. They are marked `[Obsolete]` and work exactly as before until then. Clear the warnings on 10.x.
+2. **[Default members that go in 11.0](#default-members-that-go-in-110): no warning.** Their default implementations are removed in 11.0. If you implement one of these interfaces yourself, implement each listed member now.
 
 ## Obsolete in this release
 
@@ -16,7 +19,7 @@ sidebar_position: 5
 
 ## Default members that go in 11.0
 
-These interfaces are implemented by Warp, and their newer members carry a default implementation for an implementation written before the member existed. In 11.0 the defaults are removed, so an implementation of your own must implement the member. The members themselves stay, so code that calls them is not affected and they are not marked obsolete.
+These interfaces are implemented by Warp, and their newer members carry a default implementation for an implementation written before the member existed. **The compiler does not warn about these**: the members stay, so code that calls them is not affected and they are not marked obsolete. In 11.0 the defaults are removed, so if you implement one of these interfaces yourself, implement each member listed here on 10.x, or that implementation stops compiling in 11.0.
 
 - `IJobCommandService.CancelJob` (the default throws `NotSupportedException`).
 - `IJobQueryService.GetJobsByType(BaseListRequest, JobListFilter)` (throws).
