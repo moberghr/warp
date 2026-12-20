@@ -65,6 +65,8 @@ export const queryKeys = {
   /** Under ['slos'], so whatever refreshes the list (acknowledge, edit) refreshes the detail too, and back. */
   slo: (id: number) => ['slos', id] as const,
   sloAnnotations: (id: number) => ['annotations', 'slo', id] as const,
+  // range and custom are the metric page's window controls (metricModel's RangeId and CustomRange).
+  instrumentAnnotations: (name: string | null, range: string, custom: unknown) => ['annotations', 'instrument', name, range, custom] as const,
   servers: ['servers'] as const,
   serverDetail: (id: string) => ['servers', id] as const,
   serverTasks: (id: string) => ['servers', id, 'tasks'] as const,
@@ -172,6 +174,8 @@ export const FAILED_TYPES_POLL_MS = 30_000;
 export const WEBHOOK_STATS_POLL_MS = 30_000;
 
 export const queryScopes = {
+  // Every annotation list: an SLO's and each instrument's (a note on a metric can cover an SLO's window).
+  annotations: ['annotations'] as const,
   jobs: ['jobs'] as const,
   messages: ['messages'] as const,
   batches: ['batches'] as const,

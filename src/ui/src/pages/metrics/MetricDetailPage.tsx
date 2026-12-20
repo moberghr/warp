@@ -8,7 +8,7 @@ import { LoadingState, ErrorState } from '@/components/PageState';
 import { PageHeading } from '@/components/PageHeading';
 import * as api from '@/api';
 import { parseFilterChip } from '@/lib/metricPattern';
-import { queryKeys } from '@/lib/queryClient';
+import { queryKeys, queryScopes } from '@/lib/queryClient';
 import { decodeUrlSafeId } from '@/lib/urlSafeId';
 import { useTickingValue } from '@/hooks/useTicking';
 import { ANNOTATION_COLOR, DEPLOY_COLOR } from '@/lib/deployMarkerPlugin';
@@ -565,7 +565,7 @@ export default function MetricDetailPage() {
         annotations={annotationsQuery.data?.items}
         isTruncated={annotationsQuery.data?.isTruncated ?? false}
         isError={annotationsQuery.isError}
-        invalidate={['annotations']}
+        invalidate={queryScopes.annotations}
       />
     </div>
   );

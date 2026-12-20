@@ -91,7 +91,8 @@ describe('query key spelling', () => {
       }
 
       source.split(String.fromCharCode(10)).forEach((line, index) => {
-        if (/queryKey\s*(:|=)\s*\[/.test(line)) {
+        // A key handed over as a prop (AnnotationPanel's `invalidate`) counts too.
+        if (/queryKey\s*(:|=)\s*\[/.test(line) || /invalidate\s*=\s*\{\s*\[/.test(line)) {
           offenders.push(path + ':' + (index + 1));
         }
       });

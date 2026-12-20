@@ -2,6 +2,7 @@
 // handling, labels and filter-chip (de)serialisation. No React, no DOM, so every rule is unit-tested; the
 // pages only render what comes out of here.
 
+import { queryKeys } from '@/lib/queryClient';
 import { MetricKind, MetricTier } from '@/types/metrics';
 import { DASHBOARD_LOCALE } from '@/utils/format';
 import { unitLabel, withUnit } from '@/lib/metricUnit';
@@ -664,7 +665,7 @@ export function annotationsRequest(name: string, controls: Pick<MetricControls, 
 }
 
 export function annotationsQueryKey(name: string | null, controls: Pick<MetricControls, 'range' | 'custom'>) {
-  return ['annotations', 'instrument', name, controls.range, controls.custom] as const;
+  return queryKeys.instrumentAnnotations(name, controls.range, controls.custom);
 }
 
 // ---------------------------------------------------------------------------------------------------------------
