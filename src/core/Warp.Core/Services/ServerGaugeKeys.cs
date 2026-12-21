@@ -41,6 +41,15 @@ internal static class ServerGaugeKeys
         return $"{start}{name[..(MaxKeyLength - start.Length - hash.Length - 1)]}~{hash}";
     }
 
+    /// <summary>
+    /// The value of an <see cref="UnhandledType"/> row: the job count, negative when it is a lower bound (the server's
+    /// bounded read stopped before it had seen every job of the type).
+    /// </summary>
+    public static long UnhandledJobs(long jobs, bool atLeast) => atLeast ? -jobs : jobs;
+
+    /// <summary>Reads an <see cref="UnhandledJobs"/> value back.</summary>
+    public static (long Jobs, bool AtLeast) ReadUnhandledJobs(long value) => value < 0 ? (-value, true) : (value, false);
+
     /// <summary>Reads an <see cref="UnhandledType"/> key back; false for any other key.</summary>
     public static bool TryReadUnhandledType(string key, out Guid serverId, out UnhandledTypeProblem problem, out string name)
     {

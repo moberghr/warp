@@ -42,7 +42,7 @@ public abstract class UnhandledJobTypeStatusTestsBase : IAsyncLifetime
                 NewServer(second, "web-3", "2.0.0", started.AddMinutes(1)));
             ctx.Set<Statistic>().AddRange(
                 new Statistic { Key = ServerGaugeKeys.UnhandledType(first, UnhandledTypeProblem.TypeNotFound, Type), Value = 120 },
-                new Statistic { Key = ServerGaugeKeys.UnhandledType(second, UnhandledTypeProblem.TypeNotFound, Type), Value = 80 },
+                new Statistic { Key = ServerGaugeKeys.UnhandledType(second, UnhandledTypeProblem.TypeNotFound, Type), Value = ServerGaugeKeys.UnhandledJobs(5_000, atLeast: true) },
                 new Statistic { Key = ServerGaugeKeys.UnhandledType(Guid.NewGuid(), UnhandledTypeProblem.NoHandler, "Shop.Orders.Gone"), Value = 3 },
                 new Statistic { Key = ServerGaugeKeys.RunningJobs(first), Value = 2 });
             await ctx.SaveChangesAsync(Ct);
@@ -53,10 +53,10 @@ public abstract class UnhandledJobTypeStatusTestsBase : IAsyncLifetime
         var type = status.UnhandledJobTypes.ShouldHaveSingleItem();
         type.Name.ShouldBe(Type);
         type.Problem.ShouldBe("type-not-found");
-        type.Servers.Select(x => (x.Server, x.Version, x.CheckedAt, x.Jobs)).ShouldBe(
+        type.Servers.Select(x => (x.Server, x.Version, x.CheckedAt, x.Jobs, x.JobsAtLeast)).ShouldBe(
         [
-            ("web-2", "2.0.0", started, 120L),
-            ("web-3", "2.0.0", started.AddMinutes(1), 80L),
+            ("web-2", "2.0.0", started, 120L, false),
+            ("web-3", "2.0.0", started.AddMinutes(1), 5_000L, true),
         ]);
         status.RunningJobs.ShouldBe(2);
     }

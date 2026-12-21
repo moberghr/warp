@@ -26,7 +26,7 @@ describe('UnhandledJobTypesLine', () => {
       {
         name: 'Shop.Orders.SendInvoice',
         problem: 'type-not-found',
-        servers: [{ server: 'web-2', version: '2.0.0', checkedAt: '2026-12-21T10:02:00Z', jobs: 120 }],
+        servers: [{ server: 'web-2', version: '2.0.0', checkedAt: '2026-12-21T10:02:00Z', jobs: 5000, jobsAtLeast: true }],
       },
       {
         name: 'Shop.Orders.InvoiceSentHandler',
@@ -38,7 +38,7 @@ describe('UnhandledJobTypesLine', () => {
     const alert = screen.getByRole('alert');
     expect(alert.textContent).toContain('2 job types have unfinished jobs a server cannot run');
     const items = within(alert).getAllByRole('listitem');
-    expect(items[0].textContent).toContain('type not found (renamed or removed?): not handled by server web-2 2.0.0 (120 jobs when it started');
+    expect(items[0].textContent).toContain('type not found (renamed or removed?): not handled by server web-2 2.0.0 (at least 5,000 jobs when it started');
     expect(within(items[0]).getByRole('link').getAttribute('href')).toBe('/jobs/by-type/Shop.Orders.SendInvoice');
     expect(items[1].textContent).toContain('handler class not found (renamed or removed?): not handled by server web-3 (1 job when it started');
     expect(within(items[1]).queryByRole('link')).toBeNull();

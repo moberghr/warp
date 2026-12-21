@@ -85,6 +85,8 @@ export interface UnhandledJobTypeServer {
   /** When the server started and counted; the count is not updated later. */
   checkedAt: string;
   jobs: number;
+  /** The server's bounded read stopped before it had seen every job of the type: there are at least `jobs`. */
+  jobsAtLeast?: boolean;
 }
 
 export interface JobModel {

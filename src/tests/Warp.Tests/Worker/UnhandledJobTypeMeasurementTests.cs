@@ -16,8 +16,8 @@ namespace Warp.Tests.Worker;
 /// <summary>
 /// Not a regression test: the cost of the start-up job type check (#558) on a deep backlog. Seeds 1,000,000 unfinished
 /// jobs (enqueued, scheduled, processing, awaiting; 2 % unrouted messages; 40 types on 4 queues) beside 1,000,000
-/// finished ones with set-based SQL, then times the check twice and prints both statements' plans with their actual
-/// rows. Explicit, so it never runs in CI:
+/// finished ones with set-based SQL, then times the check twice and prints the plan of each of its bounded statements (the oldest
+/// rows of one kind and state) with their actual rows. Explicit, so it never runs in CI:
 /// <c>dotnet test ... -- --filter-class "*UnhandledJobTypeMeasurement*" --explicit only</c>. Results go to the test
 /// output and to <c>warp-unhandled-type-measure.txt</c> in the temp directory.
 /// </summary>
@@ -70,8 +70,12 @@ public abstract class UnhandledJobTypeMeasurementTestsBase : IAsyncLifetime
         var planned = _fixture.CreateContext();
         planned.Database.SetCommandTimeout(TimeSpan.FromMinutes(10));
         await planned.Database.OpenConnectionAsync(Ct);
-        lines.Add(await Explain(UnhandledJobTypeCheck.JobsQuery(planned, queues).CreateDbCommand(), postgres));
-        lines.Add(await Explain(UnhandledJobTypeCheck.MessagesQuery(planned).CreateDbCommand(), postgres));
+        foreach (var (kind, state) in UnhandledJobTypeCheck.States)
+        {
+            lines.Add($"  {kind} / {state}, oldest {UnhandledJobTypeCheck.RowsPerState:N0}:");
+            lines.Add(await Explain(UnhandledJobTypeCheck.OldestQuery(planned, kind, state, UnhandledJobTypeCheck.RowsPerState).CreateDbCommand(), postgres));
+        }
+
         await planned.Database.CloseConnectionAsync();
 
         var report = string.Join(Environment.NewLine, lines);
@@ -106,7 +110,9 @@ public abstract class UnhandledJobTypeMeasurementTestsBase : IAsyncLifetime
             : $"FROM (SELECT TOP ({total}) CAST(ROW_NUMBER() OVER (ORDER BY (SELECT NULL)) AS bigint) AS i FROM sys.all_objects a CROSS JOIN sys.all_objects b CROSS JOIN sys.all_objects c) AS n";
         string Text(string expression) => postgres ? $"({expression})::text" : $"CAST({expression} AS varchar(10))";
         var concat = postgres ? "||" : "+";
-        var now = postgres ? "now()" : "SYSUTCDATETIME()";
+
+        // One second apart, the newest last: the bounded read takes the oldest of each state.
+        var now = postgres ? $"(now() - make_interval(secs => ({total} - i)::double precision))" : $"DATEADD(second, -CAST({total} - i AS int), SYSUTCDATETIME())";
         var unfinished = "(i % 2 = 0)";
         var message = $"({unfinished} AND i % 100 = 0)";
         var state = $"(CASE WHEN NOT {unfinished} THEN 4 WHEN {message} THEN 1 WHEN i % 20 < 12 THEN 1 WHEN i % 20 < 16 THEN 7 WHEN i % 20 < 18 THEN 3 ELSE 2 END)";

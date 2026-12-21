@@ -60,11 +60,13 @@ The correction is only as fresh as the last heartbeat, so still keep server cloc
 A job is stored with its type name. If a deploy renames or removes the type (or its handler class, for a routed
 message handler), the stored jobs of that type cannot run: a server that claims one fails it with `Unknown type`.
 
-So that this shows before a worker claims one, each server with a worker checks once, right after it starts. It
-groups the unfinished jobs on the queues its worker groups drain (`Enqueued`, `Scheduled`, `Awaiting`,
-`Processing`), and the messages not yet routed on any queue. It then reports each type it cannot run: a type that
-is not in the application, a type with no handler registered, or a routed job whose handler class is gone. Jobs of
-other applications that share the database sit on queues this server does not drain, so they are not reported.
+So that this shows before a worker claims one, each server with a worker checks once, right after it starts. The
+check looks at the oldest waiting jobs: the oldest 5,000 of each state (`Enqueued`, `Scheduled`, `Awaiting`,
+`Processing`, and messages not yet routed), which is where jobs created before a deploy are. It keeps the jobs on
+the queues its worker groups drain, and the messages on any queue. It then reports each type it cannot run: a type
+that is not in the application, a type with no handler registered, or a routed job whose handler class is gone.
+When a state holds more jobs than the check reads, its counts read "at least". Jobs of other applications that
+share the database sit on queues this server does not drain, so they are not reported.
 
 - **Log:** one Warning listing each type with its job count.
 - **Dashboard:** a line at the top of the Dashboard page, naming each type, the server that cannot run it, its
@@ -77,9 +79,10 @@ During a rolling deploy that renames a type, each new server reports it and the 
 line reads "not handled by server *new-1*". The old servers still run these jobs, but a new server fails any it
 claims until the old jobs are drained or the deploy is finished.
 
-The check is two grouped reads. On PostgreSQL and SQL Server the jobs read scans the job table (about 0.2 s and
-0.7 s for 2,000,000 rows, half of them unfinished). It runs off the startup path and gives up after 30 seconds with
-a Debug log line. On SQL Server it reads uncommitted rows, so it never waits on a row a worker holds.
+The check is seven small reads on the job table's listing index, at most 35,000 rows in all, whatever the size of
+the table: about 50 ms on PostgreSQL and 120 ms on SQL Server with 2,000,000 jobs. It runs off the startup path,
+and gives up after 30 seconds with a Debug log line. On SQL Server it reads uncommitted rows, so it never waits on
+a row a worker holds.
 
 ## Timeline Example
 

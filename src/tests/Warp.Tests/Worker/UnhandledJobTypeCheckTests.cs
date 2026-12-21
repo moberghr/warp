@@ -126,6 +126,33 @@ public abstract class UnhandledJobTypeCheckTestsBase : IAsyncLifetime
     }
 
     [TimedFact]
+    public async Task RunAsync_StateHoldsMoreJobsThanTheBound_ReportsAtLeastTheBound()
+    {
+        await InsertAsync(Job(GoneType, State.Enqueued), Job(GoneType, State.Enqueued), Job(GoneType, State.Enqueued), Job(GoneType, State.Scheduled));
+
+        var findings = await Check(rowsPerState: 2).RunAsync(_fixture.CreateContext(), _serverId, DrainedQueues, Ct);
+
+        findings.ShouldNotBeNull().ShouldHaveSingleItem().ShouldBe(new UnhandledJobTypeFinding(UnhandledTypeProblem.TypeNotFound, "Shop.Orders.SendInvoice", 3, AtLeast: true));
+        (await StoredAsync()).ShouldBe([(ServerGaugeKeys.UnhandledType(_serverId, UnhandledTypeProblem.TypeNotFound, "Shop.Orders.SendInvoice"), ServerGaugeKeys.UnhandledJobs(3, atLeast: true))]);
+        _logs.Logs.Where(x => x.Level == LogLevel.Warning).ShouldHaveSingleItem().Message.ShouldContain("Shop.Orders.SendInvoice (at least 3 jobs, type not found)");
+    }
+
+    // The bound reads the oldest jobs of each state, where the jobs created before a deploy are; a newer one beyond it
+    // is not seen.
+    [TimedFact]
+    public async Task RunAsync_RemovedTypeOnlyAmongTheNewestJobsBeyondTheBound_IsNotReported()
+    {
+        var older = Job(typeof(CounterRequest).AssemblyQualifiedName!, State.Enqueued);
+        older.CreateTime = DateTime.UtcNow.AddHours(-1);
+        await InsertAsync(older, Job(GoneType, State.Enqueued));
+
+        var findings = await Check(x => x.AddTransient<IJobHandler<CounterRequest>, CounterCommand>(), rowsPerState: 1)
+            .RunAsync(_fixture.CreateContext(), _serverId, DrainedQueues, Ct);
+
+        findings.ShouldNotBeNull().ShouldBeEmpty();
+    }
+
+    [TimedFact]
     public async Task RunAsync_ReadFails_GivesUpWithOneDebugLineAndStoresNothing()
     {
         await InsertAsync(Job(GoneType, State.Enqueued));
@@ -153,14 +180,14 @@ public abstract class UnhandledJobTypeCheckTestsBase : IAsyncLifetime
             ScheduleTime = DateTime.UtcNow,
         };
 
-    private UnhandledJobTypeCheck Check(Action<IServiceCollection>? handlers = null)
+    private UnhandledJobTypeCheck Check(Action<IServiceCollection>? handlers = null, int rowsPerState = UnhandledJobTypeCheck.RowsPerState)
     {
         var services = new ServiceCollection();
         handlers?.Invoke(services);
         var isService = services.BuildServiceProvider().GetRequiredService<IServiceProviderIsService>();
         var logger = new LoggerFactory([_logs]).CreateLogger<UnhandledJobTypeCheck>();
 
-        return new UnhandledJobTypeCheck(isService, logger);
+        return new UnhandledJobTypeCheck(isService, logger, rowsPerState);
     }
 
     private async Task InsertAsync(params Job[] jobs)

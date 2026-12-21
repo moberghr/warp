@@ -16,23 +16,49 @@ namespace Warp.Worker;
 /// and <see cref="ServerGaugeKeys.UnhandledType"/> rows the dashboard reads) and changes no job: a worker that claims
 /// one still fails it, as it always did.
 /// <para>
-/// Jobs are looked for on the queues this server's worker groups drain, so the jobs of another application sharing the
-/// database are not reported; unrouted messages on every queue, because the message router claims those from all of
-/// them. Two grouped reads (one per kind), each under <see cref="ReadTimeout"/>; a read that fails or times out gives
-/// up with one Debug line and writes nothing, and none takes a lock on SQL Server (read uncommitted, a report).
+/// The read is bounded: for each state a job waits or runs in, the oldest <see cref="RowsPerState"/> rows through the
+/// listing index (Kind, CurrentState, CreateTime), never a scan of the table, whose cost would grow with its finished
+/// rows. Renamed types are the jobs created before the deploy, so the oldest rows are where they are; a state whose read
+/// came back full makes every count it fed a lower bound ("at least"). Jobs are kept when on the queues this server's
+/// worker groups drain (in memory: a queue predicate in SQL would read past the bound), so the jobs of another
+/// application sharing the database are not reported; unrouted messages on every queue, because the message router
+/// claims those from all of them. Each statement runs under <see cref="ReadTimeout"/>; a read that fails or times out
+/// gives up with one Debug line and writes nothing, and none takes a lock on SQL Server (read uncommitted, a report).
 /// </para>
 /// </summary>
 internal sealed class UnhandledJobTypeCheck
 {
+    internal const int RowsPerState = 5_000;
+
     internal static readonly TimeSpan ReadTimeout = TimeSpan.FromSeconds(30);
+
+    // Every (kind, state) the check reads. A message once routed has handed its work to its children (jobs).
+    internal static readonly (JobKind Kind, State State)[] States =
+    [
+        (JobKind.Job, State.Enqueued),
+        (JobKind.Job, State.Scheduled),
+        (JobKind.Job, State.Awaiting),
+        (JobKind.Job, State.Processing),
+        (JobKind.Message, State.Enqueued),
+        (JobKind.Message, State.Scheduled),
+        (JobKind.Message, State.Awaiting),
+    ];
 
     private readonly IServiceProviderIsService _services;
     private readonly ILogger<UnhandledJobTypeCheck> _logger;
+    private readonly int _rowsPerState;
 
     public UnhandledJobTypeCheck(IServiceProviderIsService services, ILogger<UnhandledJobTypeCheck> logger)
+        : this(services, logger, RowsPerState)
+    {
+    }
+
+    // Tests read with a small bound instead of seeding thousands of rows.
+    internal UnhandledJobTypeCheck(IServiceProviderIsService services, ILogger<UnhandledJobTypeCheck> logger, int rowsPerState)
     {
         _services = services;
         _logger = logger;
+        _rowsPerState = rowsPerState;
     }
 
     /// <summary>Checks and stores the report of <paramref name="serverId"/>; null when the read gave up.</summary>
@@ -41,7 +67,7 @@ internal sealed class UnhandledJobTypeCheck
         List<StoredJobType> stored;
         try
         {
-            stored = await ReadAsync(context, queues, ct);
+            stored = await ReadAsync(context, queues, _rowsPerState, ct);
         }
         catch (Exception ex) when (!ct.IsCancellationRequested)
         {
@@ -54,7 +80,7 @@ internal sealed class UnhandledJobTypeCheck
             .Select(x => (Problem: ProblemOf(x), Row: x))
             .Where(x => x.Problem != null)
             .GroupBy(x => (Problem: x.Problem!.Value, Name: NameOf(x.Problem!.Value, x.Row)))
-            .Select(x => new UnhandledJobTypeFinding(x.Key.Problem, x.Key.Name, x.Sum(y => (long)y.Row.Count)))
+            .Select(x => new UnhandledJobTypeFinding(x.Key.Problem, x.Key.Name, x.Sum(y => (long)y.Row.Count), x.Any(y => y.Row.AtLeast)))
             .OrderBy(x => x.Name, StringComparer.Ordinal)
             .ToList();
 
@@ -79,44 +105,29 @@ internal sealed class UnhandledJobTypeCheck
         return findings;
     }
 
-    // The unfinished jobs this server would claim: its queues, every state a job waits or runs in.
-    internal static IQueryable<StoredJobType> JobsQuery(DbContext context, IReadOnlyCollection<string> queues) =>
+    // The oldest rows of one (kind, state), off the listing index: a seek on (Kind, CurrentState) read in CreateTime
+    // order, stopping after the limit. The kind and state are literals so each statement has a plan of its own.
+    internal static IQueryable<OldestRow> OldestQuery(DbContext context, JobKind kind, State state, int limit) =>
         context.Set<Job>()
             .AsNoTracking()
-            .Where(x => x.Kind == JobKind.Job)
-            .Where(x => x.CurrentState == State.Enqueued || x.CurrentState == State.Scheduled || x.CurrentState == State.Awaiting || x.CurrentState == State.Processing)
-            .Where(x => queues.Contains(x.Queue))
-            .GroupBy(x => new { x.Type, x.HandlerType })
+            .Where(x => x.Kind == EF.Constant(kind))
+            .InState(state)
+            .OrderBy(x => x.CreateTime)
+            .Take(limit)
             .Select(x =>
-                new StoredJobType
+                new OldestRow
                 {
-                    Kind = JobKind.Job,
-                    Type = x.Key.Type,
-                    HandlerType = x.Key.HandlerType,
-                    Count = x.Count(),
+                    Type = x.Type,
+                    HandlerType = x.HandlerType,
+                    Queue = x.Queue,
                 });
 
-    // A message is routed by any server's router, whatever its queue; once routed its children carry the work.
-    internal static IQueryable<StoredJobType> MessagesQuery(DbContext context) =>
-        context.Set<Job>()
-            .AsNoTracking()
-            .Where(x => x.Kind == JobKind.Message)
-            .Where(x => x.CurrentState == State.Enqueued || x.CurrentState == State.Scheduled || x.CurrentState == State.Awaiting)
-            .GroupBy(x => x.Type)
-            .Select(x =>
-                new StoredJobType
-                {
-                    Kind = JobKind.Message,
-                    Type = x.Key,
-                    Count = x.Count(),
-                });
-
-    private static async Task<List<StoredJobType>> ReadAsync(DbContext context, IReadOnlyCollection<string> queues, CancellationToken ct)
+    internal static async Task<List<StoredJobType>> ReadAsync(DbContext context, IReadOnlyCollection<string> queues, int limit, CancellationToken ct)
     {
         var timeout = context.Database.GetCommandTimeout();
         context.Database.SetCommandTimeout(ReadTimeout);
 
-        // SQL Server without read-committed snapshot would make a scan wait on every row a worker holds; the report
+        // SQL Server without read-committed snapshot would make the read wait on every row a worker holds; the report
         // needs no committed read. PostgreSQL never blocks a read (and reads uncommitted as committed); SQLite takes
         // its write lock for any transaction, so it reads without one.
         var transaction = IsSqlServer(context)
@@ -124,10 +135,27 @@ internal sealed class UnhandledJobTypeCheck
             : null;
         try
         {
-            var jobs = await JobsQuery(context, queues).ToListAsync(ct);
-            var messages = await MessagesQuery(context).ToListAsync(ct);
+            var drained = queues.ToHashSet(StringComparer.Ordinal);
+            var stored = new List<StoredJobType>();
+            foreach (var (kind, state) in States)
+            {
+                var rows = await OldestQuery(context, kind, state, limit).ToListAsync(ct);
+                var atLeast = rows.Count >= limit;
+                stored.AddRange(rows
+                    .Where(x => kind == JobKind.Message || drained.Contains(x.Queue))
+                    .GroupBy(x => (x.Type, x.HandlerType))
+                    .Select(x =>
+                        new StoredJobType
+                        {
+                            Kind = kind,
+                            Type = x.Key.Type,
+                            HandlerType = x.Key.HandlerType,
+                            Count = x.Count(),
+                            AtLeast = atLeast,
+                        }));
+            }
 
-            return [.. jobs, .. messages];
+            return stored;
         }
         finally
         {
@@ -155,7 +183,7 @@ internal sealed class UnhandledJobTypeCheck
                 new Statistic
                 {
                     Key = ServerGaugeKeys.UnhandledType(serverId, x.Problem, x.Name),
-                    Value = x.Jobs,
+                    Value = ServerGaugeKeys.UnhandledJobs(x.Jobs, x.AtLeast),
                 })
             .DistinctBy(x => x.Key, StringComparer.Ordinal);
         context.Set<Statistic>().AddRange(rows);
@@ -163,6 +191,9 @@ internal sealed class UnhandledJobTypeCheck
         await transaction.CommitAsync(ct);
         context.ChangeTracker.Clear();
     }
+
+    private static string Jobs(UnhandledJobTypeFinding finding) =>
+        finding.AtLeast ? $"at least {finding.Jobs} jobs" : $"{finding.Jobs} jobs";
 
     private static bool IsSqlServer(DbContext context) =>
         context.Database.ProviderName?.Contains("SqlServer", StringComparison.OrdinalIgnoreCase) == true;
@@ -173,9 +204,9 @@ internal sealed class UnhandledJobTypeCheck
     private static string Describe(UnhandledJobTypeFinding finding) =>
         finding.Problem switch
         {
-            UnhandledTypeProblem.TypeNotFound => $"{finding.Name} ({finding.Jobs} jobs, type not found)",
-            UnhandledTypeProblem.NoHandler => $"{finding.Name} ({finding.Jobs} jobs, no handler registered)",
-            _ => $"{finding.Name} ({finding.Jobs} jobs, handler class not found)",
+            UnhandledTypeProblem.TypeNotFound => $"{finding.Name} ({Jobs(finding)}, type not found)",
+            UnhandledTypeProblem.NoHandler => $"{finding.Name} ({Jobs(finding)}, no handler registered)",
+            _ => $"{finding.Name} ({Jobs(finding)}, handler class not found)",
         };
 
     // The worker's own checks (JobAttempt.ExecuteAsync, MessageRouter), made without creating a handler.
@@ -213,5 +244,17 @@ internal sealed class UnhandledJobTypeCheck
         public string? HandlerType { get; init; }
 
         public int Count { get; init; }
+
+        // The state it was read from hit the row limit: more jobs of the type may wait beyond it.
+        public bool AtLeast { get; init; }
+    }
+
+    internal sealed class OldestRow
+    {
+        public string? Type { get; init; }
+
+        public string? HandlerType { get; init; }
+
+        public string Queue { get; init; } = string.Empty;
     }
 }

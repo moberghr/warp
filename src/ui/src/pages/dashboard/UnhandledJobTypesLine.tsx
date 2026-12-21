@@ -12,7 +12,7 @@ const problemText: Record<UnhandledJobType['problem'], string> = {
 // Each server counted at its own start and never again, so the line says whose count it is and when it was taken.
 function serverText(x: UnhandledJobTypeServer): string {
   const version = x.version ? ` ${x.version}` : '';
-  const jobs = `${x.jobs.toLocaleString()} ${x.jobs === 1 ? 'job' : 'jobs'}`;
+  const jobs = `${x.jobsAtLeast ? 'at least ' : ''}${x.jobs.toLocaleString()} ${x.jobs === 1 ? 'job' : 'jobs'}`;
 
   return `not handled by server ${x.server}${version} (${jobs} when it started, ${formatDateTimeMinute(x.checkedAt)})`;
 }

@@ -192,7 +192,8 @@ internal sealed class DashboardStatsService<TContext> : IDashboardStatsService
                                 Server = y.Server.Name,
                                 Version = y.Server.Version,
                                 CheckedAt = y.Server.StartedTime,
-                                Jobs = y.Jobs,
+                                Jobs = ServerGaugeKeys.ReadUnhandledJobs(y.Jobs).Jobs,
+                                JobsAtLeast = ServerGaugeKeys.ReadUnhandledJobs(y.Jobs).AtLeast,
                             }),
                     ],
                 })

@@ -41,4 +41,12 @@ public sealed class UnhandledJobTypeKeyTests
     {
         ServerGaugeKeys.TryReadUnhandledType(ServerGaugeKeys.RunningJobs(Guid.NewGuid()), out _, out _, out _).ShouldBeFalse();
     }
+
+    [Theory]
+    [InlineData(4L, false)]
+    [InlineData(5_000L, true)]
+    public void ReadUnhandledJobs_AValueWritten_ReadsBackTheCountAndWhetherItIsALowerBound(long jobs, bool atLeast)
+    {
+        ServerGaugeKeys.ReadUnhandledJobs(ServerGaugeKeys.UnhandledJobs(jobs, atLeast)).ShouldBe((jobs, atLeast));
+    }
 }
