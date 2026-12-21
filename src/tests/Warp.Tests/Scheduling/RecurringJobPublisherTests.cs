@@ -88,6 +88,20 @@ public sealed class RecurringJobPublisherTests
         ex.InnerException.ShouldBeOfType<TimeZoneNotFoundException>();
     }
 
+    [TimedFact]
+    public async Task AddOrUpdateRecurringJob_CustomZoneReusingASystemIdWithOtherRules_ThrowsArgumentExceptionNamingTheId()
+    {
+        // Only the id is stored, so the scheduler would read UTC's rules, not this zone's +03:00.
+        await using var ctx = NewContext();
+        var publisher = new RecurringJobPublisher<TestContext>(ctx, new FakeTimeProvider(Now), new FakeLockProvider());
+        var custom = TimeZoneInfo.CreateCustomTimeZone("UTC", TimeSpan.FromHours(3), "UTC", "UTC");
+
+        var ex = await Should.ThrowAsync<ArgumentException>(() => publisher.AddOrUpdateRecurringJob(new UnitRequest(), "nightly", "0 3 * * *", new RecurringJobOptions { TimeZone = custom }));
+
+        ex.Message.ShouldContain("'UTC'");
+        (await ctx.Set<RecurringJob>().CountAsync(Xunit.TestContext.Current.CancellationToken)).ShouldBe(0);
+    }
+
     [TimedTheory]
     [InlineData(0)]
     [InlineData(-1)]

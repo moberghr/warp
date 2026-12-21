@@ -239,3 +239,5 @@ await recurringJobService.DeleteRecurringJob("session-cleanup");
 ```
 
 Or use the delete button on the dashboard.
+
+Deleting a recurring job does not stop a run of it that is already alive, and a recurring job registered again under the same name is a new one that does not know that run, so its first run can start beside it.

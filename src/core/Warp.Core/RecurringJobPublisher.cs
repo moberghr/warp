@@ -169,19 +169,27 @@ internal sealed class RecurringJobPublisher<TContext> : IRecurringJobPublisher
             return null;
         }
 
-        // The scheduler finds the zone again by its id, so a zone it cannot find is refused here. A zone
-        // with UTC's rules is stored as the default is (null): an explicit UTC must not read as a zone
-        // change on re-registration, which would drop a pending occurrence.
+        // The scheduler finds the zone again by its id, so a zone it cannot find is refused here, and so is
+        // a custom zone that reuses a system id with other rules: only the id is stored, so its own rules
+        // would be replaced by the system zone's without a word. A zone with UTC's rules is stored as the
+        // default is (null): an explicit UTC must not read as a zone change on re-registration, which would
+        // drop a pending occurrence.
+        TimeZoneInfo zone;
         try
         {
-            var zone = TimeZoneInfo.FindSystemTimeZoneById(options.TimeZone.Id);
-
-            return zone.HasSameRules(TimeZoneInfo.Utc) ? null : zone.Id;
+            zone = TimeZoneInfo.FindSystemTimeZoneById(options.TimeZone.Id);
         }
         catch (Exception ex) when (ex is TimeZoneNotFoundException or InvalidTimeZoneException)
         {
             throw new ArgumentException($"Time zone '{options.TimeZone.Id}' is not a system time zone.", nameof(options), ex);
         }
+
+        if (!zone.HasSameRules(options.TimeZone))
+        {
+            throw new ArgumentException($"Time zone '{options.TimeZone.Id}' has other rules than the system time zone with that id.", nameof(options));
+        }
+
+        return zone.HasSameRules(TimeZoneInfo.Utc) ? null : zone.Id;
     }
 
     private static CronExpression ParseCronExpression(string cronExpression)
