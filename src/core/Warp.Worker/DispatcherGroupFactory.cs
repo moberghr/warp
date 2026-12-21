@@ -35,7 +35,7 @@ internal sealed class DispatcherGroupFactory<TContext>
     public DispatcherGroupFactory(
         IOptions<WarpServerConfiguration> configuration,
         IServiceScopeFactory serviceScopeFactory,
-        TimeProvider timeProvider,
+        [FromKeyedServices(DatabaseClock.Key)] TimeProvider timeProvider,
         IWarpNotificationTransport notificationTransport,
         ServerTaskSignals<TContext> signals,
         ILoggerFactory loggerFactory,

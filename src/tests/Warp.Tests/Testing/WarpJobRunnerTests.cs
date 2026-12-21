@@ -1,4 +1,6 @@
+using System.Data.Common;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using Shouldly;
 using Warp.Core;
@@ -172,6 +174,68 @@ public abstract class WarpJobRunnerTestsBase : IntegrationTestBase
         succeeded.ShouldBe(1);
     }
 
+    [TimedFact]
+    public async Task RunNextAsync_OldestJobClaimedByAnotherCallerAfterThePick_RunsTheNextOne()
+    {
+        var ct = Xunit.TestContext.Current.CancellationToken;
+        var takeFirst = new ClaimBeforeTheRunner(Fixture);
+        await using var server = await StartAsync(services => services.AddServerContextInterceptor(takeFirst));
+        var publisher = server.CreatePublisher();
+        var first = await publisher.Enqueue(new UnitRequest(), new JobParameters { ScheduleTime = DateTime.UtcNow.AddSeconds(-2) });
+        var second = await publisher.Enqueue(new UnitRequest(), new JobParameters { ScheduleTime = DateTime.UtcNow.AddSeconds(-1) });
+        await publisher.SaveChangesAsync(ct);
+        takeFirst.Arm(first);
+
+        var outcome = await server.JobRunner.RunNextAsync<UnitRequest>(ct);
+
+        takeFirst.Fired.ShouldBeTrue("the other caller's claim did not land between the pick and the claim");
+        outcome.ShouldBe(new(second, State.Completed));
+        (await StateOf(first)).ShouldBe(State.Processing);
+    }
+
+    [TimedFact]
+    public async Task RunNextAsync_ReadOfTheClaimedRowFails_LeavesTheJobEnqueued()
+    {
+        var ct = Xunit.TestContext.Current.CancellationToken;
+        var failRead = new FailTheReadAfterTheClaim();
+        await using var server = await StartAsync(services => services.AddServerContextInterceptor(failRead));
+        var publisher = server.CreatePublisher();
+        var jobId = await publisher.Enqueue(new UnitRequest());
+        await publisher.SaveChangesAsync(ct);
+        failRead.Arm();
+
+        await Should.ThrowAsync<InvalidOperationException>(() => server.JobRunner.RunNextAsync<UnitRequest>(ct));
+
+        failRead.Fired.ShouldBeTrue("the read after the claim was not failed");
+        (await StateOf(jobId)).ShouldBe(State.Enqueued);
+    }
+
+    [TimedFact]
+    public async Task RunNextAsync_CancelledWhileTheHandlerRuns_CancelsTheHandlerAndReturnsOnceTheJobIsWritten()
+    {
+        var ct = Xunit.TestContext.Current.CancellationToken;
+        var barrier = new BarrierSignal();
+        await using var server = await StartAsync(services => services.AddSingleton(barrier));
+        var publisher = server.CreatePublisher();
+        var jobId = await publisher.Enqueue(new BarrierRequest(), new JobParameters().WithRetry(0));
+        await publisher.SaveChangesAsync(ct);
+        using var cancel = CancellationTokenSource.CreateLinkedTokenSource(ct);
+
+        var run = server.JobRunner.RunNextAsync<BarrierRequest>(cancel.Token);
+        (await barrier.Running.WaitAsync(TimeSpan.FromSeconds(5), ct)).ShouldBeTrue("the handler never started");
+        await cancel.CancelAsync();
+
+        // The handler waits on its own token and nothing releases it: only the cancel ends it.
+        await Should.ThrowAsync<OperationCanceledException>(() => run);
+        (await StateOf(jobId)).ShouldBe(State.Failed);
+        await using var ctx = Fixture.CreateContext();
+        var cancelled = await ctx.Set<Counter>()
+            .AsNoTracking()
+            .Where(x => x.Key == "stats:failed-cancelled")
+            .SumAsync(x => x.Value, ct);
+        cancelled.ShouldBe(1);
+    }
+
     private Task<WarpTestServer> StartAsync(Action<IServiceCollection>? configureServices = null) =>
         WarpTestServer.StartAsync(
             Fixture,
@@ -191,5 +255,68 @@ public abstract class WarpJobRunnerTestsBase : IntegrationTestBase
             .Where(x => x.Id == jobId)
             .Select(x => x.CurrentState)
             .SingleAsync(Xunit.TestContext.Current.CancellationToken);
+    }
+
+    // Another caller's claim of the armed job, landing after the runner picked it and before its claim begins: the pick
+    // is the first query the runner's server context runs once armed, and its reader is disposed before the claim's
+    // transaction (and, on SQLite, Warp's write gate) is taken.
+    private sealed class ClaimBeforeTheRunner(IDatabaseFixture fixture) : DbCommandInterceptor
+    {
+        // Boxed, so arming and firing exchange it atomically.
+        private object? _jobId;
+
+        public bool Fired { get; private set; }
+
+        public void Arm(Guid jobId) => _jobId = jobId;
+
+        public override InterceptionResult DataReaderDisposing(DbCommand command, DataReaderDisposingEventData eventData, InterceptionResult result)
+        {
+            if (Interlocked.Exchange(ref _jobId, null) is Guid jobId)
+            {
+                using var ctx = fixture.CreateContext();
+                ctx.Set<Job>()
+                    .Where(x => x.Id == jobId)
+                    .ExecuteUpdate(x => x.SetProperty(p => p.CurrentState, State.Processing));
+                Fired = true;
+            }
+
+            return result;
+        }
+    }
+
+    // Fails the first query after the armed claim: the read of the claimed row.
+    private sealed class FailTheReadAfterTheClaim : DbCommandInterceptor
+    {
+        private int _state;
+
+        public bool Fired { get; private set; }
+
+        public void Arm() => Volatile.Write(ref _state, 1);
+
+        public override ValueTask<int> NonQueryExecutedAsync(
+            DbCommand command,
+            CommandExecutedEventData eventData,
+            int result,
+            CancellationToken cancellationToken = default)
+        {
+            Interlocked.CompareExchange(ref _state, 2, 1);
+
+            return ValueTask.FromResult(result);
+        }
+
+        public override ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(
+            DbCommand command,
+            CommandEventData eventData,
+            InterceptionResult<DbDataReader> result,
+            CancellationToken cancellationToken = default)
+        {
+            if (Interlocked.CompareExchange(ref _state, 3, 2) == 2)
+            {
+                Fired = true;
+                throw new InvalidOperationException("The read of the claimed row failed on purpose");
+            }
+
+            return ValueTask.FromResult(result);
+        }
     }
 }

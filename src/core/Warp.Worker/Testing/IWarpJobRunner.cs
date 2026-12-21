@@ -26,7 +26,12 @@ public interface IWarpJobRunner
     /// tasks and do not run here.
     /// </remarks>
     /// <typeparam name="TJob">The job's own type, as it was published.</typeparam>
-    /// <param name="cancellationToken">Cancels the wait for the job: the handler sees it as the host stopping.</param>
+    /// <param name="cancellationToken">
+    /// Before the job is claimed, ends the call with nothing changed. Once it is claimed, cancels the job as the dashboard
+    /// does: the handler's token is cancelled at the job's next keep-alive (<c>CancellationCheckInterval</c>), the job
+    /// ends <see cref="Core.Enums.State.Failed"/> as cancelled (or as it would have, if it ended first), and the call
+    /// throws <see cref="OperationCanceledException"/> once that ending is written.
+    /// </param>
     /// <returns>The job's id and the state its attempt left it in.</returns>
     /// <exception cref="InvalidOperationException">
     /// No job of type <typeparamref name="TJob"/> is waiting to run. The message says which jobs of that type exist and
