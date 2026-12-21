@@ -71,7 +71,44 @@ public abstract class MessageContinuationIntegrationTestsBase : IntegrationTestB
     }
 
     [TimedFact]
-    public async Task ContinueBatchWith_MessageWithAFailedHandler_MessageFailsAndContinuationStaysAwaiting()
+    public async Task ContinueBatchWith_MessageWithOneHandler_RunsAfterItCompletes()
+    {
+        var ct = Xunit.TestContext.Current.CancellationToken;
+        await using var server = await WarpTestServer.StartAsync(Fixture);
+
+        var publisher = server.CreatePublisher();
+        var messageId = await publisher.Publish(new SingleHandlerMessage());
+        await publisher.SaveChangesAsync(ct);
+
+        var batchPublisher = server.CreateBatchPublisher();
+        var continuationId = await batchPublisher.ContinueBatchWith(new List<UnitRequest> { new() }, messageId);
+        await batchPublisher.SaveChangesAsync(ct);
+
+        await server.WaitForCompletion();
+
+        var ctx = Fixture.CreateContext();
+        var message = await ctx.Set<Job>().FirstAsync(x => x.Id == messageId, ct);
+        message.CurrentState.ShouldBe(State.Completed);
+        var handlerJobs = await ctx.Set<Job>()
+            .Where(x => x.ParentJobId == messageId)
+            .Where(x => x.Kind == JobKind.Job)
+            .Select(x => x.CurrentState)
+            .ToListAsync(ct);
+        handlerJobs.ShouldBe([State.Completed]);
+        var continuation = await ctx.Set<Job>()
+            .Where(x => x.Id == continuationId || x.ParentJobId == continuationId)
+            .Select(x => x.CurrentState)
+            .ToListAsync(ct);
+        continuation.Count.ShouldBe(2);
+        continuation.ShouldAllBe(x => x == State.Completed);
+    }
+
+    // The options passed to ContinueBatchWith are the continuation batch's own rule for what waits on IT; they
+    // do not change when it is released. A message has none, so a failed handler holds the continuation either way.
+    [TimedTheory]
+    [InlineData(ContinuationOptions.OnlyOnSucceeded)]
+    [InlineData(ContinuationOptions.OnAnyFinishedState)]
+    public async Task ContinueBatchWith_MessageWithAFailedHandler_MessageFailsAndContinuationStaysAwaiting(ContinuationOptions options)
     {
         var ct = Xunit.TestContext.Current.CancellationToken;
         await using var server = await WarpTestServer.StartAsync(Fixture);
@@ -81,7 +118,7 @@ public abstract class MessageContinuationIntegrationTestsBase : IntegrationTestB
         await publisher.SaveChangesAsync(ct);
 
         var batchPublisher = server.CreateBatchPublisher();
-        var continuationId = await batchPublisher.ContinueBatchWith(new List<UnitRequest> { new() }, messageId);
+        var continuationId = await batchPublisher.ContinueBatchWith(new List<UnitRequest> { new() }, messageId, options: options);
         await batchPublisher.SaveChangesAsync(ct);
 
         // The pass that writes Failed on the message looks at its continuations in the same transaction,
