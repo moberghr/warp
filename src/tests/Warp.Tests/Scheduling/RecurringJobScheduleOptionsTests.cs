@@ -355,6 +355,166 @@ public abstract class RecurringJobScheduleOptionsTestsBase : IAsyncLifetime
     }
 
     [TimedFact]
+    public async Task RequeueJob_RecurringRunWhileAnotherRunIsAlive_IsRefusedAndLeavesItFailed()
+    {
+        await SeedPreviousRunAsync("hourly", State.Processing);
+        var failed = await SeedRunAsync("hourly", State.Failed, Utc(2026, 11, 30, 10, 0), Utc(2026, 11, 30, 10, 0));
+        var svc = TestTasks.CreateJobCommandService(_fixture.CreateContext(), new FakeTimeProvider(Now));
+
+        await Should.ThrowAsync<RecurringJobRunInProgressException>(() => svc.RequeueJob(failed));
+
+        (await StateOfAsync(failed)).ShouldBe(State.Failed);
+    }
+
+    [TimedFact]
+    public async Task RequeueJob_RecurringRunWithNoOtherRunAlive_RequeuesAndClaimsTheDefinition()
+    {
+        var failed = await SeedPreviousRunAsync("hourly", State.Failed);
+        await SeedRunAsync("hourly", State.Completed, Utc(2026, 11, 30, 10, 0), Utc(2026, 11, 30, 10, 0));
+        var before = (await ReadAsync("hourly")).Version;
+        var svc = TestTasks.CreateJobCommandService(_fixture.CreateContext(), new FakeTimeProvider(Now));
+
+        await svc.RequeueJob(failed);
+
+        (await StateOfAsync(failed)).ShouldBe(State.Enqueued);
+        (await ReadAsync("hourly")).Version.ShouldNotBe(before);
+    }
+
+    [TimedFact]
+    public async Task RequeueJob_TheAliveRunItself_Requeues()
+    {
+        // A run waiting in Scheduled is the definition's one alive run: requeueing it starts no second one.
+        var scheduled = await SeedPreviousRunAsync("hourly", State.Scheduled, retryAt: Utc(2026, 11, 30, 13, 0));
+        var svc = TestTasks.CreateJobCommandService(_fixture.CreateContext(), new FakeTimeProvider(Now));
+
+        await svc.RequeueJob(scheduled);
+
+        (await StateOfAsync(scheduled)).ShouldBe(State.Enqueued);
+    }
+
+    [TimedFact]
+    public async Task BulkRequeueJobs_RecurringRuns_SkipsOnlyThoseThatWouldMakeASecondRunAlive()
+    {
+        // "held" has a run alive, so its failed run is skipped; "free" has two failed runs and none alive, so one is
+        // requeued and the other skipped; a job that is no run is requeued as before.
+        await SeedPreviousRunAsync("held", State.Processing);
+        var heldFailed = await SeedRunAsync("held", State.Failed, Utc(2026, 11, 30, 10, 0), Utc(2026, 11, 30, 10, 0));
+        await SeedAsync("free", "0 * * * *", Utc(2026, 11, 30, 13, 0), _ => { });
+        var freeFirst = await SeedRunAsync("free", State.Failed, Utc(2026, 11, 30, 10, 0), Utc(2026, 11, 30, 10, 0));
+        var freeSecond = await SeedRunAsync("free", State.Failed, Utc(2026, 11, 30, 11, 0), Utc(2026, 11, 30, 11, 0));
+        var plain = await SeedPlainJobAsync(State.Failed);
+        var svc = TestTasks.CreateJobCommandService(_fixture.CreateContext(), new FakeTimeProvider(Now));
+
+        var result = await svc.BulkRequeueJobs([heldFailed, freeFirst, freeSecond, plain]);
+
+        result.Succeeded.ShouldBe(2);
+        result.Skipped.ShouldBe(2);
+        (await StateOfAsync(heldFailed)).ShouldBe(State.Failed);
+        (await StateOfAsync(plain)).ShouldBe(State.Enqueued);
+        new[] { await StateOfAsync(freeFirst), await StateOfAsync(freeSecond) }.Order().ShouldBe([State.Enqueued, State.Failed]);
+    }
+
+    [TimedFact]
+    public async Task RequeueFailedJobsByType_ARefusedRecurringRun_EndsAndLeavesItFailed()
+    {
+        // The refused run stays Failed: the call must not pick it again round after round.
+        await SeedPreviousRunAsync("hourly", State.Processing);
+        var failed = await SeedRunAsync("hourly", State.Failed, Utc(2026, 11, 30, 10, 0), Utc(2026, 11, 30, 10, 0));
+        var plain = await SeedPlainJobAsync(State.Failed);
+        var svc = TestTasks.CreateJobCommandService(_fixture.CreateContext(), new FakeTimeProvider(Now));
+
+        var result = await svc.RequeueFailedJobsByType(typeof(UnitRequest).AssemblyQualifiedName!);
+
+        result.Succeeded.ShouldBe(1);
+        result.Skipped.ShouldBe(1);
+        (await StateOfAsync(failed)).ShouldBe(State.Failed);
+        (await StateOfAsync(plain)).ShouldBe(State.Enqueued);
+    }
+
+    [TimedFact]
+    public async Task RequeueJob_ATriggerCommitsBetweenItsCheckAndItsSave_IsRefusedAndOneRunIsAlive()
+    {
+        SqliteSkip.When(_fixture, "The requeue's transaction holds SQLite's one write lock from its start, so no trigger can commit inside it; the other order is RequeueJob_CommitsWhileATriggerWaitsToSave_*.");
+
+        // The requeue found nothing alive and is held before its save; a trigger commits a run. The held save fails
+        // on the definition's Version, and the retry sees the trigger's run alive.
+        var failed = await SeedPreviousRunAsync("hourly", State.Failed);
+        var signal = new BarrierSignal();
+        var held = 0;
+        var requeueContext = _fixture.CreateContext();
+        requeueContext.SavingChanges += (_, _) =>
+        {
+            if (Interlocked.Exchange(ref held, 1) == 0)
+            {
+                signal.Running.Release();
+                signal.CanFinish.Wait(TimeSpan.FromSeconds(5)).ShouldBeTrue();
+            }
+        };
+        var requeue = Task.Run(() => TestTasks.CreateJobCommandService(requeueContext, new FakeTimeProvider(Now)).RequeueJob(failed), Ct);
+        (await signal.Running.WaitAsync(TimeSpan.FromSeconds(5), Ct)).ShouldBeTrue();
+
+        await new RecurringJobService<TestContext>(_fixture.CreateContext(), new FakeTimeProvider(Now), new NullNotificationTransport(), TestTasks.NullSignals)
+            .TriggerRecurringJob("hourly");
+
+        signal.CanFinish.Release();
+        await Should.ThrowAsync<RecurringJobRunInProgressException>(() => requeue);
+        (await StateOfAsync(failed)).ShouldBe(State.Failed);
+        (await CountAliveJobsAsync()).ShouldBe(1);
+    }
+
+    [TimedFact]
+    public async Task RequeueJob_CommitsWhileATriggerWaitsToSave_TheTriggerIsRefusedAndOneRunIsAlive()
+    {
+        // The trigger found nothing alive and is held before its save; the requeue commits, claiming the definition.
+        // The held save fails on the definition's Version, and the trigger's retry sees the requeued run alive.
+        var failed = await SeedPreviousRunAsync("hourly", State.Failed);
+        var signal = new BarrierSignal();
+        var held = 0;
+        var triggerContext = _fixture.CreateContext();
+        triggerContext.SavingChanges += (_, _) =>
+        {
+            if (Interlocked.Exchange(ref held, 1) == 0)
+            {
+                signal.Running.Release();
+                signal.CanFinish.Wait(TimeSpan.FromSeconds(5)).ShouldBeTrue();
+            }
+        };
+        var trigger = Task.Run(
+            () => new RecurringJobService<TestContext>(triggerContext, new FakeTimeProvider(Now), new NullNotificationTransport(), TestTasks.NullSignals).TriggerRecurringJob("hourly"),
+            Ct);
+        (await signal.Running.WaitAsync(TimeSpan.FromSeconds(5), Ct)).ShouldBeTrue();
+
+        await TestTasks.CreateJobCommandService(_fixture.CreateContext(), new FakeTimeProvider(Now)).RequeueJob(failed);
+
+        signal.CanFinish.Release();
+        await Should.ThrowAsync<RecurringJobRunInProgressException>(() => trigger);
+        (await StateOfAsync(failed)).ShouldBe(State.Enqueued);
+        (await CountAliveJobsAsync()).ShouldBe(1);
+    }
+
+    [TimedFact]
+    public async Task RequeueEndpoint_AnotherRunAlive_Returns409WithTheReason()
+    {
+        await SeedPreviousRunAsync("hourly", State.Processing);
+        var failed = await SeedRunAsync("hourly", State.Failed, Utc(2026, 11, 30, 10, 0), Utc(2026, 11, 30, 10, 0));
+        var fixture = _fixture;
+        var builder = WebApplication.CreateBuilder();
+        builder.WebHost.UseTestServer();
+        builder.Services.AddScoped(_ => TestTasks.CreateJobCommandService(fixture.CreateContext(), new FakeTimeProvider(Now)));
+        await using var app = builder.Build();
+        app.MapWarpApiEndpoints(new WarpDashboardOptions(), []);
+        await app.StartAsync(Ct);
+        using var client = app.GetDashboardTestClient();
+
+        var response = await client.PostAsync($"/warp/api/jobs/{failed}/requeue", content: null, Ct);
+
+        response.StatusCode.ShouldBe(HttpStatusCode.Conflict);
+        var problem = await response.Content.ReadFromJsonAsync<JsonElement>(Ct);
+        problem.GetProperty("detail").GetString().ShouldBe("A run of this recurring job is still in progress.");
+        (await StateOfAsync(failed)).ShouldBe(State.Failed);
+    }
+
+    [TimedFact]
     public async Task ScheduleRecurringJobsAsync_PreviousRunAlivePastTheWindow_SkipsTheOccurrenceItHeldBack()
     {
         var previous = await SeedPreviousRunAsync("hourly", State.Processing);
@@ -744,6 +904,37 @@ public abstract class RecurringJobScheduleOptionsTestsBase : IAsyncLifetime
             .AsNoTracking()
             .Where(x => x.Name == name)
             .FirstAsync(Ct);
+
+    private async Task<Guid> SeedPlainJobAsync(State state)
+    {
+        var ctx = _fixture.CreateContext();
+        var job = new Job
+        {
+            Id = Guid.NewGuid(),
+            Kind = JobKind.Job,
+            CurrentState = state,
+            Type = typeof(UnitRequest).AssemblyQualifiedName,
+            Message = "{}",
+            CreateTime = Utc(2026, 11, 30, 9, 0),
+            ScheduleTime = Utc(2026, 11, 30, 9, 0),
+            Queue = "default",
+        };
+        ctx.Set<Job>().Add(job);
+        await ctx.SaveChangesAsync(Ct);
+
+        return job.Id;
+    }
+
+    private async Task<State> StateOfAsync(Guid jobId) =>
+        await _fixture.CreateContext().Set<Job>()
+            .Where(x => x.Id == jobId)
+            .Select(x => x.CurrentState)
+            .FirstAsync(Ct);
+
+    private async Task<int> CountAliveJobsAsync() =>
+        await _fixture.CreateContext().Set<Job>()
+            .Where(x => x.CurrentState == State.Enqueued || x.CurrentState == State.Scheduled || x.CurrentState == State.Processing)
+            .CountAsync(Ct);
 
     private async Task<int> CountJobsAsync() =>
         await _fixture.CreateContext().Set<Job>()

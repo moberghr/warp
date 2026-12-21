@@ -1,8 +1,9 @@
-import { describe, it, expect, afterEach } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { describe, it, expect, afterEach, vi } from 'vitest';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter, Routes, Route } from 'react-router-dom';
-import type { AxiosAdapter, AxiosResponse } from 'axios';
+import { AxiosError, type AxiosAdapter, type AxiosResponse } from 'axios';
+import { toast } from 'sonner';
 import api from '@/api/client';
 import { createDemoAdapter } from '@/demo/adapter';
 import * as data from '@/demo/data';
@@ -15,6 +16,7 @@ const demo = createDemoAdapter(false);
 
 afterEach(() => {
   api.defaults.adapter = demo;
+  vi.restoreAllMocks();
 });
 
 // The demo job, reported in the given state.
@@ -68,5 +70,26 @@ describe('job detail actions', () => {
 
     expect(offered()).toContain('Cancel');
     expect(offered()).not.toContain('Requeue');
+  });
+
+  it("shows the server's reason when a requeue is refused because another run of its recurring job is alive", async () => {
+    const inProgress = 'A run of this recurring job is still in progress.';
+    const error = vi.spyOn(toast, 'error').mockImplementation(() => 0);
+    const failed = jobIn(State.Failed);
+    await renderJob(State.Failed);
+    api.defaults.adapter = (config) => {
+      if (config.method === 'post' && /\/requeue$/.test(config.url ?? '')) {
+        const response = { status: 409, statusText: 'Conflict', headers: {}, config, data: { status: 409, detail: inProgress } } as AxiosResponse;
+
+        return Promise.reject(new AxiosError('Request failed with status code 409', 'ERR_BAD_REQUEST', config, null, response));
+      }
+
+      return failed(config);
+    };
+
+    fireEvent.click(screen.getByRole('button', { name: 'Requeue' }));
+    fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Requeue' }));
+
+    await waitFor(() => expect(error).toHaveBeenCalledWith(inProgress));
   });
 });

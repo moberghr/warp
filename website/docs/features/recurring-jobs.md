@@ -146,7 +146,15 @@ One exception: `[Timeout(Scope = Total)]` measures from enqueue and needs a publ
 
 ## One run at a time
 
-A recurring job never has two runs alive at once: a run is alive while its job is `Enqueued`, `Scheduled` or `Processing`. The scheduler starts no run while one is alive, and a [manual trigger](#manual-trigger) is refused. A run waiting for a delayed retry holds the job too, so occurrences that pass the on-time window meanwhile are skipped. Two servers, or two triggers, that start a run at the same moment cannot both succeed: each start saves the definition with the version it read, and the later save fails.
+A recurring job never has two runs alive at once: a run is alive while its job is `Enqueued`, `Scheduled` or `Processing`. The scheduler starts no run while one is alive, a [manual trigger](#manual-trigger) is refused, and so is a requeue of one of its runs from the dashboard (see [Requeueing a run](#requeueing-a-run)). A run waiting for a delayed retry holds the job too, so occurrences that pass the on-time window meanwhile are skipped. Two servers, two triggers, or a trigger and a requeue, that start a run at the same moment cannot both succeed: each start saves the definition with the version it read, and the later save fails.
+
+### Requeueing a run
+
+A job a recurring job created (by the scheduler or a trigger) is one of its runs, and requeueing it starts that run again. While another run of the same recurring job is alive, the requeue is refused and the job stays as it was: `IJobCommandService.RequeueJob` throws `RecurringJobRunInProgressException`, and the dashboard API answers **409** with the reason (`A run of this recurring job is still in progress.`), which the dashboard shows as its error. Requeueing the alive run itself (a run waiting in `Scheduled`) is allowed: it starts no second run.
+
+A bulk requeue (`BulkRequeueJobs`, and **Requeue all failed** of a type) is not refused as a whole: it skips such runs and counts them in the result's `Skipped`, and requeues the rest. Of several runs of one recurring job in the same call, it requeues one and skips the others. A job that is not a run of a recurring job is requeued as before; telling them apart costs one indexed read per call (per 500 jobs).
+
+The run is found through its history entry. A run whose entry the history cleanup removed (it keeps the newest 100 per recurring job) is requeued like any job.
 
 ## Manual Trigger
 
@@ -205,6 +213,7 @@ The scheduler's entry in the server-task history counts the two outcomes separat
 | Enable | Next cron tick creates a real job as normal |
 | Manual Trigger while disabled | Creates a real job — explicit trigger ignores disabled state. It becomes the definition's last run on the dashboard |
 | Manual Trigger while a run is alive | Refused (409 on the dashboard API), no job created |
+| Requeue of a run while another run is alive | Refused (409 on the dashboard API), the job stays as it was; a bulk requeue skips it |
 | `AddOrUpdateRecurringJob` while disabled | Updates the definition (cron, payload) but does not change disabled state |
 
 ### Execution History

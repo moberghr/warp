@@ -154,7 +154,20 @@ internal static class WarpEndpoints
 
         apiGroup.MapGet("jobs/{jobId}/logs", async ([FromServices] IJobLogQueryService jobLogQueryService, Guid jobId, [AsParameters] BaseListRequest request) => await jobLogQueryService.GetHandlerLogs(jobId, request));
 
-        apiGroup.MapPost("jobs/{jobId}/requeue", async ([FromServices] IJobCommandService jobCommandService, Guid jobId) => await jobCommandService.RequeueJob(jobId));
+        apiGroup.MapPost("jobs/{jobId}/requeue", async ([FromServices] IJobCommandService jobCommandService, Guid jobId) =>
+        {
+            try
+            {
+                await jobCommandService.RequeueJob(jobId);
+            }
+            catch (RecurringJobRunInProgressException ex)
+            {
+                // A run of a recurring job, and another run of it is alive: nothing changed. The UI shows the detail.
+                return Results.Problem(detail: ex.Message, statusCode: StatusCodes.Status409Conflict);
+            }
+
+            return Results.Ok();
+        });
 
         // Cancel stops a running job and leaves it Failed (never retried); delete stops it and deletes it (§8.5).
         apiGroup.MapPost("jobs/{jobId}/cancel", async ([FromServices] IJobCommandService jobCommandService, Guid jobId) => await jobCommandService.CancelJob(jobId));

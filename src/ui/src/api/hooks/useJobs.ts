@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import * as api from '@/api';
 import { COUNTDOWN_POLL_MS, FAILED_TYPES_POLL_MS, queryKeys, queryScopes } from '@/lib/queryClient';
+import { errorMessage } from '@/lib/apiError';
 import { PAGED_LIST_GC_TIME, samePagedList } from '@/lib/pagedList';
 import { nextCountVersion } from '@/lib/countVersion';
 import { isLiveCountState, useJobCountsStore } from '@/stores/jobCounts';
@@ -147,7 +148,8 @@ export function useRequeueJob() {
       invalidateJobs(qc);
       toast.success('Job requeued');
     },
-    onError: (err: Error) => toast.error(err.message),
+    // A run of a recurring job is refused (409) while another run of it is alive; the server says why.
+    onError: (err: Error) => toast.error(errorMessage(err, 'Could not requeue the job.')),
   });
 }
 
