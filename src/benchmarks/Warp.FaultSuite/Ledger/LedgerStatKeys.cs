@@ -1,0 +1,33 @@
+namespace Warp.FaultSuite.Ledger;
+
+/// <summary>
+/// The job log event types and outcome stat keys the ledger reads, spelled as Warp writes them. Warp's own
+/// constants are internal; a rename there fails the staged-ledger tests in Warp.Tests, which stage rows through
+/// these names and run Warp's recovery against them.
+/// </summary>
+public static class LedgerStatKeys
+{
+    public const string Succeeded = "stats:succeeded";
+    public const string Failed = "stats:failed";
+    public const string Requeued = "stats:requeued";
+    public const string RequeuedRecovery = "stats:requeued-recovery";
+
+    public static readonly string[] All = [Succeeded, Failed, Requeued, RequeuedRecovery];
+}
+
+public static class LedgerEventTypes
+{
+    public const string Processing = "Processing";
+    public const string Enqueued = "Enqueued";
+    public const string Requeued = "Requeued";
+    public const string Completed = "Completed";
+    public const string Failed = "Failed";
+    public const string Deleted = "Deleted";
+    public const string Cancelled = "Cancelled";
+    public const string CancellationRequested = "CancellationRequested";
+
+    public static bool IsTerminal(string eventType) =>
+        string.Equals(eventType, Completed, StringComparison.Ordinal)
+        || string.Equals(eventType, Failed, StringComparison.Ordinal)
+        || string.Equals(eventType, Deleted, StringComparison.Ordinal);
+}
