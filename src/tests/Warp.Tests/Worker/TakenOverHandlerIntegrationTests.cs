@@ -106,6 +106,53 @@ public abstract class TakenOverHandlerIntegrationTestsBase : IntegrationTestBase
         await AssertBelongsToTheSecondRunAsync(takenOver, secondRun);
     }
 
+    // The attempt's end sends nothing for the job: no write, and no read of the row after a refused one. The rows alone
+    // cannot show this, since a refused write leaves them as they are; the commands can. Seen through EF's command
+    // interceptor: the single worker's finalizing save and, in dispatcher mode, the read of the row that follows a
+    // refused completion (the completion statement itself is a bare command on the connection, which EF does not see).
+    [TimedTheory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Renewal_JobTakenOverWhileItsHandlerRuns_ItsEndSendsNoCommandForTheJob(bool useDispatcher)
+    {
+        // Arrange — the mark is taken by the handler as it sees its token cancelled, before the worker ends the attempt.
+        var signal = new TakenOverSignal();
+        var recorder = new StatementRecorder();
+        var mark = -1;
+        signal.OnCancelled = () => Volatile.Write(ref mark, recorder.Statements.Count);
+        Guid takenOver;
+        Guid other;
+        await using (var server = await StartAsync(signal, useDispatcher, services => services.AddServerContextInterceptor(recorder)))
+        {
+            var publisher = server.CreatePublisher();
+            takenOver = await publisher.Enqueue(new TakenOverRequest { Label = "taken over" });
+            other = await publisher.Enqueue(new TakenOverRequest { Label = "other" });
+            await publisher.SaveChangesAsync(Ct);
+            try
+            {
+                await WaitForBothHandlersAsync(signal);
+
+                // Act
+                await TakeOverAsync(server, takenOver);
+                (await signal.Cancelled.WaitAsync(TimeSpan.FromSeconds(5), Ct)).ShouldBeTrue("the taken-over handler was never cancelled");
+            }
+            finally
+            {
+                signal.CanFinish.Release(2);
+            }
+
+            await server.WaitForJobState(other, State.Completed);
+        }
+
+        // Assert — the host has stopped, so the attempt has ended. Before the mark the renewals named the job, so a
+        // command for it is recognised in this provider's form.
+        var statements = recorder.Statements;
+        var at = Volatile.Read(ref mark);
+        at.ShouldBeGreaterThan(0);
+        statements.Take(at).ShouldContain(x => Names(x, takenOver), "no renewal of the job was recognised");
+        statements.Skip(at).Where(x => Names(x, takenOver)).Select(x => x.Sql).ShouldBeEmpty();
+    }
+
     private static async Task WaitForBothHandlersAsync(TakenOverSignal signal)
     {
         (await signal.Running.WaitAsync(TimeSpan.FromSeconds(5), Ct)).ShouldBeTrue("the first handler never started");
@@ -149,7 +196,17 @@ public abstract class TakenOverHandlerIntegrationTestsBase : IntegrationTestBase
         }
     }
 
-    private Task<WarpTestServer> StartAsync(TakenOverSignal signal, bool useDispatcher) =>
+    // Whether a command carries the job's id: as a parameter of its own, in an array of ids, or in a JSON document of them.
+    private static bool Names(RecordedStatement statement, Guid jobId) =>
+        statement.Parameters.Any(x => x switch
+        {
+            Guid id => id == jobId,
+            IEnumerable<Guid> ids => ids.Contains(jobId),
+            string text => text.Contains(jobId.ToString(), StringComparison.OrdinalIgnoreCase),
+            _ => false,
+        });
+
+    private Task<WarpTestServer> StartAsync(TakenOverSignal signal, bool useDispatcher, Action<IServiceCollection>? configureServices = null) =>
         WarpTestServer.StartAsync(
             Fixture,
             config =>
@@ -159,7 +216,11 @@ public abstract class TakenOverHandlerIntegrationTestsBase : IntegrationTestBase
                 config.WorkerCount = 2;
                 config.CancellationCheckInterval = TimeSpan.FromMilliseconds(200);
             },
-            services => services.AddSingleton(signal));
+            services =>
+            {
+                services.AddSingleton(signal);
+                configureServices?.Invoke(services);
+            });
 
     private async Task AssertBelongsToTheSecondRunAsync(Guid jobId, TakenOverRow secondRun)
     {

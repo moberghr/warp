@@ -14,8 +14,13 @@ public class TakenOverSignal
 
     public ConcurrentQueue<string> CancelledLabels { get; } = new();
 
+    // Run by the handler as it reports its cancellation, before it returns or throws: what the worker does from
+    // here on comes after it.
+    public Action? OnCancelled { get; set; }
+
     public void ReportCancelled(string label)
     {
+        OnCancelled?.Invoke();
         CancelledLabels.Enqueue(label);
         Cancelled.Release();
     }
