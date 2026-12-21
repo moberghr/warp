@@ -304,4 +304,69 @@ public abstract class BatchPublisherUnitTestsBase : IAsyncLifetime
         batch.TraceId.ShouldBe(batchId);
         children.ShouldAllBe(c => c.TraceId == batchId);
     }
+
+    [TimedFact]
+    public async Task StartNew_FromALazySequence_EnumeratesItOnceAndStagesEveryItem()
+    {
+        // Arrange
+        var ctx = _fixture.CreateContext();
+        var publisher = CreateBatchPublisher(ctx);
+        var enumerations = 0;
+        IEnumerable<UnitRequest> Jobs()
+        {
+            enumerations++;
+            for (var i = 0; i < 3; i++)
+            {
+                yield return new UnitRequest();
+            }
+        }
+
+        // Act
+        var batchId = await publisher.StartNew(Jobs(), name: "lazy");
+        await ctx.SaveChangesAsync(Xunit.TestContext.Current.CancellationToken);
+
+        // Assert
+        enumerations.ShouldBe(1);
+        var readCtx = _fixture.CreateContext();
+        var batch = await readCtx.Set<Job>().FindAsync([batchId], Xunit.TestContext.Current.CancellationToken);
+        var children = await readCtx.Set<Job>().Where(j => j.ParentJobId == batchId && j.Kind == JobKind.Job).ToListAsync(Xunit.TestContext.Current.CancellationToken);
+        batch.ShouldNotBeNull();
+        batch.Type.ShouldBe("lazy");
+        batch.JobCount.ShouldBe(3);
+        children.Count.ShouldBe(3);
+        children.ShouldAllBe(c => c.CurrentState == State.Enqueued);
+    }
+
+    [TimedFact]
+    public async Task ContinueBatchWith_FromAnArray_StagesAnAwaitingBatchUnderTheParent()
+    {
+        // Arrange
+        var ctx = _fixture.CreateContext();
+        var publisher = CreateBatchPublisher(ctx);
+        var parentId = await publisher.StartNew(new List<UnitRequest> { new() });
+        UnitRequest[] followUps = [new(), new()];
+
+        // Act
+        var continuationId = await publisher.ContinueBatchWith(followUps, parentId, options: ContinuationOptions.OnAnyFinishedState);
+        await ctx.SaveChangesAsync(Xunit.TestContext.Current.CancellationToken);
+
+        // Assert
+        var readCtx = _fixture.CreateContext();
+        var continuation = await readCtx.Set<Job>().FindAsync([continuationId], Xunit.TestContext.Current.CancellationToken);
+        var children = await readCtx.Set<Job>().Where(j => j.ParentJobId == continuationId).ToListAsync(Xunit.TestContext.Current.CancellationToken);
+        continuation.ShouldNotBeNull();
+        continuation.ParentJobId.ShouldBe(parentId);
+        continuation.CurrentState.ShouldBe(State.Awaiting);
+        continuation.ContinuationOptions.ShouldBe(ContinuationOptions.OnAnyFinishedState);
+        children.Count.ShouldBe(2);
+        children.ShouldAllBe(c => c.CurrentState == State.Awaiting);
+    }
+
+    [TimedFact]
+    public async Task StartNew_NullSequence_ThrowsArgumentNull()
+    {
+        var publisher = CreateBatchPublisher(_fixture.CreateContext());
+
+        await Should.ThrowAsync<ArgumentNullException>(() => publisher.StartNew((IEnumerable<UnitRequest>)null!));
+    }
 }

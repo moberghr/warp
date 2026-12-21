@@ -55,6 +55,8 @@ Two indexes help some large installations and cost every installation that has t
 ### API (additive)
 
 - `WarpJobIndex.IncludedColumns`: the columns Warp's definition of an index carries beside its key on SQL Server, as `WarpJobIndexes.FindPartial` gives them in the model's column names. The SQL Server `RecreateWarpJobIndexesOnline` builds them, whether it is handed a migration's `TargetModel` or `context.Model`.
+- `BatchPublisherExtensions.StartNew` / `ContinueBatchWith`: the `IBatchPublisher` methods for any sequence of jobs (an array, a LINQ query), so a batch no longer needs a `ToList()` first. The sequence is enumerated once. `IBatchPublisher` itself is unchanged, and a call with a `List<T>` binds to it as before. See [Batches and continuations](./features/batches-and-continuations.md#batches).
+- Documented and now covered by tests on every provider: a batch can continue a **message**, and runs once every handler job of its fan-out has ended. See [When a message's handlers are done](./features/batches-and-continuations.md#when-a-messages-handlers-are-done).
 
 ### Scheduling
 
