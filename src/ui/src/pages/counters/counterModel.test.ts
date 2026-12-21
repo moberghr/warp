@@ -266,6 +266,17 @@ describe('buildOutcomeRows', () => {
     expect(rows.find((r) => r.key === 'stats:requeued-something-new')?.description).toBeUndefined();
   });
 
+  it('gives no description to a token named like an Object property', () => {
+    const rows = buildOutcomeRows([
+      { key: 'stats:failed', value: 2 },
+      { key: 'stats:failed-__proto__', value: 1 },
+      { key: 'stats:failed-constructor', value: 1 },
+    ]);
+
+    expect(rows.find((r) => r.key === 'stats:failed-__proto__')?.description).toBeUndefined();
+    expect(rows.find((r) => r.key === 'stats:failed-constructor')?.description).toBeUndefined();
+  });
+
   it('derives the unsuccessful umbrella from failed + deleted', () => {
     const rows = buildOutcomeRows([
       { key: 'stats:failed', value: 3 },

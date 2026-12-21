@@ -132,8 +132,17 @@ internal sealed class StaleJobRecovery<TContext> : IServerTask
             .Where(x => ReadCanBeRestarted(x.Metadata) ?? restartByDefault)
             .Select(x => x.Id)
             .ToHashSet();
+
+        // Warp's own webhook executors are outside the limit: the delivery row carries its own attempt budget, and a
+        // failed executor would leave a pending exhausted callback with no automatic rerun, or a Pending delivery
+        // that the stuck-delivery sweep hands to a fresh executor with no recovery history (§8.20, §8.36).
+        var limited = staleJobs
+            .Where(x => restartable.Contains(x.Id))
+            .Where(x => !WebhookExecutorJobs.IsExecutorType(x.Type))
+            .Select(x => x.Id)
+            .ToHashSet();
         var maxRecoveries = _configuration.MaxJobRecoveries;
-        var recoveries = await CountRecoveriesAsync(maxRecoveries == null ? [] : restartable, ct);
+        var recoveries = await CountRecoveriesAsync(maxRecoveries == null ? [] : limited, ct);
 
         var requeued = 0;
         var failed = 0;
@@ -181,7 +190,7 @@ internal sealed class StaleJobRecovery<TContext> : IServerTask
             }
 
             var recoveredBefore = recoveries.GetValueOrDefault(job.Id);
-            if (restartable.Contains(job.Id) && recoveredBefore >= maxRecoveries)
+            if (limited.Contains(job.Id) && recoveredBefore >= maxRecoveries)
             {
                 // The job has already been requeued MaxJobRecoveries times since its last manual requeue and its
                 // worker is gone again: a job that takes its process down would otherwise run again for good.

@@ -8,6 +8,7 @@ using Warp.Core.Events;
 using Warp.Core.Handlers;
 using Warp.Core.NoRestart;
 using Warp.Core.Notifications;
+using Warp.Core.Webhooks;
 using Warp.Tests.Fixtures;
 using Warp.Tests.Helpers;
 using Warp.Worker.Services;
@@ -196,6 +197,20 @@ public abstract class StaleJobRecoveryLimitTestsBase : IAsyncLifetime
     }
 
     [TimedFact]
+    public async Task RecoverStaleJobs_WebhookExecutorPastTheLimit_RequeuedAsBefore()
+    {
+        // The delivery row carries its own attempt budget; failing its executor would strand a pending exhausted
+        // callback, or hand a Pending delivery to a fresh executor with no recovery history.
+        var jobId = await SeedStaleJobAsync(recoveries: 5, type: typeof(ExecuteWebhookDelivery).AssemblyQualifiedName);
+
+        var result = await Recovery(maxJobRecoveries: 3).RecoverStaleJobsAsync(CancellationToken.None);
+
+        result.Requeued.ShouldBe(1);
+        result.LimitReached.ShouldBe(0);
+        (await StateOfAsync(jobId)).ShouldBe(State.Enqueued);
+    }
+
+    [TimedFact]
     public async Task OnCommitted_AfterAJobFailedAtTheLimit_NamesItAndItsParent()
     {
         var parentId = Guid.NewGuid();
@@ -243,7 +258,8 @@ public abstract class StaleJobRecoveryLimitTestsBase : IAsyncLifetime
         bool manualRequeueAfter = false,
         string? metadata = null,
         CancellationMode cancellation = CancellationMode.None,
-        Guid? parentJobId = null)
+        Guid? parentJobId = null,
+        string? type = null)
     {
         var ctx = _fixture.CreateContext();
         var jobId = Guid.NewGuid();
@@ -273,6 +289,7 @@ public abstract class StaleJobRecoveryLimitTestsBase : IAsyncLifetime
             LastKeepAlive = DateTime.UtcNow.AddMinutes(-10),
             Metadata = metadata,
             ParentJobId = parentJobId,
+            Type = type,
         });
 
         if (manualRequeueBefore)

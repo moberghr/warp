@@ -541,8 +541,11 @@ export const OUTCOME_REASON_DESCRIPTIONS: Record<string, string> = {
     'Its worker stopped responding again after crash recovery had already requeued it MaxJobRecoveries times; a manual requeue starts the count again.',
 };
 
+// Own properties only: a key such as stats:failed-__proto__ must not read Object.prototype.
 function reasonDescription(reasonKey: string, total: string): string | undefined {
-  return OUTCOME_REASON_DESCRIPTIONS[reasonKey.slice(total.length + 1)];
+  const token = reasonKey.slice(total.length + 1);
+
+  return Object.hasOwn(OUTCOME_REASON_DESCRIPTIONS, token) ? OUTCOME_REASON_DESCRIPTIONS[token] : undefined;
 }
 
 // The outcome family is a hierarchy, not an alphabetical list: state totals with a reason breakdown under

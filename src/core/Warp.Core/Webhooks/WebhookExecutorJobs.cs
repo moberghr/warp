@@ -24,7 +24,13 @@ internal static class WebhookExecutorJobs
 
     // LIKE pattern for an executor job's stored type, which is assembly-qualified: the assembly version after the comma
     // differs between the servers of a rolling upgrade.
-    internal const string TypePattern = "Warp.Core.Webhooks." + nameof(ExecuteWebhookDelivery) + ",%";
+    internal const string TypePattern = TypeNamePrefix + "%";
+
+    private const string TypeNamePrefix = "Warp.Core.Webhooks." + nameof(ExecuteWebhookDelivery) + ",";
+
+    // The same match in memory, for a job already read: the stored type up to its first comma.
+    internal static bool IsExecutorType(string? type) =>
+        type is not null && type.StartsWith(TypeNamePrefix, StringComparison.Ordinal);
 
     // queue is the delivery's resolved queue (WebhookSendBehavior.ResolveQueue): a delivery stays on its queue for life.
     internal static void Stage(DbContext context, Guid deliveryId, string queue, DateTime scheduleTime, DateTime now, string? application, string createdBy, Guid? traceId = null)
