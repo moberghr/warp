@@ -17,6 +17,9 @@ public sealed record WorkerExtras
     /// <summary><c>ServerTaskSignalInterval</c>: how long a signal-woken server task holds after a run.</summary>
     public int? SignalIntervalMs { get; init; }
 
+    /// <summary><c>RecurringJobSchedulerInterval</c>: how often the recurring scheduler looks for due definitions.</summary>
+    public int? RecurringIntervalMs { get; init; }
+
     /// <summary>The queues the worker drains; a queue nobody publishes to keeps a process from running jobs.</summary>
     public string[]? Queues { get; init; }
 
@@ -43,6 +46,11 @@ public sealed record WorkerExtras
         if (SignalIntervalMs is { } signal)
         {
             configuration.ServerTaskSignalInterval = TimeSpan.FromMilliseconds(signal);
+        }
+
+        if (RecurringIntervalMs is { } recurring)
+        {
+            configuration.RecurringJobSchedulerInterval = TimeSpan.FromMilliseconds(recurring);
         }
 
         if (Queues is { } queues)

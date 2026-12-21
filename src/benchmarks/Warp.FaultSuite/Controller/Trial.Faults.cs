@@ -104,6 +104,30 @@ public sealed partial class Trial
         return ids;
     }
 
+    /// <summary>Registers (or updates) a recurring definition through the application's own publisher.</summary>
+    public async Task RegisterRecurringAsync<T>(string name, string cron)
+        where T : class, Warp.Core.Handlers.IJob, new()
+    {
+        await using var scope = _host.Services.CreateAsyncScope();
+        await scope.ServiceProvider.GetRequiredService<IRecurringJobPublisher>().AddOrUpdateRecurringJob(new T(), name, cron);
+    }
+
+    /// <summary>Disables recurring definitions, as an operator would from the dashboard: they stop firing.</summary>
+    public async Task DisableRecurringAsync(IEnumerable<string> names)
+    {
+        await using var scope = _host.Services.CreateAsyncScope();
+        var service = scope.ServiceProvider.GetRequiredService<Warp.Core.Services.IRecurringJobService>();
+        foreach (var name in names)
+        {
+            await service.DisableRecurringJob(name);
+        }
+
+        Note("recurring definitions disabled");
+    }
+
+    /// <summary>Every worker process the trial started, live or not.</summary>
+    public IReadOnlyList<WorkerProcess> Workers => _workers;
+
     /// <summary>The live worker process named <paramref name="name"/>, if the trial started one.</summary>
     public WorkerProcess? WorkerNamed(string name) =>
         _workers.LastOrDefault(x => string.Equals(x.Options.Name, name, StringComparison.Ordinal) && !x.HasExited);
@@ -126,6 +150,19 @@ public sealed partial class Trial
 
         return kill is { } found ? new TaskKill(found.Worker, found.KilledAt, found.Seen, await RecoveryLeaseAsync()) : null;
     }
+
+    /// <summary>
+    /// As <see cref="KillWhileWritingAsync"/>, for the recurring scheduler: kills the holder of its lease while an open
+    /// transaction is rewriting recurring definitions (firing them). Returns the definitions and their committed next
+    /// run, the occurrence that pass was firing.
+    /// </summary>
+    public async Task<(WorkerProcess Worker, DateTime KilledAt, IReadOnlyList<(int Id, DateTime? NextExecution)> Firing)?> KillWhileFiringAsync(string task, TimeSpan deadline) =>
+        await KillOnLookAsync(task, "recurring definitions", deadline, async probe =>
+        {
+            var (rows, holder) = await probe.InFlightDefinitionsAsync(task);
+
+            return (rows, rows.Count, holder);
+        });
 
     // Looks every few milliseconds; the first look that sees rows being written while a live worker of the trial holds the
     // task's lease kills that worker at once.

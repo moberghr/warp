@@ -33,23 +33,26 @@ public sealed class WriteProbe : IAsyncDisposable
 
     private readonly DbConnection _connection;
     private readonly string _jobs;
+    private readonly string _recurring;
     private readonly string _holder;
 
-    private WriteProbe(DbConnection connection, string jobs, string holder)
+    private WriteProbe(DbConnection connection, string jobs, string recurring, string holder)
     {
         _connection = connection;
         _jobs = jobs;
+        _recurring = recurring;
         _holder = holder;
     }
 
     public static async Task<WriteProbe> OpenAsync(string connectionString, FaultContext context)
     {
         var job = Table<Job>(context);
+        var recurring = Table<RecurringJob>(context);
         var task = Table<ClusterTask>(context);
         var server = Table<Server>(context);
         if (SuiteProvider.Of(connectionString) == SuiteProviderKind.SqlServer)
         {
-            return await OpenSqlServerAsync(connectionString, job, task, server);
+            return await OpenSqlServerAsync(connectionString, job, recurring, task, server);
         }
 
         var jobs = $"""
@@ -59,6 +62,12 @@ public sealed class WriteProbe : IAsyncDisposable
             WHERE x."{job.Column(nameof(Job.Kind))}" = @kind
               AND x."{job.Column(nameof(Job.CurrentState))}" = @state
               AND {InProgress}
+            """;
+        var definitions = $"""
+            {Epoch}
+            SELECT x."{recurring.Column(nameof(RecurringJob.Id))}", x."{recurring.Column(nameof(RecurringJob.NextExecution))}"
+            FROM {recurring.Name} x, epoch
+            WHERE {InProgress}
             """;
         // Read in the same round trip as the rows, so the server to kill is known the moment the rows are seen.
         var holder = $"""
@@ -71,7 +80,7 @@ public sealed class WriteProbe : IAsyncDisposable
         var connection = new NpgsqlConnection(connectionString);
         await connection.OpenAsync();
 
-        return new WriteProbe(connection, jobs, holder);
+        return new WriteProbe(connection, jobs, definitions, holder);
     }
 
     /// <summary>
@@ -95,6 +104,20 @@ public sealed class WriteProbe : IAsyncDisposable
         return (ids, await ReadHolderAsync(reader));
     }
 
+    /// <summary>Recurring definitions an open transaction is rewriting (a scheduler pass firing them), with their committed next run.</summary>
+    public async Task<(IReadOnlyList<(int Id, DateTime? NextExecution)> Rows, string? Holder)> InFlightDefinitionsAsync(string task)
+    {
+        await using var command = Command($"{_recurring};\n{_holder}", task);
+        await using var reader = await command.ExecuteReaderAsync();
+        var rows = new List<(int Id, DateTime? NextExecution)>();
+        while (await reader.ReadAsync())
+        {
+            rows.Add((reader.GetInt32(0), await reader.IsDBNullAsync(1) ? null : DateTime.SpecifyKind(reader.GetDateTime(1), DateTimeKind.Utc)));
+        }
+
+        return (rows, await ReadHolderAsync(reader));
+    }
+
     public async ValueTask DisposeAsync() => await _connection.DisposeAsync();
 
     private static async Task<string?> ReadHolderAsync(DbDataReader reader)
@@ -115,6 +138,7 @@ public sealed class WriteProbe : IAsyncDisposable
     private static async Task<WriteProbe> OpenSqlServerAsync(
         string connectionString,
         (string Name, Func<string, string> Column) job,
+        (string Name, Func<string, string> Column) recurring,
         (string Name, Func<string, string> Column) task,
         (string Name, Func<string, string> Column) server)
     {
@@ -125,6 +149,13 @@ public sealed class WriteProbe : IAsyncDisposable
             SELECT x."{job.Column(nameof(Job.Id))}" FROM {job.Name} x WITH (READCOMMITTEDLOCK, READPAST)
             WHERE x."{job.Column(nameof(Job.Kind))}" = @kind
             """;
+        var definitions = $"""
+            SELECT x."{recurring.Column(nameof(RecurringJob.Id))}", x."{recurring.Column(nameof(RecurringJob.NextExecution))}"
+            FROM {recurring.Name} x WITH (NOLOCK)
+            WHERE x."{recurring.Column(nameof(RecurringJob.Id))}" NOT IN
+              (SELECT y."{recurring.Column(nameof(RecurringJob.Id))}" FROM {recurring.Name} y WITH (READCOMMITTEDLOCK, READPAST))
+            """;
+
         // NOLOCK: the scheduler holds the lease row while it renews it, and who holds it is all this needs.
         var holder = $"""
             SELECT s."{server.Column(nameof(Server.ServerName))}"
@@ -136,7 +167,7 @@ public sealed class WriteProbe : IAsyncDisposable
         var connection = new SqlConnection(connectionString);
         await connection.OpenAsync();
 
-        return new WriteProbe(connection, jobs, holder);
+        return new WriteProbe(connection, jobs, definitions, holder);
     }
 
     private DbCommand Command(string sql, string task)
