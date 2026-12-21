@@ -1,0 +1,124 @@
+name: Fault suite
+
+# Runs Warp as separate worker processes against a real PostgreSQL database, injects faults (processes killed,
+# paused or stopped; database connections cut, half-dropped or refused) and checks from the final database state
+# that every accepted job reached exactly one outcome. See src/benchmarks/Warp.FaultSuite/README.md.
+#
+# REPORT-ONLY: this workflow never fails because a trial failed. The verdict, every finding and the measured
+# numbers are in the step summary and the uploaded report; a release that calls it is never held back by it.
+# Scenarios known to fail today run and are checked like the rest, and the report lists them as XFAIL.
+#
+# - weekly (schedule): every scenario, three repetitions.
+# - by hand (workflow_dispatch): pick the suite, or name scenarios, and the repetitions.
+# - from another workflow (workflow_call), e.g. a release.
+on:
+  schedule:
+    - cron: '0 4 * * 1'
+  workflow_dispatch:
+    inputs:
+      suite:
+        description: 'short (control, kill-busy, kill-all) or weekly (every scenario)'
+        type: choice
+        options: [short, weekly]
+        default: short
+      scenarios:
+        description: 'Comma-separated scenario names; overrides the suite when set'
+        type: string
+        default: ''
+      repeat:
+        description: 'Repetitions of each scenario'
+        type: number
+        default: 1
+  workflow_call:
+    inputs:
+      suite:
+        type: string
+        default: weekly
+      scenarios:
+        type: string
+        default: ''
+      repeat:
+        type: number
+        default: 1
+
+env:
+  # The suite runs on net10.0, but the packages it references also target net11.0, so restore needs the .NET 11
+  # SDK (NETSDK1045 otherwise); the .NET 10 one brings the runtime the suite runs on.
+  DOTNET_VERSION: |
+    10.0
+    11.0
+  # Pinned like test.yml's rows, so a new upstream release never changes what a run tested.
+  POSTGRES_IMAGE: postgres:18.7
+
+permissions:
+  contents: read
+
+jobs:
+  fault:
+    name: Fault suite (PostgreSQL, net10.0)
+    # Report-only as a whole: an image pull or a build that fails must not fail a calling workflow either. The run
+    # still shows red with its summary and logs.
+    continue-on-error: true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: ${{ env.DOTNET_VERSION }}
+
+      - name: Pull the database image
+        run: docker pull "$POSTGRES_IMAGE"
+
+      - name: Build
+        run: dotnet build src/benchmarks/Warp.FaultSuite/Warp.FaultSuite.csproj -c Release
+
+      - name: Run
+        id: run
+        env:
+          SUITE: ${{ github.event_name == 'schedule' && 'weekly' || inputs.suite }}
+          SCENARIOS: ${{ inputs.scenarios }}
+          REPEAT: ${{ github.event_name == 'schedule' && 3 || inputs.repeat }}
+        run: |
+          # One argument per option, the selection quoted whole: names may be written with spaces after the commas.
+          args=(run --repeat="$REPEAT" --output=artifacts/fault-suite --image="$POSTGRES_IMAGE")
+          if [ -n "$SCENARIOS" ]; then
+            args+=("--scenarios=$SCENARIOS")
+          elif [ "$SUITE" = "short" ]; then
+            args+=("--scenarios=control,kill-busy,kill-all")
+          fi
+
+          # Report-only: the exit code is recorded, never returned.
+          set +e
+          src/benchmarks/Warp.FaultSuite/bin/Release/net10.0/Warp.FaultSuite "${args[@]}"
+          echo "exit=$?" >> "$GITHUB_OUTPUT"
+          exit 0
+
+      - name: Summary
+        if: always()
+        env:
+          EXIT: ${{ steps.run.outputs.exit }}
+        run: |
+          # No report is a valid outcome (a usage error, a build that never ran): the fallback below says so.
+          report=$(ls -t artifacts/fault-suite/*/report.md 2>/dev/null | head -1 || true)
+          if [ -z "$report" ]; then
+            echo "The suite wrote no report (exit code ${EXIT:-none})." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          cat "$report" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "Suite exit code: ${EXIT:-none} (0: no unexpected failure; 1: an unexpected failure). Report-only: this job stays green." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the report and the evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fault-suite-${{ github.run_id }}
+          path: artifacts/fault-suite
+          retention-days: 14
+          if-no-files-found: ignore
