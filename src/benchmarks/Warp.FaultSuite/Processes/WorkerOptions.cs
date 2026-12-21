@@ -8,7 +8,9 @@ public sealed record WorkerOptions(
     string ConnectionString,
     int Workers,
     string EffectsPath,
-    string GatePath)
+    string GatePath,
+    bool Dispatcher,
+    int Prefetch)
 {
     public IEnumerable<string> ToArguments()
     {
@@ -18,6 +20,8 @@ public sealed record WorkerOptions(
         yield return $"--workers={Workers.ToString(CultureInfo.InvariantCulture)}";
         yield return $"--effects={EffectsPath}";
         yield return $"--gate={GatePath}";
+        yield return $"--dispatcher={(Dispatcher ? "true" : "false")}";
+        yield return $"--prefetch={Prefetch.ToString(CultureInfo.InvariantCulture)}";
     }
 
     public static WorkerOptions Parse(IReadOnlyList<string> args)
@@ -31,6 +35,8 @@ public sealed record WorkerOptions(
             Value("connection"),
             int.Parse(Value("workers"), CultureInfo.InvariantCulture),
             Value("effects"),
-            Value("gate"));
+            Value("gate"),
+            bool.Parse(Value("dispatcher")),
+            int.Parse(Value("prefetch"), CultureInfo.InvariantCulture));
     }
 }

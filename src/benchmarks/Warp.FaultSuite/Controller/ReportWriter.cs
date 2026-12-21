@@ -15,27 +15,31 @@ public static class ReportWriter
 
         return string.Create(
             CultureInfo.InvariantCulture,
-            $"{(outcome.Passed ? "PASS" : "FAIL")}  {outcome.Scenario,-10} #{outcome.Repetition:D2}  jobs {numbers?.Jobs ?? 0}  re-runs {numbers?.Reruns ?? 0}  recovery {Seconds(outcome.Recovery)}  stats deficit {numbers?.StatsDeficit ?? 0}");
+            $"{outcome.Verdict,-6}  {outcome.Scenario,-26} #{outcome.Repetition:D2}  jobs {numbers?.Jobs ?? 0}  re-runs {numbers?.Reruns ?? 0}  requeues {numbers?.RecoveryRequeues ?? 0}  hand-backs {numbers?.HandBacks ?? 0}  overlaps {numbers?.ExplainedOverlaps ?? 0}  recovery {Seconds(outcome.Recovery)}  stats deficit {numbers?.StatsDeficit ?? 0}{Extra(outcome)}");
     }
 
     public static string Render(IReadOnlyList<TrialOutcome> outcomes, string image)
     {
         var text = new StringBuilder();
-        var failed = outcomes.Count(x => !x.Passed);
+        var unexpected = outcomes.Count(x => x.Unexpected);
+        var known = outcomes.Count(x => x.KnownFailure);
+        var missed = outcomes.Count(x => string.Equals(x.Verdict, "MISSED", StringComparison.Ordinal));
         text.AppendLine("# Fault suite report");
         text.AppendLine();
-        text.AppendLine(failed == 0
-            ? $"**PASS** — {outcomes.Count} trials, every accepted job reached exactly one outcome."
-            : $"**FAIL** — {failed} of {outcomes.Count} trials failed.");
+        text.AppendLine(unexpected == 0
+            ? $"**PASS** — {outcomes.Count} trials, no unexpected failure."
+            : $"**FAIL** — {unexpected} of {outcomes.Count} trials failed unexpectedly.");
+        text.AppendLine();
+        text.AppendLine(CultureInfo.InvariantCulture, $"Known failures (XFAIL): {known}. Trials whose fault missed its moment (MISSED, inconclusive): {missed}.");
         text.AppendLine();
         text.AppendLine(CultureInfo.InvariantCulture, $"Database: `{image}`, a fresh database per trial. Timings: the suite's shortened settings (`SuiteTimings`).");
         text.AppendLine();
-        text.AppendLine("| Trial | Verdict | Jobs | Completed | Re-runs | Jobs re-run | Recovery requeues | Recovery time | Stats deficit |");
-        text.AppendLine("|---|---|---|---|---|---|---|---|---|");
+        text.AppendLine("| Trial | Verdict | Jobs | Completed | Re-runs | Jobs re-run | Recovery requeues | Hand-backs | Explained overlaps | Recovery time | Stats deficit | Other |");
+        text.AppendLine("|---|---|---|---|---|---|---|---|---|---|---|---|");
         foreach (var outcome in outcomes)
         {
             var n = outcome.Ledger?.Numbers;
-            text.AppendLine(CultureInfo.InvariantCulture, $"| {outcome.Scenario} #{outcome.Repetition:D2} | {(outcome.Passed ? "PASS" : "FAIL")} | {n?.Jobs} | {n?.Completed} | {n?.Reruns} | {n?.JobsRerun} | {n?.RecoveryRequeues} | {Seconds(outcome.Recovery)} | {n?.StatsDeficit} |");
+            text.AppendLine(CultureInfo.InvariantCulture, $"| {outcome.Scenario} #{outcome.Repetition:D2} | {outcome.Verdict} | {n?.Jobs} | {n?.Completed} | {n?.Reruns} | {n?.JobsRerun} | {n?.RecoveryRequeues} | {n?.HandBacks} | {n?.ExplainedOverlaps} | {Seconds(outcome.Recovery)} | {n?.StatsDeficit} | {string.Join("; ", outcome.Measurements.Select(x => $"{x.Name} {x.Value}"))} |");
         }
 
         text.AppendLine();
@@ -44,7 +48,7 @@ public static class ReportWriter
         foreach (var outcome in outcomes.Where(x => !x.Passed))
         {
             text.AppendLine();
-            text.AppendLine(CultureInfo.InvariantCulture, $"## {outcome.Scenario} #{outcome.Repetition:D2}");
+            text.AppendLine(CultureInfo.InvariantCulture, $"## {outcome.Scenario} #{outcome.Repetition:D2} ({outcome.Verdict})");
             text.AppendLine();
             text.AppendLine(CultureInfo.InvariantCulture, $"Evidence: `{outcome.Folder}`; database `{outcome.Database}` kept until the run's container stops.");
             if (outcome.Error is not null)
@@ -65,6 +69,9 @@ public static class ReportWriter
 
         return text.ToString();
     }
+
+    private static string Extra(TrialOutcome outcome) =>
+        string.Concat(outcome.Measurements.Select(x => $"  {x.Name} {x.Value}"));
 
     private static string Seconds(TimeSpan? value) =>
         value is { } time ? time.TotalSeconds.ToString("F1", CultureInfo.InvariantCulture) + " s" : "-";

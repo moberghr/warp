@@ -79,11 +79,27 @@ public sealed class EffectStore
         return Convert.ToInt32(await command.ExecuteScalarAsync(), CultureInfo.InvariantCulture);
     }
 
-    public async Task<IReadOnlyList<HandlerAttempt>> ReadAttemptsAsync()
+    public async Task<IReadOnlyList<HandlerAttempt>> ReadAttemptsAsync() => await ReadAsync(null);
+
+    /// <summary>The attempts that ran on one process.</summary>
+    public async Task<IReadOnlyList<HandlerAttempt>> ReadAttemptsAsync(int pid) => await ReadAsync(pid);
+
+    private static string Stamp(DateTime utc) => utc.ToString("O", CultureInfo.InvariantCulture);
+
+    private static DateTime Parse(string text) =>
+        DateTime.Parse(text, CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal);
+
+    private async Task<IReadOnlyList<HandlerAttempt>> ReadAsync(int? pid)
     {
         await using var connection = await OpenAsync();
         await using var command = connection.CreateCommand();
         command.CommandText = "SELECT job_id, attempt_id, pid, started_at, finished_at FROM attempt";
+        if (pid is { } only)
+        {
+            command.CommandText += " WHERE pid = $p";
+            command.Parameters.AddWithValue("$p", only);
+        }
+
         await using var reader = await command.ExecuteReaderAsync();
         var attempts = new List<HandlerAttempt>();
         while (await reader.ReadAsync())
@@ -99,15 +115,18 @@ public sealed class EffectStore
         return attempts;
     }
 
-    private static string Stamp(DateTime utc) => utc.ToString("O", CultureInfo.InvariantCulture);
-
-    private static DateTime Parse(string text) =>
-        DateTime.Parse(text, CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal);
+    // Without SQLite's own busy handler the client library meets a write lock held by another process by sleeping
+    // 150 ms and trying again, so an attempt's finish, stamped when the handler returned, could become visible well
+    // after a read that should have seen it. SQLite's handler waits in steps of a few milliseconds instead.
+    private const string BusyTimeout = "PRAGMA busy_timeout = 30000;";
 
     private SqliteConnection Open()
     {
         var connection = new SqliteConnection(_connectionString);
         connection.Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = BusyTimeout;
+        command.ExecuteNonQuery();
 
         return connection;
     }
@@ -116,6 +135,9 @@ public sealed class EffectStore
     {
         var connection = new SqliteConnection(_connectionString);
         await connection.OpenAsync();
+        await using var command = connection.CreateCommand();
+        command.CommandText = BusyTimeout;
+        await command.ExecuteNonQueryAsync();
 
         return connection;
     }

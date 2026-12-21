@@ -13,12 +13,13 @@ namespace Warp.FaultSuite.Ledger;
 /// L4 the row is clean: no run id, worker, keep-alive or pending cancellation left behind;
 /// L5 handler attempts never exceed claims (one, plus one per recovery requeue or hand-back);
 /// L6 a completed job has a finished attempt, and an attempt left unfinished was on a process that died;
-/// L7 two attempts of one job never ran at once, unless the trial allows it and a recovery row explains it;
+/// L7 two attempts of one job never ran at once, unless the trial allows it and a recovery row written before the
+/// later attempt started explains it;
 /// L8 "Processing" log rows never exceed claims;
-/// L9 requeues and hand-backs appear only on jobs the fault could reach, in trials that expect recovery,
-/// and no cancellation rows appear at all;
-/// L10 a job the fault could not reach ran exactly once and was never requeued, and a job with an exact
-/// requeue count has exactly that many;
+/// L9 recovery requeues appear only on jobs the fault could reach, in trials that expect recovery; hand-backs
+/// likewise, unless the trial allows them everywhere; no cancellation rows appear at all;
+/// L10 a job the fault could not reach ran exactly once, with one "Processing" row (one more per hand-back where the
+/// trial allows them), and a job with an exact requeue or attempt count has exactly that many;
 /// L13 the recovery stat keys equal the recovery log rows, which recovery writes in the same transaction;
 /// L14 outcome stats never count more jobs than ended that way;
 /// L15 the control trial is perfect, its success count included.
@@ -60,6 +61,7 @@ public static class LedgerCheck
 
         var reruns = 0;
         var jobsRerun = 0;
+        var overlaps = 0;
         foreach (var expected in input.Jobs)
         {
             var logs = logsByJob.GetValueOrDefault(expected.Id) ?? [];
@@ -70,7 +72,7 @@ public static class LedgerCheck
                 jobsRerun++;
             }
 
-            CheckJob(expected, rowsById.GetValueOrDefault(expected.Id), logs, attempts, deaths, input.Rules, violations);
+            overlaps += CheckJob(expected, rowsById.GetValueOrDefault(expected.Id), logs, attempts, deaths, input.Rules, violations);
         }
 
         var recoveryRequeues = snapshot.Logs.Count(IsRecoveryRequeue);
@@ -86,13 +88,16 @@ public static class LedgerCheck
             reruns,
             jobsRerun,
             recoveryRequeues,
+            snapshot.Logs.Count(IsHandBack),
+            overlaps,
             succeeded,
             completed - succeeded);
 
         return new LedgerResult(violations, numbers);
     }
 
-    private static void CheckJob(
+    // Returns the job's explained overlaps (two attempts at once, a recovery row inside the earlier one).
+    private static int CheckJob(
         ExpectedJob expected,
         List<JobRow>? rows,
         List<LogRow> logs,
@@ -106,7 +111,7 @@ public static class LedgerCheck
         {
             violations.Add(new LedgerViolation("L1", id, $"{rows?.Count ?? 0} job rows, expected exactly one"));
 
-            return;
+            return 0;
         }
 
         var row = rows[0];
@@ -142,7 +147,7 @@ public static class LedgerCheck
             violations.Add(new LedgerViolation("L5", id, $"{attempts.Count} handler attempts but only {claims} claims"));
         }
 
-        CheckAttempts(id, row, logs, attempts, deaths, rules, violations);
+        var overlaps = CheckAttempts(id, row, logs, attempts, deaths, rules, violations);
 
         var processing = logs.Count(x => string.Equals(x.EventType, LedgerEventTypes.Processing, StringComparison.Ordinal));
         if (processing > claims)
@@ -151,9 +156,11 @@ public static class LedgerCheck
         }
 
         CheckExposure(expected, logs, attempts, requeues, handBacks, processing, rules, violations);
+
+        return overlaps;
     }
 
-    private static void CheckAttempts(
+    private static int CheckAttempts(
         Guid id,
         JobRow row,
         List<LogRow> logs,
@@ -172,24 +179,28 @@ public static class LedgerCheck
             violations.Add(new LedgerViolation("L6", id, $"attempt {attempt.AttemptId} on pid {attempt.ProcessId} never finished, and that process did not die"));
         }
 
-        // Attempts are ordered by start. An attempt ends when it finished, or when its process died; one that has
-        // neither already failed L6 and is treated as never ending.
-        for (var i = 1; i < attempts.Count; i++)
+        var overlaps = 0;
+
+        // Attempts are ordered by start, and each is compared with every earlier one, so a stale attempt that ran on
+        // past several later ones counts once against each. An attempt ends when it finished, or when its process
+        // died; one that has neither already failed L6 and is treated as never ending.
+        foreach (var (earlier, later) in attempts.SelectMany((x, i) => attempts.Skip(i + 1).Select(y => (x, y))))
         {
-            var earlier = attempts[i - 1];
             var end = earlier.FinishedAt
                 ?? (deaths.TryGetValue(earlier.ProcessId, out var died) ? died : DateTime.MaxValue);
-            var later = attempts[i];
             if (later.StartedAt >= end)
             {
                 continue;
             }
 
+            // Only a recovery row that came before the later attempt started could have made its claim possible.
             var explained = logs
                 .Where(IsRecoveryRequeue)
-                .Any(x => x.Timestamp >= earlier.StartedAt && x.Timestamp <= end);
+                .Any(x => x.Timestamp >= earlier.StartedAt && x.Timestamp <= later.StartedAt);
             if (rules.ExplainedOverlapAllowed && explained)
             {
+                overlaps++;
+
                 continue;
             }
 
@@ -197,6 +208,8 @@ public static class LedgerCheck
                 + (explained ? "; a recovery row explains it, but this trial allows no overlap" : "; no recovery row explains it");
             violations.Add(new LedgerViolation("L7", id, detail));
         }
+
+        return overlaps;
     }
 
     private static void CheckExposure(
@@ -210,9 +223,15 @@ public static class LedgerCheck
         List<LedgerViolation> violations)
     {
         var id = expected.Id;
-        if ((requeues > 0 || handBacks > 0) && (expected.Exposure == JobExposure.Untouched || !rules.RecoveryExpected))
+        var reachable = expected.Exposure == JobExposure.Faulted && rules.RecoveryExpected;
+        if (requeues > 0 && !reachable)
         {
-            violations.Add(new LedgerViolation("L9", id, $"{requeues} recovery requeues and {handBacks} hand-backs on a job the fault could not reach"));
+            violations.Add(new LedgerViolation("L9", id, $"{requeues} recovery requeues on a job the fault could not reach"));
+        }
+
+        if (handBacks > 0 && !reachable && !rules.HandBacksAllowed)
+        {
+            violations.Add(new LedgerViolation("L9", id, $"{handBacks} hand-backs on a job the fault could not reach"));
         }
 
         var cancellations = logs.Count(x =>
@@ -223,14 +242,22 @@ public static class LedgerCheck
             violations.Add(new LedgerViolation("L9", id, $"{cancellations} cancellation log rows, but nothing cancelled it"));
         }
 
-        if (expected.Exposure == JobExposure.Untouched && (attempts.Count != 1 || processing > 1))
+        // A worker that had already received a job writes its Processing row with the hand-back, so a trial that allows
+        // hand-backs allows one more such row per hand-back; the handler still runs exactly once.
+        var processingAllowed = 1 + (rules.HandBacksAllowed ? handBacks : 0);
+        if (expected.Exposure == JobExposure.Untouched && (attempts.Count != 1 || processing > processingAllowed))
         {
-            violations.Add(new LedgerViolation("L10", id, $"the fault could not reach it, yet it has {attempts.Count} attempts and {processing} Processing rows (expected 1 and at most 1)"));
+            violations.Add(new LedgerViolation("L10", id, $"the fault could not reach it, yet it has {attempts.Count} attempts and {processing} Processing rows (expected 1 and at most {processingAllowed})"));
         }
 
         if (expected.ExactRequeues is { } exact && requeues != exact)
         {
             violations.Add(new LedgerViolation("L10", id, $"{requeues} recovery requeues, expected exactly {exact}"));
+        }
+
+        if (expected.ExactAttempts is { } exactAttempts && attempts.Count != exactAttempts)
+        {
+            violations.Add(new LedgerViolation("L10", id, $"{attempts.Count} handler attempts, expected exactly {exactAttempts}"));
         }
     }
 

@@ -18,6 +18,7 @@ public abstract class LedgerCheckTestsBase : IAsyncLifetime
 {
     private const int DeadPid = 100;
     private const int LivePid = 200;
+    private const int OtherPid = 300;
 
     private static readonly DateTime T0 = new(2026, 12, 21, 10, 0, 0, DateTimeKind.Utc);
 
@@ -197,6 +198,110 @@ public abstract class LedgerCheckTestsBase : IAsyncLifetime
 
         // The hand-back row makes the second attempt a legitimate claim, so only the exposure rules object.
         Codes(result).ShouldBe(["L10", "L9"], ignoreOrder: true);
+    }
+
+    [TimedFact]
+    public async Task CheckAsync_HandBackInATrialThatAllowsThem_Passes()
+    {
+        // A worker that had received the job before its host stopped writes its Processing row with the hand-back.
+        // The job is then claimed again and runs once.
+        var stage = GoodStage();
+        var stopping = Guid.NewGuid();
+        stage.Logs.Add(Log(_untouched, LedgerEventTypes.Processing, 0, stopping));
+        stage.Logs.Add(Log(_untouched, LedgerEventTypes.Enqueued, 0, stopping));
+        await StageAsync(stage);
+        var input = GoodInput() with { Rules = GoodInput().Rules with { HandBacksAllowed = true } };
+
+        var result = await LedgerCheck.CheckAsync(_fixture.CreateContext(), input);
+
+        result.Violations.ShouldBeEmpty();
+        result.Numbers.HandBacks.ShouldBe(1);
+    }
+
+    [TimedFact]
+    public async Task CheckAsync_AttemptCountOtherThanTheScenarioExpects_FailsL10()
+    {
+        await StageAsync(GoodStage());
+        var jobs = GoodInput().Jobs
+            .Select(x => x.Id == _faulted ? x with { ExactAttempts = 1 } : x)
+            .ToList();
+        var input = GoodInput() with { Jobs = jobs };
+
+        var result = await LedgerCheck.CheckAsync(_fixture.CreateContext(), input);
+
+        Codes(result).ShouldBe(["L10"]);
+    }
+
+    [TimedFact]
+    public async Task CheckAsync_OverlapExplainedByARecoveryRowWhereAllowed_PassesAndCountsIt()
+    {
+        await StageAsync(GoodStage());
+
+        // The first attempt ran on past the recovery row (second 22) and the second attempt's start (23): a paused
+        // process that came back, not a dead one.
+        var attempts = GoodInput().Attempts
+            .Where(x => x.ProcessId != DeadPid)
+            .Append(Attempt(_faulted, DeadPid, 1, 30))
+            .ToList();
+        var input = GoodInput() with { Attempts = attempts, Deaths = [], Rules = GoodInput().Rules with { ExplainedOverlapAllowed = true } };
+
+        var result = await LedgerCheck.CheckAsync(_fixture.CreateContext(), input);
+
+        result.Violations.ShouldBeEmpty();
+        result.Numbers.ExplainedOverlaps.ShouldBe(1);
+    }
+
+    [TimedFact]
+    public async Task CheckAsync_StaleAttemptOverlappingTwoLaterOnes_CountsBothOverlaps()
+    {
+        // The first attempt ran on from second 1 to 30, past two recoveries (22, 24) and the two later attempts each
+        // made possible (23 to 24, 25 to 26); the later two do not overlap each other.
+        var stage = GoodStage();
+        stage.Logs.RemoveAll(x => x.JobId == _faulted && string.Equals(x.EventType, LedgerEventTypes.Completed, StringComparison.Ordinal));
+        stage.Logs.Add(Log(_faulted, LedgerEventTypes.Requeued, 24, null));
+        stage.Logs.Add(Log(_faulted, LedgerEventTypes.Processing, 25, Guid.NewGuid()));
+        stage.Logs.Add(Log(_faulted, LedgerEventTypes.Completed, 26, Guid.NewGuid()));
+        stage.Counters.Add(new Counter { Key = LedgerStatKeys.Requeued, Value = 1 });
+        stage.Statistics.Single(x => string.Equals(x.Key, LedgerStatKeys.RequeuedRecovery, StringComparison.Ordinal)).Value = 2;
+        await StageAsync(stage);
+
+        var input = GoodInput() with
+        {
+            Jobs = [.. GoodInput().Jobs.Select(x => x.Id == _faulted ? x with { ExactRequeues = 2 } : x)],
+            Attempts =
+            [
+                Attempt(_untouched, LivePid, 1, 2),
+                Attempt(_faulted, DeadPid, 1, 30),
+                Attempt(_faulted, LivePid, 23, 24),
+                Attempt(_faulted, OtherPid, 25, 26),
+            ],
+            Deaths = [],
+            Rules = GoodInput().Rules with { ExplainedOverlapAllowed = true },
+        };
+
+        var result = await LedgerCheck.CheckAsync(_fixture.CreateContext(), input);
+
+        result.Violations.ShouldBeEmpty();
+        result.Numbers.ExplainedOverlaps.ShouldBe(2);
+    }
+
+    [TimedFact]
+    public async Task CheckAsync_OverlapWhoseRecoveryRowCameAfterTheLaterStart_FailsL7()
+    {
+        await StageAsync(GoodStage());
+
+        // The second attempt started at second 21, before the recovery row at 22: that row cannot have made its
+        // claim possible, so it explains nothing.
+        var attempts = GoodInput().Attempts
+            .Where(x => x.JobId != _faulted)
+            .Append(Attempt(_faulted, DeadPid, 1, 30))
+            .Append(Attempt(_faulted, LivePid, 21, 24))
+            .ToList();
+        var input = GoodInput() with { Attempts = attempts, Deaths = [], Rules = GoodInput().Rules with { ExplainedOverlapAllowed = true } };
+
+        var result = await LedgerCheck.CheckAsync(_fixture.CreateContext(), input);
+
+        Codes(result).ShouldBe(["L7"]);
     }
 
     [TimedFact]
