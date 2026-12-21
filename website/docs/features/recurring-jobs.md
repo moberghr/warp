@@ -159,7 +159,7 @@ A recurring job never has two runs alive at once: a run is alive while its job i
 
 A job a recurring job created (by the scheduler or a trigger) is one of its runs, and requeueing it starts that run again. While another run of the same recurring job is alive, the requeue is refused and the job stays as it was: `IJobCommandService.RequeueJob` throws `RecurringJobRunInProgressException`, and the dashboard API answers **409** with the reason (`A run of this recurring job is still in progress.`), which the dashboard shows as its error. Requeueing the alive run itself (a run waiting in `Scheduled`) is allowed: it starts no second run.
 
-A bulk requeue (`BulkRequeueJobs`, and **Requeue all failed** of a type) is not refused as a whole: it skips such runs and counts them in the result's `Skipped`, and requeues the rest. Of several runs of one recurring job in the same call, it requeues one and skips the others. A job that is not a run of a recurring job is requeued as before; telling them apart costs one indexed read per call (per 500 jobs).
+A bulk requeue (`BulkRequeueJobs`, and **Requeue all failed** of a type) is not refused as a whole: it skips such runs and counts them in the result's `Skipped`, and requeues the rest. It never leaves two runs of one recurring job alive at once: of several runs of one recurring job, it requeues one and skips the others while that one is alive. A job that is not a run of a recurring job is requeued as before; telling them apart costs one indexed read per 500 jobs.
 
 The run is found through its history entry. A run whose entry the history cleanup removed (it keeps the newest 100 per recurring job) is requeued like any job.
 

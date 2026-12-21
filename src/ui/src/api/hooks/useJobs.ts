@@ -7,7 +7,7 @@ import { errorMessage } from '@/lib/apiError';
 import { PAGED_LIST_GC_TIME, samePagedList } from '@/lib/pagedList';
 import { nextCountVersion } from '@/lib/countVersion';
 import { isLiveCountState, useJobCountsStore } from '@/stores/jobCounts';
-import type { JobModel, PagedList } from '@/types';
+import type { BulkResult, JobModel, PagedList } from '@/types';
 
 /** A job list page, with its request's version (lib/countVersion; the page compares it with the shared count's). */
 export type JobListPage = PagedList<JobModel> & { version: number };
@@ -139,6 +139,18 @@ function invalidateJobs(qc: ReturnType<typeof useQueryClient>) {
   qc.invalidateQueries({ queryKey: queryScopes.dashboard });
 }
 
+// A bulk requeue skips what it leaves as it was (a recurring job's run while another run of it is alive, a job
+// that changed meanwhile), so the toast gives both counts, as a warning when anything was skipped.
+function announceRequeue(result: BulkResult) {
+  if (result.skipped > 0) {
+    toast.warning(`${result.succeeded} requeued, ${result.skipped} skipped`);
+
+    return;
+  }
+
+  toast.success(`${result.succeeded} requeued`);
+}
+
 export function useRequeueJob() {
   const qc = useQueryClient();
 
@@ -171,9 +183,9 @@ export function useBulkRequeueJobs() {
 
   return useMutation({
     mutationFn: (ids: string[]) => api.bulkRequeueJobs(ids),
-    onSuccess: () => {
+    onSuccess: (result) => {
       invalidateJobs(qc);
-      toast.success('Jobs requeued');
+      announceRequeue(result);
     },
     onError: (err: Error) => toast.error(err.message),
   });
@@ -197,9 +209,9 @@ export function useRequeueFailedJobsByType() {
 
   return useMutation({
     mutationFn: (type: string) => api.requeueFailedJobsByType(type),
-    onSuccess: () => {
+    onSuccess: (result) => {
       invalidateJobs(qc);
-      toast.success('Failed jobs requeued');
+      announceRequeue(result);
     },
     onError: (err: Error) => toast.error(err.message),
   });

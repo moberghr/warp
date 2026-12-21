@@ -625,8 +625,10 @@ internal sealed class JobCommandService<TContext> : IJobCommandService
 
         // Dedupe — matches 1-by-1 where repeating an ID after the first requeue is a no-op
         // success (state is already Enqueued). Credit each duplicate to Succeeded so totals
-        // stay at jobIds.Length.
-        var uniqueIds = jobIds.Distinct().ToArray();
+        // stay at jobIds.Length, except a refused recurring run's: it stays as it was, so every
+        // time it was passed is skipped (moved back below).
+        var passed = jobIds.CountBy(x => x).ToDictionary(x => x.Key, x => x.Value);
+        var uniqueIds = passed.Keys.ToArray();
         result.Succeeded += jobIds.Length - uniqueIds.Length;
 
         var now = _timeProvider.GetUtcNow().UtcDateTime;
@@ -638,8 +640,9 @@ internal sealed class JobCommandService<TContext> : IJobCommandService
         {
             var (chunkResult, queues, flippedForMeter, chunkRefused) = await RequeueChunkAsync(chunk, now);
             refused.UnionWith(chunkRefused);
-            result.Succeeded += chunkResult.Succeeded;
-            result.Skipped += chunkResult.Skipped;
+            var refusedDuplicates = TimesPassed(passed, chunkRefused) - chunkRefused.Count;
+            result.Succeeded += chunkResult.Succeeded - refusedDuplicates;
+            result.Skipped += chunkResult.Skipped + refusedDuplicates;
             queuesToNotify.UnionWith(queues);
 
             foreach (var (type, jobQueue) in flippedForMeter)
@@ -852,8 +855,8 @@ internal sealed class JobCommandService<TContext> : IJobCommandService
         }
     }
 
-    // The bulk form: the jobs refused. Of several runs of one definition in the call, one is requeued and the rest are
-    // refused (a run that is itself alive, Scheduled, is the one kept), so the call never leaves two alive.
+    // The bulk form: the jobs refused. Of several runs of one definition in these jobs, one is requeued and the rest are
+    // refused (a run that is itself alive, Scheduled, is the one kept), so two are never alive at once.
     private async Task<HashSet<Guid>> ClaimRecurringRunsAsync(Guid[] jobIds)
     {
         var definitionOf = await RecurringJobRuns.DefinitionsOfAsync(_context, jobIds, default);

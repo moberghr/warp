@@ -415,6 +415,20 @@ public abstract class RecurringJobScheduleOptionsTestsBase : IAsyncLifetime
     }
 
     [TimedFact]
+    public async Task BulkRequeueJobs_ARefusedRunPassedTwice_CountsBothAsSkipped()
+    {
+        await SeedPreviousRunAsync("hourly", State.Processing);
+        var failed = await SeedRunAsync("hourly", State.Failed, Utc(2026, 11, 30, 10, 0), Utc(2026, 11, 30, 10, 0));
+        var svc = TestTasks.CreateJobCommandService(_fixture.CreateContext(), new FakeTimeProvider(Now));
+
+        var result = await svc.BulkRequeueJobs([failed, failed]);
+
+        result.Succeeded.ShouldBe(0);
+        result.Skipped.ShouldBe(2);
+        (await StateOfAsync(failed)).ShouldBe(State.Failed);
+    }
+
+    [TimedFact]
     public async Task RequeueFailedJobsByType_ARefusedRecurringRun_EndsAndLeavesItFailed()
     {
         // The refused run stays Failed: the call must not pick it again round after round.
