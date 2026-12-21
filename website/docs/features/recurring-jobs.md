@@ -32,6 +32,13 @@ await recurringPublisher.AddOrUpdateRecurringJob(
 3. **Deduplication**: Before creating a new job, the scheduler checks the most recent `RecurringJobLog` entry. If that job is still `Enqueued` or `Processing`, it skips — no duplicate jobs.
 4. **Execution**: The created job is a regular job. Workers pick it up, execute the handler, and it follows the normal lifecycle. Once the scheduler's transaction commits, it fires a `JobEnqueued` wake — the in-process signal that shortcuts an idle worker's polling backoff, plus the cross-process push notification when `UseDatabasePush()` is enabled — so a firing is claimed promptly instead of waiting out the backoff.
 
+### Stages that depend on each other
+
+Do not order dependent stages by spacing their cron times apart (import at 01:00, recalculate at 02:00): a slow
+or failed stage lets the next one run on incomplete data. Register one recurring job that starts the first
+stage and stage the rest as continuations, so each runs when the one before it has completed. See
+[Batches and continuations](/docs/features/batches-and-continuations#stages-in-order).
+
 ## Execution History
 
 Each firing, by the scheduler or by a [manual trigger](#manual-trigger), is logged in `RecurringJobLog`. The dashboard shows execution history on the recurring job detail page, and the **list** condenses it into the **Last Execution** and **Last Result** columns: when the most recent real run started and how it ended, carried on `RecurringJobModel` as `HasLastRun` / `LastRunAt` / `LastJobId` / `LastState` / `LastRunCleanedUp`. All of them describe one run, the newest firing that was not skipped, so the time, the result and the link can never belong to different runs. A skipped firing is not a run, so a disabled recurring job keeps showing its last actual execution rather than blanking out. The **Last Execution** timestamp links to that run's job, alongside the Last Result badge.
