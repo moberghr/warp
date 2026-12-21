@@ -65,6 +65,32 @@ export interface DashboardStatistics {
   bridgeRecordsDropped?: number;
   batches: number;
   databaseConnection: string | null;
+  /**
+   * Job types registered servers found unfinished jobs of at their start and cannot run (#558); absent from
+   * older servers. Each server counted once, when it started.
+   */
+  unhandledJobTypes?: UnhandledJobType[];
+}
+
+export interface UnhandledJobType {
+  /** The stored type name without its assembly part; the handler class's for `handler-not-found`. */
+  name: string;
+  /** The name was too long for the stored report and was cut: it finds no job. */
+  nameCut?: boolean;
+  /** `message` for a message not yet routed; the jobs-by-type list lists jobs only. */
+  kind?: 'job' | 'message';
+  problem: 'type-not-found' | 'no-handler' | 'handler-not-found';
+  servers: UnhandledJobTypeServer[];
+}
+
+export interface UnhandledJobTypeServer {
+  server: string;
+  version: string | null;
+  /** When the server started and counted; the count is not updated later. */
+  checkedAt: string;
+  jobs: number;
+  /** The server's bounded read stopped before it had seen every job of the type: there are at least `jobs`. */
+  jobsAtLeast?: boolean;
 }
 
 export interface JobModel {

@@ -80,4 +80,10 @@ public sealed class DashboardStatistics
     public int MessagesFailed { get; set; }
 
     public string? DatabaseConnection { get; set; }
+
+    /// <summary>
+    /// Job types the registered servers found unfinished jobs of at their start and cannot run (#558), by type; empty
+    /// when none. Each server counted once, when it started: the counts are not kept up to date.
+    /// </summary>
+    public List<UnhandledJobTypeModel> UnhandledJobTypes { get; set; } = [];
 }

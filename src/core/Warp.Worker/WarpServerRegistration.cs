@@ -324,13 +324,15 @@ internal sealed class WarpServerRegistration<TContext> : IHostedService
         await context.SaveChangesAsync(ct);
     }
 
-    // The heartbeat's running-job gauge goes with the server row, on every path that removes it.
+    // The heartbeat's running-job gauge and the job types the server reported it cannot run (#558) go with the server
+    // row, on every path that removes it.
     private static Task<int> DeleteRunningJobGaugeAsync(DbContext context, Guid serverId, CancellationToken ct)
     {
         var key = ServerGaugeKeys.RunningJobs(serverId);
+        var unhandled = ServerGaugeKeys.UnhandledTypes(serverId);
 
         return context.Set<Statistic>()
-            .Where(x => x.Key == key)
+            .Where(x => x.Key == key || x.Key.StartsWith(unhandled))
             .ExecuteDeleteAsync(ct);
     }
 

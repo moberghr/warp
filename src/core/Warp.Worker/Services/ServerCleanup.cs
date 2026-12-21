@@ -134,10 +134,12 @@ internal sealed class ServerCleanup<TContext> : IServerTask
                 .ToListAsync(ct);
             _context.Set<BackgroundServiceLease>().RemoveRange(leases);
 
-            // The server's gauges (its running-job count) go with it; the dashboard ignores them once it is gone.
+            // The server's gauges (its running-job count, the job types it cannot run) go with it; the dashboard
+            // ignores them once it is gone.
             var gaugeKey = ServerGaugeKeys.RunningJobs(server.Id);
+            var unhandled = ServerGaugeKeys.UnhandledTypes(server.Id);
             await _context.Set<Statistic>()
-                .Where(x => x.Key == gaugeKey)
+                .Where(x => x.Key == gaugeKey || x.Key.StartsWith(unhandled))
                 .ExecuteDeleteAsync(ct);
 
             _context.Set<Server>().Remove(server);
