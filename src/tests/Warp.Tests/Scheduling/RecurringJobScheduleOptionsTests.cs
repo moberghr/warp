@@ -149,6 +149,20 @@ public abstract class RecurringJobScheduleOptionsTestsBase : IAsyncLifetime
     }
 
     [TimedFact]
+    public async Task ExecuteAsync_SkipDroppedMissedRuns_ReportsThemApartFromScheduledAndDisabled()
+    {
+        // One definition runs, one Skip definition drops everything it missed: the server-task history
+        // must not count the drop as a scheduled job or as a disabled skip.
+        await SeedAsync("runs", "0 * * * *", Utc(2026, 11, 30, 12, 0), _ => { });
+        await SeedAsync("drops", "0 * * * *", Utc(2026, 11, 30, 9, 0), x => x.MissedRuns = MissedRunPolicy.Skip);
+        var scheduler = TestTasks.CreateRecurringJobScheduler(_fixture.CreateContext(), new FakeTimeProvider(Now.AddMinutes(30)));
+
+        var message = await scheduler.ExecuteAsync(CancellationToken.None);
+
+        message.ShouldBe("Scheduled 1 recurring jobs, skipped 0 disabled, skipped missed runs of 1");
+    }
+
+    [TimedFact]
     public async Task ScheduleRecurringJobsAsync_SkipWithTheNewestOccurrenceOnTime_FiresOnlyThatOne()
     {
         await SeedAsync("hourly", "0 * * * *", Utc(2026, 11, 30, 9, 0), x => x.MissedRuns = MissedRunPolicy.Skip);

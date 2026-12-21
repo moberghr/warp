@@ -1,4 +1,4 @@
-import { State, CancellationMode } from '@/types';
+import { State, CancellationMode, MissedRunPolicy } from '@/types';
 import { STATE_META, STATE_ORDER } from '@/utils/format';
 import type { ClientApplicationOverview, ClientIssueEvent } from '@/types/client';
 import type {
@@ -969,6 +969,9 @@ export function getBatches(state?: string): JobGroupModel[] {
 // Recurring jobs
 // ============================================================
 
+// A definition registered without options: UTC, one run for missed occurrences, no end.
+const scheduleDefaults = { timeZone: null, missedRuns: MissedRunPolicy.RunOnce, endAt: null, maxRuns: null, runCount: 0 } as const;
+
 export const recurringJobs: RecurringJobModel[] = [
   {
     id: 1, name: 'Daily Report', cron: '0 8 * * *',
@@ -977,6 +980,7 @@ export const recurringJobs: RecurringJobModel[] = [
     disabledAt: null,
     hasLastRun: true, lastRunAt: ago(82800),
     lastJobId: uid(901), lastState: State.Completed, lastRunCleanedUp: false,
+    ...scheduleDefaults,
   },
   {
     id: 2, name: 'Inventory Sync', cron: '*/15 * * * *',
@@ -985,6 +989,7 @@ export const recurringJobs: RecurringJobModel[] = [
     disabledAt: null,
     hasLastRun: true, lastRunAt: ago(300),
     lastJobId: uid(902), lastState: State.Processing, lastRunCleanedUp: false,
+    ...scheduleDefaults,
   },
   {
     id: 3, name: 'Email Digest', cron: '0 18 * * 1-5',
@@ -993,6 +998,7 @@ export const recurringJobs: RecurringJobModel[] = [
     disabledAt: ago(3600),
     hasLastRun: true, lastRunAt: ago(86400),
     lastJobId: uid(903), lastState: State.Failed, lastRunCleanedUp: false,
+    ...scheduleDefaults,
   },
   {
     id: 4, name: 'Tax Calculation', cron: '0 0 1 * *',
@@ -1001,6 +1007,7 @@ export const recurringJobs: RecurringJobModel[] = [
     disabledAt: null,
     hasLastRun: true, lastRunAt: ago(86400 * 15),
     lastJobId: null, lastState: State.Completed, lastRunCleanedUp: true,
+    ...scheduleDefaults,
   },
   {
     // A deliberately verbose schedule: its plain-English reading is far longer than the fixed
@@ -1013,6 +1020,7 @@ export const recurringJobs: RecurringJobModel[] = [
     disabledAt: null,
     hasLastRun: true, lastRunAt: ago(1200),
     lastJobId: uid(906), lastState: State.Completed, lastRunCleanedUp: false,
+    ...scheduleDefaults,
   },
   {
     // Only ever started with Trigger (issue #472): the scheduler never fired it, so lastExecution is
@@ -1023,6 +1031,7 @@ export const recurringJobs: RecurringJobModel[] = [
     disabledAt: ago(86400),
     hasLastRun: true, lastRunAt: ago(900),
     lastJobId: uid(907), lastState: State.Completed, lastRunCleanedUp: false,
+    ...scheduleDefaults,
   },
   {
     id: 5, name: 'Order Cleanup', cron: '0 3 * * *',
@@ -1031,6 +1040,30 @@ export const recurringJobs: RecurringJobModel[] = [
     disabledAt: null,
     hasLastRun: true, lastRunAt: ago(57600),
     lastJobId: null, lastState: null, lastRunCleanedUp: true,
+    ...scheduleDefaults,
+  },
+  {
+    // Read in a time zone, skips what it missed, and stops at the end of June: the schedule reading
+    // names the zone, and the hint and detail page show the policy and the end.
+    id: 8, name: 'Morning Briefing', cron: '0 9 * * 1-5',
+    type: 'Acme.Reports.MorningBriefingRequest',
+    nextExecution: future(7200), lastExecution: ago(79200), createdAt: ago(86400 * 20),
+    disabledAt: null,
+    hasLastRun: true, lastRunAt: ago(79200),
+    lastJobId: uid(908), lastState: State.Completed, lastRunCleanedUp: false,
+    timeZone: 'Europe/Zagreb', missedRuns: MissedRunPolicy.Skip,
+    endAt: '2027-06-30T22:00:00Z', maxRuns: null, runCount: 14,
+  },
+  {
+    // Made its three runs and stopped by itself: no next execution, and the pages say why.
+    id: 9, name: 'Migration Backfill', cron: '0 1 * * *',
+    type: 'Acme.Orders.BackfillOrdersRequest',
+    nextExecution: null, lastExecution: ago(86400), createdAt: ago(86400 * 4),
+    disabledAt: null,
+    hasLastRun: true, lastRunAt: ago(86400),
+    lastJobId: uid(909), lastState: State.Completed, lastRunCleanedUp: false,
+    timeZone: null, missedRuns: MissedRunPolicy.RunAll,
+    endAt: null, maxRuns: 3, runCount: 3,
   },
 ];
 

@@ -5,8 +5,15 @@ import {
   isLastRunCleanedUp,
   isLastRunOutcomeUnknown,
   describeCron,
+  isUtcZone,
+  missedRunsLabel,
+  runsLabel,
+  hasEnded,
+  endedReason,
+  endLabel,
+  scheduleNotes,
 } from './recurringModel';
-import { State } from '@/types';
+import { MissedRunPolicy, State } from '@/types';
 
 describe('lastRunTime', () => {
   it('is the last run, not the scheduler bookkeeping, when a manual trigger came later', () => {
@@ -96,5 +103,88 @@ describe('describeCron', () => {
     expect(describeCron(null)).toBeNull();
     expect(describeCron(undefined)).toBeNull();
     expect(describeCron('   ')).toBeNull();
+  });
+});
+
+describe('describeCron with a time zone', () => {
+  it('names the zone after the reading when it is not UTC', () => {
+    expect(describeCron('0 9 * * *', 'Europe/Zagreb')).toBe('At 09:00 AM (Europe/Zagreb)');
+  });
+
+  it('adds nothing for UTC, however the host spelled it, or without a zone', () => {
+    expect(describeCron('0 9 * * *', null)).toBe('At 09:00 AM');
+    expect(describeCron('0 9 * * *', 'UTC')).toBe('At 09:00 AM');
+    expect(describeCron('0 9 * * *', 'Etc/UTC')).toBe('At 09:00 AM');
+  });
+
+  it('still returns null for an unparseable expression', () => {
+    expect(describeCron('not a cron', 'Europe/Zagreb')).toBeNull();
+  });
+});
+
+describe('isUtcZone', () => {
+  it('is true for no zone and the UTC ids, false for a real zone', () => {
+    expect(isUtcZone(null)).toBe(true);
+    expect(isUtcZone('utc')).toBe(true);
+    expect(isUtcZone('Europe/Zagreb')).toBe(false);
+  });
+});
+
+describe('missedRunsLabel', () => {
+  it('labels every policy', () => {
+    expect(missedRunsLabel(MissedRunPolicy.RunOnce)).toBe('Run once');
+    expect(missedRunsLabel(MissedRunPolicy.RunAll)).toBe('Run each missed occurrence');
+    expect(missedRunsLabel(MissedRunPolicy.Skip)).toBe('Skip missed occurrences');
+  });
+});
+
+describe('the end of a definition', () => {
+  const running = { nextExecution: '2026-12-01T08:00:00Z', endAt: null, maxRuns: null, runCount: 4 };
+
+  it('counts runs against the limit when there is one', () => {
+    expect(runsLabel({ maxRuns: 10, runCount: 4 })).toBe('4 of 10');
+    expect(runsLabel({ maxRuns: null, runCount: 4 })).toBe('4');
+  });
+
+  it('a definition with a next execution has not ended, whatever its end', () => {
+    expect(hasEnded({ ...running, maxRuns: 4 })).toBe(false);
+    expect(endedReason({ ...running, maxRuns: 4 })).toBeNull();
+  });
+
+  it('ended by its run limit says so', () => {
+    const job = { ...running, nextExecution: null, maxRuns: 4 };
+
+    expect(hasEnded(job)).toBe(true);
+    expect(endedReason(job)).toBe('Ended after 4 of 4 runs');
+  });
+
+  it('ended by its end date says so, to the minute', () => {
+    const job = { ...running, nextExecution: null, endAt: '2027-06-30T22:00:00Z' };
+
+    expect(hasEnded(job)).toBe(true);
+    expect(endedReason(job)).toMatch(/^Ended: no occurrence before \d{4}-\d{2}-\d{2} \d{2}:\d{2}$/);
+  });
+
+  it('a cleared next execution with no end set is not an ending', () => {
+    expect(hasEnded({ ...running, nextExecution: null })).toBe(false);
+  });
+
+  it('describes the end a running definition was given, or nothing without one', () => {
+    expect(endLabel({ endAt: null, maxRuns: null, runCount: 0 })).toBeNull();
+    expect(endLabel({ endAt: null, maxRuns: 10, runCount: 3 })).toBe('3 of 10 runs');
+    expect(endLabel({ endAt: '2027-06-30T22:00:00Z', maxRuns: 10, runCount: 3 })).toMatch(/^until \d{4}-\d{2}-\d{2} \d{2}:\d{2}, 3 of 10 runs$/);
+  });
+});
+
+describe('scheduleNotes', () => {
+  it('is empty for a definition registered without options', () => {
+    expect(scheduleNotes({ missedRuns: MissedRunPolicy.RunOnce, endAt: null, maxRuns: null, runCount: 7 })).toEqual([]);
+  });
+
+  it('names a policy other than the default and the end', () => {
+    expect(scheduleNotes({ missedRuns: MissedRunPolicy.Skip, endAt: null, maxRuns: 5, runCount: 1 })).toEqual([
+      'Missed runs: Skip missed occurrences',
+      'Ends: 1 of 5 runs',
+    ]);
   });
 });

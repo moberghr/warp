@@ -23,7 +23,7 @@ import {
 } from '@/api/hooks/useRecurring';
 import { absoluteLabel } from '@/utils/format';
 import { encodeUrlSafeId } from '@/lib/urlSafeId';
-import { lastRunHref, lastRunTime, isLastRunCleanedUp, isLastRunOutcomeUnknown, describeCron } from './recurringModel';
+import { lastRunHref, lastRunTime, isLastRunCleanedUp, isLastRunOutcomeUnknown, describeCron, endedReason, scheduleNotes } from './recurringModel';
 import type { RecurringJobModel } from '@/types';
 import { PageHeading } from '@/components/PageHeading';
 
@@ -90,7 +90,8 @@ export default function RecurringPage() {
         ),
         // An unparseable cron has no reading, so it always falls back to the expression itself.
         cell: ({ row }) => {
-          const description = describeCron(row.original.cron);
+          const description = describeCron(row.original.cron, row.original.timeZone);
+          const notes = scheduleNotes(row.original);
 
           if (!description) {
             return <span className="block truncate font-mono text-xs">{row.original.cron}</span>;
@@ -104,6 +105,9 @@ export default function RecurringPage() {
               {description}
               <br />
               <span className="font-mono">{row.original.cron}</span>
+              {notes.map((note) => (
+                <span key={note} className="block">{note}</span>
+              ))}
             </span>
           );
 
@@ -132,8 +136,17 @@ export default function RecurringPage() {
       {
         id: 'status',
         header: 'Status',
-        cell: ({ row }) =>
-          row.original.disabledAt ? (
+        cell: ({ row }) => {
+          // Ended first: a definition past its end never runs again, enabled or not.
+          const ended = endedReason(row.original);
+
+          return ended ? (
+            <Hint text={ended}>
+              <span className="inline-flex items-center rounded-full bg-muted px-2 py-0.5 text-xs font-medium text-muted-foreground">
+                Ended
+              </span>
+            </Hint>
+          ) : row.original.disabledAt ? (
             <span className="inline-flex items-center rounded-full bg-orange-100 px-2 py-0.5 text-xs font-medium text-orange-800 dark:bg-orange-900/30 dark:text-orange-400">
               Disabled
             </span>
@@ -141,13 +154,20 @@ export default function RecurringPage() {
             <span className="inline-flex items-center rounded-full bg-green-100 px-2 py-0.5 text-xs font-medium text-green-800 dark:bg-green-900/30 dark:text-green-400">
               Enabled
             </span>
-          ),
+          );
+        },
       },
       {
         accessorKey: 'nextExecution',
         header: 'Next Execution',
-        cell: ({ row }) =>
-          row.original.disabledAt ? (
+        cell: ({ row }) => {
+          const ended = endedReason(row.original);
+
+          return ended ? (
+            <Hint text={ended}>
+              <span className="text-sm text-muted-foreground">Ended</span>
+            </Hint>
+          ) : row.original.disabledAt ? (
             <Hint text="Disabled — this recurring job will not execute">
               <span className="text-sm text-muted-foreground">—</span>
             </Hint>
@@ -157,7 +177,8 @@ export default function RecurringPage() {
             </span>
           ) : (
             <span className="text-sm">N/A</span>
-          ),
+          );
+        },
       },
       {
         id: 'lastExecution',

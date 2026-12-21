@@ -46,6 +46,7 @@ public sealed partial class EnumMirrorTests
         ["MetricKind"] = typeof(MetricKind),
         ["MetricTier"] = typeof(MetricTier),
         ["ClientIngestRejection"] = typeof(ClientIngestRejection),
+        ["MissedRunPolicy"] = typeof(Warp.Core.MissedRunPolicy),
     };
 
     private static readonly Lazy<Dictionary<string, Dictionary<string, long>>> Declared = new(ReadMirrors);

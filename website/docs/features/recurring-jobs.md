@@ -99,6 +99,8 @@ await recurringPublisher.AddOrUpdateRecurringJob(
 
 The dashboard API's `RecurringJobModel` reports them as `TimeZone`, `MissedRuns`, `EndAt`, `MaxRuns` and `RunCount`. `NextExecution`, `LastExecution` and `EndAt` are always stored and reported in UTC.
 
+On the dashboard, the schedule's plain-English reading names the zone when it is not UTC (`At 09:00 AM (Europe/Zagreb)`); next and last execution are shown as before. On the list, hovering the schedule also shows a missed-run policy other than `RunOnce` and the end. The detail page lists the time zone, the missed-run policy, the end and the scheduled runs so far (`3 of 10` with a run limit). A definition that has ended reads **Ended** in place of its status and its next execution, with the reason (`Ended after 3 of 3 runs`) on hover and on the detail page.
+
 ### Time zone
 
 `TimeZone` reads the cron in that zone: `0 9 * * *` in `Europe/Zagreb` runs at 09:00 Zagreb time, which is 08:00 UTC in winter and 07:00 UTC in summer. The zone must be a system time zone, because the scheduler finds it again by its id; registration refuses one it cannot find (`ArgumentException`). A server that cannot find the zone (one on another operating system without it) logs an error and leaves the definition due for a server that can.

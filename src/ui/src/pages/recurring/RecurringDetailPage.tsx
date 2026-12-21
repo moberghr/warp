@@ -10,7 +10,7 @@ import { RelativeTime } from '@/components/RelativeTime';
 import { LoadingState, ErrorState } from '@/components/PageState';
 import { usePersistedPageSize } from '@/hooks/usePersistedPageSize';
 import { shortType, formatDateTimeMinute, shortId } from '@/utils/format';
-import { describeCron, lastRunTime } from './recurringModel';
+import { describeCron, endedReason, endLabel, isUtcZone, lastRunTime, missedRunsLabel, runsLabel } from './recurringModel';
 import { Hint } from '@/components/ui/tooltip';
 import { decodeUrlSafeId } from '@/lib/urlSafeId';
 import type { RecurringJobDetailModel, RecurringJobHistoryModel, PagedList } from '@/types';
@@ -51,7 +51,9 @@ export default function RecurringDetailPage() {
   if (error) return <ErrorState message={error} />;
   if (!detail) return <LoadingState />;
 
-  const cronDescription = describeCron(detail.cron);
+  const cronDescription = describeCron(detail.cron, detail.timeZone);
+  const ended = endedReason(detail);
+  const end = endLabel(detail);
   const lastRanAt = lastRunTime(detail);
 
   // Enable is reversible and harmless — apply immediately. Disable on a production
@@ -89,7 +91,9 @@ export default function RecurringDetailPage() {
         {/* The detail page has the room, so the plain-English reading is shown outright here rather
             than hidden behind the tooltip the list has to rely on. */}
         {cronDescription && <span className="text-sm text-muted-foreground">{cronDescription}</span>}
-        {detail.disabledAt ? (
+        {ended ? (
+          <span className="inline-flex items-center rounded-full bg-muted px-2.5 py-0.5 text-xs font-medium text-muted-foreground">Ended</span>
+        ) : detail.disabledAt ? (
           <span className="inline-flex items-center gap-1 rounded-full bg-orange-100 px-2.5 py-0.5 text-xs font-medium text-orange-800 dark:bg-orange-900/30 dark:text-orange-400">
             Disabled <RelativeTime date={detail.disabledAt} precision="minute" />
           </span>
@@ -147,8 +151,17 @@ export default function RecurringDetailPage() {
               <div><span className="text-muted-foreground">Created:</span> {formatDateTimeMinute(detail.createdAt)}</div>
               {detail.updatedAt && <div><span className="text-muted-foreground">Updated:</span> {formatDateTimeMinute(detail.updatedAt)}</div>}
               <div>
+                <span className="text-muted-foreground">Time zone:</span>{' '}
+                {isUtcZone(detail.timeZone) ? 'UTC' : detail.timeZone}
+              </div>
+              <div><span className="text-muted-foreground">Missed runs:</span> {missedRunsLabel(detail.missedRuns)}</div>
+              {end && <div><span className="text-muted-foreground">Ends:</span> {end}</div>}
+              <div><span className="text-muted-foreground">Scheduled runs:</span> {runsLabel(detail)}</div>
+              <div>
                 <span className="text-muted-foreground">Next Execution:</span>{' '}
-                {detail.disabledAt ? (
+                {ended ? (
+                  ended
+                ) : detail.disabledAt ? (
                   <Hint text="Disabled — this recurring job will not execute"><span>—</span></Hint>
                 ) : detail.nextExecution ? (
                   <RelativeTime date={detail.nextExecution} precision="minute" display="relative" tense="countdown" />

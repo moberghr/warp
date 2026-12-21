@@ -66,6 +66,7 @@ Two indexes help some large installations and cost every installation that has t
 - **`EndAt` and `MaxRuns`:** after the last occurrence before `EndAt`, or after `MaxRuns` scheduled runs, the definition stops by itself: its next execution is cleared. Manual triggers still run it and do not count.
 - **Re-registering keeps the schedule's state.** With the same cron and time zone, a pending occurrence stays as it is (an occurrence missed during downtime is no longer moved past by the registration at startup), and the run count is kept, so a definition that reached `MaxRuns` stays ended.
 - **`RecurringJobModel`** reports `TimeZone`, `MissedRuns`, `EndAt`, `MaxRuns` and `RunCount`.
+- **Dashboard:** the schedule's reading names the zone when it is not UTC; the detail page shows the time zone, the missed-run policy, the end and the run count; an ended definition reads **Ended**, with the reason.
 
 ### Scheduling
 

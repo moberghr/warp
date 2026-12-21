@@ -177,6 +177,31 @@ describe('recurring list', () => {
     expect(await screen.findByText('*/15 * * * *')).toBeTruthy();
   });
 
+  it('names the time zone in the reading, with the policy and the end in the hint', async () => {
+    renderAt('/recurring');
+
+    const row = await rowFor('Morning Briefing');
+    const reading = within(row).getByText('At 09:00 AM, Monday through Friday (Europe/Zagreb)');
+
+    hover(reading);
+    expect(await screen.findByText('Missed runs: Skip missed occurrences')).toBeTruthy();
+    expect(await screen.findByText(/^Ends: until \d{4}-\d{2}-\d{2} \d{2}:\d{2}$/)).toBeTruthy();
+  });
+
+  it('a definition that reached its run limit reads Ended, with the reason on hover', async () => {
+    renderAt('/recurring');
+
+    const row = await rowFor('Migration Backfill');
+    const next = cell(row, CellIndex.nextExecution);
+
+    expect(within(next).getByText('Ended')).toBeTruthy();
+    expect(within(row).getAllByText('Ended')).toHaveLength(2);
+    expect(within(row).queryByText('Enabled')).toBeNull();
+
+    hover(within(next).getByText('Ended'));
+    expect((await screen.findAllByText('Ended after 3 of 3 runs')).length).toBeGreaterThan(0);
+  });
+
   it('the column header switches which half is shown, and the header names it', async () => {
     renderAt('/recurring');
 
@@ -397,5 +422,32 @@ describe('recurring detail', () => {
 
     // Created / Updated / Last Execution / the Disabled badge — all to the minute, no seconds.
     expect(screen.getAllByText(minuteShape).length).toBeGreaterThanOrEqual(3);
+  });
+
+  it('shows the time zone, the missed-run policy and the end', async () => {
+    renderAt(`/recurring/${encode('Morning Briefing')}`);
+
+    expect(await screen.findByText('At 09:00 AM, Monday through Friday (Europe/Zagreb)')).toBeTruthy();
+    expect(screen.getByText(/^Time zone:/).parentElement?.textContent).toBe('Time zone: Europe/Zagreb');
+    expect(screen.getByText(/^Missed runs:/).parentElement?.textContent).toBe('Missed runs: Skip missed occurrences');
+    expect(screen.getByText(/^Ends:/).parentElement?.textContent).toMatch(/^Ends: until \d{4}-\d{2}-\d{2} \d{2}:\d{2}$/);
+    expect(screen.getByText(/^Scheduled runs:/).parentElement?.textContent).toBe('Scheduled runs: 14');
+  });
+
+  it('a definition registered without options reads UTC and Run once, with no end', async () => {
+    renderAt(`/recurring/${encode('Email Digest')}`);
+
+    expect(await screen.findByText('At 06:00 PM, Monday through Friday')).toBeTruthy();
+    expect(screen.getByText(/^Time zone:/).parentElement?.textContent).toBe('Time zone: UTC');
+    expect(screen.getByText(/^Missed runs:/).parentElement?.textContent).toBe('Missed runs: Run once');
+    expect(screen.queryByText(/^Ends:/)).toBeNull();
+  });
+
+  it('an ended definition says why in place of its next execution', async () => {
+    renderAt(`/recurring/${encode('Migration Backfill')}`);
+
+    expect(await screen.findByText(/^Next Execution:/)).toBeTruthy();
+    expect(screen.getByText(/^Next Execution:/).parentElement?.textContent).toBe('Next Execution: Ended after 3 of 3 runs');
+    expect(screen.getByText('Ended')).toBeTruthy();
   });
 });
