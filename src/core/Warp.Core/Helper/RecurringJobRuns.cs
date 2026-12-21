@@ -10,31 +10,49 @@ namespace Warp.Core.Helper;
 // read "nothing alive" at once cannot both commit a run.
 internal static class RecurringJobRuns
 {
-    // Every run of the definition, not just the newest log row: a manual trigger or a skip row written
+    // Every run of a definition, not just the newest log row: a manual trigger or a skip row written
     // after an older run must not hide it. Scheduled is a run waiting for a delayed retry or a limit.
-    // Two steps, state decided in memory (rule 6.11's lesson): the definition's job ids through the
-    // RecurringJobId index (the history keeps about 100 rows), then those jobs' states by primary key
-    // alone. With the states in SQL, PostgreSQL read every alive job in the table through the job state
-    // index instead, as one join and as two steps alike. The ids go as ONE collection parameter: a
-    // history the cleanup has not trimmed yet can hold more than SQL Server's 2,100 parameters.
-    public static async Task<bool> AnyAliveAsync(DbContext context, int recurringJobId, CancellationToken ct)
+    // Two reads, the state decided in memory (rule 6.11's lesson): the definitions' job ids through the
+    // RecurringJobId index (the history keeps about 100 rows each), then those jobs' states by primary
+    // key alone. With the states in SQL, PostgreSQL read every alive job in the table through the job
+    // state index instead (measured: 50,200 rows for a backlog of 50,000, as one join and as two steps
+    // alike). Each list goes as ONE collection parameter, so a pass over many due definitions is two
+    // round trips, whatever their number.
+    public static async Task<HashSet<int>> WithARunAliveAsync(DbContext context, int[] recurringJobIds, CancellationToken ct)
     {
-        var jobIds = await context.Set<RecurringJobLog>()
-            .Where(x => x.RecurringJobId == recurringJobId)
-            .Where(x => x.JobId != null)
-            .Select(x => x.JobId!.Value)
-            .ToListAsync(ct);
-
-        if (jobIds.Count == 0)
+        if (recurringJobIds.Length == 0)
         {
-            return false;
+            return [];
         }
 
-        var states = await context.Set<Job>()
-            .Where(x => EF.Parameter(jobIds).Contains(x.Id))
-            .Select(x => x.CurrentState)
+        var runs = await context.Set<RecurringJobLog>()
+            .Where(x => EF.Parameter(recurringJobIds).Contains(x.RecurringJobId))
+            .Where(x => x.JobId != null)
+            .Select(x => new { x.RecurringJobId, JobId = x.JobId!.Value })
             .ToListAsync(ct);
 
-        return states.Exists(x => x is State.Enqueued or State.Scheduled or State.Processing);
+        if (runs.Count == 0)
+        {
+            return [];
+        }
+
+        var jobIds = runs.ConvertAll(x => x.JobId);
+        var states = await context.Set<Job>()
+            .Where(x => EF.Parameter(jobIds).Contains(x.Id))
+            .Select(x => new { x.Id, x.CurrentState })
+            .ToListAsync(ct);
+        var alive = states
+            .Where(x => x.CurrentState is State.Enqueued or State.Scheduled or State.Processing)
+            .Select(x => x.Id)
+            .ToHashSet();
+
+        var withARunAlive = runs
+            .Where(x => alive.Contains(x.JobId))
+            .Select(x => x.RecurringJobId);
+
+        return [.. withARunAlive];
     }
+
+    public static async Task<bool> AnyAliveAsync(DbContext context, int recurringJobId, CancellationToken ct) =>
+        (await WithARunAliveAsync(context, [recurringJobId], ct)).Count > 0;
 }

@@ -568,6 +568,42 @@ public abstract class RecurringJobScheduleOptionsTestsBase : IAsyncLifetime
     }
 
     [TimedFact]
+    public async Task AddOrUpdateRecurringJob_ConflictOnAnotherEntityOfTheContext_PropagatesAndKeepsItsChange()
+    {
+        // The application's context holds a change to another definition, which someone else changed
+        // meanwhile. That conflict is the application's: registration does not retry it, and does not
+        // drop the application's change from its context.
+        await SeedAsync("other", "0 * * * *", Utc(2026, 11, 30, 13, 0), _ => { });
+        var applicationContext = _fixture.CreateContext();
+        var other = await applicationContext.Set<RecurringJob>()
+            .Where(x => x.Name == "other")
+            .FirstAsync(Ct);
+        other.Message = "{\"changed\":true}";
+        await _fixture.CreateContext().Set<RecurringJob>()
+            .Where(x => x.Name == "other")
+            .ExecuteUpdateAsync(x => x.SetProperty(y => y.Version, Guid.NewGuid()), Ct);
+        var publisher = new RecurringJobPublisher<TestContext>(applicationContext, new FakeTimeProvider(Now), new FakeLockProvider());
+
+        await Should.ThrowAsync<DbUpdateConcurrencyException>(() => publisher.AddOrUpdateRecurringJob(new UnitRequest(), "hourly", "0 * * * *"));
+
+        applicationContext.Entry(other).State.ShouldBe(EntityState.Modified);
+    }
+
+    [TimedFact]
+    public async Task ScheduleRecurringJobsAsync_TwoDueOneWithARunAlive_FiresOnlyTheOther()
+    {
+        // One alive check for the pass, decided per definition.
+        await SeedPreviousRunAsync("held", State.Processing);
+        await SeedAsync("free", "0 * * * *", Utc(2026, 11, 30, 12, 0), _ => { });
+
+        await ScheduleAsync(Now);
+
+        (await CountJobsAsync()).ShouldBe(2);
+        (await ReadAsync("held")).NextExecution.ShouldBe(Utc(2026, 11, 30, 12, 0));
+        (await ReadAsync("free")).LastExecution.ShouldBe(Utc(2026, 11, 30, 12, 0));
+    }
+
+    [TimedFact]
     public async Task GetRecurringJobs_EndedBesideActive_ListsTheActiveFirst()
     {
         await SeedAsync("a-ended", "0 * * * *", nextExecution: null, _ => { });

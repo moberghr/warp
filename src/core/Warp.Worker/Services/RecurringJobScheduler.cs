@@ -119,17 +119,21 @@ internal sealed class RecurringJobScheduler<TContext> : IServerTask
             .Where(x => x.NextExecution != null && x.NextExecution <= now)
             .ToListAsync(ct);
 
-        foreach (var recurringJob in recurringJobs)
+        var visits = recurringJobs
+            .Select(x => (Definition: x, Zone: FindZone(x)))
+            .Where(x => x.Zone is not null)
+            .Select(x => VisitOf(x.Definition, x.Zone!, now))
+            .ToList();
+
+        // One run alive at a time, asked once for the whole pass (two reads, whatever the number of due
+        // definitions), and only for the definitions that have an occurrence to fire.
+        var withARunAlive = await RecurringJobRuns.WithARunAliveAsync(
+            _context,
+            [.. visits.Where(x => x.Due.OnTime is not null).Select(x => x.Definition.Id)],
+            ct);
+
+        foreach (var (recurringJob, zone, cron, due) in visits)
         {
-            var zone = FindZone(recurringJob);
-
-            if (zone is null)
-            {
-                continue;
-            }
-
-            var cron = WarpCron.Parse(recurringJob.Cron!);
-
             if (recurringJob.DisabledAt != null)
             {
                 _context.Set<RecurringJobLog>().Add(new RecurringJobLog
@@ -154,14 +158,13 @@ internal sealed class RecurringJobScheduler<TContext> : IServerTask
                 continue;
             }
 
-            var due = DueOccurrence(recurringJob, cron, zone, now);
             var missedRuns = due.Missed;
 
-            // One run alive at a time: a live run holds back only the job. The occurrence stays pending
-            // while it is on time and is skipped once past the window; missed occurrences and the end are
-            // recorded meanwhile. A fired run changes the definition, so its Version is claimed in this
-            // save: a trigger or another pass that read the same definition fails its own save.
-            var held = due.OnTime is not null && await RecurringJobRuns.AnyAliveAsync(_context, recurringJob.Id, ct);
+            // A live run holds back only the job. The occurrence stays pending while it is on time and is
+            // skipped once past the window; missed occurrences and the end are recorded meanwhile. A fired
+            // run changes the definition, so its Version is claimed in this save: a trigger or another
+            // pass that read the same definition fails its own save.
+            var held = due.OnTime is not null && withARunAlive.Contains(recurringJob.Id);
 
             if (due.OnTime is { } occurrence && !held)
             {
@@ -205,10 +208,18 @@ internal sealed class RecurringJobScheduler<TContext> : IServerTask
         return (scheduled, skipped, missed);
     }
 
+    private Visit VisitOf(RecurringJob definition, TimeZoneInfo zone, DateTime now)
+    {
+        var cron = WarpCron.Parse(definition.Cron!);
+        var due = definition.DisabledAt == null ? DueOccurrence(definition, cron, zone, now, OnTimeWindow()) : (null, 0);
+
+        return new Visit(definition, zone, cron, due);
+    }
+
     // The occurrence to fire this tick, if one is on time, and how many due occurrences were missed.
     // NextExecution is the first due occurrence. A missed one never runs: one run of a definition is
     // alive at a time, and a catch-up run would stand beside or right behind the one on time.
-    private (DateTime? OnTime, int Missed) DueOccurrence(RecurringJob recurringJob, CronExpression cron, TimeZoneInfo zone, DateTime now)
+    private static (DateTime? OnTime, int Missed) DueOccurrence(RecurringJob recurringJob, CronExpression cron, TimeZoneInfo zone, DateTime now, TimeSpan onTimeWindow)
     {
         var first = RecurringSchedule.Bounded(recurringJob.NextExecution, recurringJob);
 
@@ -217,7 +228,7 @@ internal sealed class RecurringJobScheduler<TContext> : IServerTask
             return (null, 0);
         }
 
-        var onTimeFrom = now - OnTimeWindow();
+        var onTimeFrom = now - onTimeWindow;
 
         if (first >= onTimeFrom)
         {
@@ -320,6 +331,10 @@ internal sealed class RecurringJobScheduler<TContext> : IServerTask
         recurringJob.LastExecution = occurrence;
         recurringJob.RunCount++;
     }
+
+    // A due definition as this pass sees it: its zone, its cron and, when it is enabled, the occurrence to
+    // fire and how many were missed. Worked out before the one alive check of the pass.
+    private readonly record struct Visit(RecurringJob Definition, TimeZoneInfo Zone, CronExpression Cron, (DateTime? OnTime, int Missed) Due);
 }
 
 file static class RecurringJobSchedulerConstants

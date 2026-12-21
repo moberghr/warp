@@ -134,6 +134,7 @@ public class RecurringJobsBenchmark
 
             if (pending == 0)
             {
+                await EnsureEveryDefinitionFiredAsync();
                 await _fixture.WaitForCompletion();
 
                 return;
@@ -143,6 +144,26 @@ public class RecurringJobsBenchmark
         }
 
         throw new TimeoutException("The recurring scheduler did not fire every definition within two minutes.");
+    }
+
+    // A pass that found the definitions past the on-time window advances them too, with a Skipped row and no
+    // job: that iteration measured no firings and must not pass for one that did.
+    private async Task EnsureEveryDefinitionFiredAsync()
+    {
+        var fired = await _fixture.HarnessAsync(x => x.Set<RecurringJobLog>()
+            .TagWith(Harness.Tag)
+            .Where(y => !y.Skipped)
+            .Where(y => y.JobId != null)
+            .CountAsync());
+        var skipped = await _fixture.HarnessAsync(x => x.Set<RecurringJobLog>()
+            .TagWith(Harness.Tag)
+            .Where(y => y.Skipped)
+            .CountAsync());
+
+        if (fired != JobCount || skipped != 0)
+        {
+            throw new InvalidOperationException($"Expected {JobCount} firings and no skipped occurrence, found {fired} firings and {skipped} skipped.");
+        }
     }
 
     // The recurring log references the jobs, so it goes first; the definitions stay for the next iteration.

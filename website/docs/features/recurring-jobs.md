@@ -84,6 +84,10 @@ Standard 5-part cron (minute, hour, day, month, weekday) and 6-part with seconds
 
 Pass `RecurringJobOptions` as the last argument. Every member is optional; without options a definition reads its cron in UTC and never ends.
 
+:::caution[Rolling upgrades]
+A server on a version before these options can still take the recurring scheduler during a rolling upgrade, and it does not know the time zone, the end date or the run limit: it computes the next run in UTC and keeps running past the end. Register definitions that use `RecurringJobOptions` only once every server runs the new version.
+:::
+
 ```csharp
 await recurringPublisher.AddOrUpdateRecurringJob(
     new SendDailyReport(),
@@ -124,7 +128,7 @@ When the next occurrence lies past `EndAt`, or `RunCount` reaches `MaxRuns`, the
 
 An occurrence runs only when the scheduler finds it on time: at most twice `RecurringJobSchedulerInterval` late, and never less than one minute (one minute with the default 15-second interval). That margin covers the scheduler's own cadence, a pass that starts late, and the scheduling lease moving to another server when one stops, so with a server up a run is never lost. Anything found later does not run, and there is no setting to change that:
 
-- **A restart or deploy across a due time.** When the first scheduler pass after the restart comes more than the margin past an occurrence, that run does not happen. A daily job due at 10:00 on a single server that is down from 09:59 to 10:02 does not run that day; the next run is tomorrow at 10:00. With several servers deployed one at a time, another server runs it on time.
+- **A restart or deploy across a due time.** When the first scheduler pass after the restart comes more than the margin past an occurrence, that run does not happen. A daily job due at 10:00 on a single server that is down from 09:59 to 10:02 does not run that day; the next run is tomorrow at 10:00. With several servers deployed one at a time, another server runs it on time (during an upgrade, one on the earlier version may: see the rolling-upgrade note under [Time zone and an end](#time-zone-and-an-end)).
 - **An outage.** None of the occurrences that fell due while no server ran is made up. If the scheduler is back within the margin of the newest one, that one runs; otherwise the definition runs at its next occurrence.
 - **A run held back by the previous one.** While the previous run is still `Enqueued`, `Scheduled` or `Processing`, the next occurrence waits. If the previous run ends within the margin, the waiting occurrence runs; if it is still alive past the margin, that occurrence is skipped too. Skipped occurrences are recorded, and a definition past its end ends, while the run is still alive.
 - **A schedule more frequent than the margin.** When the scheduler finds several occurrences on time (a six-field cron every 30 seconds found 45 seconds late, say), it runs the oldest one and counts the rest as skipped: they never run one behind another.

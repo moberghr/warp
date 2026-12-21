@@ -30,8 +30,16 @@ public interface IRecurringJobPublisher
     /// due but not yet scheduled past now, and keeps the run count, so a definition that reached <see cref="RecurringJobOptions.MaxRuns"/> stays ended.
     /// </para>
     /// </summary>
+    /// <remarks>
+    /// Has a default implementation so that an implementation written before this member existed keeps
+    /// compiling: with <c>null</c> options it calls the overload without options, and with options it
+    /// throws <see cref="NotSupportedException"/>.
+    /// </remarks>
     Task AddOrUpdateRecurringJob<T>(T message, string name, string cron, RecurringJobOptions? options)
-        where T : class, IJob;
+        where T : class, IJob =>
+        options is null
+            ? AddOrUpdateRecurringJob(message, name, cron)
+            : throw new NotSupportedException("This IRecurringJobPublisher does not support RecurringJobOptions.");
 }
 
 file static class RecurringJobPublisherConstants
@@ -86,10 +94,11 @@ internal sealed class RecurringJobPublisher<TContext> : IRecurringJobPublisher
 
                     return;
                 }
-                catch (DbUpdateConcurrencyException ex) when (attempt < RecurringJobPublisherConstants.SaveAttempts)
+                catch (DbUpdateConcurrencyException ex) when (attempt < RecurringJobPublisherConstants.SaveAttempts && IsThisDefinitionOnly(ex, jobName))
                 {
                     // Only the definition is let go and read again: the context may be the application's,
                     // and its other pending changes are saved with the next attempt as they would have been.
+                    // A conflict on anything else is the application's to handle, so it is never retried.
                     foreach (var entry in ex.Entries)
                     {
                         entry.State = EntityState.Detached;
@@ -142,6 +151,10 @@ internal sealed class RecurringJobPublisher<TContext> : IRecurringJobPublisher
 
         await _context.SaveChangesAsync();
     }
+
+    private static bool IsThisDefinitionOnly(DbUpdateConcurrencyException ex, string jobName) =>
+        ex.Entries.Count > 0
+        && ex.Entries.All(x => x.Entity is RecurringJob definition && string.Equals(definition.Name, jobName, StringComparison.Ordinal));
 
     // Returns the time zone id to store: null for UTC.
     private static string? ValidateOptions(RecurringJobOptions options)
