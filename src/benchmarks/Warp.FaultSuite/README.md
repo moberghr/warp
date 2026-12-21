@@ -51,6 +51,10 @@ job itself never fails, so a finding never blocks a release.
 | `prefetch-kill-N` | SIGKILL of a loaded worker at prefetch N (0 or 8) | every job ends once; reports how many claimed jobs never started and how long they waited |
 | `prefetch-share-N` | none: two idle workers at prefetch N get a burst, then a trickle | every job ends once; reports jobs per worker and the longest claimed-but-not-started wait while the other worker had a free slot |
 | `prefetch-stop-N` | SIGTERM of a loaded worker at prefetch N | every job ends once; reports whether claimed jobs that never started ran while stopping, were handed back or were recovered, and how long until they ran |
+| `kill-fan-out` | SIGKILL of the server routing messages while its transaction holds the claimed messages (seen from outside: rows an open transaction is writing, and the lease holder) | each message gets one set of children (one job per handler), one Routed row, and ends once; MISSED unless every row being written was written again after the kill |
+| `kill-finalize` | SIGKILL of the server ending batches while its pass holds them | each batch ends once, consistent with its items, and releases its continuation once; MISSED as above |
+| `kill-activation` | SIGKILL of the server activating scheduled jobs while its pass holds them | another server takes the lease over; each job is activated once and ends once; the takeover time is reported |
+| `outbox` | an application process saving an order and enqueueing its job in one transaction is killed between the save and the commit; another has its commit's reply dropped | a job exists exactly when its order does, every journalled commit left both and every rollback neither |
 
 `kill-busy`, `pause-late`, `reply-lost`, `cut-completion` and `kill-after-complete` also run in single-worker
 mode under the name with `-single` appended (dispatcher off on every worker).
@@ -91,6 +95,10 @@ against staged ledgers on every provider. Hard invariants (any one fails the tri
   allows them (a graceful stop), and no cancellation rows
 - **L10** a job the fault could not reach ran exactly once, with one `Processing` row (one more per hand-back
   where the scenario allows them); an exact requeue or attempt count holds where the scenario sets one
+- **L11** a message or batch ended once, in its expected state, never terminal while a child of its own is not
+  (also looked for during scenario 9's run), its continuation released exactly when its outcome releases it
+- **L12** a message or batch has exactly its children: one job per handler and one Routed row for a message,
+  the item count and the continuation batches for a batch
 - **L13** `stats:requeued` and `stats:requeued-recovery` equal the recovery log rows
 - **L14** outcome stats never count more jobs than ended that way
 - **L15** the control trial is perfect, its success count included
