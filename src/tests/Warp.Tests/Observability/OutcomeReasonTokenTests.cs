@@ -55,6 +55,8 @@ public class OutcomeReasonTokenTests
         OutcomeReasonTokens.For(OutcomeReason.CircuitBreaker).ShouldBe("circuitbreaker");
         OutcomeReasonTokens.For(OutcomeReason.NonRetryable).ShouldBe("non-retryable");
         OutcomeReasonTokens.For(OutcomeReason.Cancelled).ShouldBe("cancelled");
+        OutcomeReasonTokens.For(OutcomeReason.RunAgain).ShouldBe("run-again");
+        OutcomeReasonTokens.For(OutcomeReason.RunAgainLimitReached).ShouldBe("run-again-limit");
     }
 
     [TimedFact]

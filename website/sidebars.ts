@@ -19,6 +19,7 @@ const sidebars: SidebarsConfig = {
       label: "Jobs & workflows",
       items: [
         "features/outbox-pattern",
+        "features/batches-and-continuations",
         "features/recurring-jobs",
         "features/sagas",
         "features/background-services",

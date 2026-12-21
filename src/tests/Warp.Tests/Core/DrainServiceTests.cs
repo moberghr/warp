@@ -216,19 +216,25 @@ public class DrainServiceTests
         await using var drain = new PinnedDrain(TimeSpan.FromMinutes(1));
         drain.Queue.TryAdd(1).ShouldBeTrue();
         var stopping = drain.StopAsync(CancellationToken.None);
-        await drain.FlushStarted.Task.WaitAsync(Xunit.TestContext.Current.CancellationToken);
+        var flushToken = await drain.FlushStarted.Task.WaitAsync(Xunit.TestContext.Current.CancellationToken);
 
         drain.DisposeWithoutStopping();
 
         try
         {
             await stopping.WaitAsync(TimeSpan.FromSeconds(3), CancellationToken.None);
+
+            // The drain gives up on the flush as soon as its token is cancelled, but the flush leaves its
+            // semaphore wait only after a hop to the thread pool (§2.22). Release before it has, and the release
+            // completes the very wait that was cancelled.
+            (await drain.FlushEnded.Task.WaitAsync(Xunit.TestContext.Current.CancellationToken)).ShouldBeFalse();
         }
         finally
         {
             drain.CanFinish.Release();
         }
 
+        flushToken.IsCancellationRequested.ShouldBeTrue();
         drain.Flushed.ShouldBeEmpty();
     }
 
@@ -242,6 +248,9 @@ public class DrainServiceTests
         public TaskCompletionSource<CancellationToken> FlushStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         public List<int> Flushed { get; } = [];
+
+        // True once a flush has added its batch, false once one has ended without doing so.
+        public TaskCompletionSource<bool> FlushEnded { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         protected override ChannelReader<int> Reader => Queue.Reader;
 
@@ -263,8 +272,17 @@ public class DrainServiceTests
         protected override async Task FlushAsync(List<int> batch, CancellationToken cancellationToken)
         {
             FlushStarted.TrySetResult(cancellationToken);
-            await CanFinish.WaitAsync(ignoresToken ? CancellationToken.None : cancellationToken);
-            Flushed.AddRange(batch);
+            var flushed = false;
+            try
+            {
+                await CanFinish.WaitAsync(ignoresToken ? CancellationToken.None : cancellationToken);
+                Flushed.AddRange(batch);
+                flushed = true;
+            }
+            finally
+            {
+                FlushEnded.TrySetResult(flushed);
+            }
         }
     }
 

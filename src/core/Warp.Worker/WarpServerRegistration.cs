@@ -9,6 +9,7 @@ using Warp.Core.Data;
 using Warp.Core.Data.Entities;
 using Warp.Core.Data.Queries;
 using Warp.Core.Enums;
+using Warp.Core.Services;
 
 namespace Warp.Worker;
 
@@ -173,6 +174,7 @@ internal sealed class WarpServerRegistration<TContext> : IHostedService
             await context.Set<Warp.Core.Data.Entities.WorkerGroup>()
                 .Where(x => x.ServerId == server.Id)
                 .ToListAsync(cancellationToken));
+        await DeleteRunningJobGaugeAsync(context, server.Id, cancellationToken);
         context.Set<Server>().Remove(server);
         await context.SaveChangesAsync(cancellationToken);
         context.ChangeTracker.Clear();
@@ -316,8 +318,22 @@ internal sealed class WarpServerRegistration<TContext> : IHostedService
             .Where(x => x.ServerId == server.Id)
             .ExecuteDeleteAsync(ct);
 
+        await DeleteRunningJobGaugeAsync(context, server.Id, ct);
+
         context.Set<Server>().Remove(server);
         await context.SaveChangesAsync(ct);
+    }
+
+    // The heartbeat's running-job gauge and the job types the server reported it cannot run (#558) go with the server
+    // row, on every path that removes it.
+    private static Task<int> DeleteRunningJobGaugeAsync(DbContext context, Guid serverId, CancellationToken ct)
+    {
+        var key = ServerGaugeKeys.RunningJobs(serverId);
+        var unhandled = ServerGaugeKeys.UnhandledTypes(serverId);
+
+        return context.Set<Statistic>()
+            .Where(x => x.Key == key || x.Key.StartsWith(unhandled))
+            .ExecuteDeleteAsync(ct);
     }
 
     // A server is an application instance (§8.23), so its registration records a deploy when it is the first instance

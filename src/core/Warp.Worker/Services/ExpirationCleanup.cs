@@ -292,10 +292,16 @@ internal sealed class ExpirationCleanup<TContext> : IServerTask
                 .Select(x => x.Id)
                 .FirstOrDefaultAsync(ct);
 
+            // A run still alive keeps its row whatever its age: the one-run check reads the definition's
+            // live runs from these rows (RecurringJobRuns), so trimming one would let a second run start.
             await _context.Set<RecurringJobLog>()
                 .Where(x => x.RecurringJobId == recurringJobId)
                 .Where(x => x.Id != lastRunId)
                 .Where(x => x.Id <= cutoffId)
+                .Where(x => x.Job == null
+                    || (x.Job.CurrentState != State.Enqueued
+                        && x.Job.CurrentState != State.Scheduled
+                        && x.Job.CurrentState != State.Processing))
                 .ExecuteDeleteAsync(ct);
         }
     }

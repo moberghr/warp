@@ -212,7 +212,7 @@ Optimistic concurrency on the `Version` column is a defense-in-depth backstop. A
 | You need… | Use |
 |---|---|
 | Run B after A finishes | Job continuation (`Enqueue(b, parentJobId: a.Id)`) |
-| Run N jobs in parallel, finalize when all done | `IBatchPublisher.StartNew` |
+| Run N jobs in parallel, finalize when all done | `IBatchPublisher.StartNew` + `ContinueBatchWith` ([Batches and continuations](/docs/features/batches-and-continuations)) |
 | Run a fixed deterministic sequence A → B → C | Job continuations (`parentJobId` chain). Sagas add mutex + state-row overhead with no benefit when you control all the timing. |
 | Run something on a cron schedule | `AddOrUpdateRecurringJob` |
 | Handle one event independently | Plain `IMessageHandler<T>` |

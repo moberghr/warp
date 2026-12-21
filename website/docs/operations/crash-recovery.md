@@ -55,6 +55,38 @@ The correction is only as fresh as the last heartbeat, so still keep server cloc
 
 **Not covered:** a process that only publishes stamps its own clock on the jobs it schedules. A future `ScheduleTime` from a skewed publisher is honoured as written.
 
+## Renamed or removed job types
+
+A job is stored with its type name. If a deploy renames or removes the type (or its handler class, for a routed
+message handler), the stored jobs of that type cannot run: a server that claims one fails it with `Unknown type`.
+
+So that this shows before a worker claims one, each server with a worker checks once, right after it starts. The
+check looks at the oldest waiting jobs: the oldest 5,000 of each state (`Enqueued`, `Scheduled`, `Awaiting`,
+`Processing`, and messages not yet routed), which is where jobs created before a deploy are. It keeps the jobs on
+the queues its worker groups drain, and the messages on any queue. It then reports each type it cannot run: a type
+that is not in the application, a type with no handler registered, or a routed job whose handler class is gone.
+When any state holds more jobs than the check reads, every count of that kind (jobs, or messages) reads "at least":
+jobs of a type may wait beyond the part it read. A handler class that still exists but
+is no longer registered is not reported. Jobs of other applications that
+share the database sit on queues this server does not drain, so they are not reported.
+
+- **Log:** one Warning listing each type with its job count.
+- **Dashboard:** a line at the top of the Dashboard page, naming each type, the server that cannot run it, its
+  version, and how many jobs it counted when it started. Each job type links to the list of its jobs; a message
+  type, a handler class and a name too long for the stored report are shown without a link.
+
+No job is changed. Each server counts once, at its own start, and the line is not updated afterwards: jobs deleted
+later still show until that server restarts, and the line goes when the server does.
+
+During a rolling deploy that renames a type, each new server reports it and the old servers report nothing, so the
+line reads "not handled by server *new-1*". The old servers still run these jobs, but a new server fails any it
+claims until the old jobs are drained or the deploy is finished.
+
+The check is seven small reads on the job table's listing index, at most 35,000 rows in all, whatever the size of
+the table: about 50 ms on PostgreSQL and 120 ms on SQL Server with 2,000,000 jobs. It runs off the startup path,
+and gives up after 30 seconds with a Debug log line. On SQL Server it reads uncommitted rows, so it never waits on
+a row a worker holds.
+
 ## Timeline Example
 
 ```

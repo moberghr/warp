@@ -80,7 +80,8 @@ public abstract class RecurringJobEdgeCaseTestsBase : IAsyncLifetime
     {
         // Arrange — insert 3 recurring jobs with past NextExecution, each with a completed next job
         var ctx = _fixture.CreateContext();
-        var pastTime = DateTime.UtcNow.AddMinutes(-5);
+        var clock = Warp.Tests.Helpers.RecurringTestTimes.Clock();
+        var pastTime = Warp.Tests.Helpers.RecurringTestTimes.Due(clock);
 
         for (var i = 0; i < 3; i++)
         {
@@ -120,7 +121,7 @@ public abstract class RecurringJobEdgeCaseTestsBase : IAsyncLifetime
 
         // Act
         var schedCtx = _fixture.CreateContext();
-        var result = await Warp.Tests.Helpers.TestTasks.CreateRecurringJobScheduler(schedCtx, TimeProvider.System).ScheduleRecurringJobsAsync(CancellationToken.None);
+        var result = await Warp.Tests.Helpers.TestTasks.CreateRecurringJobScheduler(schedCtx, clock).ScheduleRecurringJobsAsync(CancellationToken.None);
 
         // Assert
         result.Scheduled.ShouldBe(3);
@@ -132,7 +133,8 @@ public abstract class RecurringJobEdgeCaseTestsBase : IAsyncLifetime
         // Arrange
         var ctx = _fixture.CreateContext();
         var nextJobId = Guid.NewGuid();
-        var pastTime = DateTime.UtcNow.AddMinutes(-5);
+        var clock = Warp.Tests.Helpers.RecurringTestTimes.Clock();
+        var pastTime = Warp.Tests.Helpers.RecurringTestTimes.Due(clock);
 
         ctx.Set<Job>().Add(new Job
         {
@@ -167,14 +169,10 @@ public abstract class RecurringJobEdgeCaseTestsBase : IAsyncLifetime
 
         // Act
         var schedCtx = _fixture.CreateContext();
-        var beforeScheduler = DateTime.UtcNow;
-        await Warp.Tests.Helpers.TestTasks.CreateRecurringJobScheduler(schedCtx, TimeProvider.System).ScheduleRecurringJobsAsync(CancellationToken.None);
+        var beforeScheduler = clock.GetUtcNow().UtcDateTime;
+        await Warp.Tests.Helpers.TestTasks.CreateRecurringJobScheduler(schedCtx, clock).ScheduleRecurringJobsAsync(CancellationToken.None);
 
-        // Assert — NextExecution is computed from the scheduler's `now` via cron.GetNextOccurrence,
-        // which returns a strictly-future occurrence relative to that `now`. Compare against the
-        // time captured before invoking the scheduler — comparing against a fresh DateTime.UtcNow
-        // flakes when the scheduler runs just before a cron minute boundary (e.g. scheduler at
-        // 15:55:59.99x → NextExecution = 15:56:00.000 < fresh UtcNow at 15:56:00.0329).
+        // Assert — NextExecution is the cron's next occurrence after the scheduler's (fixed) now
         var readCtx = _fixture.CreateContext();
         var rj = await readCtx.Set<RecurringJob>().FirstAsync(r => r.Name == "next-exec-test", Xunit.TestContext.Current.CancellationToken);
         rj.NextExecution.ShouldNotBeNull();
@@ -187,7 +185,8 @@ public abstract class RecurringJobEdgeCaseTestsBase : IAsyncLifetime
         // Arrange
         var ctx = _fixture.CreateContext();
         var nextJobId = Guid.NewGuid();
-        var pastTime = DateTime.UtcNow.AddMinutes(-5);
+        var clock = Warp.Tests.Helpers.RecurringTestTimes.Clock();
+        var pastTime = Warp.Tests.Helpers.RecurringTestTimes.Due(clock);
 
         ctx.Set<Job>().Add(new Job
         {
@@ -222,7 +221,7 @@ public abstract class RecurringJobEdgeCaseTestsBase : IAsyncLifetime
 
         // Act
         var schedCtx = _fixture.CreateContext();
-        await Warp.Tests.Helpers.TestTasks.CreateRecurringJobScheduler(schedCtx, TimeProvider.System).ScheduleRecurringJobsAsync(CancellationToken.None);
+        await Warp.Tests.Helpers.TestTasks.CreateRecurringJobScheduler(schedCtx, clock).ScheduleRecurringJobsAsync(CancellationToken.None);
 
         // Assert — LastExecution should be set (was the previous NextExecution)
         var readCtx = _fixture.CreateContext();
@@ -337,7 +336,8 @@ public abstract class RecurringJobEdgeCaseTestsBase : IAsyncLifetime
     {
         // Arrange — one firing definition and one disabled one, both due
         var ctx = _fixture.CreateContext();
-        var dueAt = DateTime.UtcNow.AddMinutes(-5);
+        var clock = Warp.Tests.Helpers.RecurringTestTimes.Clock();
+        var dueAt = Warp.Tests.Helpers.RecurringTestTimes.Due(clock);
         ctx.Set<RecurringJob>().Add(new RecurringJob
         {
             Name = "message-enabled-test",
@@ -361,7 +361,7 @@ public abstract class RecurringJobEdgeCaseTestsBase : IAsyncLifetime
 
         // Act
         var schedCtx = _fixture.CreateContext();
-        var message = await Warp.Tests.Helpers.TestTasks.CreateRecurringJobScheduler(schedCtx, TimeProvider.System).ExecuteAsync(CancellationToken.None);
+        var message = await Warp.Tests.Helpers.TestTasks.CreateRecurringJobScheduler(schedCtx, clock).ExecuteAsync(CancellationToken.None);
 
         // Assert — the server-task history must not report the skipped definition as scheduled
         message.ShouldBe("Scheduled 1 recurring jobs, skipped 1 disabled");
@@ -456,7 +456,8 @@ public abstract class RecurringJobEdgeCaseTestsBase : IAsyncLifetime
         // Arrange — enabled recurring job (DisabledAt = null) with completed previous job
         var ctx = _fixture.CreateContext();
         var nextJobId = Guid.NewGuid();
-        var pastTime = DateTime.UtcNow.AddMinutes(-5);
+        var clock = Warp.Tests.Helpers.RecurringTestTimes.Clock();
+        var pastTime = Warp.Tests.Helpers.RecurringTestTimes.Due(clock);
 
         ctx.Set<Job>().Add(new Job
         {
@@ -494,7 +495,7 @@ public abstract class RecurringJobEdgeCaseTestsBase : IAsyncLifetime
 
         // Act
         var schedCtx = _fixture.CreateContext();
-        var result = await Warp.Tests.Helpers.TestTasks.CreateRecurringJobScheduler(schedCtx, TimeProvider.System).ScheduleRecurringJobsAsync(CancellationToken.None);
+        var result = await Warp.Tests.Helpers.TestTasks.CreateRecurringJobScheduler(schedCtx, clock).ScheduleRecurringJobsAsync(CancellationToken.None);
 
         // Assert — should create a real job
         result.Scheduled.ShouldBe(1);

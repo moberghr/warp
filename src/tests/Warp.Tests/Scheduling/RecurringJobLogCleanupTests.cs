@@ -197,6 +197,38 @@ public abstract class RecurringJobLogCleanupTestsBase : IAsyncLifetime
         after.Select(x => x.Id).ShouldBe(before.TakeLast(100).Select(x => x.Id));
     }
 
+    [TimedFact]
+    public async Task CleanupRecurringJobLogs_RunStillAliveBehindTheNewest100_KeepsItsRow()
+    {
+        // History from before the one-run check: an old run still processing behind 120 newer rows. Its
+        // row is what tells the scheduler and a trigger that a run is alive.
+        var ctx = _fixture.CreateContext();
+        var start = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        var recurringJob = new RecurringJob { Name = "long-run", Cron = "* * * * *", CreatedAt = start };
+        ctx.Set<RecurringJob>().Add(recurringJob);
+        await ctx.SaveChangesAsync(Xunit.TestContext.Current.CancellationToken);
+        var alive = new Warp.Core.Entities.Job { Id = Guid.NewGuid(), Kind = JobKind.Job, CurrentState = State.Processing, Type = "t", Message = "{}", CreateTime = start, ScheduleTime = start, Queue = "default" };
+        ctx.Set<Warp.Core.Entities.Job>().Add(alive);
+        ctx.Set<RecurringJobLog>().Add(new RecurringJobLog { RecurringJobId = recurringJob.Id, JobId = alive.Id, CreatedAt = start });
+        await ctx.SaveChangesAsync(Xunit.TestContext.Current.CancellationToken);
+        ctx.Set<RecurringJobLog>().AddRange(Enumerable.Range(1, 120).Select(x =>
+            new RecurringJobLog
+            {
+                RecurringJobId = recurringJob.Id,
+                FinalState = State.Completed,
+                CreatedAt = start.AddMinutes(x),
+            }));
+        await ctx.SaveChangesAsync(Xunit.TestContext.Current.CancellationToken);
+        var before = await ReadLogsAsync(recurringJob.Id);
+
+        await Warp.Tests.Helpers.TestTasks.CreateExpirationCleanup(_fixture.CreateContext(), TimeProvider.System)
+            .CleanupRecurringJobLogsAsync(Xunit.TestContext.Current.CancellationToken);
+
+        // The live run's row, beside the newest 100.
+        var after = await ReadLogsAsync(recurringJob.Id);
+        after.Select(x => x.Id).ShouldBe([before[0].Id, .. before.TakeLast(100).Select(x => x.Id)]);
+    }
+
     // One row per entry, oldest first; true = skipped.
     private async Task<int> SeedHistoryAsync(string name, IEnumerable<bool> skips)
     {

@@ -45,6 +45,8 @@ internal static class OutcomeReasonTokens
             OutcomeReason.CircuitBreaker => "circuitbreaker",
             OutcomeReason.NonRetryable => "non-retryable",
             OutcomeReason.Cancelled => "cancelled",
+            OutcomeReason.RunAgain => "run-again",
+            OutcomeReason.RunAgainLimitReached => "run-again-limit",
             _ => Unknown,
         };
 }

@@ -125,6 +125,72 @@ builder.Services.AddWarpServer<AppDbContext>(opt =>
 
 With `AddWarpServer` in `Program.cs`, also call `RemoveWarpHostedServices()` (above): a Warp server on SQLite needs a database file ([SQLite](sqlite.md)) and refuses to start on one in memory. Nothing executes jobs in this mode. Your context's interceptors, warnings configuration and retry strategy do not apply to Warp's reads and writes, as in production.
 
+## Tests that run one job: `IWarpJobRunner`
+
+When the test is about what one job does through Warp's pipeline (a handler's effect, what retry or a timeout makes of a failure, the job it publishes next), run that job, and only that job, from the test with `IWarpJobRunner` (namespace `Warp.Worker.Testing`, in `Warp.Worker`, registered by `AddWarpServer`). It needs no container: SQLite on a temporary file is enough.
+
+```csharp
+using Microsoft.Data.Sqlite;
+using Warp.Core.Testing;
+using Warp.Provider.Sqlite;
+using Warp.Worker.Testing;
+
+public sealed class InvoiceTests : IDisposable
+{
+    private readonly string _file = Path.Combine(Path.GetTempPath(), $"app-tests-{Guid.NewGuid():N}.db");
+    private readonly ServiceProvider _services;
+
+    public InvoiceTests()
+    {
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddDbContext<AppDbContext>(x => x.UseSqlite($"Data Source={_file}"));
+        services.AddWarpServer<AppDbContext>(opt => opt.UseSqlite());
+        services.RemoveWarpHostedServices(); // no workers, no server tasks: only the runner runs jobs
+        _services = services.BuildServiceProvider();
+
+        using var scope = _services.CreateScope();
+        scope.ServiceProvider.GetRequiredService<AppDbContext>().Database.EnsureCreated();
+    }
+
+    [Fact]
+    public async Task SendInvoice_Runs()
+    {
+        using (var scope = _services.CreateScope())
+        {
+            var publisher = scope.ServiceProvider.GetRequiredService<IPublisher>();
+            await publisher.Enqueue(new SendInvoice(42));
+            await publisher.SaveChangesAsync();
+        }
+
+        var outcome = await _services.GetRequiredService<IWarpJobRunner>().RunNextAsync<SendInvoice>();
+
+        outcome.State.ShouldBe(State.Completed);
+    }
+
+    public void Dispose()
+    {
+        _services.Dispose();
+        SqliteConnection.ClearAllPools();
+        File.Delete(_file);
+    }
+}
+```
+
+With `WebApplicationFactory`, call `RemoveWarpHostedServices()` in `ConfigureTestServices` as above, point the app's context at the file and its Warp provider at SQLite (see the configuration switch in the previous section), and take the runner from `factory.Services`.
+
+What one call does:
+
+- **It runs the oldest `Enqueued` job of that exact type** in a queue the server's worker groups drain, and no other job: a job the handler publishes stays queued for the test to look at or to run next.
+- **Once, through the real pipeline.** The job is claimed, run and finalized by the same worker code a running server uses: retry, timeout, concurrency, rate limit, circuit breaker, handler logs, counters. The call returns when the attempt's outcome is committed; nothing waits on a timer and nothing keeps running afterwards.
+- **It returns the attempt's outcome**, `JobRunOutcome(JobId, State)`. A failed attempt that retry puts back reads `Enqueued` (run it again with another call) or, with a retry delay, `Scheduled`: a scheduled job is not due and is not run, so the test sees the retry without waiting for it.
+- **Calls run one at a time**: a second call waits until the first has returned. Two jobs running at once need a real server.
+- **Cancelling the call cancels the job**, as the dashboard's Cancel does: the handler's token is cancelled at the job's next keep-alive (`CancellationCheckInterval`), the job ends `Failed` as cancelled, and the call throws `OperationCanceledException` once that is written. Before the job is claimed, cancelling changes nothing.
+- **No waiting job of that type throws** `InvalidOperationException`, with a message that lists the jobs of that type there are, by state and queue (a job not saved, one scheduled for later, one on a queue no worker drains).
+- **Server tasks do not run.** Routing a message to its handlers, releasing a batch's continuations and activating scheduled jobs are the server's work, not a worker's; for those, run the real server (below). `RunNextAsync` takes jobs (`IJob`), not messages.
+
+Keep Warp's hosted services removed while the runner is used: a server started in the same test would claim the same jobs.
+
 ## Tests that need jobs to run: a real database
 
 When the test is about what a job does once it runs (a handler's effect, a message's fan-out, retries, a mutex, a saga, a schedule), run the real server against a real database. Keep the app exactly as it is and point it at a container with [Testcontainers](https://dotnet.testcontainers.org/):

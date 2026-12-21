@@ -10,6 +10,7 @@ using Warp.Core.Enums;
 using Warp.Core.Events;
 using Warp.Core.Logging;
 using Warp.Core.Notifiers;
+using Warp.Core.Services;
 
 namespace Warp.Worker.Services;
 
@@ -30,6 +31,13 @@ namespace Warp.Worker.Services;
 /// on each beat: the offset corrects the <see cref="DatabaseClock"/> every server component reads, and past
 /// <c>ClockSkewWarningThreshold</c> it is reported once per excursion (Warning log + notification).
 /// </para>
+/// <para>
+/// On a server with a worker it also reports how many job handlers are running now (#560), from the worker groups'
+/// running-job monitors, as the gauge <see cref="ServerGaugeKeys.RunningJobs"/>: written after the heartbeat
+/// statement on every beat (one small statement per server per beat, as the server row itself), and nothing on the
+/// job's path writes for it. The dashboard sums it beside the job table's <c>Processing</c> count, which also
+/// holds finished jobs waiting for their completion batch and prefetched jobs no worker has started.
+/// </para>
 /// </summary>
 internal sealed class Heartbeat<TContext> : IServerTask
     where TContext : DbContext
@@ -43,6 +51,7 @@ internal sealed class Heartbeat<TContext> : IServerTask
     private readonly ServerTaskSignals<TContext> _signals;
     private readonly HeartbeatLeaseTracker _leaseTracker;
     private readonly ClockSkewState _skew;
+    private readonly RunningJobMonitorRegistry _monitors;
     private readonly WarpNotifierDispatcher _notifier;
     private readonly ILogger<Heartbeat<TContext>> _logger;
 
@@ -56,10 +65,12 @@ internal sealed class Heartbeat<TContext> : IServerTask
         ServerTaskSignals<TContext> signals,
         HeartbeatLeaseTracker leaseTracker,
         ClockSkewState skew,
+        RunningJobMonitorRegistry monitors,
         WarpNotifierDispatcher notifier,
         ILogger<Heartbeat<TContext>> logger)
     {
         _skew = skew;
+        _monitors = monitors;
         _notifier = notifier;
         _logger = logger;
         _context = serverContext.Context;
@@ -132,7 +143,56 @@ internal sealed class Heartbeat<TContext> : IServerTask
             _signals.PublishBackgroundServiceLeaseLost(lost);
         }
 
+        // Last: the heartbeat runs outside a transaction, so a failure here never undoes the beat above.
+        await ReportRunningJobsAsync(ct);
+
         return null;
+    }
+
+    private async Task ReportRunningJobsAsync(CancellationToken ct)
+    {
+        // Every server writes it, one without a worker too (no monitor: 0), so a row an earlier process with the same
+        // ServerId left behind is overwritten at the first beat. Written on every beat, never cached: two passes for one server can overlap, and a cached "already written"
+        // let a pass that wrote last with an older count leave it stored for good. Now a late writer is wrong only
+        // until the next beat, which is the freshness the dashboard states. The gauge is a reading for the dashboard,
+        // so a write that fails must never fail the beat above (pause state, leases, the server's own liveness).
+        try
+        {
+            await WriteGaugeAsync(ServerGaugeKeys.RunningJobs(_configuration.ServerId), _monitors.RunningJobCount, ct);
+        }
+        catch (Exception e) when (!ct.IsCancellationRequested)
+        {
+            // Nothing a failed save added may stay tracked on this scope's context.
+            _context.ChangeTracker.Clear();
+            _logger.LogWarning(e, "Could not write this server's running-job count for the dashboard; it is written again at the next heartbeat");
+        }
+    }
+
+    // Update, else insert. Two overlapping passes can both find no row: the second insert then fails on the key. The
+    // row is this server's own reading, written by the other pass, so that is not an error; any other failure is thrown.
+    private async Task WriteGaugeAsync(string key, int running, CancellationToken ct)
+    {
+        var updated = await _context.Set<Statistic>()
+            .Where(x => x.Key == key)
+            .ExecuteUpdateAsync(x => x.SetProperty(y => y.Value, running), ct);
+        if (updated > 0)
+        {
+            return;
+        }
+
+        _context.Set<Statistic>().Add(new Statistic { Key = key, Value = running });
+        try
+        {
+            await _context.SaveChangesAsync(ct);
+        }
+        catch (DbUpdateException)
+        {
+            _context.ChangeTracker.Clear();
+            if (!await _context.Set<Statistic>().AnyAsync(x => x.Key == key, ct))
+            {
+                throw;
+            }
+        }
     }
 
     private async Task ReportSkewAsync(TimeSpan offset)

@@ -13,7 +13,7 @@ work start fast and show up on the ops screen in real time.
 |---|---|---|
 | [Recurring jobs](#recurring-jobs) | Nightly Stockroom stock import, abandoned-cart sweep every 15 minutes | [Recurring Jobs](../features/recurring-jobs.md) |
 | [Background services](#background-services) | One ShipIt tracking poller across all `shop-worker` replicas | [Background Services](../features/background-services.md) |
-| [Batches](#batches) | Monthly sales report: one job per region, then a merge | [Jobs: Batches](../patterns/jobs.md#batches) |
+| [Batches](#batches) | Monthly sales report: one job per region, then a merge | [Batches and continuations](../features/batches-and-continuations.md) |
 | [DB push](#db-push) | The payment job starts as soon as checkout commits | [DB Push](../features/db-push.md) |
 | [Dashboard push](#dashboard-push) | The ops screen updates live | [Dashboard Push](../features/dashboard-push.md) |
 
@@ -205,7 +205,8 @@ public sealed class StartMonthlySalesReportHandler(IBatchPublisher batches, Time
 await recurring.AddOrUpdateRecurringJob(new StartMonthlySalesReport(), "monthly-sales-report", "0 3 1 * *");
 ```
 
-The default `ContinuationOptions.OnlyOnSucceeded` is what finance wants: no report from partial data.
+The default `ContinuationOptions.OnlyOnSucceeded` is what finance wants: no report from partial data. See
+[Batches and continuations](../features/batches-and-continuations.md#continuationoptions) for both options.
 
 ### Test scenario
 

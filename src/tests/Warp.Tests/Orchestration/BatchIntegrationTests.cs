@@ -5,6 +5,7 @@ using Warp.Core.Entities;
 using Warp.Core.Enums;
 using Warp.Core.Helper;
 using Warp.Core.Retry;
+using Warp.Core.Services;
 using Warp.Tests.Fixtures;
 using Warp.Tests.TestData.Handlers;
 
@@ -262,5 +263,43 @@ public abstract class BatchIntegrationTestsBase : IntegrationTestBase
             .Where(j => j.ParentJobId == batchId && j.Kind == JobKind.Job)
             .ToListAsync(Xunit.TestContext.Current.CancellationToken);
         childJobs.ShouldAllBe(j => j.CurrentState == State.Failed);
+    }
+
+    // CancelBatch deletes the batch's waiting continuation along with its jobs, so under either option nothing
+    // downstream of a cancelled batch runs (#562). OnAnyFinishedState still ends the batch Completed, and would
+    // release a continuation that was still Awaiting: here there is none left to release. The batch's jobs sit on
+    // a queue no worker serves, so the cancel always comes before the batch could finish by itself.
+    [TimedTheory]
+    [InlineData(ContinuationOptions.OnlyOnSucceeded, State.Deleted)]
+    [InlineData(ContinuationOptions.OnAnyFinishedState, State.Completed)]
+    public async Task CancelBatch_WithAWaitingContinuationBatch_DeletesTheContinuationAndItNeverRuns(ContinuationOptions options, State batchEndsAs)
+    {
+        var ct = Xunit.TestContext.Current.CancellationToken;
+        await using var server = await WarpTestServer.StartAsync(Fixture);
+        var batchPublisher = server.CreateBatchPublisher();
+
+        var batchId = await batchPublisher.StartNew(new List<UnitRequest> { new(), new() }, options: options, queue: "unserved");
+        var continuationId = await batchPublisher.ContinueBatchWith(new List<UnitRequest> { new(), new() }, batchId);
+        await batchPublisher.SaveChangesAsync(ct);
+
+        await server.CreateCommandService().CancelBatch(batchId);
+
+        // The pass that ends the batch also looks at what waits on it, in the same transaction.
+        await server.WaitForJobState(batchId, batchEndsAs);
+
+        var ctx = Fixture.CreateContext();
+        var continuation = await ctx.Set<Job>()
+            .Where(j => j.Id == continuationId || j.ParentJobId == continuationId)
+            .Select(j => new { j.Id, j.CurrentState })
+            .ToListAsync(ct);
+        continuation.Count.ShouldBe(3);
+        continuation.ShouldAllBe(j => j.CurrentState == State.Deleted);
+
+        var continuationIds = continuation.ConvertAll(j => j.Id);
+        var ran = await ctx.Set<JobLog>()
+            .Where(l => continuationIds.Contains(l.JobId))
+            .Where(l => l.EventType == JobLogEventTypes.Processing)
+            .CountAsync(ct);
+        ran.ShouldBe(0);
     }
 }

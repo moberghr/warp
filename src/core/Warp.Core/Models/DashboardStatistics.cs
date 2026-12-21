@@ -22,6 +22,17 @@ public sealed class DashboardStatistics
 
     public int Servers { get; set; }
 
+    /// <summary>
+    /// How many jobs a worker is executing now, its pipeline included (a job held by a behaviour before its handler
+    /// is called counts, even when it is then put back without the handler running), summed over the servers' last
+    /// heartbeats (#560); null while no server reports it. <see cref="Processing"/> counts the job table's rows, which also holds, for a moment, finished jobs
+    /// waiting for their worker group's completion batch and prefetched jobs no worker has started, so it can be higher
+    /// than the number of workers; this cannot. A change is stored at the server's next heartbeat
+    /// (<c>HealthCheckInterval</c>, 5 s by default), so a reader of this value sees it up to that long late, plus
+    /// however often it reads.
+    /// </summary>
+    public int? RunningJobs { get; set; }
+
     public int Awaiting { get; set; }
 
     public int Deleted { get; set; }
@@ -69,4 +80,10 @@ public sealed class DashboardStatistics
     public int MessagesFailed { get; set; }
 
     public string? DatabaseConnection { get; set; }
+
+    /// <summary>
+    /// Job types the registered servers found unfinished jobs of at their start and cannot run (#558), by type; empty
+    /// when none. Each server counted once, when it started: the counts are not kept up to date.
+    /// </summary>
+    public List<UnhandledJobTypeModel> UnhandledJobTypes { get; set; } = [];
 }

@@ -158,6 +158,22 @@ public abstract class CompletionBatchTestsBase : IAsyncLifetime
     // stamps on the inserted row, and a worker of its own.
     private static JobRunOwner OwnerOf(Job job) => JobRunOwner.Of(job, Guid.NewGuid());
 
+    // A copy of the claimed row as one run of it holds it: what the worker of that run finalizes.
+    private static Job RunOf(Job row, Guid runId) => new()
+    {
+        Id = row.Id,
+        Kind = row.Kind,
+        CurrentState = State.Processing,
+        Type = row.Type,
+        Message = row.Message,
+        CreateTime = row.CreateTime,
+        ScheduleTime = row.ScheduleTime,
+        Queue = row.Queue,
+        CurrentWorkerId = row.CurrentWorkerId,
+        LastKeepAlive = row.LastKeepAlive,
+        RunId = runId,
+    };
+
     // A completion for a job with no row.
     private static PendingCompletion Phantom()
     {
@@ -264,6 +280,67 @@ public abstract class CompletionBatchTestsBase : IAsyncLifetime
         counted.ContainsKey("stats:requeued").ShouldBe(!cancelled);
     }
 
+    // A job taken back by StaleJobRecovery and claimed again by the same group can have both runs' completions in
+    // one flush. Only the run that holds the row is written; the other writes no log row and counts nothing. One
+    // statement carried both once, and since it returns job ids and inserts log rows by job id, the job got two
+    // Completed rows and stats:succeeded one too many. Each order, since either run may be buffered first.
+    [TimedTheory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task FlushAsync_TwoRunsOfOneJob_WritesAndCountsOnlyTheRunThatHoldsTheRow(bool staleFirst)
+    {
+        // Arrange
+        var ct = Xunit.TestContext.Current.CancellationToken;
+        var row = await InsertProcessingJob();
+        var heldBy = Guid.NewGuid();
+        await _fixture.CreateContext().Set<Job>()
+            .Where(x => x.Id == row.Id)
+            .ExecuteUpdateAsync(x => x.SetProperty(p => p.RunId, heldBy), ct);
+        var other = await InsertProcessingJob();
+
+        var statements = new List<Guid[]>();
+        Task<IReadOnlyCollection<Guid>> Record(DbContext context, IReadOnlyList<Job> jobs, IReadOnlyList<JobRunOwner> owners, IReadOnlyList<JobLog> logs, CancellationToken token)
+        {
+            statements.Add([.. jobs.Select(x => x.Id)]);
+
+            return CompleteJobs(context, jobs, owners, logs, token);
+        }
+
+        var batch = new CompletionBatch(CreateScopeFactory(), _time, NullLogger.Instance, NoDeadlocks, batchSize: 50, flushInterval: TimeSpan.FromMinutes(5), _counterBuffer, Record);
+        var stale = MakeEntry(RunOf(row, Guid.NewGuid()));
+        var fresh = MakeEntry(RunOf(row, heldBy));
+        batch.Add(staleFirst ? stale : fresh);
+        batch.Add(MakeEntry(other));
+        batch.Add(staleFirst ? fresh : stale);
+
+        // Act
+        await batch.FlushAsync();
+
+        // Assert
+        await using var context = _fixture.CreateContext();
+        var written = await context.Set<Job>()
+            .AsNoTracking()
+            .Where(x => x.Id == row.Id)
+            .SingleAsync(ct);
+        written.CurrentState.ShouldBe(State.Completed);
+        written.RunId.ShouldBeNull();
+
+        var events = await context.Set<JobLog>()
+            .AsNoTracking()
+            .Where(x => x.JobId == row.Id)
+            .Select(x => x.EventType)
+            .ToListAsync(ct);
+        events.ShouldBe(["Completed"]);
+
+        var counted = _counterBuffer.Drain().ToDictionary(x => x.Key, x => x.Value, StringComparer.Ordinal);
+        counted["stats:succeeded"].ShouldBe(2, "the run that held the row and the other job; never the stale run");
+
+        // The other job went with the first of the two runs, the second run in a statement of its own.
+        statements.Count.ShouldBe(2);
+        statements[0].ShouldBe([row.Id, other.Id], ignoreOrder: true);
+        statements[1].ShouldBe([row.Id]);
+    }
+
     [TimedFact]
     public async Task SlotReleased_GroupIdleButTheNextJobClaimedBeforeTheWorkerSaysSo_WritesTheCompletion()
     {
@@ -334,6 +411,31 @@ public abstract class CompletionBatchTestsBase : IAsyncLifetime
         (await recorder.Written.WaitAsync(TimeSpan.FromSeconds(5), Xunit.TestContext.Current.CancellationToken)).ShouldBeTrue("the idle group's buffer was never written");
         await flusher.StopAsync(Xunit.TestContext.Current.CancellationToken);
         recorder.Phases.ShouldBe(["idle"]);
+    }
+
+    [TimedFact]
+    public async Task Dispose_AfterStopWithACompletionTimerPending_EndsTheTimer()
+    {
+        // The buffer's interval timer is left pending once the final flush has taken its buffer; on a clock that never
+        // moves it would hold the flusher for good. Disposing the flusher ends it.
+        var time = new LiveTimerCountingTimeProvider(_time.GetUtcNow());
+        var batch = new CompletionBatch(CreateScopeFactory(), time, NullLogger.Instance, NoDeadlocks, batchSize: 50, flushInterval: TimeSpan.FromMilliseconds(100), _counterBuffer, CompleteJobs);
+        using var availability = new DispatcherWorkerAvailability(workerCount: 1, prefetchCount: 0);
+        var flusher = new CompletionFlusher<TestContext>(batch, availability, time, new ServerTaskSignals<TestContext>(), new NullNotificationTransport(), NullLogger.Instance, DispatcherDiagnostics.GroupTag(Guid.Empty));
+        flusher.Start();
+        var job = await InsertProcessingJob();
+        availability.Reserve(1);
+        availability.ClaimEnded(drained: false);
+        await flusher.AddAsync(MakeEntry(job));
+        flusher.SlotReleased(availability.Release());
+        time.LiveTimers.ShouldBe(1, "the buffer did not start its interval timer");
+        await flusher.StopAsync(Xunit.TestContext.Current.CancellationToken);
+
+        // Act
+        flusher.Dispose();
+
+        // Assert
+        time.LiveTimers.ShouldBe(0);
     }
 
     [TimedFact]
@@ -890,6 +992,62 @@ public abstract class CompletionBatchTestsBase : IAsyncLifetime
         batch.Count.ShouldBe(0);
     }
 
+    // A completion the database refuses for a reason that will repeat is not left Processing: StaleJobRecovery would
+    // requeue it, the job would run again and its write fail again, without end. It is written Failed, as the single
+    // worker's failure arm ends it, and its neighbours complete. The Failed row names the failure's exception type
+    // only, never its message.
+    [TimedFact]
+    public async Task FlushAsync_ACompletionTheDatabaseRefusesForGood_IsWrittenFailedAndIsNotRecovered()
+    {
+        // Arrange
+        var ct = Xunit.TestContext.Current.CancellationToken;
+        var refused = await InsertProcessingJob();
+        var before = await InsertProcessingJob();
+        var after = await InsertProcessingJob();
+        Task<IReadOnlyCollection<Guid>> Refusing(DbContext context, IReadOnlyList<Job> jobs, IReadOnlyList<JobRunOwner> owners, IReadOnlyList<JobLog> logs, CancellationToken token) =>
+            jobs.Any(x => x.Id == refused.Id && x.CurrentState == State.Completed)
+                ? throw new DbUpdateException("Injected: the database refused the value 'secret' in this job's completion")
+                : CompleteJobs(context, jobs, owners, logs, token);
+
+        var batch = new CompletionBatch(CreateScopeFactory(), _time, NullLogger.Instance, NoDeadlocks, batchSize: 10, flushInterval: TimeSpan.FromMinutes(5), _counterBuffer, Refusing);
+        batch.Add(MakeEntry(before));
+        batch.Add(MakeEntry(refused));
+        batch.Add(MakeEntry(after));
+
+        // Act
+        await batch.FlushAsync();
+
+        // Assert: recovery, long past the claim's keep-alive, finds nothing to take back.
+        var recovered = await TestTasks
+            .CreateStaleJobRecovery(_fixture.CreateContext(), TimeProvider.System, TimeSpan.FromMinutes(5))
+            .RecoverStaleJobsAsync(ct);
+        recovered.Total.ShouldBe(0);
+
+        await using var context = _fixture.CreateContext();
+        var jobs = await context.Set<Job>()
+            .AsNoTracking()
+            .ToDictionaryAsync(x => x.Id, ct);
+        jobs[before.Id].CurrentState.ShouldBe(State.Completed);
+        jobs[after.Id].CurrentState.ShouldBe(State.Completed);
+        jobs[refused.Id].CurrentState.ShouldBe(State.Failed);
+        jobs[refused.Id].ExpireAt.ShouldBeNull("a failed job never expires (rule 8.2)");
+        jobs[refused.Id].RunId.ShouldBeNull();
+        jobs[refused.Id].CurrentWorkerId.ShouldBeNull();
+
+        var logs = await context.Set<JobLog>()
+            .AsNoTracking()
+            .Where(x => x.JobId == refused.Id)
+            .ToListAsync(ct);
+        logs.Select(x => x.EventType).ShouldBe(["Failed"]);
+        logs[0].Message.ShouldContain(nameof(DbUpdateException));
+        logs[0].Message.ShouldNotContain("secret");
+        logs[0].Exception.ShouldBeNull();
+
+        var counted = _counterBuffer.Drain().ToDictionary(x => x.Key, x => x.Value, StringComparer.Ordinal);
+        counted["stats:succeeded"].ShouldBe(2);
+        counted["stats:failed"].ShouldBe(1);
+    }
+
     [TimedFact]
     public async Task FlushAsync_WithSinglePoisonInLargerBatch_CommitsAllGoodEntries()
     {
@@ -1070,9 +1228,11 @@ public abstract class CompletionBatchTestsBase : IAsyncLifetime
         await batch.FlushAsync();
         await TestTasks.FlushCountersAsync(_counterBuffer, _fixture.CreateContext());
 
-        // Assert — first throw reported transient (retry), second throw reported
-        // non-transient (drop into the DbUpdateException catch → log + drop poison).
-        classifier.CallCount.ShouldBe(2);
+        // Assert — first throw reported transient (retry), second throw reported non-transient (into the
+        // DbUpdateException catch). Then once more to decide the isolated entry's ending (non-transient: written
+        // Failed, rule 6.13), and once on that write's own throw (FailingOn refuses the job in any state), after
+        // which the poison is dropped.
+        classifier.CallCount.ShouldBe(4);
 
         var ctx = _fixture.CreateContext();
         (await ctx.Set<Job>().AnyAsync(x => x.Id == phantomJob.Id, Xunit.TestContext.Current.CancellationToken))
@@ -1197,6 +1357,49 @@ public abstract class CompletionBatchTestsBase : IAsyncLifetime
         await TestTasks.FlushCountersAsync(_counterBuffer, _fixture.CreateContext());
         var persisted = await _fixture.CreateContext().Set<Job>().FirstAsync(x => x.Id == job.Id, Xunit.TestContext.Current.CancellationToken);
         persisted.CurrentState.ShouldBe(State.Completed);
+    }
+
+    // A fake clock that counts the timers started on it and not yet disposed.
+    private sealed class LiveTimerCountingTimeProvider(DateTimeOffset start) : FakeTimeProvider(start)
+    {
+        private int _live;
+
+        public int LiveTimers => Volatile.Read(ref _live);
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            Interlocked.Increment(ref _live);
+
+            return new CountedTimer(base.CreateTimer(callback, state, dueTime, period), this);
+        }
+
+        private sealed class CountedTimer(ITimer inner, LiveTimerCountingTimeProvider owner) : ITimer
+        {
+            private int _disposed;
+
+            public bool Change(TimeSpan dueTime, TimeSpan period) => inner.Change(dueTime, period);
+
+            public void Dispose()
+            {
+                Ended();
+                inner.Dispose();
+            }
+
+            public ValueTask DisposeAsync()
+            {
+                Ended();
+
+                return inner.DisposeAsync();
+            }
+
+            private void Ended()
+            {
+                if (Interlocked.Exchange(ref _disposed, 1) == 0)
+                {
+                    Interlocked.Decrement(ref owner._live);
+                }
+            }
+        }
     }
 }
 

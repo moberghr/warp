@@ -1,8 +1,9 @@
-import { describe, it, expect, beforeAll, beforeEach } from 'vitest';
+import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from 'vitest';
 import { act, render, screen, within, fireEvent, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter, Routes, Route } from 'react-router-dom';
-import type { AxiosResponse } from 'axios';
+import { AxiosError, type AxiosAdapter, type AxiosResponse, type InternalAxiosRequestConfig } from 'axios';
+import { toast } from 'sonner';
 import api from '@/api/client';
 import { createDemoAdapter } from '@/demo/adapter';
 import * as data from '@/demo/data';
@@ -74,7 +75,42 @@ function encode(name: string) {
   return btoa(name).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
 
+const inProgress = 'A run of this recurring job is still in progress.';
+
+// The demo data, except that every trigger is refused the way the server refuses one while a run is alive.
+const refusingTriggers = (): AxiosAdapter => {
+  const demo = createDemoAdapter(false);
+
+  return (config: InternalAxiosRequestConfig) => {
+    if (config.method === 'post' && /\/trigger$/.test(config.url ?? '')) {
+      const response = { status: 409, statusText: 'Conflict', headers: {}, config, data: { status: 409, detail: inProgress } } as AxiosResponse;
+
+      return Promise.reject(new AxiosError('Request failed with status code 409', 'ERR_BAD_REQUEST', config, null, response));
+    }
+
+    return demo(config);
+  };
+};
+
 describe('recurring list', () => {
+  afterEach(() => {
+    api.defaults.adapter = createDemoAdapter(false);
+    vi.restoreAllMocks();
+  });
+
+  it('shows the server\'s reason when a trigger is refused while a run is in progress, and keeps the button', async () => {
+    const error = vi.spyOn(toast, 'error').mockImplementation(() => 0);
+    api.defaults.adapter = refusingTriggers();
+    renderAt('/recurring');
+
+    const row = await rowFor('Morning Briefing');
+    fireEvent.click(within(row).getByRole('button', { name: 'Trigger' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Trigger' }));
+
+    await waitFor(() => expect(error).toHaveBeenCalledWith(inProgress));
+    expect((within(row).getByRole('button', { name: 'Trigger' }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
   // #475: the page used to be a bare "Loading..." line until the list answered.
   it('keeps its columns and shows skeleton rows while the list loads', async () => {
     const { container } = renderAt('/recurring');
@@ -175,6 +211,30 @@ describe('recurring list', () => {
 
     hover(within(row).getByText('Every 15 minutes'));
     expect(await screen.findByText('*/15 * * * *')).toBeTruthy();
+  });
+
+  it('names the time zone in the reading, with the end in the hint', async () => {
+    renderAt('/recurring');
+
+    const row = await rowFor('Morning Briefing');
+    const reading = within(row).getByText('At 09:00 AM, Monday through Friday (Europe/Zagreb)');
+
+    hover(reading);
+    expect(await screen.findByText(/^Ends: until \d{4}-\d{2}-\d{2} \d{2}:\d{2}$/)).toBeTruthy();
+  });
+
+  it('a definition that reached its run limit reads Ended, with the reason on hover', async () => {
+    renderAt('/recurring');
+
+    const row = await rowFor('Migration Backfill');
+    const next = cell(row, CellIndex.nextExecution);
+
+    expect(within(next).getByText('Ended')).toBeTruthy();
+    expect(within(row).getAllByText('Ended')).toHaveLength(2);
+    expect(within(row).queryByText('Enabled')).toBeNull();
+
+    hover(within(next).getByText('Ended'));
+    expect((await screen.findAllByText('Ended after 3 of 3 runs')).length).toBeGreaterThan(0);
   });
 
   it('the column header switches which half is shown, and the header names it', async () => {
@@ -351,6 +411,23 @@ describe('recurring detail', () => {
     return Array.from(table.querySelectorAll('tbody tr')) as HTMLElement[];
   };
 
+  afterEach(() => {
+    api.defaults.adapter = createDemoAdapter(false);
+    vi.restoreAllMocks();
+  });
+
+  it('shows the server\'s reason when a trigger is refused while a run is in progress', async () => {
+    const error = vi.spyOn(toast, 'error').mockImplementation(() => 0);
+    api.defaults.adapter = refusingTriggers();
+    renderAt(`/recurring/${encode('Morning Briefing')}`);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Trigger' }));
+    fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Trigger' }));
+
+    await waitFor(() => expect(error).toHaveBeenCalledWith(inProgress));
+    expect((screen.getByRole('button', { name: 'Trigger' }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
   it('reports a definition only ever triggered manually the way the list does', async () => {
     renderAt(`/recurring/${encode('Nightly Summary')}`);
 
@@ -397,5 +474,30 @@ describe('recurring detail', () => {
 
     // Created / Updated / Last Execution / the Disabled badge — all to the minute, no seconds.
     expect(screen.getAllByText(minuteShape).length).toBeGreaterThanOrEqual(3);
+  });
+
+  it('shows the time zone and the end', async () => {
+    renderAt(`/recurring/${encode('Morning Briefing')}`);
+
+    expect(await screen.findByText('At 09:00 AM, Monday through Friday (Europe/Zagreb)')).toBeTruthy();
+    expect(screen.getByText(/^Time zone:/).parentElement?.textContent).toBe('Time zone: Europe/Zagreb');
+    expect(screen.getByText(/^Ends:/).parentElement?.textContent).toMatch(/^Ends: until \d{4}-\d{2}-\d{2} \d{2}:\d{2}$/);
+    expect(screen.getByText(/^Scheduled runs:/).parentElement?.textContent).toBe('Scheduled runs: 14');
+  });
+
+  it('a definition registered without options reads UTC, with no end', async () => {
+    renderAt(`/recurring/${encode('Email Digest')}`);
+
+    expect(await screen.findByText('At 06:00 PM, Monday through Friday')).toBeTruthy();
+    expect(screen.getByText(/^Time zone:/).parentElement?.textContent).toBe('Time zone: UTC');
+    expect(screen.queryByText(/^Ends:/)).toBeNull();
+  });
+
+  it('an ended definition says why in place of its next execution', async () => {
+    renderAt(`/recurring/${encode('Migration Backfill')}`);
+
+    expect(await screen.findByText(/^Next Execution:/)).toBeTruthy();
+    expect(screen.getByText(/^Next Execution:/).parentElement?.textContent).toBe('Next Execution: Ended after 3 of 3 runs');
+    expect(screen.getByText('Ended')).toBeTruthy();
   });
 });

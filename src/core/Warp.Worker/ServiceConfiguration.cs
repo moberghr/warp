@@ -16,6 +16,7 @@ using Warp.Core.Services;
 using Warp.Core.Webhooks;
 using Warp.Worker.BackgroundServices;
 using Warp.Worker.Services;
+using Warp.Worker.Testing;
 
 namespace Warp.Worker;
 
@@ -221,6 +222,10 @@ public static class ServiceConfiguration
         // Applies the public-address guard to the warp-webhooks handler once the host has started, so a replaced host
         // handler is reported at startup. Only where attempts run.
         services.AddHostedService<WebhookClientStartupCheck>();
+
+        // Reports the job types this server has unfinished jobs of and cannot run (#558), once, after registration.
+        services.TryAddSingleton<UnhandledJobTypeCheck>();
+        services.AddHostedService<UnhandledJobTypeStartupCheck<TContext>>();
         services.AddScoped<IServerTask, BacklogSampler<TContext>>();
         services.AddScoped<IServerTask, RecurringJobScheduler<TContext>>();
         services.AddScoped<IServerTask, ScheduledJobActivation<TContext>>();
@@ -231,8 +236,6 @@ public static class ServiceConfiguration
         services.AddScoped<IServerTask, Orchestrator<TContext>>();
         services.AddScoped<IServerTask, MessageRouter<TContext>>();
 
-        // The worker hosts add each group's running-job monitor here; the idle collection reads it.
-        services.AddSingleton<RunningJobMonitorRegistry>();
         if (collectWhenIdle)
         {
             services.TryAddSingleton<IHeapCollector, HeapCollector>();
@@ -246,6 +249,9 @@ public static class ServiceConfiguration
         // ServerRegistrationState is populated before either host's StartAsync runs.
         services.AddHostedService<WarpDispatcherHost<TContext>>();
         services.AddHostedService<WarpSingleWorkerHost<TContext>>();
+
+        // For an application's tests: runs one job when asked, on a worker group of its own; idle otherwise.
+        services.TryAddSingleton<IWarpJobRunner, WarpJobRunner<TContext>>();
 
         return services;
     }
@@ -330,6 +336,10 @@ public static class ServiceConfiguration
         // is in place by the time we get here — no duplicate needed.
         services.AddSingleton<ProcessCpuTracker>();
         services.AddSingleton<HeartbeatLeaseTracker>();
+
+        // The worker hosts add each group's running-job monitor here; the idle collection and the heartbeat read it.
+        // On every server, so the heartbeat resolves it: a server without a worker has no monitor in it.
+        services.AddSingleton<RunningJobMonitorRegistry>();
 
         // Marks this process as a server (§multi-app observability). Its only consumer is the
         // Core-side ApplicationHeartbeatHost, which self-inerts when any IWarpServerPresence is
