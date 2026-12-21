@@ -15,52 +15,45 @@ public abstract class GracefulShutdownOrderingTestsBase : IntegrationTestBase
     }
 
     /// <summary>
-    /// Pin user code with a barrier. Cancel the host. Assert that the instance row is deleted
-    /// before (or while) ExecuteAsync is still blocked, then release the barrier so the host
-    /// can finish shutting down cleanly within the timeout.
+    /// Pin user code with a service that ignores its stopping token, so the host's stop cannot get past
+    /// <c>ExecuteAsync</c> until the test releases it. Start the stop and assert the instance row is deleted
+    /// while <c>ExecuteAsync</c> is still running; then release so the host finishes stopping.
     /// </summary>
     [TimedFact(15_000)]
     public async Task Shutdown_LeaseDeletedBeforeWaitingOnExecuteAsync()
     {
-        var barrier = new BackgroundServiceBarrierSignal();
+        var barrier = new TokenIgnoringBarrierSignal();
 
         var server = await WarpTestServer.StartAsync(
             Fixture,
-            configure: cfg => cfg.AddBackgroundService<BarrierPinnedService>(),
+            configure: cfg => cfg.AddBackgroundService<TokenIgnoringPinnedService>(),
             configureServices: services => services.AddSingleton(barrier));
 
-        // Wait for service to enter ExecuteAsync.
         var reached = await barrier.Running.WaitAsync(
             TimeSpan.FromSeconds(8),
             Xunit.TestContext.Current.CancellationToken);
-        reached.ShouldBeTrue("BarrierPinnedService must reach ExecuteAsync");
+        reached.ShouldBeTrue("TokenIgnoringPinnedService must reach ExecuteAsync");
 
-        // Initiate host shutdown — don't await yet. The fire-and-forget DELETE in
-        // BackgroundServiceHost.StopAsync should run before user code gets a chance to return.
+        // Not awaited: the stop cannot complete while ExecuteAsync is pinned.
         var stopTask = server.DisposeAsync().AsTask();
 
-        // Wait until the instance row is deleted — this must happen before the barrier is
-        // released, confirming that the "DELETE before waiting on user code" ordering holds.
-        // WaitForBackgroundServiceDeleted polls at 50ms cadence without a fixed Task.Delay budget.
-        var rowDeleted = false;
         try
         {
+            // Throws TimeoutException if the row outlives the wait: the delete waited on user code.
             await server.WaitForBackgroundServiceDeleted(
-                nameof(BarrierPinnedService),
+                nameof(TokenIgnoringPinnedService),
                 timeout: TimeSpan.FromSeconds(8));
-            rowDeleted = true;
+
+            barrier.Exited.Task.IsCompleted.ShouldBeFalse("the row must be deleted while ExecuteAsync is still running");
+            stopTask.IsCompleted.ShouldBeFalse("the host's stop must still be waiting on ExecuteAsync");
         }
-        catch (TimeoutException)
+        finally
         {
-            // rowDeleted stays false — assertion below will fail with a clear message.
+            // Awaited here too when the wait or an assertion failed, so the test never returns with the host still stopping.
+            barrier.CanFinish.Release();
+            await stopTask;
         }
 
-        // Release the barrier so the host can shut down cleanly.
-        barrier.CanFinish.Release();
-        await stopTask;
-
-        rowDeleted.ShouldBeTrue(
-            "BackgroundServiceInstance row should be deleted by the fire-and-forget cleanup " +
-            "in BackgroundServiceHost.StopAsync before the host waits on ExecuteAsync");
+        barrier.Exited.Task.IsCompleted.ShouldBeTrue();
     }
 }
