@@ -992,6 +992,62 @@ public abstract class CompletionBatchTestsBase : IAsyncLifetime
         batch.Count.ShouldBe(0);
     }
 
+    // A completion the database refuses for a reason that will repeat is not left Processing: StaleJobRecovery would
+    // requeue it, the job would run again and its write fail again, without end. It is written Failed, as the single
+    // worker's failure arm ends it, and its neighbours complete. The Failed row names the failure's exception type
+    // only, never its message.
+    [TimedFact]
+    public async Task FlushAsync_ACompletionTheDatabaseRefusesForGood_IsWrittenFailedAndIsNotRecovered()
+    {
+        // Arrange
+        var ct = Xunit.TestContext.Current.CancellationToken;
+        var refused = await InsertProcessingJob();
+        var before = await InsertProcessingJob();
+        var after = await InsertProcessingJob();
+        Task<IReadOnlyCollection<Guid>> Refusing(DbContext context, IReadOnlyList<Job> jobs, IReadOnlyList<JobRunOwner> owners, IReadOnlyList<JobLog> logs, CancellationToken token) =>
+            jobs.Any(x => x.Id == refused.Id && x.CurrentState == State.Completed)
+                ? throw new DbUpdateException("Injected: the database refused the value 'secret' in this job's completion")
+                : CompleteJobs(context, jobs, owners, logs, token);
+
+        var batch = new CompletionBatch(CreateScopeFactory(), _time, NullLogger.Instance, NoDeadlocks, batchSize: 10, flushInterval: TimeSpan.FromMinutes(5), _counterBuffer, Refusing);
+        batch.Add(MakeEntry(before));
+        batch.Add(MakeEntry(refused));
+        batch.Add(MakeEntry(after));
+
+        // Act
+        await batch.FlushAsync();
+
+        // Assert: recovery, long past the claim's keep-alive, finds nothing to take back.
+        var recovered = await TestTasks
+            .CreateStaleJobRecovery(_fixture.CreateContext(), TimeProvider.System, TimeSpan.FromMinutes(5))
+            .RecoverStaleJobsAsync(ct);
+        recovered.Total.ShouldBe(0);
+
+        await using var context = _fixture.CreateContext();
+        var jobs = await context.Set<Job>()
+            .AsNoTracking()
+            .ToDictionaryAsync(x => x.Id, ct);
+        jobs[before.Id].CurrentState.ShouldBe(State.Completed);
+        jobs[after.Id].CurrentState.ShouldBe(State.Completed);
+        jobs[refused.Id].CurrentState.ShouldBe(State.Failed);
+        jobs[refused.Id].ExpireAt.ShouldBeNull("a failed job never expires (rule 8.2)");
+        jobs[refused.Id].RunId.ShouldBeNull();
+        jobs[refused.Id].CurrentWorkerId.ShouldBeNull();
+
+        var logs = await context.Set<JobLog>()
+            .AsNoTracking()
+            .Where(x => x.JobId == refused.Id)
+            .ToListAsync(ct);
+        logs.Select(x => x.EventType).ShouldBe(["Failed"]);
+        logs[0].Message.ShouldContain(nameof(DbUpdateException));
+        logs[0].Message.ShouldNotContain("secret");
+        logs[0].Exception.ShouldBeNull();
+
+        var counted = _counterBuffer.Drain().ToDictionary(x => x.Key, x => x.Value, StringComparer.Ordinal);
+        counted["stats:succeeded"].ShouldBe(2);
+        counted["stats:failed"].ShouldBe(1);
+    }
+
     [TimedFact]
     public async Task FlushAsync_WithSinglePoisonInLargerBatch_CommitsAllGoodEntries()
     {
@@ -1172,9 +1228,11 @@ public abstract class CompletionBatchTestsBase : IAsyncLifetime
         await batch.FlushAsync();
         await TestTasks.FlushCountersAsync(_counterBuffer, _fixture.CreateContext());
 
-        // Assert — first throw reported transient (retry), second throw reported
-        // non-transient (drop into the DbUpdateException catch → log + drop poison).
-        classifier.CallCount.ShouldBe(2);
+        // Assert — first throw reported transient (retry), second throw reported non-transient (into the
+        // DbUpdateException catch). Then once more to decide the isolated entry's ending (non-transient: written
+        // Failed, rule 6.13), and once on that write's own throw (FailingOn refuses the job in any state), after
+        // which the poison is dropped.
+        classifier.CallCount.ShouldBe(4);
 
         var ctx = _fixture.CreateContext();
         (await ctx.Set<Job>().AnyAsync(x => x.Id == phantomJob.Id, Xunit.TestContext.Current.CancellationToken))
