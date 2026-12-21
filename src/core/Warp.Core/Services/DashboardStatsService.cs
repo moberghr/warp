@@ -88,7 +88,10 @@ internal sealed class DashboardStatsService<TContext> : IDashboardStatsService
             .Sum(x => x.Count);
 
         var created = await GetEnqueuedJobsCount();
-        var servers = await GetServerCount();
+        var serverIds = await _context.Set<Server>()
+            .Select(x => x.Id)
+            .ToListAsync();
+        var runningJobs = await GetRunningJobCount(serverIds);
 
         var totalSucceeded = await GetCombinedStatValue(OutcomeStatKeys.Succeeded);
         var totalFailed = await GetCombinedStatValue(OutcomeStatKeys.Failed);
@@ -112,7 +115,8 @@ internal sealed class DashboardStatsService<TContext> : IDashboardStatsService
             Completed = Count(JobKind.Job, State.Completed),
             Failed = Count(JobKind.Job, State.Failed),
             Processing = Count(JobKind.Job, State.Processing),
-            Servers = servers,
+            Servers = serverIds.Count,
+            RunningJobs = runningJobs,
             Awaiting = Count(JobKind.Job, State.Awaiting),
             Deleted = Count(JobKind.Job, State.Deleted),
             Messages = Count(JobKind.Message, State.Enqueued, State.Awaiting, State.Processing, State.Scheduled),
@@ -138,6 +142,25 @@ internal sealed class DashboardStatsService<TContext> : IDashboardStatsService
         };
 
         return model;
+    }
+
+    // The heartbeat's running-job gauges (#560) of the servers still registered: a row whose server is gone (crashed
+    // and not yet cleaned up, or removed while the row's delete failed) is not counted. Null while no server reports
+    // one: no server with a worker, or only servers from before the gauge.
+    private async Task<int?> GetRunningJobCount(List<Guid> serverIds)
+    {
+        var live = serverIds
+            .Select(ServerGaugeKeys.RunningJobs)
+            .ToHashSet(StringComparer.Ordinal);
+        var rows = await _context.Set<Statistic>()
+            .Where(x => x.Key.StartsWith(ServerGaugeKeys.Prefix))
+            .Select(x => new { x.Key, x.Value })
+            .ToListAsync();
+        var reported = rows
+            .Where(x => live.Contains(x.Key))
+            .ToList();
+
+        return reported.Count == 0 ? null : (int)reported.Sum(x => x.Value);
     }
 
     public async Task<int> GetServerCount()
@@ -440,6 +463,7 @@ internal sealed class DashboardStatsService<TContext> : IDashboardStatsService
             .Where(x => !x.Key.StartsWith(BridgeListenerStats.JobTypePrefix))
             .Where(x => !x.Key.StartsWith(BridgeListenerStats.SendIdentityPrefix))
             .Where(x => !x.Key.StartsWith(BridgeListenerStats.GaugePrefix))
+            .Where(x => !x.Key.StartsWith(ServerGaugeKeys.Prefix))
             .Select(x => new { x.Key, x.Value })
             .ToListAsync();
 

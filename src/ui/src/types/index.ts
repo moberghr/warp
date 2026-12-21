@@ -35,6 +35,13 @@ export interface DashboardStatistics {
   failed: number;
   processing: number;
   servers: number;
+  /**
+   * Jobs a worker is executing now, pipeline included, summed over the servers' last heartbeats (up to
+   * HealthCheckInterval old when read);
+   * null while no server reports it, absent from older servers. Never counts a finished job waiting for its
+   * completion batch or a prefetched job no worker has started, which `processing` does.
+   */
+  runningJobs?: number | null;
   awaiting: number;
   deleted: number;
   batchesProcessing: number;
