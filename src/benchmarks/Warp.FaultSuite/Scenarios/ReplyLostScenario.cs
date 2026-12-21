@@ -22,9 +22,12 @@ namespace Warp.FaultSuite.Scenarios;
 /// </summary>
 public sealed class ReplyLostScenario(bool dispatcher = true) : IScenario
 {
+    private static readonly HashSet<string> None = [];
+    private static readonly HashSet<string> SingleWorker = ["L2"];
+
     public string Name => dispatcher ? "reply-lost" : "reply-lost-single";
 
-    public bool ExpectedToFail => !dispatcher;
+    public IReadOnlySet<string> ExpectedViolations => dispatcher ? None : SingleWorker;
 
     public string Question => "When the reply to a committed completion is lost, is each job still completed once and run once?";
 

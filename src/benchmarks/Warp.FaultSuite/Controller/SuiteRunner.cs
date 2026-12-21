@@ -17,23 +17,37 @@ public sealed record TrialOutcome(
     TimeSpan? Recovery,
     IReadOnlyList<string> Journal,
     bool? Landed,
-    bool ExpectedToFail,
+    IReadOnlySet<string> ExpectedViolations,
     IReadOnlyList<(string Name, string Value)> Measurements)
 {
     public bool Passed => Error is null && Stuck.Count == 0 && Ledger is { Passed: true };
 
+    /// <summary>The scenario is marked as known to fail.</summary>
+    public bool Marked => ExpectedViolations.Count > 0;
+
+    /// <summary>
+    /// Failed as known: the trial ran to its end, nothing was stuck, and the ledger broke only the invariants the
+    /// mark names. A harness error, a stuck job or any other invariant is not the known failure.
+    /// </summary>
+    public bool KnownFailure =>
+        Marked
+        && Error is null
+        && Stuck.Count == 0
+        && Ledger is { Passed: false } ledger
+        && ledger.Violations.All(x => ExpectedViolations.Contains(x.Invariant));
+
     /// <summary>PASS, FAIL, XFAIL (failed, as known), XPASS (passed, though known to fail) or MISSED (the fault did not land).</summary>
-    public string Verdict => (Passed, ExpectedToFail, Landed) switch
+    public string Verdict => (Passed, KnownFailure, Landed) switch
     {
         (false, true, _) => "XFAIL",
         (false, false, _) => "FAIL",
         (true, _, false) => "MISSED",
-        (true, true, _) => "XPASS",
+        (true, _, _) when Marked => "XPASS",
         _ => "PASS",
     };
 
     /// <summary>A failure nobody expected: the only verdict that sets the exit code.</summary>
-    public bool Unexpected => !Passed && !ExpectedToFail;
+    public bool Unexpected => !Passed && !KnownFailure;
 }
 
 /// <summary>
@@ -67,7 +81,7 @@ public static class SuiteRunner
         }
 
         var unexpected = outcomes.Count(x => x.Unexpected);
-        var expected = outcomes.Count(x => !x.Passed && x.ExpectedToFail);
+        var expected = outcomes.Count(x => x.KnownFailure);
         Console.WriteLine(unexpected == 0
             ? $"PASS: {outcomes.Count} trials ({expected} known failures)"
             : $"FAIL: {unexpected} of {outcomes.Count} trials failed unexpectedly ({expected} known failures)");
@@ -132,7 +146,7 @@ public static class SuiteRunner
             run?.Recovery,
             trial.Journal,
             run?.Landed,
-            scenario.ExpectedToFail,
+            scenario.ExpectedViolations,
             trial.Measurements);
         await File.WriteAllLinesAsync(Path.Combine(folder, "journal.txt"), trial.Journal);
 

@@ -22,7 +22,7 @@ public static class ReportWriter
     {
         var text = new StringBuilder();
         var unexpected = outcomes.Count(x => x.Unexpected);
-        var known = outcomes.Count(x => !x.Passed && x.ExpectedToFail);
+        var known = outcomes.Count(x => x.KnownFailure);
         var missed = outcomes.Count(x => string.Equals(x.Verdict, "MISSED", StringComparison.Ordinal));
         text.AppendLine("# Fault suite report");
         text.AppendLine();

@@ -16,7 +16,7 @@ public sealed class ControlScenario : IScenario
 
     public string Name => "control";
 
-    public bool ExpectedToFail => false;
+    public IReadOnlySet<string> ExpectedViolations { get; } = new HashSet<string>();
 
     public string Question => "With no fault, does every job run exactly once and is it counted exactly once?";
 

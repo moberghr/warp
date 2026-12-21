@@ -1,4 +1,7 @@
+using Warp.FaultSuite.Controller;
+using Warp.FaultSuite.Effects;
 using Warp.FaultSuite.Ledger;
+using Warp.FaultSuite.Processes;
 
 namespace Warp.FaultSuite.Scenarios;
 
@@ -15,6 +18,70 @@ public static class PrefetchMeasures
     public static readonly IReadOnlyList<int> Depths = [0, 8];
 
     public static readonly TimeSpan StreamTick = TimeSpan.FromMilliseconds(100);
+
+    /// <summary>
+    /// Reads of a target that holds enough jobs, taken at most before the fault goes ahead without it full. Reads
+    /// while it holds fewer (a process backing off after it found the queue empty) count only against the time.
+    /// </summary>
+    public const int FullReads = 100;
+
+    /// <summary>How long a read that looks full waits for late attempt writes before it is confirmed.</summary>
+    public static readonly TimeSpan Settle = TimeSpan.FromMilliseconds(50);
+
+    /// <summary>The time the reads may take, the wait the scenarios had before.</summary>
+    public static readonly TimeSpan FullWait = TimeSpan.FromSeconds(30);
+
+    /// <summary>
+    /// Reads what the target holds until it is full at one read: running plus never started reaches
+    /// <paramref name="capacity"/>, a finished job whose completion was not written counting as a free worker. The
+    /// fault goes right after that read. Bounded by <see cref="FullReads"/> reads within <see cref="FullWait"/>;
+    /// a target never seen full is left to the verdict, which judges fullness again from the final record. Each read
+    /// is judged as of the instant it started, as the verdict judges it.
+    /// </summary>
+    public static async Task<FullRead> WaitForFullAsync(Trial trial, WorkerProcess worker, int capacity)
+    {
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        var reads = 0;
+        while (true)
+        {
+            // Stamped once the held set is read: a job claimed during the read is not counted as waiting before it was
+            // claimed, and one that finished during it counts as finished.
+            var held = await trial.HeldByAsync(worker);
+            var readAt = DateTime.UtcNow;
+            if (held.Count >= capacity)
+            {
+                reads++;
+            }
+
+            var sorted = SortAt(held, await trial.Effects.ReadAttemptsAsync(worker.Pid), worker.Pid, readAt);
+            var full = sorted.Running.Count + sorted.Waiting.Count >= capacity;
+            if (full)
+            {
+                // The handlers write their attempts to one file from several processes, so a finish stamped before
+                // the read can land after it. Give those writes a moment, read once more and judge as the verdict
+                // will, as of the same instant.
+                await Task.Delay(Settle);
+                sorted = SortAt(held, await trial.Effects.ReadAttemptsAsync(worker.Pid), worker.Pid, readAt);
+                full = sorted.Running.Count + sorted.Waiting.Count >= capacity;
+            }
+
+            if (full || reads >= FullReads || watch.Elapsed > FullWait)
+            {
+                trial.Note(full
+                    ? $"{worker.Options.Name} full at read {reads} ({watch.Elapsed.TotalSeconds:F1}s): {sorted.Running.Count} running, {sorted.Waiting.Count} not started"
+                    : $"{worker.Options.Name} never seen full in {reads} reads ({watch.Elapsed.TotalSeconds:F1}s)");
+                trial.Measure("reads until full", full ? reads.ToString(System.Globalization.CultureInfo.InvariantCulture) : "-");
+
+                return new FullRead(held, readAt);
+            }
+
+            if (held.Count < capacity)
+            {
+                // Not even holding enough yet: no point reading at full speed.
+                await Task.Delay(StreamTick);
+            }
+        }
+    }
 
     /// <summary>
     /// The jobs a process held when it went away, sorted by what its handlers had done with them: running (started,
@@ -92,3 +159,6 @@ public sealed record HeldJobs(IReadOnlyList<Guid> Running, IReadOnlyList<Guid> F
 {
     public IEnumerable<Guid> All => Running.Concat(Finished).Concat(Waiting);
 }
+
+/// <summary>The held jobs of the last read before the fault, and when that read started.</summary>
+public sealed record FullRead(IReadOnlyList<Guid> Held, DateTime ReadAt);

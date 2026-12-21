@@ -23,8 +23,10 @@ Each trial gets one verdict:
 
 - **PASS**: every invariant held.
 - **FAIL**: an invariant broke, or the trial could not run to its end.
-- **XFAIL**: it failed, and the scenario is marked as known to fail today. It is still run and checked, and
-  its findings are written out like any other.
+- **XFAIL**: it failed as known: the scenario is marked with the invariants it breaks today, the trial ran to
+  its end, and its ledger broke only those. It is still run and checked, and its findings are written out like
+  any other. In a marked scenario, any other invariant, a stuck job or a trial that could not run to its end is
+  a FAIL.
 - **XPASS**: it passed although marked as known to fail; time to take the mark off.
 - **MISSED**: it passed, but the fault provably missed the moment it aims at, so the trial says nothing.
 
@@ -41,16 +43,16 @@ job itself never fails, so a finding never blocks a release.
 | `control` | none | every job runs exactly once, `stats:succeeded` equals the job count |
 | `kill-busy` | SIGKILL of a worker holding two pinned jobs, while two other workers run a load | the two jobs are recovered once and complete elsewhere; no other job is requeued or run twice |
 | `kill-all` | SIGKILL of every worker, each holding two pinned jobs, with a backlog waiting; fresh workers then start | the four jobs are recovered once by servers that never saw them; the backlog runs exactly once |
-| `pause-late` | SIGSTOP of a worker holding two pinned jobs until they were recovered and completed elsewhere; then SIGCONT and its handlers return | the jobs keep the second attempts' outcome; the late completions change nothing |
+| `pause-late` | SIGSTOP of a worker holding two pinned jobs until they were recovered and completed elsewhere; then SIGCONT and its handlers return | the jobs keep the second attempts' outcome; the late completions change nothing (MISSED unless the worker logged each late completion as refused) |
 | `reply-lost` | the database's replies to one worker are dropped while its completions are written, then its connections are reset | each job ends once, with no recovery when the write landed (MISSED when it provably did not) |
 | `cut-completion` | a worker's completion writes never reach the database, then its database link is down until recovery has run | the two jobs are recovered once and complete once |
 | `cut-claim` | the database's replies to one worker are dropped while it claims, then its connections are reset | the claimed jobs are recovered once and run once |
 | `outage-long` | every worker's database link is down for longer than `InvisibilityTimeout`, under load | every job ends once; work resumes after the link is back |
-| `rolling-stop` | each of three loaded workers in turn gets SIGTERM and is replaced | every job ends once; stopped workers hand back or finish what they held, nothing is left for recovery |
+| `rolling-stop` | each of three loaded workers in turn gets SIGTERM and is replaced | every job ends once; stopped workers hand back or finish what they held, nothing is left for recovery (MISSED when a stop had to be killed or found the worker without work) |
 | `kill-after-complete` | SIGKILL right after a worker completed its last job | every job ends once; the counter loss from the in-memory buffer is reported |
-| `prefetch-kill-N` | SIGKILL of a loaded worker at prefetch N (0 or 8) | every job ends once; reports how many claimed jobs never started and how long they waited |
+| `prefetch-kill-N` | SIGKILL of a worker at prefetch N (0 or 8) once it is seen full (every worker running, the prefetch taken) | every job ends once; reports how many claimed jobs never started and how long they waited |
 | `prefetch-share-N` | none: two idle workers at prefetch N get a burst, then a trickle | every job ends once; reports jobs per worker and the longest claimed-but-not-started wait while the other worker had a free slot |
-| `prefetch-stop-N` | SIGTERM of a loaded worker at prefetch N | every job ends once; reports whether claimed jobs that never started ran while stopping, were handed back or were recovered, and how long until they ran |
+| `prefetch-stop-N` | SIGTERM of a worker at prefetch N once it is seen full | every job ends once; reports whether claimed jobs that never started ran while stopping, were handed back or were recovered, and how long until they ran |
 
 `kill-busy`, `pause-late`, `reply-lost`, `cut-completion` and `kill-after-complete` also run in single-worker
 mode under the name with `-single` appended (dispatcher off on every worker).

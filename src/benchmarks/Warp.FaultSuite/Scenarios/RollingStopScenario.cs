@@ -18,7 +18,7 @@ public sealed class RollingStopScenario : IScenario
 
     public string Name => "rolling-stop";
 
-    public bool ExpectedToFail => false;
+    public IReadOnlySet<string> ExpectedViolations { get; } = new HashSet<string>();
 
     public string Question => "When every worker is stopped gracefully in turn under load, does every job run exactly once with nothing left to recovery?";
 
@@ -33,6 +33,7 @@ public sealed class RollingStopScenario : IScenario
         var load = await trial.PublishAsync<WorkJob>(LoadJobs, AttemptKinds.Load);
 
         var unclean = 0;
+        var idle = 0;
         for (var i = 0; i < workers.Length; i++)
         {
             var target = CompletedPerStep * (i + 1);
@@ -40,6 +41,17 @@ public sealed class RollingStopScenario : IScenario
                 $"{target} load jobs completed",
                 TimeSpan.FromSeconds(90),
                 async () => await trial.CountAsync(load, State.Completed) >= target);
+            // A stop is graceful only over work: the target must hold a running or a not yet started job as it is
+            // signalled, else the backlog drained first and the step stopped an idle process.
+            var held = await trial.HeldByAsync(workers[i]);
+            var at = DateTime.UtcNow;
+            var active = PrefetchMeasures.SortAt(held, await trial.Effects.ReadAttemptsAsync(workers[i].Pid), workers[i].Pid, at);
+            if (active.Running.Count + active.Waiting.Count == 0)
+            {
+                idle++;
+                trial.Note($"{workers[i].Options.Name} held no running or waiting job when stopped");
+            }
+
             if (!await trial.StopAsync(workers[i]))
             {
                 unclean++;
@@ -49,8 +61,10 @@ public sealed class RollingStopScenario : IScenario
         }
 
         trial.Measure("unclean stops", unclean);
+        trial.Measure("idle stops", idle);
 
-        // A stop that had to be killed measured a crash, not a graceful stop: such a trial says nothing (MISSED).
+        // A stop that had to be killed measured a crash, and one over an idle process measured nothing: such a trial
+        // says nothing (MISSED).
         var stuck = await trial.QuiesceAsync(TimeSpan.FromSeconds(120));
         var expected = load
             .Select(x => new ExpectedJob(x, State.Completed, JobExposure.Untouched))
@@ -61,6 +75,6 @@ public sealed class RollingStopScenario : IScenario
             new TrialRules(Control: false, RecoveryExpected: false, ExplainedOverlapAllowed: false, HandBacksAllowed: true),
             stuck,
             null,
-            unclean == 0);
+            unclean == 0 && idle == 0);
     }
 }

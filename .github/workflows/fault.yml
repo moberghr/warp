@@ -56,6 +56,9 @@ permissions:
 jobs:
   fault:
     name: Fault suite (PostgreSQL, net10.0)
+    # Report-only as a whole: an image pull or a build that fails must not fail a calling workflow either. The run
+    # still shows red with its summary and logs.
+    continue-on-error: true
     runs-on: ubuntu-24.04
     timeout-minutes: 360
     steps:

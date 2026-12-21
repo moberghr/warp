@@ -23,7 +23,7 @@ public sealed class PrefetchKillScenario(int prefetch) : IScenario
 
     private int Capacity => PrefetchMeasures.Workers + prefetch;
 
-    public bool ExpectedToFail => false;
+    public IReadOnlySet<string> ExpectedViolations { get; } = new HashSet<string>();
 
     public string Question => $"At prefetch {prefetch}, when a busy process is killed, how many jobs had it claimed without starting them, how long do they wait, and does every job still end exactly once?";
 
@@ -45,18 +45,9 @@ public sealed class PrefetchKillScenario(int prefetch) : IScenario
                 TimeSpan.FromSeconds(60),
                 async () => await trial.CountAsync(backlog, State.Completed) >= CompletedBeforeKill);
 
-            // Waits for the target to look full; whether it was is decided below, from what it held at the kill.
-            try
-            {
-                await trial.WaitUntilAsync(
-                    $"w1 holds {Capacity} jobs",
-                    TimeSpan.FromSeconds(30),
-                    async () => (await trial.HeldByAsync(w1)).Count >= Capacity);
-            }
-            catch (TimeoutException)
-            {
-                trial.Note("w1 never held a full set of jobs before the kill");
-            }
+            // Reads until the target is full and kills right after that read; the verdict judges fullness again
+            // from the final record at the kill.
+            await PrefetchMeasures.WaitForFullAsync(trial, w1, Capacity);
 
             faultAt = await trial.DatabaseNowAsync();
             await trial.KillAsync(w1);

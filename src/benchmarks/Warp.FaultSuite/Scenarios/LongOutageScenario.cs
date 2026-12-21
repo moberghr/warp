@@ -22,7 +22,7 @@ public sealed class LongOutageScenario : IScenario
 
     public string Name => "outage-long";
 
-    public bool ExpectedToFail => true;
+    public IReadOnlySet<string> ExpectedViolations { get; } = new HashSet<string> { "L3", "L14" };
 
     public string Question => "When the database is unreachable for longer than the keep-alive timeout, does every job still end exactly once?";
 

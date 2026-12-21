@@ -17,7 +17,7 @@ public sealed class KillAfterCompletionScenario(bool dispatcher = true) : IScena
 
     public string Name => dispatcher ? "kill-after-complete" : "kill-after-complete-single";
 
-    public bool ExpectedToFail => false;
+    public IReadOnlySet<string> ExpectedViolations { get; } = new HashSet<string>();
 
     public string Question => "When a worker is killed right after completing jobs, are the jobs intact, and how many successes go uncounted?";
 
