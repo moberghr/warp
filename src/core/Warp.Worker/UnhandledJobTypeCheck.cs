@@ -163,18 +163,22 @@ internal sealed class UnhandledJobTypeCheck
         }
     }
 
-    // A job that changes state between two reads is seen twice: counted once, where it was read first. A type is a
-    // lower bound when ANY read that returned one of its jobs was full, the duplicate's read included: more jobs of it
-    // may lie beyond that read's bound. Jobs are kept on the drained queues, compared as the claim's queue predicate
+    // A job that changes state between two reads is seen twice: counted once, where it was read first. A count is
+    // exact only when EVERY read of its kind came back unfilled: past a full read's bound may lie jobs of any type,
+    // also of one that read did not return. Jobs are kept on the drained queues, compared as the claim's queue predicate
     // compares them (case ignored on SQL Server), messages on any queue.
     internal static List<StoredJobType> Tally(IEnumerable<StateRead> reads, IReadOnlyCollection<string> queues, IEqualityComparer<string> queueComparer)
     {
         var drained = queues.ToHashSet(queueComparer);
         var seen = new HashSet<Guid>();
+        var bounded = reads
+            .Where(x => x.AtLeast)
+            .Select(x => x.Kind)
+            .ToHashSet();
         var observed = reads
             .SelectMany(read => read.Rows
                 .Where(x => read.Kind == JobKind.Message || drained.Contains(x.Queue))
-                .Select(x => (read.Kind, Row: x, read.AtLeast, First: seen.Add(x.Id))))
+                .Select(x => (read.Kind, Row: x, First: seen.Add(x.Id))))
             .ToList();
 
         return [.. observed
@@ -187,7 +191,7 @@ internal sealed class UnhandledJobTypeCheck
                     Type = x.Key.Type,
                     HandlerType = x.Key.HandlerType,
                     Count = x.Count(y => y.First),
-                    AtLeast = x.Any(y => y.AtLeast),
+                    AtLeast = bounded.Contains(x.Key.Kind),
                 }),
         ];
     }

@@ -65,7 +65,8 @@ check looks at the oldest waiting jobs: the oldest 5,000 of each state (`Enqueue
 `Processing`, and messages not yet routed), which is where jobs created before a deploy are. It keeps the jobs on
 the queues its worker groups drain, and the messages on any queue. It then reports each type it cannot run: a type
 that is not in the application, a type with no handler registered, or a routed job whose handler class is gone.
-When a state holds more jobs than the check reads, its counts read "at least". A handler class that still exists but
+When any state holds more jobs than the check reads, every count of that kind (jobs, or messages) reads "at least":
+jobs of a type may wait beyond the part it read. A handler class that still exists but
 is no longer registered is not reported. Jobs of other applications that
 share the database sit on queues this server does not drain, so they are not reported.
 
