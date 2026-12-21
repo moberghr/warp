@@ -11,6 +11,7 @@
     <Project Path="benchmarks/Warp.Comparison/Warp.Comparison.csproj" />
     <Project Path="benchmarks/Warp.ServerBenchmarks/Warp.ServerBenchmarks.csproj" />
     <Project Path="benchmarks/Warp.BridgeBench/Warp.BridgeBench.csproj" />
+    <Project Path="benchmarks/Warp.FaultSuite/Warp.FaultSuite.csproj" />
   </Folder>
   <Folder Name="/core/">
     <Project Path="core/Warp.Adapters.Http/Warp.Adapters.Http.csproj" />

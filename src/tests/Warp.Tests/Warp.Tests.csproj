@@ -44,6 +44,9 @@
 		<!-- The perf-CI gate decision (PerfGates), compiled in rather than referenced: Warp.ServerBenchmarks is a
 		     BenchmarkDotNet executable with its own Testcontainers pins. The file has no dependencies. -->
 		<Compile Include="..\..\benchmarks\Warp.ServerBenchmarks\Lab\PerfGates.cs" Link="Benchmarks\PerfGates.cs" />
+		<!-- The fault suite's ledger checker, compiled in so its staged-ledger tests run on every provider. Like
+		     PerfGates it depends on nothing but EF Core and Warp's public entity types. -->
+		<Compile Include="..\..\benchmarks\Warp.FaultSuite\Ledger\*.cs" Link="FaultSuite\Ledger\%(Filename)%(Extension)" />
 	</ItemGroup>
 
 	<ItemGroup>
