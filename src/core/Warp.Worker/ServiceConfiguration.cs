@@ -209,6 +209,9 @@ public static class ServiceConfiguration
         services.AddSingleton<WarpCounterBuffer>();
         services.AddHostedService<CounterBufferFlusher<TContext>>();
 
+        // The handler type of each job type, so an attempt whose row names none builds its handler once (JobAttempt).
+        services.TryAddSingleton<JobHandlerTypes>();
+
         // Job-only server tasks — routing, orchestration, scheduling, recovery, backlog sampling.
         // Deliberately NOT part of AddServerHostCore: a service-only server has no jobs to drive.
         // (CounterAggregator, ErrorGroupAggregator and SloEvaluator are cluster-locked and fold
