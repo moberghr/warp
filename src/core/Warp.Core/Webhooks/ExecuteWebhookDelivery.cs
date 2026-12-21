@@ -175,6 +175,17 @@ internal sealed class ExecuteWebhookDeliveryHandler<TContext> : IJobHandler<Exec
             return;
         }
 
+        // Attempts past the schedule that never recorded an outcome (#582): the claim commits before the send, so a send
+        // that takes the worker down has spent its number, and recovery or the stuck-delivery sweep runs another one at
+        // once. The schedule's last attempt plus one resend (an outcome lost after the send) are allowed; the next one
+        // ends the delivery Exhausted without sending.
+        if (delivery.AttemptCount >= delivery.RetrySchedule.Count + 1 + WebhookDefaults.LostAttemptMargin)
+        {
+            await ExhaustLostAttemptsAsync(delivery, cancellationToken);
+
+            return;
+        }
+
         var attemptNumber = delivery.AttemptCount + 1;
         var now = _timeProvider.GetUtcNow().UtcDateTime;
 
@@ -344,6 +355,38 @@ internal sealed class ExecuteWebhookDeliveryHandler<TContext> : IJobHandler<Exec
             delivery.ExhaustedCallbackPending = false;
             await _publisher.SaveChangesAsync(cancellationToken);
         }
+    }
+
+    // Always Exhausted, never Parked, and the endpoint's health is not touched: a lost worker says nothing about the
+    // endpoint, and a parked delivery's release would start the attempts again.
+    private async Task ExhaustLostAttemptsAsync(WebhookDelivery delivery, CancellationToken cancellationToken)
+    {
+        var exhausted = await _context.Set<WebhookDelivery>()
+            .Where(x => x.Id == delivery.Id)
+            .Where(x => x.Status == WebhookDeliveryStatus.Pending)
+            .Where(x => x.AttemptCount == delivery.AttemptCount)
+            .Where(x => x.ExpireAt == delivery.ExpireAt)
+            .ExecuteUpdateAsync(
+                s => s
+                    .SetProperty(x => x.Status, WebhookDeliveryStatus.Exhausted)
+                    .SetProperty(x => x.ExhaustedCallbackPending, true)
+                    .SetProperty(x => x.NextAttemptAt, (DateTime?)null),
+                cancellationToken);
+
+        if (exhausted == 0)
+        {
+            return;
+        }
+
+        WarpTelemetry.WebhookDeliveries.Add(1, new KeyValuePair<string, object?>("outcome", "exhausted"));
+        _logger.LogWarning("Webhook delivery {DeliveryId} ended Exhausted without another send: {Attempts} attempts were started and the last ones recorded no outcome.", delivery.Id, delivery.AttemptCount);
+
+        // As for an ordinary exhaustion: the callback after the commit, then the flag cleared. A loss in between is
+        // recovered by the flag check at the top of the next run.
+        await InvokeExhaustedHandlersAsync(delivery, delivery.AttemptCount, cancellationToken);
+        await _context.Set<WebhookDelivery>()
+            .Where(x => x.Id == delivery.Id)
+            .ExecuteUpdateAsync(s => s.SetProperty(x => x.ExhaustedCallbackPending, false), cancellationToken);
     }
 
     private enum EndpointOutcome
