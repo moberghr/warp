@@ -17,6 +17,7 @@ Together they cover the two shapes that applications most often build by hand wi
 | Run N jobs in parallel, then one step when all of them are done | A batch with a continuation ([N jobs, then one](#n-jobs-then-one)) |
 | Stage 1, then stage 2, then stage 3 | A chain of continuations ([Stages in order](#stages-in-order)) |
 | Run B after A | A continuation of a single job ([Continue one job](#continue-one-job)) |
+| Run a step once every handler of a message is done | A batch that continues the message ([When a message's handlers are done](#when-a-messages-handlers-are-done)) |
 
 Nothing has to be configured or switched on: both are part of `Warp.Core`, and the Orchestrator that
 every server with a worker runs releases continuations and finishes batches.
@@ -59,7 +60,7 @@ public sealed class ImportService(IBatchPublisher batches)
 {
     public async Task<Guid> ImportAsync(IReadOnlyList<int> fileIds, CancellationToken ct)
     {
-        var jobs = fileIds.Select(x => new ImportFile { FileId = x }).ToList();
+        var jobs = fileIds.Select(x => new ImportFile { FileId = x });
         var batchId = await batches.StartNew(jobs, name: "nightly-import");
         await batches.SaveChangesAsync(ct);
 
@@ -80,9 +81,13 @@ Task<Guid> ContinueBatchWith<T>(List<T> batchJobMessages, Guid parentId, string?
     where T : class, IJob;
 ```
 
+Both also take any sequence of jobs (an array, a LINQ query) through `BatchPublisherExtensions`, so there is no
+need for a `ToList()` first. The sequence is enumerated once.
+
 - **`StartNew`** stages a batch whose jobs are `Enqueued` at once. Every job in one batch has the same type
-  `T`; the list must not be empty (`ArgumentException`).
-- **`ContinueBatchWith`** stages a batch that waits for `parentId`, which can be a job or another batch. Its
+  `T`; the batch must have at least one job (`ArgumentException`).
+- **`ContinueBatchWith`** stages a batch that waits for `parentId`, which can be a job, another batch or a
+  [message](#when-a-messages-handlers-are-done). Its
   jobs are `Awaiting` until the parent has finished, and are then all `Enqueued` at once.
 - **`name`** is shown in the dashboard's batch list (a batch without one shows `—`).
 - **`options`** decides how *this* batch ends when one of its jobs fails, and so whether *its* continuations
@@ -259,6 +264,32 @@ await publisher.SaveChangesAsync(ct);
 
 If a stage needs to start no earlier than a given time as well, schedule it under its parent
 (`Schedule(job, time, parentJobId)`, see [Continue one job](#continue-one-job)).
+
+## When a message's handlers are done
+
+A message fans out to one job per handler. To run a step once all of them have ended, continue the message
+with a batch: publish the message, and pass its id to `ContinueBatchWith`.
+
+```csharp
+var messageId = await publisher.Publish(new OrderPlaced { OrderId = orderId });
+await batches.ContinueBatchWith([new OrderFullyHandled { OrderId = orderId }], messageId, name: "order-handled");
+await publisher.SaveChangesAsync(ct);
+```
+
+`IPublisher` and `IBatchPublisher` share the scope's `DbContext`, so one `SaveChangesAsync` commits both.
+The continuation batch waits in `Awaiting` while the message is routed and while any of its handler jobs is
+still waiting or running. Once every handler job has ended, the message ends and the continuation runs if
+the message `Completed`:
+
+- **Every handler completed:** the message is `Completed` and the continuation runs.
+- **A handler failed** (retries spent): the message is `Failed` and the continuation stays `Awaiting`, as
+  under a batch's `OnlyOnSucceeded`. A message has no `ContinuationOptions` of its own.
+- **A handler was skipped** (deleted by a Skip-mode `[Mutex]` or `[RateLimit]`): skipped handlers do not
+  fail the message. It is `Completed` when at least one handler completed, and `Deleted` when every handler
+  was skipped; the continuation of a `Deleted` message ends `Failed`.
+- **The message has no handlers:** the router fails it, and the continuation stays `Awaiting`.
+
+The message's detail page lists the continuation batch under **Flow**.
 
 ## When a job fails, is deleted or cancelled
 
