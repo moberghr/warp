@@ -77,11 +77,12 @@ public abstract class ExpirationCleanupMeasurementTestsBase : IAsyncLifetime
             ("age pass, before", Before(planned).Where(x => x.ExpireAt < now).Select(x => x.Id).Take(1000)),
             ("age pass, after, first batch of a run", ExpirationCleanup<TestContext>.ExpiredJobsQuery(planned, now, 1000, null)),
             ("age pass, after, next batch (from the first batch's last expiry)", ExpirationCleanup<TestContext>.ExpiredJobsQuery(planned, now, 1000, firstAgeBatch[^1].ExpireAt)),
-            ("count, before", Before(planned).Select(x => x.Id)),
-            ("count, after", ExpirationCleanup<TestContext>.ExpirableQuery(planned).Select(x => x.Id)),
+            ("count, before", planned.Set<Job>().Where(x => x.ExpireAt != null).Select(x => x.Id)),
+            ("count, after", ExpirationCleanup<TestContext>.CountedQuery(planned).Select(x => x.Id)),
             ("count trim, before", Before(planned).OrderBy(x => x.ExpireAt).Select(x => x.Id).Take(1000)),
             ("count trim, after, first batch of a pass", ExpirationCleanup<TestContext>.OldestExpirableJobsQuery(planned, 1000, null)),
             ("count trim, after, next batch (from the first batch's last expiry)", ExpirationCleanup<TestContext>.OldestExpirableJobsQuery(planned, 1000, firstBatch[^1].ExpireAt)),
+            ("age pass, next batch with an (ExpireAt, Id) cursor (considered, not used)", TieBroken(planned, now, firstAgeBatch[^1].ExpireAt, firstAgeBatch[^1].Id)),
         };
         foreach (var (name, query) in statements)
         {
@@ -104,7 +105,19 @@ public abstract class ExpirationCleanupMeasurementTestsBase : IAsyncLifetime
         firstBatch.Count.ShouldBe(1000);
     }
 
-    // The statements as they were before #578: no parent predicate.
+    // A cursor on (ExpireAt, Id), measured against the inclusive expiry cursor the passes use (review of #578).
+    private static IQueryable<Guid> TieBroken(DbContext context, DateTime now, DateTime from, Guid id) =>
+        ExpirationCleanup<TestContext>.ExpirableQuery(context)
+            .Where(x => x.ExpireAt < now)
+            .Where(x => x.ExpireAt >= from)
+            .Where(x => x.ExpireAt > from || x.Id.CompareTo(id) > 0)
+            .OrderBy(x => x.ExpireAt)
+            .ThenBy(x => x.Id)
+            .Select(x => x.Id)
+            .Take(1000);
+
+    // The statements as they were before #578: no parent predicate. The count before #578 was every row with an
+    // expiry (no leaf predicate), written out where it is measured.
     private static IQueryable<Job> Before(DbContext context) =>
         context.Set<Job>()
             .Where(x => x.ExpireAt != null)

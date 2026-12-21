@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using Shouldly;
+using Warp.Core.Data.Entities;
 using Warp.Core.Entities;
 using Warp.Core.Enums;
 using Warp.Tests.Fixtures;
@@ -128,6 +129,67 @@ public abstract class RetentionAwaitingParentTestsBase : IAsyncLifetime
             .Where(x => x.Id == finished.Id)
             .AnyAsync(ct);
         kept.ShouldBeTrue("a finished child of a batch that is still running must outlive the age sweep");
+    }
+
+    [TimedFact]
+    public async Task RunCleanup_OnlyHeldChildrenExpired_StillDeletesOldServerLogs()
+    {
+        var ct = Xunit.TestContext.Current.CancellationToken;
+        var ctx = _fixture.CreateContext();
+        var serverId = Guid.NewGuid();
+        ctx.Set<Server>().Add(new Server
+        {
+            Id = serverId,
+            StartedTime = DateTime.UtcNow,
+            LastHeartbeatTime = DateTime.UtcNow,
+            ServiceCount = 1,
+        });
+        var batchId = Guid.NewGuid();
+        ctx.Set<Job>().Add(Parent(batchId, JobKind.Batch, 2));
+        ctx.Set<Job>().AddRange(Child(batchId, State.Completed, -1), Child(batchId, State.Processing, null));
+        var oldLog = new ServerLog
+        {
+            ServerId = serverId,
+            Status = "Info",
+            Message = "Old log",
+            Timestamp = DateTime.UtcNow.AddDays(-2),
+        };
+        ctx.Set<ServerLog>().Add(oldLog);
+        await ctx.SaveChangesAsync(ct);
+
+        // The only expired job is held by the running batch, so the run deletes no job.
+        var deleted = await Warp.Tests.Helpers.TestTasks.CreateExpirationCleanup(_fixture.CreateContext(), TimeProvider.System)
+            .RunCleanupAsync(CancellationToken.None);
+
+        deleted.ShouldBe(0);
+        var logKept = await _fixture.CreateContext().Set<ServerLog>()
+            .Where(x => x.Id == oldLog.Id)
+            .AnyAsync(ct);
+        logKept.ShouldBeFalse("server-log retention must not wait for a running batch to end");
+    }
+
+    [TimedFact]
+    public async Task RunCountBasedCleanup_FinishedBatchAndItsChild_CountsBothRows()
+    {
+        var ct = Xunit.TestContext.Current.CancellationToken;
+        var ctx = _fixture.CreateContext();
+        var batch = Parent(Guid.NewGuid(), JobKind.Batch, 1);
+        batch.CurrentState = State.Completed;
+        batch.ExpireAt = DateTime.UtcNow.AddHours(2);
+        var child = Child(batch.Id, State.Completed, null);
+        child.ExpireAt = DateTime.UtcNow.AddHours(1);
+        ctx.Set<Job>().AddRange(batch, child);
+        await ctx.SaveChangesAsync(ct);
+
+        // Two rows with an expiry over a limit of one. The batch still has its child, so only the child can go now.
+        var deleted = await Warp.Tests.Helpers.TestTasks.CreateExpirationCleanup(_fixture.CreateContext(), TimeProvider.System)
+            .RunCountBasedCleanupAsync(maxCount: 1, batchSize: 1000, CancellationToken.None);
+
+        deleted.ShouldBe(1, "the count is every row with an expiry, the finished batch included, not only the leaves");
+        var remaining = await _fixture.CreateContext().Set<Job>()
+            .Select(x => x.Id)
+            .ToListAsync(ct);
+        remaining.ShouldBe([batch.Id]);
     }
 
     [TimedFact]

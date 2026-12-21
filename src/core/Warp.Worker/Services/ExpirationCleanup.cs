@@ -155,11 +155,15 @@ internal sealed class ExpirationCleanup<TContext> : IServerTask
             }
         }
 
-        if (deleted == 0)
-        {
-            return 0;
-        }
+        await CleanupServerLogsAsync(now, ct);
 
+        return deleted;
+    }
+
+    // Runs whether or not the pass deleted a job: children a running parent holds (#578) can leave a run with expired
+    // jobs and nothing to delete, and the server logs must not wait for the parent to end.
+    private async Task CleanupServerLogsAsync(DateTime now, CancellationToken ct)
+    {
         // Time-bucketed Statistic rows (hist/pcth) are downsampled fine→hourly→daily and pruned by
         // StatisticRollup now (§8.30), not deleted here — it retains coarse history instead of dropping it.
         // Server task runs (rule 6.23) are kept interval x 300, by task name.
@@ -183,15 +187,14 @@ internal sealed class ExpirationCleanup<TContext> : IServerTask
             .Where(x => x.TaskName == null || !clusterTaskNames.Contains(x.TaskName))
             .Where(x => x.Timestamp < now.AddDays(-1))
             .ExecuteDeleteAsync(ct);
-
-        return deleted;
     }
 
     internal async Task<int> RunCountBasedCleanupAsync(int maxCount, int batchSize, CancellationToken ct)
     {
-        // Counted once per pass, and only rows this pass may delete: a child its running parent holds (#578) is not
-        // counted, so a large running batch neither stops the trim nor makes it delete every other expirable job.
-        var excess = await ExpirableQuery(_context)
+        // Counted once per pass: every row with an expiry, as before, except a child its running parent holds (#578),
+        // so a large running batch neither stops the trim nor makes it delete other jobs in its place. Only the choice
+        // of what to delete takes leaves (ExpirableQuery).
+        var excess = await CountedQuery(_context)
             .CountAsync(ct) - maxCount;
         var totalDeleted = 0;
         var batches = 0;
@@ -235,6 +238,14 @@ internal sealed class ExpirationCleanup<TContext> : IServerTask
         return totalDeleted;
     }
 
+    // The rows the count trim counts: every row with an expiry except one whose parent has not ended (#578).
+    internal static IQueryable<Job> CountedQuery(DbContext context) =>
+        context.Set<Job>()
+            .Where(x => x.ExpireAt != null)
+            .Where(x => !context.Set<Job>()
+                .Any(p => p.Id == x.ParentJobId
+                    && (p.CurrentState == State.Awaiting || p.CurrentState == State.Processing)));
+
     // The rows both delete paths may take: an expiry, no children left (the self-FK, see RunCleanupAsync), and no
     // parent that has not ended (#578). A child gets its expiry when it finishes, while its batch or message may
     // still run; deleting it then dropped it from the parent's counts, and with every child gone before the
@@ -243,12 +254,8 @@ internal sealed class ExpirationCleanup<TContext> : IServerTask
     // primary-key probe per candidate row.
     // Guards: RetentionAwaitingParentTestsBase; cost: ExpirationCleanupMeasurementTestsBase (explicit).
     internal static IQueryable<Job> ExpirableQuery(DbContext context) =>
-        context.Set<Job>()
-            .Where(x => x.ExpireAt != null)
-            .Where(x => !x.ChildJobs.Any())
-            .Where(x => !context.Set<Job>()
-                .Any(p => p.Id == x.ParentJobId
-                    && (p.CurrentState == State.Awaiting || p.CurrentState == State.Processing)));
+        CountedQuery(context)
+            .Where(x => !x.ChildJobs.Any());
 
     // Oldest first, so both databases read the expiry index as a range from its start (without the order SQL Server
     // chose a clustered scan once the parent column was needed, a range only while expired rows come early in it).
