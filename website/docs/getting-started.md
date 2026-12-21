@@ -102,6 +102,7 @@ builder.Services.AddWarp<AppDbContext>(opt =>
 
 :::tip[Handler registration is automatic]
 Handlers are discovered and registered automatically via the Warp source generator — no `AddHandlers()` call needed.
+A server learns which class handles a job type once, from the first handler it resolves for it, so a handler you register yourself through a factory must always return the same class.
 :::
 
 :::tip[TimeProvider]
