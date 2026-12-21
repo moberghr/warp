@@ -1,5 +1,7 @@
 using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
+using Warp.Core.Concurrency;
+using Warp.Core.RateLimit;
 using Warp.FaultSuite.Effects;
 using Warp.Worker;
 
@@ -21,13 +23,23 @@ public sealed record WorkerExtras
     /// <summary>Runs the outbox scenario's application writer in this process.</summary>
     public OutboxPlan? Outbox { get; init; }
 
+    /// <summary>Turns on the concurrency (mutex, semaphore) and rate-limit addons, in their documented order.</summary>
+    public bool Limits { get; init; }
+
     public string Serialize() => JsonSerializer.Serialize(this);
 
     public static WorkerExtras Parse(string json) =>
         JsonSerializer.Deserialize<WorkerExtras>(json) ?? throw new InvalidOperationException("worker: --extras is not valid JSON");
 
-    public void Apply(WarpServerConfiguration configuration)
+    public void Apply<TContext>(WarpServerBuilder<TContext> configuration)
+        where TContext : Microsoft.EntityFrameworkCore.DbContext
     {
+        if (Limits)
+        {
+            configuration.AddConcurrency();
+            configuration.AddRateLimit();
+        }
+
         if (SignalIntervalMs is { } signal)
         {
             configuration.ServerTaskSignalInterval = TimeSpan.FromMilliseconds(signal);

@@ -7,6 +7,7 @@ using Warp.Core;
 using Warp.Core.Data.Entities;
 using Warp.Core.Entities;
 using Warp.Core.Enums;
+using Warp.Core.NoRestart;
 using Warp.FaultSuite.Effects;
 using Warp.FaultSuite.Ledger;
 using Warp.FaultSuite.Processes;
@@ -69,7 +70,8 @@ public sealed partial class Trial : IAsyncDisposable
             .ConfigureServices(services =>
             {
                 services.AddDbContext<FaultContext>(db => db.UseSuiteDatabase(connectionString));
-                services.AddWarp<FaultContext>(config => config.UseSuiteProvider(connectionString));
+                // [NoRestart] is stamped on the job at publish, so the controller's publisher carries the addon.
+                services.AddWarp<FaultContext>(config => config.UseSuiteProvider(connectionString).AddNoRestart());
             })
             .Build();
 

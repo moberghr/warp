@@ -56,6 +56,8 @@ public static class ScenarioCatalog
         new RollingStopScenario(),
         new KillAfterCompletionScenario(),
         new KillAfterCompletionScenario(dispatcher: false),
+        new KillBusyNoRestartScenario(),
+        .. Enum.GetValues<HolderLimit>().SelectMany(x => Enum.GetValues<HolderFault>().Select(y => new LimitHolderScenario(x, y))),
         .. PrefetchMeasures.Depths.Select(x => new PrefetchKillScenario(x)),
         .. PrefetchMeasures.Depths.Select(x => new PrefetchShareScenario(x)),
         .. PrefetchMeasures.Depths.Select(x => new PrefetchStopScenario(x)),

@@ -55,6 +55,8 @@ job itself never fails, so a finding never blocks a release.
 | `kill-finalize` | SIGKILL of the server ending batches while its pass holds them | each batch ends once, consistent with its items, and releases its continuation once; MISSED as above |
 | `kill-activation` | SIGKILL of the server activating scheduled jobs while its pass holds them | another server takes the lease over; each job is activated once and ends once; the takeover time is reported |
 | `outbox` | an application process saving an order and enqueueing its job in one transaction is killed between the save and the commit; another has its commit's reply dropped | a job exists exactly when its order does, every journalled commit left both and every rollback neither |
+| `kill-busy-no-restart` | as `kill-busy`, for `[NoRestart]` jobs | each ends Failed once, never requeued or run again |
+| `holder-{mutex,semaphore,rate}-{kill,pause,cut}` | the worker running every slot of a limit is killed, paused, or has everything it sends to the database discarded | never more live attempts under a key than its limit; no job ends Deleted or Failed because the gone holder still held the key; whether the slot came back and how long the recovered job waited are reported |
 
 `kill-busy`, `pause-late`, `reply-lost`, `cut-completion` and `kill-after-complete` also run in single-worker
 mode under the name with `-single` appended (dispatcher off on every worker).
@@ -102,6 +104,7 @@ against staged ledgers on every provider. Hard invariants (any one fails the tri
 - **L13** `stats:requeued` and `stats:requeued-recovery` equal the recovery log rows
 - **L14** outcome stats never count more jobs than ended that way
 - **L15** the control trial is perfect, its success count included
+- **L16** never more live attempts under a concurrency key than its limit; no held job ends Deleted or Failed
 
 Re-runs, recovery time, the `stats:succeeded` deficit and each scenario's own measurements (the report's
 last column) are reported, never failed: a handler killed mid-run is run again by design, and worker-path
