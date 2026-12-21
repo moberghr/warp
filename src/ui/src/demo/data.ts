@@ -225,6 +225,7 @@ export function getDashboardStats(): DashboardStatistics {
     failed: failedJobs.length,
     processing: processingJobs.length,
     servers: 2,
+    runningJobs: processingJobs.length,
     awaiting: awaitingJobs.length,
     deleted: deletedJobs.length,
     batchesProcessing: batchesIn(State.Processing),

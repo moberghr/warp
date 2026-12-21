@@ -121,7 +121,8 @@ export const DELETED_CAN_BE_REQUEUED_MANY = 'They can be requeued from there unt
 export const DELETE_ONE_DESCRIPTION = `The job will move to Deleted. ${DELETED_CAN_BE_REQUEUED_ONE}`;
 
 // In dispatcher mode (the default) a worker group writes finished jobs in batches, so a job that has finished stays
-// Processing until its batch is written: up to CompletionFlushInterval (100 ms by default) later, longer under load.
+// Processing until its batch is written: up to CompletionFlushInterval (100 ms by default) later, longer under load. A
+// prefetched job is Processing from its claim, before a worker starts it. "Running" is the servers' own count (#560).
 export const PROCESSING_TOTAL_HINT =
-  'A finished job stays Processing until its worker group writes its completed jobs in one batch, usually within 100 ms (CompletionFlushInterval). So for a moment this total can be higher than the number of workers.';
+  'A finished job stays Processing until its worker group writes its completed jobs in one batch, usually within 100 ms (CompletionFlushInterval), and a prefetched job (PrefetchCount) is Processing before a worker starts it. So for a moment this total can be higher than the number of workers. Running counts the jobs a worker is executing, pipeline included, as each server reported with its last heartbeat (every 5 s by default, HealthCheckInterval); with the refresh of this page it can trail a change by up to about 10 s.';
 export const PROCESSING_TOTAL_HINT_LABEL = 'Why this total can be higher than the number of workers';

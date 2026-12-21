@@ -27,6 +27,7 @@ using Warp.Provider.SqlServer;
 using Warp.Tests.Fixtures;
 using Warp.Tests.Helpers;
 using Warp.Worker;
+using Warp.Worker.Testing;
 
 namespace Warp.Tests.Fixtures;
 
@@ -90,6 +91,9 @@ public class WarpTestServer : IAsyncDisposable
 
     /// <summary>The server's database clock (rule 2.20), for a test that corrects it by hand.</summary>
     public DatabaseClock DatabaseClock => _host.Services.GetRequiredService<DatabaseClock>();
+
+    /// <summary>The server's one-job runner, for tests that start the server without Warp's hosted services.</summary>
+    public IWarpJobRunner JobRunner => _host.Services.GetRequiredService<IWarpJobRunner>();
 
     /// <summary>The worker's process-wide counter accumulator, before any flush has written rows.</summary>
     internal WarpCounterBuffer CounterBuffer => _host.Services.GetRequiredService<WarpCounterBuffer>();

@@ -7,6 +7,7 @@ using Warp.Core.Data.Queries;
 using Warp.Core.Enums;
 using Warp.Core.Logging;
 using Warp.Core.Notifiers;
+using Warp.Core.Services;
 
 namespace Warp.Worker.Services;
 
@@ -132,6 +133,12 @@ internal sealed class ServerCleanup<TContext> : IServerTask
                 .Where(x => x.HolderServerId == server.Id)
                 .ToListAsync(ct);
             _context.Set<BackgroundServiceLease>().RemoveRange(leases);
+
+            // The server's gauges (its running-job count) go with it; the dashboard ignores them once it is gone.
+            var gaugeKey = ServerGaugeKeys.RunningJobs(server.Id);
+            await _context.Set<Statistic>()
+                .Where(x => x.Key == gaugeKey)
+                .ExecuteDeleteAsync(ct);
 
             _context.Set<Server>().Remove(server);
 
