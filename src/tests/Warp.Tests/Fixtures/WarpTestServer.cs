@@ -18,6 +18,7 @@ using Warp.Core.NoRestart;
 using Warp.Core.Notifications;
 using Warp.Core.RateLimit;
 using Warp.Core.Retry;
+using Warp.Core.RunAgain;
 using Warp.Core.Services;
 using Warp.Core.Timeout;
 using Warp.Core.Webhooks;
@@ -406,6 +407,7 @@ public class WarpTestServer : IAsyncDisposable
                         o.ResetJitter = TimeSpan.FromSeconds(1);
                     });
                     config.AddTimeout();
+                    config.AddRunAgain();
                 });
 
                 // Every test server tracks its worker loops, so WaitForPauseState can wait for the pause to reach

@@ -53,4 +53,10 @@ public enum OutcomeReason
     /// retried. Not set via <c>JobOutcome</c>.
     /// </summary>
     Cancelled = 11,
+
+    /// <summary>The handler asked to run again later (<c>RunAgainIn</c>): not a failure and not a retry.</summary>
+    RunAgain = 12,
+
+    /// <summary>The handler asked to run again once more than its limit allows; the job ends failed.</summary>
+    RunAgainLimitReached = 13,
 }
