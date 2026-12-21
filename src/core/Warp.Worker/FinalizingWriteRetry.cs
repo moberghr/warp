@@ -1,4 +1,5 @@
 using System.Data.Common;
+using Warp.Core;
 using Warp.Core.Data;
 
 namespace Warp.Worker;
@@ -13,13 +14,27 @@ internal static class FinalizingWriteRetry
 
     private const int BaseDelayMs = 50;
 
-    // A deadlock or serialization failure, or a failure the provider calls transient (a command timeout, a dropped
-    // connection). A raw command surfaces it as the DbException itself; EF's SaveChanges wraps it once in a
-    // DbUpdateException, and a COMMIT throws it bare.
-    public static bool IsTransient(IDatabaseExceptionClassifier classifier, Exception ex) =>
-        classifier.IsTransientDeadlock(ex)
-        || ex is DbException { IsTransient: true }
-        || ex.InnerException is DbException { IsTransient: true };
+    // A deadlock or serialization failure, a database that could not be reached (the provider's classifier, then
+    // Warp's provider-agnostic rules: a socket or timeout, a connection-class SQLSTATE), or a failure the provider
+    // calls transient, wherever it sits in the chain: SaveChanges wraps it in a DbUpdateException, a COMMIT throws
+    // it bare, and Npgsql can put an InvalidOperationException above both.
+    public static bool IsTransient(IDatabaseExceptionClassifier classifier, Exception ex)
+    {
+        if (classifier.IsTransientDeadlock(ex) || classifier.IsConnectionFailure(ex) || WarpStartupGate.IsUnreachableByDefault(ex))
+        {
+            return true;
+        }
+
+        for (var current = ex; current is not null; current = current.InnerException)
+        {
+            if (current is DbException { IsTransient: true })
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
 
     public static TimeSpan Backoff(int attempt) => TimeSpan.FromMilliseconds(BaseDelayMs * (1 << attempt));
 }

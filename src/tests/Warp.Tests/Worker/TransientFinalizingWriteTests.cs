@@ -1,9 +1,11 @@
+using System.Diagnostics.Metrics;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Shouldly;
 using Warp.Core.Data.Entities;
 using Warp.Core.Entities;
 using Warp.Core.Enums;
+using Warp.Core.Logging;
 using Warp.Tests.Fixtures;
 using Warp.Tests.Helpers;
 using Warp.Tests.TestData.Handlers;
@@ -69,10 +71,11 @@ public abstract class TransientFinalizingWriteTestsBase : IntegrationTestBase
             jobId = await publisher.Enqueue(new UnitRequest());
             await publisher.SaveChangesAsync(ct);
 
-            // Every try the worker makes, the first and its three retries, or the job ending otherwise (as Failed,
-            // before #547 was fixed); the stop below waits for the worker to finish with it.
+            // Every try the worker makes, the first and its three retries, or the job reaching an end of its own (as
+            // Failed, before #547 was fixed); the stop below waits for the worker to finish with it. An end, not
+            // "anything but Processing": a job not claimed yet is Enqueued, and the stop would come before the claim.
             await WarpTestServer.WaitUntil(
-                "the worker gave up on the write, or the job left Processing",
+                "the worker gave up on the write, or the job ended",
                 async () =>
                 {
                     if (failing.Exhausted.Task.IsCompleted)
@@ -84,7 +87,8 @@ public abstract class TransientFinalizingWriteTestsBase : IntegrationTestBase
 
                     return await read.Set<Job>()
                         .AsNoTracking()
-                        .AnyAsync(x => x.Id == jobId && x.CurrentState != State.Processing, ct);
+                        .Where(x => x.Id == jobId)
+                        .AnyAsync(x => x.CurrentState == State.Completed || x.CurrentState == State.Failed || x.CurrentState == State.Deleted, ct);
                 },
                 ct: ct);
         }
@@ -100,6 +104,85 @@ public abstract class TransientFinalizingWriteTestsBase : IntegrationTestBase
         events.ShouldNotContain("Failed");
         (await CountedAsync(ctx, "stats:succeeded")).ShouldBe(0);
         (await CountedAsync(ctx, "stats:failed")).ShouldBe(0);
+    }
+
+    // The write fails once and goes through at the retry: one handler run, so one execution on the meters, not one
+    // per finalizing attempt.
+    [TimedFact]
+    public async Task GetAndProcessJob_CompletionWriteFailsOnceThenGoesThrough_RecordsOneExecution()
+    {
+        var ct = Xunit.TestContext.Current.CancellationToken;
+        var application = $"transient-write-{Guid.NewGuid():N}";
+        var failing = new CompletionSaveFailsTransiently(1, failures: 1);
+        var executions = new List<string?>();
+        using var listener = CaptureExecutions(application, executions);
+        Guid jobId;
+        await using (var server = await StartSingleWorkerAsync(failing, application))
+        {
+            var publisher = server.CreatePublisher();
+            jobId = await publisher.Enqueue(new UnitRequest());
+            await publisher.SaveChangesAsync(ct);
+
+            await WarpTestServer.WaitUntil(
+                "the job is Completed",
+                async () =>
+                {
+                    await using var read = server.CreateContext();
+
+                    return await read.Set<Job>()
+                        .AsNoTracking()
+                        .AnyAsync(x => x.Id == jobId && x.CurrentState == State.Completed, ct);
+                },
+                ct: ct);
+        }
+
+        failing.Calls.ShouldBe(1, "the first write failed and the retry went through");
+        lock (executions)
+        {
+            executions.ShouldBe(["succeeded"]);
+        }
+    }
+
+    private static MeterListener CaptureExecutions(string application, List<string?> outcomes)
+    {
+        var listener = new MeterListener
+        {
+            InstrumentPublished = (instrument, l) =>
+            {
+                // By name: the instrument is published while WarpTelemetry's fields are being set, so a reference
+                // comparison can see its field still null.
+                if (string.Equals(instrument.Meter.Name, "Warp", StringComparison.Ordinal)
+                    && string.Equals(instrument.Name, "warp.job.execution.total", StringComparison.Ordinal))
+                {
+                    l.EnableMeasurementEvents(instrument);
+                }
+            },
+        };
+        listener.SetMeasurementEventCallback<long>((_, _, tags, _) =>
+        {
+            string? outcome = null;
+            var mine = false;
+            foreach (var tag in tags)
+            {
+                mine |= string.Equals(tag.Key, WarpTelemetryAttributes.MeterApplication, StringComparison.Ordinal)
+                    && string.Equals(tag.Value as string, application, StringComparison.Ordinal);
+                if (string.Equals(tag.Key, WarpTelemetryAttributes.JobMeterOutcome, StringComparison.Ordinal))
+                {
+                    outcome = tag.Value as string;
+                }
+            }
+
+            if (mine)
+            {
+                lock (outcomes)
+                {
+                    outcomes.Add(outcome);
+                }
+            }
+        });
+        listener.Start();
+
+        return listener;
     }
 
     private static async Task<List<string>> EventsOf(TestContext ctx, Guid jobId) =>
@@ -125,12 +208,13 @@ public abstract class TransientFinalizingWriteTestsBase : IntegrationTestBase
         return counters + statistics;
     }
 
-    private Task<WarpTestServer> StartSingleWorkerAsync(IInterceptor fault) =>
+    private Task<WarpTestServer> StartSingleWorkerAsync(IInterceptor fault, string? applicationName = null) =>
         WarpTestServer.StartAsync(
             Fixture,
             config =>
             {
                 config.WorkerCount = 1;
+                config.ApplicationName = applicationName;
 
                 // The single worker finalizes through EF, where the fault goes in; the dispatcher's flush retries
                 // the same failure (CompletionBatchTests.FlushAsync_TransientDbExceptionOnTheFirstAttempt_*).
@@ -168,8 +252,9 @@ public abstract class TransientFinalizingWriteTestsBase : IntegrationTestBase
         }
     }
 
-    // Fails every save that writes the job Completed, as EF reports a transient provider error.
-    private sealed class CompletionSaveFailsTransiently(int tries) : SaveChangesInterceptor
+    // Fails the saves that write the job Completed (every one, or the first `failures`), as EF reports a transient
+    // provider error.
+    private sealed class CompletionSaveFailsTransiently(int tries, int failures = int.MaxValue) : SaveChangesInterceptor
     {
         private int _calls;
 
@@ -179,7 +264,7 @@ public abstract class TransientFinalizingWriteTestsBase : IntegrationTestBase
 
         public override ValueTask<InterceptionResult<int>> SavingChangesAsync(DbContextEventData eventData, InterceptionResult<int> result, CancellationToken cancellationToken = default)
         {
-            if (Completing(eventData.Context))
+            if (Completing(eventData.Context) && Volatile.Read(ref _calls) < failures)
             {
                 if (Interlocked.Increment(ref _calls) == tries)
                 {

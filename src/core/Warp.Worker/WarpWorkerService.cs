@@ -56,6 +56,11 @@ internal sealed class WarpWorkerService<TContext> : IWarpWorkerService
     // (ClearStaged); spelled out as keys only once the unit of work commits.
     private JobStatSample? _stagedStats;
 
+    // The meters of the current job's ending, recorded once the job's run is over (RecordStagedMeters), not by each
+    // finalizing attempt: a write tried again after a transient failure, or a failed write the failure arm ends
+    // again, would otherwise record one handler run two or more times. A later attempt replaces the earlier one's.
+    private JobMeters? _stagedMeters;
+
     // The terminal log rows the current job's latest finalizing attempt added to the worker context, and
     // whether such an attempt was made. Both exist for two rare cases: a finalizing write retried after a transient
     // failure (WriteFinalizationAsync), and one that failed otherwise after the handler ran, where the failure arm
@@ -111,6 +116,7 @@ internal sealed class WarpWorkerService<TContext> : IWarpWorkerService
     {
         // Anything still staged belongs to a previous job whose unit of work never committed; drop it.
         ClearStaged();
+        _stagedMeters = null;
 
         // Worker scope — owns Warp state (Job, JobLog, Counter). Isolated from handler's DbContext.
         using var workerScope = _serviceScopeFactory.CreateScope();
@@ -407,6 +413,7 @@ internal sealed class WarpWorkerService<TContext> : IWarpWorkerService
         finally
         {
             handlerScope?.Dispose();
+            RecordStagedMeters();
             WarpTelemetry.JobsActive.Add(-1, new KeyValuePair<string, object?>("queue", job.Queue));
             activity?.Stop();
             activity?.Dispose();
@@ -674,6 +681,9 @@ internal sealed class WarpWorkerService<TContext> : IWarpWorkerService
         var now = _timeProvider.GetUtcNow().UtcDateTime;
         var hourSuffix = OutcomeStatKeys.HourSuffix(now);
         var tierSuffix = MetricTiers.Suffix(MetricTier.Fine, now, _configuration.FineResolutionMinutes);
+        string? executionToken = null;
+        string? requeueReason = null;
+        var deadlineMissed = false;
 
         // Every caught exception (retry attempt or terminal) appends one row to the error-grouping inbox in
         // THIS existing save — no fingerprint computed here (that's the aggregator, off the hot path §8.29).
@@ -689,8 +699,9 @@ internal sealed class WarpWorkerService<TContext> : IWarpWorkerService
             job.ExpireAt = now.Add(_configuration.JobExpirationTimeout);
             AddCounters(OutcomeStatKeys.Succeeded, hourSuffix);
 
-            // Always-on execution meters (null-listener, zero cost) — emitted regardless of JobMetricsSink.
-            WarpTelemetry.RecordJobExecution(job.Type, job.HandlerType, JobStatsKeys.SucceededToken, durationMs, _configuration.ApplicationName);
+            // Always-on execution meters (null-listener, zero cost) — emitted regardless of JobMetricsSink, once the
+            // job's run is over (RecordStagedMeters).
+            executionToken = JobStatsKeys.SucceededToken;
 
             // jobstat Counter rows back the dashboard's per-type/per-handler aggregates; skipped under the
             // Otel sink (the meters carry the data) — the finalization-path perf win. Counter writes only.
@@ -703,7 +714,7 @@ internal sealed class WarpWorkerService<TContext> : IWarpWorkerService
         {
             AddCounters(OutcomeStatKeys.Failed, hourSuffix);
 
-            WarpTelemetry.RecordJobExecution(job.Type, job.HandlerType, JobStatsKeys.FailedToken, durationMs, _configuration.ApplicationName);
+            executionToken = JobStatsKeys.FailedToken;
 
             if (_configuration.JobMetricsSink is RecordingSink.Database or RecordingSink.Both)
             {
@@ -728,11 +739,7 @@ internal sealed class WarpWorkerService<TContext> : IWarpWorkerService
             // already recorded. Those fall under the same bounded "unknown" token the reason map uses —
             // reason only, never the concurrency or rate-limit key, which are unbounded and PII-adjacent
             // (§1.2) and stay on the span.
-            WarpTelemetry.RecordJobRequeued(
-                job.Type,
-                job.Queue,
-                outcome?.Reason is { } requeueReason ? OutcomeReasonTokens.For(requeueReason) : OutcomeReasonTokens.Unknown,
-                _configuration.ApplicationName);
+            requeueReason = outcome?.Reason is { } reasonOfRequeue ? OutcomeReasonTokens.For(reasonOfRequeue) : OutcomeReasonTokens.Unknown;
         }
 
         // Reason breakdown. Joins the SaveChanges the state total above already rides, so this adds no
@@ -779,10 +786,7 @@ internal sealed class WarpWorkerService<TContext> : IWarpWorkerService
             // timer and this compares wall-clock instants, so the finalization of a job killed AT its
             // deadline can land a few milliseconds before it and would otherwise count as met.
             var missed = now >= deadline || outcome?.Reason == OutcomeReason.Timeout;
-            if (missed)
-            {
-                WarpTelemetry.RecordDeadlineMiss(job.Type, job.Queue, _configuration.ApplicationName);
-            }
+            deadlineMissed = missed;
 
             if (_configuration.JobMetricsSink is RecordingSink.Database or RecordingSink.Both)
             {
@@ -793,6 +797,8 @@ internal sealed class WarpWorkerService<TContext> : IWarpWorkerService
                 }
             }
         }
+
+        _stagedMeters = new JobMeters(job.Type, job.HandlerType, job.Queue, executionToken, durationMs, requeueReason, deadlineMissed);
 
         // Event-type, level, and split-on-retry are shared with WarpDispatcherWorker via
         // FinalizationLogs.Build — both worker paths emit identical log shapes.
@@ -960,6 +966,31 @@ internal sealed class WarpWorkerService<TContext> : IWarpWorkerService
         ClearStaged();
     }
 
+    // The meters of the ending the job's last finalizing attempt staged, recorded once per run of the job.
+    private void RecordStagedMeters()
+    {
+        if (_stagedMeters is not { } meters)
+        {
+            return;
+        }
+
+        _stagedMeters = null;
+        if (meters.ExecutionToken is { } token)
+        {
+            WarpTelemetry.RecordJobExecution(meters.Type, meters.HandlerType, token, meters.DurationMs, _configuration.ApplicationName);
+        }
+
+        if (meters.RequeueReason is { } reason)
+        {
+            WarpTelemetry.RecordJobRequeued(meters.Type, meters.Queue, reason, _configuration.ApplicationName);
+        }
+
+        if (meters.DeadlineMissed)
+        {
+            WarpTelemetry.RecordDeadlineMiss(meters.Type, meters.Queue, _configuration.ApplicationName);
+        }
+    }
+
     // Everything staged for a unit of work, dropped together: the increments and the job's statistics.
     private void ClearStaged()
     {
@@ -982,4 +1013,6 @@ internal sealed class WarpWorkerService<TContext> : IWarpWorkerService
     {
         _stagedStats = JobStatsKeys.Sample(job, outcomeToken, durationMs, _configuration.ApplicationName, tierSuffix);
     }
+
+    private readonly record struct JobMeters(string? Type, string? HandlerType, string Queue, string? ExecutionToken, double? DurationMs, string? RequeueReason, bool DeadlineMissed);
 }
