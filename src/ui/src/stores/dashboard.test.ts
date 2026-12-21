@@ -82,3 +82,48 @@ describe('dashboard store: sampleRate', () => {
     expect(store.getState().realtimeData).toEqual([]);
   });
 });
+
+describe('dashboard store: fetchStats order', () => {
+  function deferred() {
+    let resolve!: (value: DashboardStatistics) => void;
+    const promise = new Promise<DashboardStatistics>((r) => { resolve = r; });
+
+    return { promise, resolve };
+  }
+
+  it('keeps the newer answer when the first of two overlapping reads resolves last', async () => {
+    const api = await import('@/api');
+    const first = deferred();
+    const second = deferred();
+    (api.getStatus as ReturnType<typeof vi.fn>)
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(second.promise);
+    const { useDashboardStore } = await import('./dashboard');
+
+    const a = useDashboardStore.getState().fetchStats();
+    const b = useDashboardStore.getState().fetchStats();
+    second.resolve(stats(2, 0));
+    await b;
+    first.resolve(stats(1, 0));
+    await a;
+
+    expect(useDashboardStore.getState().stats?.totalSucceeded).toBe(2);
+  });
+
+  it('keeps a snapshot received while a read was in flight', async () => {
+    const api = await import('@/api');
+    const read = deferred();
+    (api.getStatus as ReturnType<typeof vi.fn>).mockReturnValueOnce(read.promise);
+    const { useDashboardStore } = await import('./dashboard');
+    const { nextCountVersion, rememberStatsVersion } = await import('@/lib/countVersion');
+
+    const pending = useDashboardStore.getState().fetchStats();
+    const pushed = stats(5, 0);
+    rememberStatsVersion(pushed, nextCountVersion());
+    useDashboardStore.setState({ stats: pushed });
+    read.resolve(stats(4, 0));
+    await pending;
+
+    expect(useDashboardStore.getState().stats).toBe(pushed);
+  });
+});

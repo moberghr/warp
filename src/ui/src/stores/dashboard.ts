@@ -1,7 +1,7 @@
 import { create } from 'zustand';
 import type { DashboardStatistics } from '@/types';
 import { getStatus } from '@/api';
-import { nextCountVersion, rememberStatsVersion } from '@/lib/countVersion';
+import { nextCountVersion, rememberStatsVersion, statsVersionOf } from '@/lib/countVersion';
 
 export interface RealtimePoint {
   ts: number; // unix seconds
@@ -38,6 +38,15 @@ export const useDashboardStore = create<DashboardStore>((set, get) => {
         // against the job lists by when each was asked, not by when it arrived.
         const version = nextCountVersion();
         const stats = await getStatus();
+        // Two reads can overlap (the page's own refresh, a push without a snapshot), and a pushed snapshot can land
+        // while one is in flight: an answer to a request older than what the store holds is dropped, or the older
+        // status would stay on screen until the next read. A status with no known version never blocks one.
+        const current = get().stats;
+        const currentVersion = current ? statsVersionOf(current) : undefined;
+        if (currentVersion !== undefined && currentVersion > version) {
+          return;
+        }
+
         rememberStatsVersion(stats, version);
         set({ stats, loading: false, error: null });
       } catch {
