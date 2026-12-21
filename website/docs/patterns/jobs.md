@@ -142,6 +142,8 @@ options.Queues = new[] { "a-critical", "b-default", "c-low" };
 
 ## Continuations
 
+See [Batches and continuations](/docs/features/batches-and-continuations) for the common shapes (N jobs then one, stages in order) and what happens when a job fails, is deleted or cancelled.
+
 ```csharp
 var parentId = await publisher.Enqueue(new ProcessPayment { OrderId = 1 });
 await publisher.Enqueue(new SendReceipt { OrderId = 1 }, parentId); // Runs after parent completes
@@ -155,7 +157,7 @@ await publisher.Schedule(new SendSurvey { OrderId = 1 }, DateTime.UtcNow.AddDays
 
 ## Batches
 
-Batches use `IBatchPublisher` — a separate service from `IPublisher`. Inject it directly:
+Batches use `IBatchPublisher` — a separate service from `IPublisher`. [Batches and continuations](/docs/features/batches-and-continuations) has the full picture; in short, inject it directly:
 
 ```csharp
 public class MyService(IBatchPublisher batchPublisher) { }
