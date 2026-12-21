@@ -16,8 +16,15 @@ public interface IRecurringJobPublisher
     /// instances — that is handled by <c>RecurringJobScheduler</c>. Acquires a distributed lock on
     /// the job name and saves changes immediately (callers should NOT call SaveChanges after this
     /// method).
+    /// <para>
+    /// <paramref name="options"/> sets the time zone the cron is read in, what happens to occurrences
+    /// missed while no scheduler ran, and when the definition ends; <c>null</c> keeps the defaults
+    /// (UTC, <see cref="MissedRunPolicy.RunOnce"/>, no end). Re-registering with the same cron and time
+    /// zone keeps a pending occurrence, so registering on every start does not drop missed runs, and
+    /// keeps the run count, so a definition that reached <see cref="RecurringJobOptions.MaxRuns"/> stays ended.
+    /// </para>
     /// </summary>
-    Task AddOrUpdateRecurringJob<T>(T message, string name, string cron)
+    Task AddOrUpdateRecurringJob<T>(T message, string name, string cron, RecurringJobOptions? options = null)
         where T : class, IJob;
 }
 
@@ -40,11 +47,13 @@ internal sealed class RecurringJobPublisher<TContext> : IRecurringJobPublisher
         _lockProvider = lockProvider;
     }
 
-    public async Task AddOrUpdateRecurringJob<T>(T message, string name, string cron)
+    public async Task AddOrUpdateRecurringJob<T>(T message, string name, string cron, RecurringJobOptions? options = null)
         where T : class, IJob
     {
         var jobName = RecurringJobName.Normalize(name);
         var cronExpression = ParseCronExpression(cron);
+        options ??= new RecurringJobOptions();
+        var timeZoneId = ValidateOptions(options);
 
         var handle = await _lockProvider.TryAcquireAsync($"warp:recurring:{jobName}", RecurringJobPublisherConstants.LockTimeout, CancellationToken.None)
             ?? throw new TimeoutException($"Could not acquire lock for recurring job '{jobName}' within {RecurringJobPublisherConstants.LockTimeout.TotalSeconds}s.");
@@ -52,7 +61,6 @@ internal sealed class RecurringJobPublisher<TContext> : IRecurringJobPublisher
         await using (handle)
         {
             var now = _timeProvider.GetUtcNow().UtcDateTime;
-            var nextExecution = cronExpression.GetNextOccurrence(now);
             var jobMessage = JsonSerializer.Serialize(message);
             var jobType = message.GetType().AssemblyQualifiedName!;
 
@@ -60,30 +68,69 @@ internal sealed class RecurringJobPublisher<TContext> : IRecurringJobPublisher
                 .Where(x => x.Name == jobName)
                 .FirstOrDefaultAsync();
 
-            if (recurringJob != null)
-            {
-                recurringJob.Cron = cron;
-                recurringJob.Message = jobMessage;
-                recurringJob.Type = jobType;
-                recurringJob.UpdatedAt = now;
-                recurringJob.NextExecution = nextExecution;
-            }
-            else
-            {
-                recurringJob = new RecurringJob
-                {
-                    Name = jobName,
-                    Message = jobMessage,
-                    Type = jobType,
-                    Cron = cron,
-                    CreatedAt = now,
-                    NextExecution = nextExecution,
-                };
+            // An unchanged schedule keeps its pending occurrence: an app that registers on every start
+            // would otherwise move an occurrence missed during its downtime past now, and the scheduler
+            // could never apply the missed-run policy to it.
+            var pending = recurringJob is { NextExecution: not null }
+                && string.Equals(recurringJob.Cron, cron, StringComparison.Ordinal)
+                && string.Equals(recurringJob.TimeZoneId, timeZoneId, StringComparison.Ordinal)
+                    ? recurringJob.NextExecution
+                    : null;
 
+            var isNew = recurringJob == null;
+            recurringJob ??= new RecurringJob
+            {
+                Name = jobName,
+                CreatedAt = now,
+            };
+
+            recurringJob.UpdatedAt = isNew ? null : now;
+            recurringJob.Cron = cron;
+            recurringJob.Message = jobMessage;
+            recurringJob.Type = jobType;
+            recurringJob.TimeZoneId = timeZoneId;
+            recurringJob.MissedRuns = options.MissedRuns;
+            recurringJob.EndAt = options.EndAt?.UtcDateTime;
+            recurringJob.MaxRuns = options.MaxRuns;
+            recurringJob.NextExecution = pending is null
+                ? RecurringSchedule.Next(cronExpression, now, RecurringSchedule.Zone(timeZoneId), recurringJob)
+                : RecurringSchedule.Bounded(pending, recurringJob);
+
+            if (isNew)
+            {
                 await _context.Set<RecurringJob>().AddAsync(recurringJob);
             }
 
             await _context.SaveChangesAsync();
+        }
+    }
+
+    // Returns the time zone id to store: null for UTC.
+    private static string? ValidateOptions(RecurringJobOptions options)
+    {
+        if (!Enum.IsDefined(options.MissedRuns))
+        {
+            throw new ArgumentOutOfRangeException(nameof(options), options.MissedRuns, "Unknown missed-run policy.");
+        }
+
+        if (options.MaxRuns < 1)
+        {
+            throw new ArgumentOutOfRangeException(nameof(options), options.MaxRuns, "MaxRuns must be at least 1.");
+        }
+
+        if (options.TimeZone is null)
+        {
+            return null;
+        }
+
+        // The scheduler finds the zone again by its id, so a zone it cannot find is refused here.
+        try
+        {
+            return TimeZoneInfo.FindSystemTimeZoneById(options.TimeZone.Id).Id;
+        }
+        catch (Exception ex) when (ex is TimeZoneNotFoundException or InvalidTimeZoneException)
+        {
+            throw new ArgumentException($"Time zone '{options.TimeZone.Id}' is not a system time zone.", nameof(options), ex);
         }
     }
 

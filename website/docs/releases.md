@@ -6,9 +6,9 @@ sidebar_position: 6
 
 ## Unreleased
 
-**One migration, on SQL Server only: the job table's parent index is recreated to carry `Kind`. Nothing else in this release needs a migration, and no configuration is required; a few behaviour changes are listed under [Upgrading from 10.1](#upgrading-from-101) with what to do.** A continuation scheduled for later **waits for its time** after its parent releases it. Scheduled activation **works in batches** of `ServerTaskBatchSize`. Captured headers of adapter and endpoint calls are **hidden by name part**, as webhook reads already were. Both worker modes and stale recovery **end a job the same way**. Long finished lists in the dashboard are **ordered by creation time**. What 11.0 removes is **marked obsolete**, and [Preparing for 11.0](./operations/upgrading-to-11.md) lists it.
+**One migration: on every database five additive columns on the recurring-job table, and on SQL Server also the job table's parent index, recreated to carry `Kind`. No configuration is required; a few behaviour changes are listed under [Upgrading from 10.1](#upgrading-from-101) with what to do.** Recurring jobs take **a time zone, a missed-run policy and an end** (a date or a run count). A continuation scheduled for later **waits for its time** after its parent releases it. Scheduled activation **works in batches** of `ServerTaskBatchSize`. Captured headers of adapter and endpoint calls are **hidden by name part**, as webhook reads already were. Both worker modes and stale recovery **end a job the same way**. Long finished lists in the dashboard are **ordered by creation time**. What 11.0 removes is **marked obsolete**, and [Preparing for 11.0](./operations/upgrading-to-11.md) lists it.
 
-**About the migration.** Nothing fails without it: the dashboard's batch list stays slow on a large table until it is applied. PostgreSQL and SQLite need no migration (EF generates an empty one). Two indexes for large installations are [documented as optional](./operations/optional-indexes.md) and are not part of the migration.
+**About the migration.** The recurring-job columns are read by every process that registers or schedules a recurring job, so apply the migration before any process of this release starts. The SQL Server index part fails nothing when missing: the dashboard's batch list stays slow on a large table until it is applied. Two indexes for large installations are [documented as optional](./operations/optional-indexes.md) and are not part of the migration.
 
 ### Dashboard: large-table reads
 
@@ -23,8 +23,9 @@ The figures below were measured once, on a lab database of 1.1 million jobs (one
 
 Generate it with `dotnet ef migrations add <Name>`.
 
+- **Every database:** five columns added to the recurring-job table: `TimeZoneId` (nullable text, up to 100 characters), `MissedRuns` (nullable integer), `EndAt` (nullable time), `MaxRuns` (nullable integer) and `RunCount` (integer, default `0`). Existing definitions read as before: UTC, `RunOnce`, no end.
 - **SQL Server:** two operations on the job table's parent index (`ParentJobId`, `CurrentState`): `DropIndex`, then `CreateIndex` under the same name, still filtered on `ParentJobId IS NOT NULL`, now with `INCLUDE (Kind)` (the `SqlServer:Include` annotation). Measured: the index 9% larger; log written per job within run-to-run noise (about 1.5% more, inside the spread of the runs).
-- **PostgreSQL and SQLite:** an empty migration. Their model snapshot gains a `SqlServer:Include` annotation on the parent index, which their providers ignore.
+- **PostgreSQL and SQLite:** the index part is empty. Their model snapshot gains a `SqlServer:Include` annotation on the parent index, which their providers ignore.
 
 **On a large job table, rebuild it without blocking writes.** EF runs both operations inside the migration's transaction, so the job table stays locked from the drop until the build commits, and the batch reads have no index in between. Either apply the migration in a quiet window, or replace the two operations in the generated migration with:
 
@@ -55,6 +56,16 @@ Two indexes help some large installations and cost every installation that has t
 ### API (additive)
 
 - `WarpJobIndex.IncludedColumns`: the columns Warp's definition of an index carries beside its key on SQL Server, as `WarpJobIndexes.FindPartial` gives them in the model's column names. The SQL Server `RecreateWarpJobIndexesOnline` builds them, whether it is handed a migration's `TargetModel` or `context.Model`.
+
+### Recurring jobs: time zone, missed runs, end
+
+`AddOrUpdateRecurringJob` takes an optional `RecurringJobOptions`. See [Recurring Jobs](./features/recurring-jobs.md#time-zone-missed-runs-and-an-end).
+
+- **`TimeZone`:** the cron is read in that zone instead of UTC. A time in the hour skipped when the clocks go forward runs at the end of the gap; a time in the hour repeated when they go back runs once.
+- **`MissedRuns`** (`MissedRunPolicy`): what happens to occurrences that fell due while no scheduler ran. `RunOnce` (the default, and what recurring jobs always did) makes one run for all of them; `RunAll` makes a run per occurrence, at most 100 per scheduler tick; `Skip` runs none that is more than a minute late (or twice the scheduler interval, if longer) and writes one skipped entry for them.
+- **`EndAt` and `MaxRuns`:** after the last occurrence before `EndAt`, or after `MaxRuns` scheduled runs, the definition stops by itself: its next execution is cleared. Manual triggers still run it and do not count.
+- **Re-registering keeps the schedule's state.** With the same cron and time zone, a pending occurrence stays as it is (an occurrence missed during downtime is no longer moved past by the registration at startup), and the run count is kept, so a definition that reached `MaxRuns` stays ended.
+- **`RecurringJobModel`** reports `TimeZone`, `MissedRuns`, `EndAt`, `MaxRuns` and `RunCount`.
 
 ### Scheduling
 
@@ -98,7 +109,7 @@ No behaviour changes: the members and types that 11.0 removes or makes internal 
 
 ### Upgrading from 10.1
 
-Apply the [SQL Server migration](#migration-next-release); nothing else needs one. Then check these:
+Apply the [migration](#migration-next-release) before any process of this release starts. Then check these:
 
 1. **`ServerTaskBatchSize` below 1** now stops `AddWarpServer` at startup. Set it to 1 or more, or remove it for the default.
 2. **A provider of your own** implementing `IWarpSqlQueries<TContext>` adds the `limit` parameter to `ActivateScheduledJobsAsync`.
@@ -107,6 +118,8 @@ Apply the [SQL Server migration](#migration-next-release); nothing else needs on
 5. **Code that reads the deploy verdict's reason text** sees the new duration format; read the numeric fields instead of parsing the text.
 6. **Log filters or alerts on failed attempts** see one Warning in both worker modes, without the stack trace.
 7. **A build that treats warnings as errors** stops at the new `[Obsolete]` warnings where it uses one of those members. Move to the replacement named in the warning, or suppress `CS0618` for those lines until you do.
+8. **A recurring job registered at every start, after downtime,** now runs once for the occurrences it missed (`RunOnce`). The registration used to move its next execution past them, so nothing ran unless the scheduler got there first. To keep the old result, register it with `MissedRuns = MissedRunPolicy.Skip`.
+9. **An implementation or mock of `IRecurringJobPublisher`** adds the `options` parameter to `AddOrUpdateRecurringJob`, and a mock setup matches that parameter too.
 
 ## 10.1.0
 

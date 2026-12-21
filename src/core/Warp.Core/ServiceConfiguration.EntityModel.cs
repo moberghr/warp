@@ -186,6 +186,12 @@ public static partial class ServiceConfiguration
 
         recurringJob.Property(p => p.DisabledAt);
 
+        recurringJob.Property(p => p.TimeZoneId).HasMaxLength(100);
+        recurringJob.Property(p => p.MissedRuns).HasConversion<int>();
+        recurringJob.Property(p => p.EndAt);
+        recurringJob.Property(p => p.MaxRuns);
+        recurringJob.Property(p => p.RunCount);
+
         recurringJob.Property(p => p.Version).IsConcurrencyToken();
 
         recurringJob.Metadata.SetSchema(schema);

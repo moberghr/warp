@@ -1,5 +1,7 @@
+using Cronos;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Warp.Core;
 using Warp.Core.Data.Entities;
@@ -35,6 +37,7 @@ internal sealed class RecurringJobScheduler<TContext> : IServerTask
     private readonly IWarpNotificationTransport _notificationTransport;
     private readonly ServerTaskSignals<TContext> _signals;
     private readonly WarpServerConfiguration _configuration;
+    private readonly ILogger<RecurringJobScheduler<TContext>> _logger;
     private List<Notification> _pendingNotifications = [];
 
     public RecurringJobScheduler(
@@ -42,13 +45,15 @@ internal sealed class RecurringJobScheduler<TContext> : IServerTask
         [FromKeyedServices(DatabaseClock.Key)] TimeProvider time,
         IWarpNotificationTransport notificationTransport,
         ServerTaskSignals<TContext> signals,
-        IOptions<WarpServerConfiguration> configuration)
+        IOptions<WarpServerConfiguration> configuration,
+        ILogger<RecurringJobScheduler<TContext>> logger)
     {
         _context = serverContext.Context;
         _time = time;
         _notificationTransport = notificationTransport;
         _signals = signals;
         _configuration = configuration.Value;
+        _logger = logger;
     }
 
     public string Name => "RecurringJobScheduler";
@@ -66,12 +71,14 @@ internal sealed class RecurringJobScheduler<TContext> : IServerTask
         // Both numbers, always, once anything happened: a skip is not a scheduled job, and reporting
         // it as one made a purely disabled definition read as "Scheduled 1 recurring jobs" in the
         // server-task history — the same false signal the dashboard's Last Execution column had.
-        if (result.Scheduled == 0 && result.Skipped == 0)
+        if (result.Scheduled == 0 && result.Skipped == 0 && result.Missed == 0)
         {
             return null;
         }
 
-        return $"Scheduled {result.Scheduled} recurring jobs, skipped {result.Skipped} disabled";
+        var message = $"Scheduled {result.Scheduled} recurring jobs, skipped {result.Skipped} disabled";
+
+        return result.Missed == 0 ? message : $"{message}, skipped missed runs of {result.Missed}";
     }
 
     // Post-commit (§8.25): the firings buffered by ScheduleRecurringJobsAsync are durable by the time the
@@ -91,11 +98,12 @@ internal sealed class RecurringJobScheduler<TContext> : IServerTask
         await NotificationDispatch.DispatchAsync(notifications, _signals, _notificationTransport, CancellationToken.None);
     }
 
-    internal async Task<(int Scheduled, int Skipped)> ScheduleRecurringJobsAsync(CancellationToken ct)
+    internal async Task<(int Scheduled, int Skipped, int Missed)> ScheduleRecurringJobsAsync(CancellationToken ct)
     {
         var now = _time.GetUtcNow().UtcDateTime;
         var scheduled = 0;
         var skipped = 0;
+        var missed = 0;
 
         var recurringJobs = await _context.Set<RecurringJob>()
             .Where(x => x.NextExecution != null && x.NextExecution <= now)
@@ -114,8 +122,14 @@ internal sealed class RecurringJobScheduler<TContext> : IServerTask
                 continue;
             }
 
-            var nextExecution = WarpCron.Parse(recurringJob.Cron!)
-                .GetNextOccurrence(DateTime.SpecifyKind(now, DateTimeKind.Utc));
+            var zone = FindZone(recurringJob);
+
+            if (zone is null)
+            {
+                continue;
+            }
+
+            var cron = WarpCron.Parse(recurringJob.Cron!);
 
             if (recurringJob.DisabledAt != null)
             {
@@ -135,53 +149,44 @@ internal sealed class RecurringJobScheduler<TContext> : IServerTask
                 // leave the row permanently due and write one skip log per scheduler tick instead of
                 // one per occurrence. The dashboard hides it while disabled rather than relying on
                 // this column standing still.
-                recurringJob.NextExecution = nextExecution;
+                recurringJob.NextExecution = RecurringSchedule.Next(cron, now, zone, recurringJob);
                 skipped++;
 
                 continue;
             }
 
-            var newJob = JobHelper.CreateJob(
-                message: recurringJob.Message!,
-                type: recurringJob.Type!,
-                scheduleTime: now,
-                queue: recurringJob.Queue,
-                parentId: null,
-                state: State.Enqueued,
-                now: now);
+            var due = DueOccurrences(recurringJob, cron, zone, now);
 
-            // This path bypasses Publisher, so root the trace here: each firing is its own
-            // unit of work and gets a fresh trace (mirrors Publisher's root fallback).
-            newJob.TraceId = newJob.Id;
-
-            // Application (§ multi-app observability) is intentionally left null: a recurring definition
-            // carries no owning application, so a firing has no publishing app to inherit. Recurring-job
-            // firings are therefore unattributed until this is revisited.
-            _context.Set<Job>().Add(newJob);
-            _context.Set<JobLog>().Add(new JobLog
+            foreach (var occurrence in due.Occurrences)
             {
-                JobId = newJob.Id,
-                EventType = JobLogEventTypes.Created,
-                Timestamp = now,
-                Level = "Information",
-                Message = $"Job {newJob.Id} created for recurring job {recurringJob.Id}",
-            });
-            _context.Set<RecurringJobLog>().Add(new RecurringJobLog
+                Fire(recurringJob, occurrence, now);
+                scheduled++;
+            }
+
+            if (due.Dropped)
             {
-                RecurringJobId = recurringJob.Id,
-                JobId = newJob.Id,
-                CreatedAt = now,
-            });
+                // One row for the occurrences the Skip policy dropped this tick, not one per occurrence:
+                // a long downtime on a frequent cron would otherwise write thousands.
+                _context.Set<RecurringJobLog>().Add(new RecurringJobLog
+                {
+                    RecurringJobId = recurringJob.Id,
+                    Skipped = true,
+                    CreatedAt = now,
+                });
+                missed++;
+            }
 
-            recurringJob.LastExecution = recurringJob.NextExecution;
-            recurringJob.NextExecution = nextExecution;
-
-            scheduled++;
+            // RunAll continues after the last occurrence it fired, not after now: when the catch-up cap
+            // stopped short, the next missed occurrence is still due and the next tick fires it.
+            var from = due.Occurrences.Count > 0 && recurringJob.MissedRuns == MissedRunPolicy.RunAll
+                ? due.Occurrences[^1]
+                : now;
+            recurringJob.NextExecution = RecurringSchedule.Next(cron, from, zone, recurringJob);
         }
 
-        // A skip still mutates rows (the Skipped log plus the advanced NextExecution), so it has to
-        // open the save even though it scheduled nothing.
-        if (scheduled + skipped > 0)
+        // A skip still mutates rows (the Skipped log plus the advanced NextExecution), and so does a
+        // definition that ended, so any visit opens the save.
+        if (recurringJobs.Count > 0)
         {
             // Capture before the save — CapturePending reads Added Job entries off the change tracker, and
             // SaveChanges flips them to Unchanged. Same helper the other enqueue sites use, so queue
@@ -191,6 +196,117 @@ internal sealed class RecurringJobScheduler<TContext> : IServerTask
             await _context.SaveChangesAsync(ct);
         }
 
-        return (scheduled, skipped);
+        return (scheduled, skipped, missed);
     }
+
+    // The occurrences to fire this tick under the definition's missed-run policy, and whether any due
+    // occurrence was dropped. NextExecution is the first due occurrence.
+    private (List<DateTime> Occurrences, bool Dropped) DueOccurrences(RecurringJob recurringJob, CronExpression cron, TimeZoneInfo zone, DateTime now)
+    {
+        var first = RecurringSchedule.Bounded(recurringJob.NextExecution, recurringJob);
+
+        if (first is null)
+        {
+            return ([], false);
+        }
+
+        switch (recurringJob.MissedRuns ?? MissedRunPolicy.RunOnce)
+        {
+            case MissedRunPolicy.RunAll:
+                var remaining = Math.Min(RecurringJobSchedulerConstants.MaxCatchUpRunsPerTick, (recurringJob.MaxRuns ?? int.MaxValue) - recurringJob.RunCount);
+                var later = cron.GetOccurrences(first.Value, now, zone, fromInclusive: false, toInclusive: true)
+                    .TakeWhile(x => recurringJob.EndAt is null || x <= recurringJob.EndAt);
+
+                return ([.. later.Prepend(first.Value).Take(remaining)], false);
+
+            case MissedRunPolicy.Skip:
+                var onTimeFrom = now - MissedRunTolerance();
+
+                if (first >= onTimeFrom)
+                {
+                    return ([first.Value], false);
+                }
+
+                // The first due occurrence is late; a later one may still be on time.
+                var onTime = RecurringSchedule.Bounded(cron.GetNextOccurrence(onTimeFrom, zone, inclusive: true), recurringJob);
+
+                return onTime <= now ? ([onTime.Value], true) : ([], true);
+
+            default:
+                return ([first.Value], false);
+        }
+    }
+
+    // A Skip definition's occurrence is missed when found later than this. Twice the scheduler interval,
+    // so an occurrence the scheduler reached on its normal cadence is never read as missed.
+    private TimeSpan MissedRunTolerance()
+    {
+        var interval = _configuration.RecurringJobSchedulerInterval ?? TimeSpan.Zero;
+
+        return interval * 2 > RecurringJobSchedulerConstants.MinMissedRunTolerance
+            ? interval * 2
+            : RecurringJobSchedulerConstants.MinMissedRunTolerance;
+    }
+
+    // Null when the stored zone is not on this server (a definition registered on another OS, say):
+    // the definition is left due, so it fires on a server that has the zone, and the error says why.
+    private TimeZoneInfo? FindZone(RecurringJob recurringJob)
+    {
+        try
+        {
+            return RecurringSchedule.Zone(recurringJob.TimeZoneId);
+        }
+        catch (Exception ex) when (ex is TimeZoneNotFoundException or InvalidTimeZoneException)
+        {
+            _logger.LogError(ex, "Recurring job {RecurringJobId} is not scheduled: time zone {TimeZoneId} is not found on this server.", recurringJob.Id, recurringJob.TimeZoneId);
+
+            return null;
+        }
+    }
+
+    private void Fire(RecurringJob recurringJob, DateTime occurrence, DateTime now)
+    {
+        var newJob = JobHelper.CreateJob(
+            message: recurringJob.Message!,
+            type: recurringJob.Type!,
+            scheduleTime: now,
+            queue: recurringJob.Queue,
+            parentId: null,
+            state: State.Enqueued,
+            now: now);
+
+        // This path bypasses Publisher, so root the trace here: each firing is its own
+        // unit of work and gets a fresh trace (mirrors Publisher's root fallback).
+        newJob.TraceId = newJob.Id;
+
+        // Application (§ multi-app observability) is intentionally left null: a recurring definition
+        // carries no owning application, so a firing has no publishing app to inherit. Recurring-job
+        // firings are therefore unattributed until this is revisited.
+        _context.Set<Job>().Add(newJob);
+        _context.Set<JobLog>().Add(new JobLog
+        {
+            JobId = newJob.Id,
+            EventType = JobLogEventTypes.Created,
+            Timestamp = now,
+            Level = "Information",
+            Message = $"Job {newJob.Id} created for recurring job {recurringJob.Id}",
+        });
+        _context.Set<RecurringJobLog>().Add(new RecurringJobLog
+        {
+            RecurringJobId = recurringJob.Id,
+            JobId = newJob.Id,
+            CreatedAt = now,
+        });
+
+        recurringJob.LastExecution = occurrence;
+        recurringJob.RunCount++;
+    }
+}
+
+file static class RecurringJobSchedulerConstants
+{
+    // Bounds one tick's insert for a RunAll definition after a long downtime; the rest follow on later ticks.
+    public const int MaxCatchUpRunsPerTick = 100;
+
+    public static readonly TimeSpan MinMissedRunTolerance = TimeSpan.FromMinutes(1);
 }

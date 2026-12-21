@@ -65,6 +65,11 @@ internal sealed class RecurringJobService<TContext> : IRecurringJobService
                 LastExecution = x.LastExecution,
                 CreatedAt = x.CreatedAt,
                 DisabledAt = x.DisabledAt,
+                TimeZone = x.TimeZoneId,
+                MissedRuns = x.MissedRuns ?? MissedRunPolicy.RunOnce,
+                EndAt = x.EndAt,
+                MaxRuns = x.MaxRuns,
+                RunCount = x.RunCount,
             })
             .ToPagedListAsync(request);
 
@@ -91,6 +96,11 @@ internal sealed class RecurringJobService<TContext> : IRecurringJobService
                 CreatedAt = x.CreatedAt,
                 UpdatedAt = x.UpdatedAt,
                 DisabledAt = x.DisabledAt,
+                TimeZone = x.TimeZoneId,
+                MissedRuns = x.MissedRuns ?? MissedRunPolicy.RunOnce,
+                EndAt = x.EndAt,
+                MaxRuns = x.MaxRuns,
+                RunCount = x.RunCount,
             })
             .FirstOrDefaultAsync();
 

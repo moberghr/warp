@@ -256,7 +256,8 @@ public static class TestTasks
             timeProvider,
             transport ?? NullTransport,
             signals ?? new ServerTaskSignals<TContext>(),
-            Options.Create(new WarpServerConfiguration()));
+            Options.Create(new WarpServerConfiguration()),
+            NullLogger<RecurringJobScheduler<TContext>>.Instance);
     }
 
     internal static ExpirationCleanup<TContext> CreateExpirationCleanup<TContext>(
