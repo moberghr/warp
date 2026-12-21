@@ -150,7 +150,7 @@ internal sealed class UnhandledJobTypeCheck
                 reads.Add(new StateRead(kind, rows, rows.Count >= limit));
             }
 
-            return Tally(reads, queues);
+            return Tally(reads, queues, StoreKeyComparer.For(context));
         }
         finally
         {
@@ -165,10 +165,11 @@ internal sealed class UnhandledJobTypeCheck
 
     // A job that changes state between two reads is seen twice: counted once, where it was read first. A type is a
     // lower bound when ANY read that returned one of its jobs was full, the duplicate's read included: more jobs of it
-    // may lie beyond that read's bound. Jobs are kept on the drained queues, messages on any.
-    internal static List<StoredJobType> Tally(IEnumerable<StateRead> reads, IReadOnlyCollection<string> queues)
+    // may lie beyond that read's bound. Jobs are kept on the drained queues, compared as the claim's queue predicate
+    // compares them (case ignored on SQL Server), messages on any queue.
+    internal static List<StoredJobType> Tally(IEnumerable<StateRead> reads, IReadOnlyCollection<string> queues, IEqualityComparer<string> queueComparer)
     {
-        var drained = queues.ToHashSet(StringComparer.Ordinal);
+        var drained = queues.ToHashSet(queueComparer);
         var seen = new HashSet<Guid>();
         var observed = reads
             .SelectMany(read => read.Rows

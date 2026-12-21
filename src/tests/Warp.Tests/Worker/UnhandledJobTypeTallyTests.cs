@@ -25,7 +25,8 @@ public sealed class UnhandledJobTypeTallyTests
                 new UnhandledJobTypeCheck.StateRead(JobKind.Job, [moved, Row()], AtLeast: true),
                 new UnhandledJobTypeCheck.StateRead(JobKind.Job, [moved], AtLeast: false),
             ],
-            Drained);
+            Drained,
+            StringComparer.Ordinal);
 
         stored.Select(x => (x.Type, x.Count, x.AtLeast)).ShouldBe([(Type, 2, true)]);
     }
@@ -42,7 +43,8 @@ public sealed class UnhandledJobTypeTallyTests
                 new UnhandledJobTypeCheck.StateRead(JobKind.Job, [moved], AtLeast: false),
                 new UnhandledJobTypeCheck.StateRead(JobKind.Job, [moved], AtLeast: true),
             ],
-            Drained);
+            Drained,
+            StringComparer.Ordinal);
 
         stored.Select(x => (x.Type, x.Count, x.AtLeast)).ShouldBe([(Type, 1, true)]);
     }

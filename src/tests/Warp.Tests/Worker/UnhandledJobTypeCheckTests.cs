@@ -125,6 +125,20 @@ public abstract class UnhandledJobTypeCheckTestsBase : IAsyncLifetime
         (await StoredAsync()).Select(x => x.Value).ShouldBe(expected.Select(x => x.Jobs), ignoreOrder: true);
     }
 
+    // The worker's claim compares the queue in SQL: on SQL Server's default collation a server draining "default" also
+    // claims a job on "DEFAULT", so the check reports it there. PostgreSQL and SQLite compare exactly, and do not.
+    [TimedFact]
+    public async Task RunAsync_RemovedTypeOnAQueueThatDiffersOnlyInCase_IsReportedWhereTheClaimIgnoresCase()
+    {
+        await InsertAsync(Job(GoneType, State.Enqueued, queue: WarpQueues.Default.ToUpperInvariant()));
+        var ignoresCase = _fixture.CreateContext().Database.ProviderName!.Contains("SqlServer", StringComparison.Ordinal);
+
+        var findings = await Check().RunAsync(_fixture.CreateContext(), _serverId, DrainedQueues, Ct);
+
+        findings.ShouldNotBeNull().ShouldBe(
+            ignoresCase ? [new UnhandledJobTypeFinding(UnhandledTypeProblem.TypeNotFound, "Shop.Orders.SendInvoice", 1)] : []);
+    }
+
     [TimedFact]
     public async Task RunAsync_JobOfARemovedTypeOnAQueueTheServerDoesNotDrain_IsNotReported()
     {
