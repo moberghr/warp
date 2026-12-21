@@ -222,6 +222,10 @@ public static class ServiceConfiguration
         // Applies the public-address guard to the warp-webhooks handler once the host has started, so a replaced host
         // handler is reported at startup. Only where attempts run.
         services.AddHostedService<WebhookClientStartupCheck>();
+
+        // Reports the job types this server has unfinished jobs of and cannot run (#558), once, after registration.
+        services.TryAddSingleton<UnhandledJobTypeCheck>();
+        services.AddHostedService<UnhandledJobTypeStartupCheck<TContext>>();
         services.AddScoped<IServerTask, BacklogSampler<TContext>>();
         services.AddScoped<IServerTask, RecurringJobScheduler<TContext>>();
         services.AddScoped<IServerTask, ScheduledJobActivation<TContext>>();

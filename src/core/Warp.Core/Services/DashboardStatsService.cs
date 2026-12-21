@@ -88,10 +88,18 @@ internal sealed class DashboardStatsService<TContext> : IDashboardStatsService
             .Sum(x => x.Count);
 
         var created = await GetEnqueuedJobsCount();
-        var serverIds = await _context.Set<Server>()
-            .Select(x => x.Id)
+        var servers = await _context.Set<Server>()
+            .AsNoTracking()
+            .Select(x =>
+                new ServerIdentity
+                {
+                    Id = x.Id,
+                    Name = x.ServerName,
+                    Version = x.Version,
+                    StartedTime = x.StartedTime,
+                })
             .ToListAsync();
-        var runningJobs = await GetRunningJobCount(serverIds);
+        var (runningJobs, unhandledJobTypes) = await GetServerStates(servers);
 
         var totalSucceeded = await GetCombinedStatValue(OutcomeStatKeys.Succeeded);
         var totalFailed = await GetCombinedStatValue(OutcomeStatKeys.Failed);
@@ -115,7 +123,7 @@ internal sealed class DashboardStatsService<TContext> : IDashboardStatsService
             Completed = Count(JobKind.Job, State.Completed),
             Failed = Count(JobKind.Job, State.Failed),
             Processing = Count(JobKind.Job, State.Processing),
-            Servers = serverIds.Count,
+            Servers = servers.Count,
             RunningJobs = runningJobs,
             Awaiting = Count(JobKind.Job, State.Awaiting),
             Deleted = Count(JobKind.Job, State.Deleted),
@@ -139,18 +147,22 @@ internal sealed class DashboardStatsService<TContext> : IDashboardStatsService
             ClientRecordsDropped = clientDropped,
             BridgeRecordsDropped = bridgeDropped,
             DatabaseConnection = GetSafeDatabaseConnection(),
+            UnhandledJobTypes = unhandledJobTypes,
         };
 
         return model;
     }
 
-    // The heartbeat's running-job gauges (#560) of the servers still registered: a row whose server is gone (crashed
-    // and not yet cleaned up, or removed while the row's delete failed) is not counted. Null while no server reports
-    // one: no server with a worker, or only servers from before the gauge.
-    private async Task<int?> GetRunningJobCount(List<Guid> serverIds)
+    // The rows servers keep under the serverstate: prefix, of the servers still registered only: a row whose server is
+    // gone (crashed and not yet cleaned up, or removed while the row's delete failed) is not read. One read gives the
+    // heartbeat's running-job gauges (#560), summed, null while no server reports one (no server with a worker, or only
+    // servers from before the gauge), and the job types a server found unfinished jobs of at its start and cannot run
+    // (#558), by type.
+    private async Task<(int? RunningJobs, List<UnhandledJobTypeModel> UnhandledJobTypes)> GetServerStates(List<ServerIdentity> servers)
     {
-        var live = serverIds
-            .Select(ServerGaugeKeys.RunningJobs)
+        var byId = servers.ToDictionary(x => x.Id);
+        var live = servers
+            .Select(x => ServerGaugeKeys.RunningJobs(x.Id))
             .ToHashSet(StringComparer.Ordinal);
         var rows = await _context.Set<Statistic>()
             .Where(x => x.Key.StartsWith(ServerGaugeKeys.Prefix))
@@ -159,8 +171,59 @@ internal sealed class DashboardStatsService<TContext> : IDashboardStatsService
         var reported = rows
             .Where(x => live.Contains(x.Key))
             .ToList();
+        var runningJobs = reported.Count == 0 ? (int?)null : (int)reported.Sum(x => x.Value);
 
-        return reported.Count == 0 ? null : (int)reported.Sum(x => x.Value);
+        var unhandled = rows
+            .Select(x => ReadUnhandledType(x.Key, x.Value, byId))
+            .OfType<UnhandledRow>()
+            .GroupBy(x => (x.Problem, x.Name))
+            .OrderBy(x => x.Key.Name, StringComparer.Ordinal)
+            .ThenBy(x => x.Key.Problem)
+            .Select(x =>
+                new UnhandledJobTypeModel
+                {
+                    Name = x.Key.Name,
+                    Problem = ProblemToken(x.Key.Problem),
+                    Servers = [.. x
+                        .OrderBy(y => y.Server.Name, StringComparer.Ordinal)
+                        .Select(y =>
+                            new UnhandledJobTypeServerModel
+                            {
+                                Server = y.Server.Name,
+                                Version = y.Server.Version,
+                                CheckedAt = y.Server.StartedTime,
+                                Jobs = y.Jobs,
+                            }),
+                    ],
+                })
+            .ToList();
+
+        return (runningJobs, unhandled);
+    }
+
+    private static UnhandledRow? ReadUnhandledType(string key, long jobs, Dictionary<Guid, ServerIdentity> servers) =>
+        ServerGaugeKeys.TryReadUnhandledType(key, out var serverId, out var problem, out var name) && servers.TryGetValue(serverId, out var server)
+            ? new UnhandledRow(server, problem, name, jobs)
+            : null;
+
+    private static string ProblemToken(UnhandledTypeProblem problem) => problem switch
+    {
+        UnhandledTypeProblem.TypeNotFound => "type-not-found",
+        UnhandledTypeProblem.NoHandler => "no-handler",
+        _ => "handler-not-found",
+    };
+
+    private sealed record UnhandledRow(ServerIdentity Server, UnhandledTypeProblem Problem, string Name, long Jobs);
+
+    private sealed class ServerIdentity
+    {
+        public Guid Id { get; init; }
+
+        public string Name { get; init; } = string.Empty;
+
+        public string? Version { get; init; }
+
+        public DateTime StartedTime { get; init; }
     }
 
     public async Task<int> GetServerCount()

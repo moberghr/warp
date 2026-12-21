@@ -55,6 +55,32 @@ The correction is only as fresh as the last heartbeat, so still keep server cloc
 
 **Not covered:** a process that only publishes stamps its own clock on the jobs it schedules. A future `ScheduleTime` from a skewed publisher is honoured as written.
 
+## Renamed or removed job types
+
+A job is stored with its type name. If a deploy renames or removes the type (or its handler class, for a routed
+message handler), the stored jobs of that type cannot run: a server that claims one fails it with `Unknown type`.
+
+So that this shows before a worker claims one, each server with a worker checks once, right after it starts. It
+groups the unfinished jobs on the queues its worker groups drain (`Enqueued`, `Scheduled`, `Awaiting`,
+`Processing`), and the messages not yet routed on any queue. It then reports each type it cannot run: a type that
+is not in the application, a type with no handler registered, or a routed job whose handler class is gone. Jobs of
+other applications that share the database sit on queues this server does not drain, so they are not reported.
+
+- **Log:** one Warning listing each type with its job count.
+- **Dashboard:** a line at the top of the Dashboard page, naming each type, the server that cannot run it, its
+  version, and how many jobs it counted when it started. Each type links to the list of its jobs.
+
+No job is changed. Each server counts once, at its own start, and the line is not updated afterwards: jobs deleted
+later still show until that server restarts, and the line goes when the server does.
+
+During a rolling deploy that renames a type, each new server reports it and the old servers report nothing, so the
+line reads "not handled by server *new-1*". The old servers still run these jobs, but a new server fails any it
+claims until the old jobs are drained or the deploy is finished.
+
+The check is two grouped reads. On PostgreSQL and SQL Server the jobs read scans the job table (about 0.2 s and
+0.7 s for 2,000,000 rows, half of them unfinished). It runs off the startup path and gives up after 30 seconds with
+a Debug log line. On SQL Server it reads uncommitted rows, so it never waits on a row a worker holds.
+
 ## Timeline Example
 
 ```

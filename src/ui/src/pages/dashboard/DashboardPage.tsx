@@ -9,6 +9,7 @@ import type { StatsHistoryPoint } from '@/types';
 import { DASHBOARD_LOCALE } from '@/utils/format';
 import { OpenIssuesCard } from './OpenIssuesCard';
 import { HealthCard } from './HealthCard';
+import { UnhandledJobTypesLine } from './UnhandledJobTypesLine';
 import { Loader } from 'lucide-react';
 
 function padHistory(data: StatsHistoryPoint[], hours: number) {
@@ -77,6 +78,7 @@ export default function DashboardPage() {
   return (
     <div>
       <h1 className="text-2xl font-bold mb-6">Dashboard</h1>
+      <UnhandledJobTypesLine types={stats?.unhandledJobTypes} />
       {/* What is broken or unhealthy right now, ahead of the charts. Each card owns its own reads and
           its own failure, so neither waits on the statistics feed below nor can take the charts down
           with it. */}
