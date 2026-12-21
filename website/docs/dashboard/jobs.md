@@ -16,11 +16,11 @@ number of workers.
 
 Beside it, **running** is how many jobs have a handler running now: each server counts its own and reports the
 number with its heartbeat, and the dashboard adds them up. It never counts a finished job waiting for its batch or a
-prefetched job, so it never exceeds the number of workers. It is as fresh as the heartbeat (`HealthCheckInterval`,
-every 5 seconds by default), so it can trail a change by that long. A server reports the number at every heartbeat,
-and a server without a worker reports none; while no server reports one, the dashboard shows no running
-count. With [realtime push](/docs/features/dashboard-push) connected the Processing page reads the status every 5 seconds
-itself, since a heartbeat sends no push event. The status API carries it as `runningJobs`.
+prefetched job, so it never exceeds the number of workers. Every server reports its number at every heartbeat, a
+server without a worker included (it reports 0); while no server reports one, the dashboard shows no running count.
+The page shows a change within a heartbeat (`HealthCheckInterval`, every 5 seconds by default), or within 5 seconds
+with [realtime push](/docs/features/dashboard-push) connected: a heartbeat sends no push event, so the page then reads
+the status every 5 seconds itself. The status API carries it as `runningJobs`.
 
 Under a separator below them sits [Retrying](/docs/dashboard/retrying) — jobs waiting on their next
 attempt. It is a filtered view over Scheduled and Enqueued rather than a state of its own, so those

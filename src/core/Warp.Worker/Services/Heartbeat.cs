@@ -151,13 +151,8 @@ internal sealed class Heartbeat<TContext> : IServerTask
 
     private async Task ReportRunningJobsAsync(CancellationToken ct)
     {
-        // No monitor: a server without a worker (or whose worker has not started yet) runs no job, and reports nothing.
-        if (_monitors.Count == 0)
-        {
-            return;
-        }
-
-        // Written on every beat, never cached: two passes for one server can overlap, and a cached "already written"
+        // Every server writes it, one without a worker too (no monitor: 0), so a row an earlier process with the same
+        // ServerId left behind is overwritten at the first beat. Written on every beat, never cached: two passes for one server can overlap, and a cached "already written"
         // let a pass that wrote last with an older count leave it stored for good. Now a late writer is wrong only
         // until the next beat, which is the freshness the dashboard states. The gauge is a reading for the dashboard,
         // so a write that fails must never fail the beat above (pause state, leases, the server's own liveness).

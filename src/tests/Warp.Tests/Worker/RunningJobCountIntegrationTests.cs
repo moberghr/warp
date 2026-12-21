@@ -172,6 +172,34 @@ public abstract class RunningJobCountIntegrationTestsBase : IntegrationTestBase
         (await CountGaugesAsync()).ShouldBe(1);
     }
 
+    // A host that sets its own ServerId can find a gauge an earlier process left behind. Every server writes its count
+    // at every beat, one without a worker too, so the leftover is overwritten at the first beat.
+    [TimedFact]
+    public async Task RunHeartbeatOnce_ServerWithoutAWorkerAndALeftoverGauge_StoresZero()
+    {
+        var serverId = Guid.NewGuid();
+        await using (var context = Fixture.CreateContext())
+        {
+            context.Set<Statistic>().Add(new Statistic { Key = ServerGaugeKeys.RunningJobs(serverId), Value = 3 });
+            await context.SaveChangesAsync(Ct);
+        }
+
+        await using var server = await WarpTestServer.StartAsync(
+            Fixture,
+            config =>
+            {
+                config.ServerId = serverId;
+                config.RunWorker = false;
+                config.HealthCheckInterval = null;
+            });
+
+        await server.RunHeartbeatOnceAsync(Ct);
+
+        (await ReadGaugeAsync()).ShouldBe(0);
+        var status = await new DashboardStatsService<TestContext>(server.CreateContext(), TimeProvider.System).GetWarpStatus();
+        status.RunningJobs.ShouldBe(0);
+    }
+
     [TimedFact]
     public async Task StopAsync_ServerThatReportedItsRunningJobs_RemovesTheGaugeWithTheServer()
     {
