@@ -50,6 +50,37 @@ public abstract class RetentionAwaitingParentTestsBase : IAsyncLifetime
     }
 
     [TimedFact]
+    public async Task RunCountBasedCleanup_OldestExpirableRowsHeldByARunningBatch_SkipsThemAndTrimsTheRest()
+    {
+        var ct = Xunit.TestContext.Current.CancellationToken;
+        var ctx = _fixture.CreateContext();
+        var batchId = Guid.NewGuid();
+        ctx.Set<Job>().Add(Parent(batchId, JobKind.Batch, 3));
+        var held = new[] { Child(batchId, State.Completed, -20), Child(batchId, State.Completed, -10) };
+        ctx.Set<Job>().AddRange(held);
+        ctx.Set<Job>().Add(Child(batchId, State.Processing, null));
+        var standalone = Enumerable.Range(1, 5)
+            .Select(Standalone)
+            .ToList();
+        ctx.Set<Job>().AddRange(standalone);
+        await ctx.SaveChangesAsync(ct);
+
+        // The two oldest expirable rows are held by the running batch; five others are over a limit of three.
+        var deleted = await Warp.Tests.Helpers.TestTasks.CreateExpirationCleanup(_fixture.CreateContext(), TimeProvider.System)
+            .RunCountBasedCleanupAsync(maxCount: 3, batchSize: 1, CancellationToken.None);
+
+        deleted.ShouldBe(2);
+        var remaining = await _fixture.CreateContext().Set<Job>()
+            .Where(x => x.ExpireAt != null)
+            .Select(x => x.Id)
+            .ToListAsync(ct);
+        remaining.ShouldBe(
+            [.. held.Select(x => x.Id), .. standalone.Skip(2).Select(x => x.Id)],
+            ignoreOrder: true,
+            "the trim skips the held children and deletes the oldest of the others, one batch at a time");
+    }
+
+    [TimedFact]
     public async Task RunCountBasedCleanup_CompletedChildrenOfARoutedMessage_KeepsThem()
     {
         var ct = Xunit.TestContext.Current.CancellationToken;

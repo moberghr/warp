@@ -84,6 +84,10 @@ A new `AddOrUpdateRecurringJob` overload takes `RecurringJobOptions`; the three-
 - **`ServerTaskBatchSize` must be at least 1.** `AddWarpServer` refuses a smaller value at startup with a message naming the setting. The same value bounds the message router and the orchestrator.
 - **Custom providers:** `IWarpSqlQueries<TContext>.ActivateScheduledJobsAsync` takes a `limit`. The PostgreSQL, SQL Server and SQLite providers implement it; a provider of your own adds the parameter and activates at most that many rows, oldest first.
 
+### Fixes
+
+- **Cleanup no longer deletes the finished jobs of a batch or message that is still running.** A job of a batch or message gets its expiry when it finishes; when its batch or message ran longer than `JobExpirationTimeout`, or `MaxExpirableJobCount` trimmed it, cleanup deleted it, and the batch or message lost it from its counts. When every job of a batch or message was deleted before the Orchestrator's next pass, the batch or message stayed in Processing for good and its continuation never ran. Cleanup now keeps those jobs until their batch or message has ended; `MaxExpirableJobCount` neither deletes nor counts them, so a large running batch can hold more rows than the cap. A batch or message that already lost all its jobs before the upgrade stays in Processing ([#578](https://github.com/moberghr/warp/issues/578)).
+
 ### Workers: one way to end a job
 
 - **Stale recovery ends a cancelled or deleted job as the worker does.** A job whose worker stopped while a cancel or delete was pending gets the same state, counters and log row the worker writes when its handler is stopped. A deleted one now expires after `JobExpirationTimeout`, like any deleted job, instead of after a fixed day, and its log row is the worker's `Cancelled` row, without a worker id; it used to be a `Deleted` row that named recovery.

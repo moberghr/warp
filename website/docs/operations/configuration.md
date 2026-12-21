@@ -22,7 +22,7 @@ builder.Services.AddWarp<AppDbContext>(options =>
 |--------|------|---------|-------------|
 | `Schema` | `string?` | `"warp"` | Database schema for all Warp tables. Set to `null` for the database's default schema. |
 | `DefaultQueue` | `string` | `"default"` | Queue used when no queue is specified at publish time. The implicit worker group follows it when `Queues` is left untouched (see the worker options below). |
-| `JobExpirationTimeout` | `TimeSpan` | `1 day` | How long completed/deleted jobs are kept before cleanup. Failed jobs never expire. |
+| `JobExpirationTimeout` | `TimeSpan` | `1 day` | How long completed/deleted jobs are kept before cleanup. Failed jobs never expire. A job of a batch or message is kept, past its expiry, until its batch or message has ended. |
 | `RequireDatabaseAtStartup` | `bool` | `true` | Whether the host refuses to start when Warp cannot reach the database at startup. See [Starting without the database](#starting-without-the-database). |
 
 ### Starting without the database
@@ -387,7 +387,7 @@ This creates 7 workers total: 5 polling `critical` every 100ms, and 2 polling `r
 |--------|------|---------|-------------|
 | `JobExpirationTimeout` | `TimeSpan` | `1 day` | How long completed/deleted jobs are kept before cleanup (inherited from `WarpConfiguration`) |
 | `ExpirationBatchSize` | `int` | `1000` | Batch size for cleanup operations |
-| `MaxExpirableJobCount` | `int?` | `null` | Max jobs with `ExpireAt` to retain. Oldest deleted first. `null` = disabled (no cap). |
+| `MaxExpirableJobCount` | `int?` | `null` | Max jobs with `ExpireAt` to retain. Oldest deleted first. `null` = disabled (no cap). Jobs of a batch or message that has not ended are neither deleted nor counted, so a large running batch can keep more rows than the cap. |
 
 :::info[Failed jobs never expire]
 Failed jobs have `ExpireAt = null` and are never automatically deleted. They must be manually deleted or requeued from the dashboard.
