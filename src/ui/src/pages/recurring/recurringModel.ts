@@ -79,12 +79,12 @@ export function isUtcZone(timeZone: string | null | undefined): boolean {
 
 export function missedRunsLabel(policy: MissedRunPolicy): string {
   switch (policy) {
+    case MissedRunPolicy.RunOnce:
+      return 'Run once';
     case MissedRunPolicy.RunAll:
       return 'Run each missed occurrence';
-    case MissedRunPolicy.Skip:
-      return 'Skip missed occurrences';
     default:
-      return 'Run once';
+      return 'Skip missed occurrences';
   }
 }
 
@@ -134,7 +134,7 @@ export function scheduleNotes(job: Pick<RecurringJobModel, 'missedRuns' | 'endAt
   const end = endLabel(job);
 
   return [
-    job.missedRuns === MissedRunPolicy.RunOnce ? null : `Missed runs: ${missedRunsLabel(job.missedRuns)}`,
+    job.missedRuns === MissedRunPolicy.Skip ? null : `Missed runs: ${missedRunsLabel(job.missedRuns)}`,
     end ? `Ends: ${end}` : null,
   ].filter((x): x is string => x !== null);
 }

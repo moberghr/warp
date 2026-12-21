@@ -82,7 +82,7 @@ Standard 5-part cron (minute, hour, day, month, weekday) and 6-part with seconds
 
 ## Time zone, missed runs and an end
 
-Pass `RecurringJobOptions` as the last argument. Every member is optional; without options a definition reads its cron in UTC, runs once for missed occurrences and never ends.
+Pass `RecurringJobOptions` as the last argument. Every member is optional; without options a definition reads its cron in UTC, does not run occurrences it missed and never ends.
 
 ```csharp
 await recurringPublisher.AddOrUpdateRecurringJob(
@@ -92,14 +92,14 @@ await recurringPublisher.AddOrUpdateRecurringJob(
     new RecurringJobOptions
     {
         TimeZone = TimeZoneInfo.FindSystemTimeZoneById("Europe/Zagreb"),
-        MissedRuns = MissedRunPolicy.Skip,
+        MissedRuns = MissedRunPolicy.RunOnce,
         EndAt = new DateTimeOffset(2027, 6, 30, 0, 0, 0, TimeSpan.FromHours(2)),
     });
 ```
 
 The dashboard API's `RecurringJobModel` reports them as `TimeZone`, `MissedRuns`, `EndAt`, `MaxRuns` and `RunCount`. `NextExecution`, `LastExecution` and `EndAt` are always stored and reported in UTC.
 
-On the dashboard, the schedule's plain-English reading names the zone when it is not UTC (`At 09:00 AM (Europe/Zagreb)`); next and last execution are shown as before. On the list, hovering the schedule also shows a missed-run policy other than `RunOnce` and the end. The detail page lists the time zone, the missed-run policy, the end and the scheduled runs so far (`3 of 10` with a run limit). A definition that has ended reads **Ended** in place of its status and its next execution, with the reason (`Ended after 3 of 3 runs`) on hover and on the detail page.
+On the dashboard, the schedule's plain-English reading names the zone when it is not UTC (`At 09:00 AM (Europe/Zagreb)`); next and last execution are shown as before. On the list, hovering the schedule also shows a missed-run policy other than the default (`Skip`) and the end. The detail page lists the time zone, the missed-run policy, the end and the scheduled runs so far (`3 of 10` with a run limit). A definition that has ended reads **Ended** in place of its status and its next execution, with the reason (`Ended after 3 of 3 runs`) on hover and on the detail page.
 
 ### Time zone
 
@@ -115,15 +115,19 @@ Daylight-saving changes:
 
 ### Missed runs
 
-An occurrence is missed when it fell due while no scheduler was running (a deploy, an outage), or while the previous run was still `Enqueued` or `Processing`. `MissedRuns` says what the scheduler does with them once it gets there:
+An occurrence is missed when the scheduler finds it more than twice `RecurringJobSchedulerInterval` late (30 seconds by default): no scheduler was running when it fell due (a deploy, a restart, an outage), or the previous run was still `Enqueued` or `Processing`. An occurrence the scheduler picks up on its normal cadence is never missed, even when a pass starts a little late or moves to another server because one stopped. `MissedRuns` says what the scheduler does with missed occurrences once it gets there:
 
 | `MissedRunPolicy` | What happens |
 |---|---|
-| `RunOnce` (default) | One run for all the missed occurrences. `LastExecution` is the first of them |
+| `Skip` (default) | Missed occurrences do not run; the definition runs at its next occurrence. One skipped entry in the history stands for them. If the scheduler comes back while a later occurrence is still on time, that one runs |
+| `RunOnce` | One run for all the missed occurrences. `LastExecution` is the first of them |
 | `RunAll` | One run per missed occurrence, all enqueued at once (put `[Mutex]` on the job type to run them one after another). At most 100 per scheduler tick; the rest follow once that batch is no longer `Enqueued` or `Processing` |
-| `Skip` | Missed occurrences do not run, and the definition waits for its next one. One skipped entry in the history stands for them. An occurrence counts as missed when the scheduler finds it more than one minute late, or more than twice `RecurringJobSchedulerInterval` late if that is longer, so the normal polling delay never counts |
 
-Registering the same definition again (as an application does on every start) keeps a missed occurrence due when the cron and time zone are unchanged, so the policy applies to it. Changing either computes the next occurrence again from now.
+:::warning[A deploy across a due time skips that run]
+Under the default, a run whose time passes while no server can schedule it does not happen. A daily job due at 10:00 on a single server that restarts from 09:59:50 to 10:01 does not run that day; the next run is tomorrow at 10:00. With several servers deployed one at a time, another server schedules it on time. If a definition must not lose a run, register it with `MissedRuns = MissedRunPolicy.RunOnce`.
+:::
+
+Registering the same definition again (as an application does on every start) keeps a missed occurrence due when the cron and time zone are unchanged, so the policy decides about it, not the registration. Changing either computes the next occurrence again from now.
 
 ### An end
 
@@ -200,7 +204,7 @@ Skipped executions appear in the dashboard history with an orange **Skipped** ba
 
 ## Updating a Recurring Job
 
-Call `AddOrUpdateRecurringJob` again with the same name. The cron expression, payload, type and options are updated. `NextExecution` is recalculated when the cron or the time zone changed; otherwise a pending occurrence is kept, so one missed during downtime still runs under the [missed-run policy](#missed-runs). `RunCount` is kept either way.
+Call `AddOrUpdateRecurringJob` again with the same name. The cron expression, payload, type and options are updated. `NextExecution` is recalculated when the cron or the time zone changed; otherwise a pending occurrence is kept, so the [missed-run policy](#missed-runs) decides what happens to one missed during downtime. `RunCount` is kept either way.
 
 ```csharp
 // Change from hourly to every 30 minutes

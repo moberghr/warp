@@ -23,7 +23,7 @@ The figures below were measured once, on a lab database of 1.1 million jobs (one
 
 Generate it with `dotnet ef migrations add <Name>`.
 
-- **Every database:** five columns added to the recurring-job table: `TimeZoneId` (nullable text, up to 100 characters), `MissedRuns` (nullable integer), `EndAt` (nullable time), `MaxRuns` (nullable integer) and `RunCount` (integer, default `0`). Existing definitions read as before: UTC, `RunOnce`, no end.
+- **Every database:** five columns added to the recurring-job table: `TimeZoneId` (nullable text, up to 100 characters), `MissedRuns` (nullable integer), `EndAt` (nullable time), `MaxRuns` (nullable integer) and `RunCount` (integer, default `0`). Existing definitions read as UTC, no end, and the default missed-run policy `Skip` (see [Upgrading from 10.1](#upgrading-from-101), item 8).
 - **SQL Server:** two operations on the job table's parent index (`ParentJobId`, `CurrentState`): `DropIndex`, then `CreateIndex` under the same name, still filtered on `ParentJobId IS NOT NULL`, now with `INCLUDE (Kind)` (the `SqlServer:Include` annotation). Measured: the index 9% larger; log written per job within run-to-run noise (about 1.5% more, inside the spread of the runs).
 - **PostgreSQL and SQLite:** the index part is empty. Their model snapshot gains a `SqlServer:Include` annotation on the parent index, which their providers ignore.
 
@@ -62,9 +62,9 @@ Two indexes help some large installations and cost every installation that has t
 `AddOrUpdateRecurringJob` takes an optional `RecurringJobOptions`. See [Recurring Jobs](./features/recurring-jobs.md#time-zone-missed-runs-and-an-end).
 
 - **`TimeZone`:** the cron is read in that zone instead of UTC. A time in the hour skipped when the clocks go forward runs at the end of the gap; a time in the hour repeated when they go back runs once.
-- **`MissedRuns`** (`MissedRunPolicy`): what happens to occurrences that fell due while no scheduler ran. `RunOnce` (the default, and what recurring jobs always did) makes one run for all of them; `RunAll` makes a run per occurrence, at most 100 per scheduler tick; `Skip` runs none that is more than a minute late (or twice the scheduler interval, if longer) and writes one skipped entry for them.
+- **`MissedRuns`** (`MissedRunPolicy`): what happens to occurrences the scheduler finds more than twice `RecurringJobSchedulerInterval` late (30 seconds by default), i.e. that fell due while no scheduler ran. **`Skip` is the default**: they do not run, one skipped entry stands for them, and the definition runs at its next occurrence. `RunOnce` makes one run for all of them; `RunAll` makes a run per occurrence, at most 100 per scheduler tick. An occurrence picked up on the scheduler's normal cadence always runs.
 - **`EndAt` and `MaxRuns`:** after the last occurrence before `EndAt`, or after `MaxRuns` scheduled runs, the definition stops by itself: its next execution is cleared. Manual triggers still run it and do not count.
-- **Re-registering keeps the schedule's state.** With the same cron and time zone, a pending occurrence stays as it is (an occurrence missed during downtime is no longer moved past by the registration at startup), and the run count is kept, so a definition that reached `MaxRuns` stays ended.
+- **Re-registering keeps the schedule's state.** With the same cron and time zone, a pending occurrence stays as it is, so the missed-run policy decides about an occurrence missed during downtime, not the registration at startup; and the run count is kept, so a definition that reached `MaxRuns` stays ended.
 - **`RecurringJobModel`** reports `TimeZone`, `MissedRuns`, `EndAt`, `MaxRuns` and `RunCount`.
 - **Dashboard:** the schedule's reading names the zone when it is not UTC; the detail page shows the time zone, the missed-run policy, the end and the run count; an ended definition reads **Ended**, with the reason.
 
@@ -119,7 +119,7 @@ Apply the [migration](#migration-next-release) before any process of this releas
 5. **Code that reads the deploy verdict's reason text** sees the new duration format; read the numeric fields instead of parsing the text.
 6. **Log filters or alerts on failed attempts** see one Warning in both worker modes, without the stack trace.
 7. **A build that treats warnings as errors** stops at the new `[Obsolete]` warnings where it uses one of those members. Move to the replacement named in the warning, or suppress `CS0618` for those lines until you do.
-8. **A recurring job registered at every start, after downtime,** now runs once for the occurrences it missed (`RunOnce`). The registration used to move its next execution past them, so nothing ran unless the scheduler got there first. To keep the old result, register it with `MissedRuns = MissedRunPolicy.Skip`.
+8. **Recurring jobs no longer catch up after downtime.** The default missed-run policy is `Skip`: an occurrence that fell due while no server could schedule it (a deploy or restart across its time, an outage) does not run, and the definition runs at its next occurrence. This applies to existing definitions too. Before this release, a definition that was not registered again at startup ran once for everything it missed when a server came back; that run no longer happens. A single-server deploy across a daily job's time means that job does not run that day. An occurrence picked up on the scheduler's normal cadence (up to twice `RecurringJobSchedulerInterval` late, 30 seconds by default) still runs. To keep a catch-up run, register the definition with `MissedRuns = MissedRunPolicy.RunOnce`.
 9. **An implementation or mock of `IRecurringJobPublisher`** adds the `options` parameter to `AddOrUpdateRecurringJob`, and a mock setup matches that parameter too.
 
 ## 10.1.0

@@ -178,12 +178,12 @@ describe('the end of a definition', () => {
 
 describe('scheduleNotes', () => {
   it('is empty for a definition registered without options', () => {
-    expect(scheduleNotes({ missedRuns: MissedRunPolicy.RunOnce, endAt: null, maxRuns: null, runCount: 7 })).toEqual([]);
+    expect(scheduleNotes({ missedRuns: MissedRunPolicy.Skip, endAt: null, maxRuns: null, runCount: 7 })).toEqual([]);
   });
 
-  it('names a policy other than the default and the end', () => {
-    expect(scheduleNotes({ missedRuns: MissedRunPolicy.Skip, endAt: null, maxRuns: 5, runCount: 1 })).toEqual([
-      'Missed runs: Skip missed occurrences',
+  it('names a policy other than the default (Skip) and the end', () => {
+    expect(scheduleNotes({ missedRuns: MissedRunPolicy.RunOnce, endAt: null, maxRuns: 5, runCount: 1 })).toEqual([
+      'Missed runs: Run once',
       'Ends: 1 of 5 runs',
     ]);
   });

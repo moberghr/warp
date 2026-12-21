@@ -133,6 +133,58 @@ public abstract class RecurringJobScheduleOptionsTestsBase : IAsyncLifetime
     }
 
     [TimedFact]
+    public async Task ScheduleRecurringJobsAsync_NoPolicyAfterDowntime_DoesNotCatchUp()
+    {
+        // A definition registered without a policy (or before the column existed) skips: back at 12:05,
+        // nothing runs until 13:00.
+        await SeedAsync("hourly", "0 * * * *", Utc(2026, 11, 30, 9, 0), _ => { });
+
+        await ScheduleAsync(new DateTimeOffset(Utc(2026, 11, 30, 12, 5)));
+
+        var stored = await ReadAsync("hourly");
+        (await CountJobsAsync()).ShouldBe(0);
+        stored.NextExecution.ShouldBe(Utc(2026, 11, 30, 13, 0));
+    }
+
+    [TimedFact]
+    public async Task ScheduleRecurringJobsAsync_SkipFoundTwoSchedulerIntervalsLate_StillRuns()
+    {
+        // The on-time window is twice RecurringJobSchedulerInterval (15 s by default): a pass on the normal
+        // cadence, even one delayed by a lease moving to another server, finds the occurrence inside it.
+        var due = Utc(2026, 12, 1, 10, 0);
+        await SeedAsync("daily", "0 10 * * *", due, _ => { });
+
+        await ScheduleAsync(new DateTimeOffset(due.AddSeconds(30)));
+
+        (await CountJobsAsync()).ShouldBe(1);
+    }
+
+    [TimedFact]
+    public async Task ScheduleRecurringJobsAsync_SkipFoundLaterThanTwoSchedulerIntervals_DoesNotRunThatDay()
+    {
+        // No scheduler ran at 10:00 (a restart across it): the daily run is dropped and the next is tomorrow.
+        var due = Utc(2026, 12, 1, 10, 0);
+        await SeedAsync("daily", "0 10 * * *", due, _ => { });
+
+        await ScheduleAsync(new DateTimeOffset(due.AddSeconds(31)));
+
+        var stored = await ReadAsync("daily");
+        (await CountJobsAsync()).ShouldBe(0);
+        (await CountLogsAsync(stored.Id, skipped: true)).ShouldBe(1);
+        stored.NextExecution.ShouldBe(Utc(2026, 12, 2, 10, 0));
+    }
+
+    [TimedFact]
+    public async Task AddOrUpdateRecurringJob_WithoutOptions_StoresSkip()
+    {
+        var publisher = new RecurringJobPublisher<TestContext>(_fixture.CreateContext(), new FakeTimeProvider(Now), new FakeLockProvider());
+
+        await publisher.AddOrUpdateRecurringJob(new UnitRequest(), "plain", "0 * * * *");
+
+        (await ReadAsync("plain")).MissedRuns.ShouldBe(MissedRunPolicy.Skip);
+    }
+
+    [TimedFact]
     public async Task ScheduleRecurringJobsAsync_SkipWithEveryMissedOccurrenceLate_FiresNothingAndLogsOneSkip()
     {
         // At 12:30:10 the newest due occurrence (12:00) is half an hour late too.
@@ -153,8 +205,8 @@ public abstract class RecurringJobScheduleOptionsTestsBase : IAsyncLifetime
     {
         // One definition runs, one Skip definition drops everything it missed: the server-task history
         // must not count the drop as a scheduled job or as a disabled skip.
-        await SeedAsync("runs", "0 * * * *", Utc(2026, 11, 30, 12, 0), _ => { });
-        await SeedAsync("drops", "0 * * * *", Utc(2026, 11, 30, 9, 0), x => x.MissedRuns = MissedRunPolicy.Skip);
+        await SeedAsync("runs", "*/30 * * * *", Utc(2026, 11, 30, 12, 30), _ => { });
+        await SeedAsync("drops", "0 * * * *", Utc(2026, 11, 30, 9, 0), _ => { });
         var scheduler = TestTasks.CreateRecurringJobScheduler(_fixture.CreateContext(), new FakeTimeProvider(Now.AddMinutes(30)));
 
         var message = await scheduler.ExecuteAsync(CancellationToken.None);

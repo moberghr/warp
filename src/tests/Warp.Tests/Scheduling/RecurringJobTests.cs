@@ -299,7 +299,7 @@ public abstract class RecurringJobTestsBase : IAsyncLifetime
 
         var setupCtx = _fixture.CreateContext();
         var recurring = await setupCtx.Set<RecurringJob>().FirstAsync(r => r.Name == name, Xunit.TestContext.Current.CancellationToken);
-        recurring.NextExecution = DateTime.UtcNow.AddMinutes(-5);
+        recurring.NextExecution = DateTime.UtcNow.AddSeconds(-5);
         await setupCtx.SaveChangesAsync(Xunit.TestContext.Current.CancellationToken);
 
         return recurring;
@@ -468,7 +468,7 @@ public abstract class RecurringJobTestsBase : IAsyncLifetime
         // Arrange — create a recurring job with NextExecution in the past
         var ctx = _fixture.CreateContext();
         var nextJobId = Guid.NewGuid();
-        var pastTime = DateTime.UtcNow.AddMinutes(-5);
+        var pastTime = DateTime.UtcNow.AddSeconds(-5);
 
         ctx.Set<Job>().Add(new Job
         {
@@ -518,7 +518,7 @@ public abstract class RecurringJobTestsBase : IAsyncLifetime
     public async Task RecurringJobScheduler_CreatesJobWithTraceId()
     {
         var ctx = _fixture.CreateContext();
-        var pastTime = DateTime.UtcNow.AddMinutes(-5);
+        var pastTime = DateTime.UtcNow.AddSeconds(-5);
         var recurringJob = new RecurringJob
         {
             Name = "scheduler-trace-test",

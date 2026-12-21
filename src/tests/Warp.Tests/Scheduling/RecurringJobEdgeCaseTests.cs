@@ -80,7 +80,7 @@ public abstract class RecurringJobEdgeCaseTestsBase : IAsyncLifetime
     {
         // Arrange — insert 3 recurring jobs with past NextExecution, each with a completed next job
         var ctx = _fixture.CreateContext();
-        var pastTime = DateTime.UtcNow.AddMinutes(-5);
+        var pastTime = DateTime.UtcNow.AddSeconds(-5);
 
         for (var i = 0; i < 3; i++)
         {
@@ -132,7 +132,7 @@ public abstract class RecurringJobEdgeCaseTestsBase : IAsyncLifetime
         // Arrange
         var ctx = _fixture.CreateContext();
         var nextJobId = Guid.NewGuid();
-        var pastTime = DateTime.UtcNow.AddMinutes(-5);
+        var pastTime = DateTime.UtcNow.AddSeconds(-5);
 
         ctx.Set<Job>().Add(new Job
         {
@@ -187,7 +187,7 @@ public abstract class RecurringJobEdgeCaseTestsBase : IAsyncLifetime
         // Arrange
         var ctx = _fixture.CreateContext();
         var nextJobId = Guid.NewGuid();
-        var pastTime = DateTime.UtcNow.AddMinutes(-5);
+        var pastTime = DateTime.UtcNow.AddSeconds(-5);
 
         ctx.Set<Job>().Add(new Job
         {
@@ -337,7 +337,7 @@ public abstract class RecurringJobEdgeCaseTestsBase : IAsyncLifetime
     {
         // Arrange — one firing definition and one disabled one, both due
         var ctx = _fixture.CreateContext();
-        var dueAt = DateTime.UtcNow.AddMinutes(-5);
+        var dueAt = DateTime.UtcNow.AddSeconds(-5);
         ctx.Set<RecurringJob>().Add(new RecurringJob
         {
             Name = "message-enabled-test",
@@ -456,7 +456,7 @@ public abstract class RecurringJobEdgeCaseTestsBase : IAsyncLifetime
         // Arrange — enabled recurring job (DisabledAt = null) with completed previous job
         var ctx = _fixture.CreateContext();
         var nextJobId = Guid.NewGuid();
-        var pastTime = DateTime.UtcNow.AddMinutes(-5);
+        var pastTime = DateTime.UtcNow.AddSeconds(-5);
 
         ctx.Set<Job>().Add(new Job
         {

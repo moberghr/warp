@@ -184,7 +184,7 @@ describe('recurring list', () => {
     const reading = within(row).getByText('At 09:00 AM, Monday through Friday (Europe/Zagreb)');
 
     hover(reading);
-    expect(await screen.findByText('Missed runs: Skip missed occurrences')).toBeTruthy();
+    expect(await screen.findByText('Missed runs: Run once')).toBeTruthy();
     expect(await screen.findByText(/^Ends: until \d{4}-\d{2}-\d{2} \d{2}:\d{2}$/)).toBeTruthy();
   });
 
@@ -429,17 +429,17 @@ describe('recurring detail', () => {
 
     expect(await screen.findByText('At 09:00 AM, Monday through Friday (Europe/Zagreb)')).toBeTruthy();
     expect(screen.getByText(/^Time zone:/).parentElement?.textContent).toBe('Time zone: Europe/Zagreb');
-    expect(screen.getByText(/^Missed runs:/).parentElement?.textContent).toBe('Missed runs: Skip missed occurrences');
+    expect(screen.getByText(/^Missed runs:/).parentElement?.textContent).toBe('Missed runs: Run once');
     expect(screen.getByText(/^Ends:/).parentElement?.textContent).toMatch(/^Ends: until \d{4}-\d{2}-\d{2} \d{2}:\d{2}$/);
     expect(screen.getByText(/^Scheduled runs:/).parentElement?.textContent).toBe('Scheduled runs: 14');
   });
 
-  it('a definition registered without options reads UTC and Run once, with no end', async () => {
+  it('a definition registered without options reads UTC and skips missed runs, with no end', async () => {
     renderAt(`/recurring/${encode('Email Digest')}`);
 
     expect(await screen.findByText('At 06:00 PM, Monday through Friday')).toBeTruthy();
     expect(screen.getByText(/^Time zone:/).parentElement?.textContent).toBe('Time zone: UTC');
-    expect(screen.getByText(/^Missed runs:/).parentElement?.textContent).toBe('Missed runs: Run once');
+    expect(screen.getByText(/^Missed runs:/).parentElement?.textContent).toBe('Missed runs: Skip missed occurrences');
     expect(screen.queryByText(/^Ends:/)).toBeNull();
   });
 

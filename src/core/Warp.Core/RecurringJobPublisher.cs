@@ -19,7 +19,7 @@ public interface IRecurringJobPublisher
     /// <para>
     /// <paramref name="options"/> sets the time zone the cron is read in, what happens to occurrences
     /// missed while no scheduler ran, and when the definition ends; <c>null</c> keeps the defaults
-    /// (UTC, <see cref="MissedRunPolicy.RunOnce"/>, no end). Re-registering with the same cron and time
+    /// (UTC, <see cref="MissedRunPolicy.Skip"/>, no end). Re-registering with the same cron and time
     /// zone keeps a pending occurrence, so registering on every start does not drop missed runs, and
     /// keeps the run count, so a definition that reached <see cref="RecurringJobOptions.MaxRuns"/> stays ended.
     /// </para>

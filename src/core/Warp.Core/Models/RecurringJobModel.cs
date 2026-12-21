@@ -25,7 +25,7 @@ public class RecurringJobModel
     // The time zone id the cron is read in; null is UTC.
     public string? TimeZone { get; set; }
 
-    public MissedRunPolicy MissedRuns { get; set; } = MissedRunPolicy.RunOnce;
+    public MissedRunPolicy MissedRuns { get; set; } = MissedRunPolicy.Skip;
 
     public DateTime? EndAt { get; set; }
 

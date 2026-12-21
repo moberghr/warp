@@ -30,7 +30,7 @@ public class RecurringJob : IConcurrencyToken
     // The system time zone id the cron expression is read in; null reads it in UTC.
     public string? TimeZoneId { get; set; }
 
-    // Null on rows registered before the policy existed: read as RunOnce, what they always did.
+    // Null on rows registered before the policy existed: read as Skip, the default.
     public MissedRunPolicy? MissedRuns { get; set; }
 
     // No occurrence after this instant (UTC) fires.

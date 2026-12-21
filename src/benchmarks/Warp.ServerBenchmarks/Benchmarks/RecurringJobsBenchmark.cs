@@ -104,6 +104,10 @@ public class RecurringJobsBenchmark
             Cron = NeverDuringTheRun,
             CreatedAt = now,
             NextExecution = now.AddYears(1),
+
+            // Fire however late the harness makes them due: the default (Skip) would drop an occurrence a
+            // minute old, and the benchmark measures firings, not skips.
+            MissedRuns = MissedRunPolicy.RunOnce,
         }));
         await context.SaveChangesAsync();
     }

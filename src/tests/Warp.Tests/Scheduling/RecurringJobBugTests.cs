@@ -52,7 +52,7 @@ public abstract class RecurringJobBugTestsBase : IAsyncLifetime
         // Set NextExecution to the past so the scheduler picks it up
         var setupCtx = _fixture.CreateContext();
         var recurring = await setupCtx.Set<RecurringJob>().FirstAsync(r => r.Name == "schedule-now-test", Xunit.TestContext.Current.CancellationToken);
-        recurring.NextExecution = DateTime.UtcNow.AddMinutes(-5);
+        recurring.NextExecution = DateTime.UtcNow.AddSeconds(-5);
         await setupCtx.SaveChangesAsync(Xunit.TestContext.Current.CancellationToken);
 
         // Act

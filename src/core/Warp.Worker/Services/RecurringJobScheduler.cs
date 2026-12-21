@@ -210,7 +210,7 @@ internal sealed class RecurringJobScheduler<TContext> : IServerTask
             return ([], false);
         }
 
-        switch (recurringJob.MissedRuns ?? MissedRunPolicy.RunOnce)
+        switch (recurringJob.MissedRuns ?? MissedRunPolicy.Skip)
         {
             case MissedRunPolicy.RunAll:
                 var remaining = Math.Min(RecurringJobSchedulerConstants.MaxCatchUpRunsPerTick, (recurringJob.MaxRuns ?? int.MaxValue) - recurringJob.RunCount);
@@ -220,33 +220,31 @@ internal sealed class RecurringJobScheduler<TContext> : IServerTask
                 return ([.. later.Prepend(first.Value).Take(remaining)], false);
 
             case MissedRunPolicy.Skip:
-                var onTimeFrom = now - MissedRunTolerance();
+                // Skip is the policy of a null column too: what predates the column runs by the default.
+                var onTimeFrom = now - OnTimeWindow();
 
                 if (first >= onTimeFrom)
                 {
                     return ([first.Value], false);
                 }
 
-                // The first due occurrence is late; a later one may still be on time.
+                // The first due occurrence was missed; a later one may still be on time.
                 var onTime = RecurringSchedule.Bounded(cron.GetNextOccurrence(onTimeFrom, zone, inclusive: true), recurringJob);
 
                 return onTime <= now ? ([onTime.Value], true) : ([], true);
 
             default:
+                // RunOnce: one run for every occurrence due.
                 return ([first.Value], false);
         }
     }
 
-    // A Skip definition's occurrence is missed when found later than this. Twice the scheduler interval,
-    // so an occurrence the scheduler reached on its normal cadence is never read as missed.
-    private TimeSpan MissedRunTolerance()
-    {
-        var interval = _configuration.RecurringJobSchedulerInterval ?? TimeSpan.Zero;
-
-        return interval * 2 > RecurringJobSchedulerConstants.MinMissedRunTolerance
-            ? interval * 2
-            : RecurringJobSchedulerConstants.MinMissedRunTolerance;
-    }
+    // How late an occurrence can be found and still count as on time under Skip: two scheduler intervals.
+    // Not a grace for downtime, the scheduler's own cadence: a pass that starts just before an occurrence
+    // finds it one interval later, and a pass delayed by its own work or by the lease moving to another
+    // server after one died adds up to about one more. Anything later means no scheduler ran at the time.
+    private TimeSpan OnTimeWindow() =>
+        (_configuration.RecurringJobSchedulerInterval ?? RecurringJobSchedulerConstants.DefaultInterval) * 2;
 
     // Null when the stored zone is not on this server (a definition registered on another OS, say):
     // the definition is left due, so it fires on a server that has the zone, and the error says why.
@@ -308,5 +306,6 @@ file static class RecurringJobSchedulerConstants
     // Bounds one tick's insert for a RunAll definition after a long downtime; the rest follow on later ticks.
     public const int MaxCatchUpRunsPerTick = 100;
 
-    public static readonly TimeSpan MinMissedRunTolerance = TimeSpan.FromMinutes(1);
+    // The scheduler's default interval, for the on-time window of a server whose scheduler is switched off.
+    public static readonly TimeSpan DefaultInterval = TimeSpan.FromSeconds(15);
 }
