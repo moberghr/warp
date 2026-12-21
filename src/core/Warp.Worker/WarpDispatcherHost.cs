@@ -28,19 +28,17 @@ internal sealed class WarpDispatcherHost<TContext> : IHostedService
     private readonly IServiceScopeFactory _serviceScopeFactory;
     private readonly TimeProvider _timeProvider;
     private readonly PauseStateHolder _pauseStateHolder;
-    private readonly IWarpNotificationTransport _notificationTransport;
     private readonly ServerRegistrationState _state;
     private readonly ServerTaskSignals<TContext> _signals;
     private readonly WarpCounterBuffer _counterBuffer;
-    private readonly IWarpSqlQueries<TContext> _sqlQueries;
     private readonly DispatcherRegistry _dispatcherRegistry;
     private readonly ILoggerFactory _loggerFactory;
-    private readonly IDatabaseExceptionClassifier _exceptionClassifier;
     private readonly List<BackgroundService> _workers = [];
     private readonly GatedStart _gatedStart;
     private readonly List<CompletionFlusher<TContext>> _flushers = [];
     private readonly List<RunningJobMonitor> _monitors = [];
     private readonly RunningJobMonitorRegistry? _monitorRegistry;
+    private readonly DispatcherGroupFactory<TContext> _groupFactory;
 
     // The 8.0 constructor, kept so code built against it still binds. Without a startup gate the host behaves as
     // if registration had completed in StartAsync (RequireDatabaseAtStartup on).
@@ -80,18 +78,16 @@ internal sealed class WarpDispatcherHost<TContext> : IHostedService
         _monitorRegistry = monitorRegistry;
         _gatedStart = new GatedStart(startupGate, loggerFactory.CreateLogger<WarpDispatcherHost<TContext>>());
         _counterBuffer = counterBuffer;
-        _sqlQueries = sqlQueries;
         _configuration = configuration.Value;
         _configurationOptions = configuration;
         _serviceScopeFactory = serviceScopeFactory;
         _timeProvider = timeProvider;
         _pauseStateHolder = pauseStateHolder;
-        _notificationTransport = notificationTransport;
         _state = state;
         _signals = signals;
         _dispatcherRegistry = dispatcherRegistry;
         _loggerFactory = loggerFactory;
-        _exceptionClassifier = exceptionClassifier;
+        _groupFactory = new DispatcherGroupFactory<TContext>(configuration, serviceScopeFactory, timeProvider, notificationTransport, signals, loggerFactory, exceptionClassifier, counterBuffer, sqlQueries);
     }
 
     // What goes on after StopAsync for the handlers it gave up on (#446); the test fixture waits for it.
@@ -150,57 +146,14 @@ internal sealed class WarpDispatcherHost<TContext> : IHostedService
             await dispatcher.StartAsync(cancellationToken);
             _workers.Add(dispatcher);
 
-            // One completion buffer for the whole group (rule 6.13).
-            var batch = new CompletionBatch(
-                _serviceScopeFactory,
-                _timeProvider,
-                _loggerFactory.CreateLogger<CompletionBatch>(),
-                _exceptionClassifier,
-                _configuration.CompletionBatchSize,
-                _configuration.CompletionFlushInterval,
-                _counterBuffer,
-                _sqlQueries.CompleteJobsAsync);
-
-            // ... and one loop that writes it, so no worker waits on a completion write (rule 6.13).
-            var flusher = new CompletionFlusher<TContext>(
-                batch,
-                dispatcher.Availability,
-                _timeProvider,
-                _signals,
-                _notificationTransport,
-                _loggerFactory.CreateLogger<CompletionFlusher<TContext>>(),
-                dispatcher.DiagnosticsTag);
-            flusher.Start();
-            _flushers.Add(flusher);
-
-            // One keep-alive and log flush loop for every job the group runs (rule 6.14).
-            var monitor = new RunningJobMonitor(
-                _serviceScopeFactory,
-                _timeProvider,
-                _configuration,
-                _sqlQueries.RenewRunningJobsWithModeAsync,
-                _loggerFactory.CreateLogger<RunningJobMonitor>());
-            _monitors.Add(monitor);
-            _monitorRegistry?.Add(monitor);
-
-            foreach (var workerId in registration.WorkerIds)
-            {
-                var worker = new WarpDispatcherWorker<TContext>(
-                    workerId,
-                    dispatcher.JobReader,
-                    _serviceScopeFactory,
-                    _loggerFactory.CreateLogger<WarpDispatcherWorker<TContext>>(),
-                    _configurationOptions,
-                    _timeProvider,
-                    dispatcher.Availability,
-                    _counterBuffer,
-                    flusher,
-                    monitor,
-                    dispatcher.DiagnosticsTag);
-
-                await worker.StartAsync(cancellationToken);
-                _workers.Add(worker);
-            }
+            // The group's workers, its completion writer and its running-job monitor (rules 6.13, 6.14), wired in
+            // one place that the test job runner shares.
+            var group = _groupFactory.Create(registration.WorkerIds, dispatcher.JobReader, dispatcher.Availability, dispatcher.DiagnosticsTag);
+            _flushers.Add(group.Flusher);
+            _monitors.Add(group.Monitor);
+            _monitorRegistry?.Add(group.Monitor);
+            _workers.AddRange(group.Workers);
+            await group.StartAsync(cancellationToken);
         }
     }
 }

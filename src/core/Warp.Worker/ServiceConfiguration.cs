@@ -16,6 +16,7 @@ using Warp.Core.Services;
 using Warp.Core.Webhooks;
 using Warp.Worker.BackgroundServices;
 using Warp.Worker.Services;
+using Warp.Worker.Testing;
 
 namespace Warp.Worker;
 
@@ -244,6 +245,9 @@ public static class ServiceConfiguration
         // ServerRegistrationState is populated before either host's StartAsync runs.
         services.AddHostedService<WarpDispatcherHost<TContext>>();
         services.AddHostedService<WarpSingleWorkerHost<TContext>>();
+
+        // For an application's tests: runs one job when asked, on a worker group of its own; idle otherwise.
+        services.TryAddSingleton<IWarpJobRunner, WarpJobRunner<TContext>>();
 
         return services;
     }

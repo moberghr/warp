@@ -337,6 +337,31 @@ public abstract class CompletionBatchTestsBase : IAsyncLifetime
     }
 
     [TimedFact]
+    public async Task Dispose_AfterStopWithACompletionTimerPending_EndsTheTimer()
+    {
+        // The buffer's interval timer is left pending once the final flush has taken its buffer; on a clock that never
+        // moves it would hold the flusher for good. Disposing the flusher ends it.
+        var time = new LiveTimerCountingTimeProvider(_time.GetUtcNow());
+        var batch = new CompletionBatch(CreateScopeFactory(), time, NullLogger.Instance, NoDeadlocks, batchSize: 50, flushInterval: TimeSpan.FromMilliseconds(100), _counterBuffer, CompleteJobs);
+        using var availability = new DispatcherWorkerAvailability(workerCount: 1, prefetchCount: 0);
+        var flusher = new CompletionFlusher<TestContext>(batch, availability, time, new ServerTaskSignals<TestContext>(), new NullNotificationTransport(), NullLogger.Instance, DispatcherDiagnostics.GroupTag(Guid.Empty));
+        flusher.Start();
+        var job = await InsertProcessingJob();
+        availability.Reserve(1);
+        availability.ClaimEnded(drained: false);
+        await flusher.AddAsync(MakeEntry(job));
+        flusher.SlotReleased(availability.Release());
+        time.LiveTimers.ShouldBe(1, "the buffer did not start its interval timer");
+        await flusher.StopAsync(Xunit.TestContext.Current.CancellationToken);
+
+        // Act
+        flusher.Dispose();
+
+        // Assert
+        time.LiveTimers.ShouldBe(0);
+    }
+
+    [TimedFact]
     public async Task ClaimEnded_IdleGroupWithNothingBuffered_DoesNotMarkTheNextBurstsBufferDue()
     {
         // An idle group reports itself idle on every empty poll. A buffer's number stays the same until it is
@@ -1197,6 +1222,49 @@ public abstract class CompletionBatchTestsBase : IAsyncLifetime
         await TestTasks.FlushCountersAsync(_counterBuffer, _fixture.CreateContext());
         var persisted = await _fixture.CreateContext().Set<Job>().FirstAsync(x => x.Id == job.Id, Xunit.TestContext.Current.CancellationToken);
         persisted.CurrentState.ShouldBe(State.Completed);
+    }
+
+    // A fake clock that counts the timers started on it and not yet disposed.
+    private sealed class LiveTimerCountingTimeProvider(DateTimeOffset start) : FakeTimeProvider(start)
+    {
+        private int _live;
+
+        public int LiveTimers => Volatile.Read(ref _live);
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            Interlocked.Increment(ref _live);
+
+            return new CountedTimer(base.CreateTimer(callback, state, dueTime, period), this);
+        }
+
+        private sealed class CountedTimer(ITimer inner, LiveTimerCountingTimeProvider owner) : ITimer
+        {
+            private int _disposed;
+
+            public bool Change(TimeSpan dueTime, TimeSpan period) => inner.Change(dueTime, period);
+
+            public void Dispose()
+            {
+                Ended();
+                inner.Dispose();
+            }
+
+            public ValueTask DisposeAsync()
+            {
+                Ended();
+
+                return inner.DisposeAsync();
+            }
+
+            private void Ended()
+            {
+                if (Interlocked.Exchange(ref _disposed, 1) == 0)
+                {
+                    Interlocked.Decrement(ref owner._live);
+                }
+            }
+        }
     }
 }
 
