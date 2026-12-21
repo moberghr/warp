@@ -112,24 +112,47 @@ internal sealed class ExpirationCleanup<TContext> : IServerTask
         // wait until their (already-expired) children are cleaned in an earlier tick — this
         // prevents the self-FK fk_job_job_parent_job_id from firing when Take(batchSize)
         // would otherwise return a parent without all of its children. Trees drain one level
-        // per tick.
-        var expiredJobIds = await ExpiredJobIdsQuery(_context, now, batchSize)
-            .ToListAsync(ct);
+        // per tick. Batches are capped per run like the other sweeps, and each starts at the expiry the
+        // last one ended on, so children a running parent holds (#578) are walked past once per run, not
+        // once per batch (a parent that became a leaf behind the cursor waits for the next run).
+        var deleted = 0;
+        var batches = 0;
+        DateTime? after = null;
+        while (!ct.IsCancellationRequested && batches < MaxSweepBatchesPerTick)
+        {
+            batches++;
+            var batch = await ExpiredJobsQuery(_context, now, batchSize, after)
+                .ToListAsync(ct);
 
-        if (expiredJobIds.Count == 0)
+            if (batch.Count == 0)
+            {
+                break;
+            }
+
+            var expiredJobIds = batch.ConvertAll(x => x.Id);
+            after = batch[^1].ExpireAt;
+
+            await StampRecurringFinalStatesAsync(expiredJobIds, ct);
+
+            await _context.Set<JobLog>()
+                .Where(x => expiredJobIds.Contains(x.JobId))
+                .ExecuteDeleteAsync(ct);
+
+            await _context.Set<Job>()
+                .Where(x => expiredJobIds.Contains(x.Id))
+                .ExecuteDeleteAsync(ct);
+
+            deleted += expiredJobIds.Count;
+            if (batch.Count < batchSize)
+            {
+                break;
+            }
+        }
+
+        if (deleted == 0)
         {
             return 0;
         }
-
-        await StampRecurringFinalStatesAsync(expiredJobIds, ct);
-
-        await _context.Set<JobLog>()
-            .Where(x => expiredJobIds.Contains(x.JobId))
-            .ExecuteDeleteAsync(ct);
-
-        await _context.Set<Job>()
-            .Where(x => expiredJobIds.Contains(x.Id))
-            .ExecuteDeleteAsync(ct);
 
         // Time-bucketed Statistic rows (hist/pcth) are downsampled fine→hourly→daily and pruned by
         // StatisticRollup now (§8.30), not deleted here — it retains coarse history instead of dropping it.
@@ -155,7 +178,7 @@ internal sealed class ExpirationCleanup<TContext> : IServerTask
             .Where(x => x.Timestamp < now.AddDays(-1))
             .ExecuteDeleteAsync(ct);
 
-        return expiredJobIds.Count;
+        return deleted;
     }
 
     internal async Task<int> RunCountBasedCleanupAsync(int maxCount, int batchSize, CancellationToken ct)
@@ -219,12 +242,20 @@ internal sealed class ExpirationCleanup<TContext> : IServerTask
 
     // Oldest first, so both databases read the expiry index as a range from its start (without the order SQL Server
     // chose a clustered scan once the parent column was needed, a range only while expired rows come early in it).
-    internal static IQueryable<Guid> ExpiredJobIdsQuery(DbContext context, DateTime now, int batchSize) =>
-        ExpirableQuery(context)
-            .Where(x => x.ExpireAt < now)
+    internal static IQueryable<ExpirableJob> ExpiredJobsQuery(DbContext context, DateTime now, int batchSize, DateTime? after)
+    {
+        var query = ExpirableQuery(context)
+            .Where(x => x.ExpireAt < now);
+        if (after is { } from)
+        {
+            query = query.Where(x => x.ExpireAt >= from);
+        }
+
+        return query
             .OrderBy(x => x.ExpireAt)
-            .Select(x => x.Id)
+            .Select(x => new ExpirableJob(x.Id, x.ExpireAt!.Value))
             .Take(batchSize);
+    }
 
     internal static IQueryable<ExpirableJob> OldestExpirableJobsQuery(DbContext context, int count, DateTime? after)
     {

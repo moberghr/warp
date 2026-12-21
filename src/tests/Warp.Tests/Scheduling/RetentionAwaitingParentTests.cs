@@ -6,10 +6,11 @@ using Warp.Tests.Fixtures;
 
 namespace Warp.Tests.Scheduling;
 
-// Retention against an unfinished parent: a child gets ExpireAt when it completes, while its batch or message is
-// still running, and both delete paths of ExpirationCleanup take any leaf with an expiry. These tests ask whether
-// the cleanup keeps the finished children of a parent that has not ended, and what the Orchestrator does with the
-// parent once the cleanup has run.
+// Retention against an unfinished parent (#578): a child gets ExpireAt when it completes, while its batch or message
+// is still running. Both delete paths of ExpirationCleanup must keep it until the parent has ended, so the
+// Orchestrator still finds the children and ends the parent, and the parent's continuation is released. The
+// Orchestrator tests arrange through the cleanup itself (never by deleting children by hand): a parent with no
+// children left is a state the cleanup no longer produces, and nothing ends it.
 [GenerateDatabaseTests]
 public abstract class RetentionAwaitingParentTestsBase : IAsyncLifetime
 {
@@ -130,7 +131,7 @@ public abstract class RetentionAwaitingParentTestsBase : IAsyncLifetime
     }
 
     [TimedFact]
-    public async Task RunOrchestration_EveryChildTrimmedBeforeThePass_EndsTheBatchAndReleasesItsContinuation()
+    public async Task RunOrchestration_CountTrimRanBeforeThePass_EndsTheBatchAndReleasesItsContinuation()
     {
         var ct = Xunit.TestContext.Current.CancellationToken;
         var ctx = _fixture.CreateContext();
@@ -141,8 +142,8 @@ public abstract class RetentionAwaitingParentTestsBase : IAsyncLifetime
         var waiting = AddContinuation(ctx, batchId, continuationId);
         await ctx.SaveChangesAsync(ct);
 
-        // Arrange through the cleanup itself, so the parent is left exactly as it leaves it: every child finished,
-        // the count trim ran before the Orchestrator's pass and took both.
+        // Arrange through the cleanup itself, so the parent is left exactly as it leaves it: every child finished
+        // and expired, and the count trim, asked to keep nothing, ran before the Orchestrator's pass.
         await Warp.Tests.Helpers.TestTasks.CreateExpirationCleanup(_fixture.CreateContext(), TimeProvider.System)
             .RunCountBasedCleanupAsync(maxCount: 0, batchSize: 1000, CancellationToken.None);
 
@@ -160,7 +161,7 @@ public abstract class RetentionAwaitingParentTestsBase : IAsyncLifetime
     }
 
     [TimedFact]
-    public async Task RunOrchestration_CompletedChildrenTrimmedThenTheLastOneCompletes_EndsTheBatchAndReleasesItsContinuation()
+    public async Task RunOrchestration_CountTrimRanThenTheLastChildCompletes_EndsTheBatchAndReleasesItsContinuation()
     {
         var ct = Xunit.TestContext.Current.CancellationToken;
         var ctx = _fixture.CreateContext();
@@ -193,7 +194,7 @@ public abstract class RetentionAwaitingParentTestsBase : IAsyncLifetime
     }
 
     [TimedFact]
-    public async Task RunOrchestration_EveryChildOfAMessageTrimmedBeforeThePass_EndsTheMessage()
+    public async Task RunOrchestration_CountTrimRanBeforeTheMessagesPass_EndsTheMessage()
     {
         var ct = Xunit.TestContext.Current.CancellationToken;
         var ctx = _fixture.CreateContext();

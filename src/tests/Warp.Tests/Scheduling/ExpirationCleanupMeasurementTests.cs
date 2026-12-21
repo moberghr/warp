@@ -70,11 +70,13 @@ public abstract class ExpirationCleanupMeasurementTestsBase : IAsyncLifetime
         planned.Database.SetCommandTimeout(TimeSpan.FromMinutes(10));
         await planned.Database.OpenConnectionAsync(Ct);
         var now = DateTime.UtcNow;
+        var firstAgeBatch = await ExpirationCleanup<TestContext>.ExpiredJobsQuery(planned, now, 1000, null).ToListAsync(Ct);
         var firstBatch = await ExpirationCleanup<TestContext>.OldestExpirableJobsQuery(planned, 1000, null).ToListAsync(Ct);
         var statements = new (string Name, IQueryable Query)[]
         {
             ("age pass, before", Before(planned).Where(x => x.ExpireAt < now).Select(x => x.Id).Take(1000)),
-            ("age pass, after", ExpirationCleanup<TestContext>.ExpiredJobIdsQuery(planned, now, 1000)),
+            ("age pass, after, first batch of a run", ExpirationCleanup<TestContext>.ExpiredJobsQuery(planned, now, 1000, null)),
+            ("age pass, after, next batch (from the first batch's last expiry)", ExpirationCleanup<TestContext>.ExpiredJobsQuery(planned, now, 1000, firstAgeBatch[^1].ExpireAt)),
             ("count, before", Before(planned).Select(x => x.Id)),
             ("count, after", ExpirationCleanup<TestContext>.ExpirableQuery(planned).Select(x => x.Id)),
             ("count trim, before", Before(planned).OrderBy(x => x.ExpireAt).Select(x => x.Id).Take(1000)),
