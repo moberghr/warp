@@ -53,4 +53,11 @@ describe('demo adapter', () => {
     expect(called).toBeGreaterThan(100);
     expect(unhandled).toEqual([]);
   });
+
+  it('answers the bulk requeues with a BulkResult, requeueing the failed jobs of a type included', async () => {
+    api.defaults.adapter = demo;
+
+    expect(await apiFunctions.requeueFailedJobsByType('SomeJob')).toEqual({ succeeded: 5, skipped: 0 });
+    expect(await apiFunctions.bulkRequeueJobs(['a'])).toEqual({ succeeded: 5, skipped: 0 });
+  });
 });

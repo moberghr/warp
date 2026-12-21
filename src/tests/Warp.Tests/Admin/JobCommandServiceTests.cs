@@ -277,6 +277,41 @@ public abstract class JobCommandServiceTestsBase : IAsyncLifetime
     }
 
     [TimedFact]
+    public async Task RequeueJob_ContinuationOfACompletedJob_LeavesTheParentCompleted()
+    {
+        // Nothing ends a job reopened as Processing (the Orchestrator ends messages and batches only, stale recovery
+        // needs a keep-alive), so a requeued continuation must not reopen the job it hangs off.
+        var (parentId, childId) = await SeedContinuationOfACompletedJobAsync();
+
+        var svc = Warp.Tests.Helpers.TestTasks.CreateJobCommandService(_fixture.CreateContext());
+        await svc.RequeueJob(childId);
+
+        await AssertParentStillCompletedAsync(parentId, childId);
+    }
+
+    [TimedFact]
+    public async Task BulkRequeueJobs_ContinuationOfACompletedJob_LeavesTheParentCompleted()
+    {
+        var (parentId, childId) = await SeedContinuationOfACompletedJobAsync();
+
+        var svc = Warp.Tests.Helpers.TestTasks.CreateJobCommandService(_fixture.CreateContext());
+        await svc.BulkRequeueJobs([childId]);
+
+        await AssertParentStillCompletedAsync(parentId, childId);
+    }
+
+    [TimedFact]
+    public async Task RequeueFailedJobsByType_ContinuationOfACompletedJob_LeavesTheParentCompleted()
+    {
+        var (parentId, childId) = await SeedContinuationOfACompletedJobAsync();
+
+        var svc = Warp.Tests.Helpers.TestTasks.CreateJobCommandService(_fixture.CreateContext());
+        await svc.RequeueFailedJobsByType("ContinuationType");
+
+        await AssertParentStillCompletedAsync(parentId, childId);
+    }
+
+    [TimedFact]
     public async Task RequeueJob_WithBatchParent_ResetsParentToAwaiting()
     {
         // Arrange
@@ -1339,5 +1374,46 @@ public abstract class JobCommandServiceTestsBase : IAsyncLifetime
                 return ValueTask.FromResult(result);
             }
         }
+    }
+
+    private async Task<(Guid ParentId, Guid ChildId)> SeedContinuationOfACompletedJobAsync()
+    {
+        var ctx = _fixture.CreateContext();
+        var parentId = Guid.NewGuid();
+        var childId = Guid.NewGuid();
+        ctx.Set<Job>().Add(new Job
+        {
+            Id = parentId,
+            Kind = JobKind.Job,
+            CurrentState = State.Completed,
+            CreateTime = DateTime.UtcNow,
+            ScheduleTime = DateTime.UtcNow,
+            Queue = "default",
+            ExpireAt = DateTime.UtcNow.AddDays(1),
+        });
+        ctx.Set<Job>().Add(new Job
+        {
+            Id = childId,
+            Kind = JobKind.Job,
+            Type = "ContinuationType",
+            CurrentState = State.Failed,
+            CreateTime = DateTime.UtcNow,
+            ScheduleTime = DateTime.UtcNow,
+            Queue = "default",
+            ParentJobId = parentId,
+        });
+        await ctx.SaveChangesAsync(Xunit.TestContext.Current.CancellationToken);
+
+        return (parentId, childId);
+    }
+
+    private async Task AssertParentStillCompletedAsync(Guid parentId, Guid childId)
+    {
+        var readCtx = _fixture.CreateContext();
+        var parent = await readCtx.Set<Job>().FirstAsync(x => x.Id == parentId, Xunit.TestContext.Current.CancellationToken);
+        parent.CurrentState.ShouldBe(State.Completed);
+        parent.ExpireAt.ShouldNotBeNull();
+        var child = await readCtx.Set<Job>().FirstAsync(x => x.Id == childId, Xunit.TestContext.Current.CancellationToken);
+        child.CurrentState.ShouldBe(State.Enqueued);
     }
 }

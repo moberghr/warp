@@ -168,12 +168,12 @@ internal sealed class RecurringJobScheduler<TContext> : IServerTask
 
             if (due.OnTime is { } occurrence && !held)
             {
+                // The next occurrence is worked out from now, so on-time occurrences after the one fired are
+                // passed over quietly (no row, no Warning, not counted): a job runs at most once per pass, and
+                // a cron tighter than the scheduler's interval runs at that interval. Only occurrences older
+                // than the on-time window are missed and reported.
                 Fire(recurringJob, occurrence, now);
                 scheduled++;
-
-                // The next occurrence is worked out from now, so on-time occurrences after the one fired
-                // are passed over: missed, never run one behind another.
-                missedRuns += CountOccurrences(cron, zone, recurringJob, occurrence, now);
             }
 
             if (missedRuns > 0)
@@ -245,14 +245,6 @@ internal sealed class RecurringJobScheduler<TContext> : IServerTask
 
         return (onTime <= now ? onTime : null, missed);
     }
-
-    // Occurrences after the one fired, up to and including now: RecurringSchedule.Next steps over them.
-    // None once that run was the last of MaxRuns: the definition has ended, nothing after it was missed.
-    private static int CountOccurrences(CronExpression cron, TimeZoneInfo zone, RecurringJob recurringJob, DateTime fired, DateTime now) =>
-        RecurringSchedule.HasRunOut(recurringJob) ? 0 : cron.GetOccurrences(fired, now, zone, fromInclusive: false, toInclusive: true)
-            .TakeWhile(x => recurringJob.EndAt is null || x <= recurringJob.EndAt)
-            .Take(RecurringJobSchedulerConstants.MaxCountedMissedRuns)
-            .Count();
 
     // How late an occurrence can be found and still run: two scheduler intervals, and never under a
     // minute. Not a grace for downtime, the margin that keeps a run alive while a server IS up: a pass

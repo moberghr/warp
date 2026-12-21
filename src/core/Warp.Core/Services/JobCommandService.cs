@@ -255,7 +255,10 @@ internal sealed class JobCommandService<TContext> : IJobCommandService
             if (parent != null)
             {
                 parent.JobCount++;
-                if (parent.CurrentState == State.Completed || parent.CurrentState == State.Failed)
+
+                // Only a message or a batch is ended again from its children (the Orchestrator); a job that a
+                // continuation hangs off has run and stays as it ended, or nothing would ever end it.
+                if (parent.Kind != JobKind.Job && (parent.CurrentState == State.Completed || parent.CurrentState == State.Failed))
                 {
                     parent.CurrentState = parent.Kind == JobKind.Batch ? State.Awaiting : State.Processing;
                     parent.ExpireAt = null;
@@ -832,14 +835,15 @@ internal sealed class JobCommandService<TContext> : IJobCommandService
         return (result, queues, flippedForMeter, refused);
     }
 
-    // Each parent waits for that many more children, and one that had ended runs again, as in RequeueJob.
+    // Each parent waits for that many more children, and a message or batch that had ended runs again, as in
+    // RequeueJob. A job a continuation hangs off stays as it ended: nothing ends a reopened job again.
     private Task<int> ReopenParentsAsync(Guid[] parentIds, int requeued, State reopened) =>
         _context.Set<Job>()
             .Where(x => parentIds.Contains(x.Id))
             .ExecuteUpdateAsync(s => s
                 .SetProperty(j => j.JobCount, j => j.JobCount + requeued)
-                .SetProperty(j => j.ExpireAt, j => j.CurrentState == State.Completed || j.CurrentState == State.Failed ? null : j.ExpireAt)
-                .SetProperty(j => j.CurrentState, j => j.CurrentState == State.Completed || j.CurrentState == State.Failed ? reopened : j.CurrentState));
+                .SetProperty(j => j.ExpireAt, j => j.Kind != JobKind.Job && (j.CurrentState == State.Completed || j.CurrentState == State.Failed) ? null : j.ExpireAt)
+                .SetProperty(j => j.CurrentState, j => j.Kind != JobKind.Job && (j.CurrentState == State.Completed || j.CurrentState == State.Failed) ? reopened : j.CurrentState));
 
     // A requeued run of a recurring job starts a run of its definition, so it keeps rule 8.9's one run alive at a time
     // as the scheduler and the trigger do: refused while another run of the definition is alive, and the definition's

@@ -807,17 +807,41 @@ public abstract class RecurringJobScheduleOptionsTestsBase : IAsyncLifetime
     }
 
     [TimedFact]
-    public async Task ScheduleRecurringJobsAsync_OccurrencesAfterTheOneFiredInsideTheWindow_CountAsMissed()
+    public async Task ScheduleRecurringJobsAsync_OccurrencesAfterTheOneFiredInsideTheWindow_ArePassedOverQuietly()
     {
-        // Every 30 s, found 45 s late: 12:00:00 runs, 12:00:30 is passed over and counted, never run behind it.
+        // Every 30 s, found 45 s late: 12:00:00 runs; 12:00:30 is inside the on-time window, so it is passed over
+        // without a Skipped row (a job runs at most once per pass), never run behind it.
         await SeedAsync("half-minute", "*/30 * * * * *", Utc(2026, 11, 30, 12, 0), _ => { });
 
         await ScheduleAsync(new DateTimeOffset(2026, 11, 30, 12, 0, 45, TimeSpan.Zero));
 
         var stored = await ReadAsync("half-minute");
         (await CountJobsAsync()).ShouldBe(1);
-        (await CountLogsAsync(stored.Id, skipped: true)).ShouldBe(1);
+        (await CountLogsAsync(stored.Id, skipped: true)).ShouldBe(0);
         stored.NextExecution.ShouldBe(Utc(2026, 11, 30, 12, 1));
+    }
+
+    [TimedFact]
+    public async Task ScheduleRecurringJobsAsync_CronTighterThanTheInterval_RunsOncePerPassWithoutSkipsOrWarnings()
+    {
+        // Every 5 s under the default 15 s pass, each run over before the next pass: one run per pass, and the
+        // occurrences between passes are neither recorded nor reported.
+        await SeedAsync("five-seconds", "*/5 * * * * *", Utc(2026, 11, 30, 12, 0), _ => { });
+        var logger = new WarningLogger();
+
+        foreach (var second in new[] { 1, 16, 31, 46 })
+        {
+            var scheduler = TestTasks.CreateRecurringJobScheduler(_fixture.CreateContext(), new FakeTimeProvider(new DateTimeOffset(2026, 11, 30, 12, 0, second, TimeSpan.Zero)), logger: logger);
+            await scheduler.ExecuteAsync(CancellationToken.None);
+            await scheduler.OnCommittedAsync(CancellationToken.None);
+            await _fixture.CreateContext().Set<Job>()
+                .ExecuteUpdateAsync(x => x.SetProperty(y => y.CurrentState, State.Completed), Ct);
+        }
+
+        var stored = await ReadAsync("five-seconds");
+        (await CountJobsAsync()).ShouldBe(4);
+        (await CountLogsAsync(stored.Id, skipped: true)).ShouldBe(0);
+        logger.Warnings.ShouldBeEmpty();
     }
 
     [TimedFact]
