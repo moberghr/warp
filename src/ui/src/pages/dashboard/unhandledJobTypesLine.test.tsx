@@ -43,4 +43,26 @@ describe('UnhandledJobTypesLine', () => {
     expect(items[1].textContent).toContain('handler class not found (renamed or removed?): not handled by server web-3 (1 job when it started');
     expect(within(items[1]).queryByRole('link')).toBeNull();
   });
+
+  it('gives a message type and a cut name no link, since the jobs list cannot find them', () => {
+    renderLine([
+      {
+        name: 'Shop.Orders.OrderPlaced',
+        kind: 'message',
+        problem: 'no-handler',
+        servers: [{ server: 'web-2', version: null, checkedAt: '2026-12-21T10:02:00Z', jobs: 2 }],
+      },
+      {
+        name: 'Shop.Orders.VeryLong~0A1B2C3D',
+        nameCut: true,
+        problem: 'type-not-found',
+        servers: [{ server: 'web-2', version: null, checkedAt: '2026-12-21T10:02:00Z', jobs: 1 }],
+      },
+    ]);
+
+    const items = within(screen.getByRole('alert')).getAllByRole('listitem');
+    expect(items[0].textContent).toContain('OrderPlaced (message)');
+    expect(within(items[0]).queryByRole('link')).toBeNull();
+    expect(within(items[1]).queryByRole('link')).toBeNull();
+  });
 });

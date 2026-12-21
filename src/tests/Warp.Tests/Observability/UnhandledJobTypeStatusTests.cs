@@ -1,6 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 using Shouldly;
 using Warp.Core.Data.Entities;
+using Warp.Core.Enums;
 using Warp.Core.Services;
 using Warp.Tests.Fixtures;
 using Warp.Tests.Helpers;
@@ -44,13 +45,22 @@ public abstract class UnhandledJobTypeStatusTestsBase : IAsyncLifetime
                 new Statistic { Key = ServerGaugeKeys.UnhandledType(first, UnhandledTypeProblem.TypeNotFound, Type), Value = 120 },
                 new Statistic { Key = ServerGaugeKeys.UnhandledType(second, UnhandledTypeProblem.TypeNotFound, Type), Value = ServerGaugeKeys.UnhandledJobs(5_000, atLeast: true) },
                 new Statistic { Key = ServerGaugeKeys.UnhandledType(Guid.NewGuid(), UnhandledTypeProblem.NoHandler, "Shop.Orders.Gone"), Value = 3 },
+                new Statistic { Key = ServerGaugeKeys.UnhandledType(first, UnhandledTypeProblem.NoHandler, "Shop.Orders.OrderPlaced", JobKind.Message), Value = 1 },
+                new Statistic { Key = ServerGaugeKeys.UnhandledType(first, UnhandledTypeProblem.TypeNotFound, "Shop." + new string('A', 600)), Value = 1 },
                 new Statistic { Key = ServerGaugeKeys.RunningJobs(first), Value = 2 });
             await ctx.SaveChangesAsync(Ct);
         }
 
         var status = await new DashboardStatsService<TestContext>(_fixture.CreateContext(), TimeProvider.System).GetWarpStatus();
 
-        var type = status.UnhandledJobTypes.ShouldHaveSingleItem();
+        status.UnhandledJobTypes.Select(x => (x.Kind, x.NameCut, x.Problem)).ShouldBe(
+        [
+            ("job", true, "type-not-found"),
+            ("message", false, "no-handler"),
+            ("job", false, "type-not-found"),
+        ]);
+        status.UnhandledJobTypes[1].Name.ShouldBe("Shop.Orders.OrderPlaced");
+        var type = status.UnhandledJobTypes[2];
         type.Name.ShouldBe(Type);
         type.Problem.ShouldBe("type-not-found");
         type.Servers.Select(x => (x.Server, x.Version, x.CheckedAt, x.Jobs, x.JobsAtLeast)).ShouldBe(

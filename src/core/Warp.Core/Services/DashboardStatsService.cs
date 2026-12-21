@@ -176,13 +176,16 @@ internal sealed class DashboardStatsService<TContext> : IDashboardStatsService
         var unhandled = rows
             .Select(x => ReadUnhandledType(x.Key, x.Value, byId))
             .OfType<UnhandledRow>()
-            .GroupBy(x => (x.Problem, x.Name))
+            .GroupBy(x => (x.Key.Kind, x.Key.Problem, x.Key.Name, x.Key.NameCut))
             .OrderBy(x => x.Key.Name, StringComparer.Ordinal)
             .ThenBy(x => x.Key.Problem)
+            .ThenBy(x => x.Key.Kind)
             .Select(x =>
                 new UnhandledJobTypeModel
                 {
                     Name = x.Key.Name,
+                    NameCut = x.Key.NameCut,
+                    Kind = x.Key.Kind == JobKind.Message ? "message" : "job",
                     Problem = ProblemToken(x.Key.Problem),
                     Servers = [.. x
                         .OrderBy(y => y.Server.Name, StringComparer.Ordinal)
@@ -203,8 +206,8 @@ internal sealed class DashboardStatsService<TContext> : IDashboardStatsService
     }
 
     private static UnhandledRow? ReadUnhandledType(string key, long jobs, Dictionary<Guid, ServerIdentity> servers) =>
-        ServerGaugeKeys.TryReadUnhandledType(key, out var serverId, out var problem, out var name) && servers.TryGetValue(serverId, out var server)
-            ? new UnhandledRow(server, problem, name, jobs)
+        ServerGaugeKeys.TryReadUnhandledType(key, out var read) && servers.TryGetValue(read.ServerId, out var server)
+            ? new UnhandledRow(server, read, jobs)
             : null;
 
     private static string ProblemToken(UnhandledTypeProblem problem) => problem switch
@@ -214,7 +217,7 @@ internal sealed class DashboardStatsService<TContext> : IDashboardStatsService
         _ => "handler-not-found",
     };
 
-    private sealed record UnhandledRow(ServerIdentity Server, UnhandledTypeProblem Problem, string Name, long Jobs);
+    private sealed record UnhandledRow(ServerIdentity Server, UnhandledTypeKey Key, long Jobs);
 
     private sealed class ServerIdentity
     {

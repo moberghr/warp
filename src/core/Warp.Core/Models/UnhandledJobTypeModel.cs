@@ -10,6 +10,15 @@ public sealed class UnhandledJobTypeModel
     /// <summary>The stored type name without its assembly part; the handler class's for <c>handler-not-found</c>.</summary>
     public string Name { get; set; } = string.Empty;
 
+    /// <summary>
+    /// True when the name was too long for the stored report and was cut: it is not the stored type name, so it finds no
+    /// job.
+    /// </summary>
+    public bool NameCut { get; set; }
+
+    /// <summary><c>job</c>, or <c>message</c> for a message not yet routed (the jobs-by-type list lists jobs only).</summary>
+    public string Kind { get; set; } = "job";
+
     /// <summary><c>type-not-found</c>, <c>no-handler</c> or <c>handler-not-found</c>.</summary>
     public string Problem { get; set; } = string.Empty;
 

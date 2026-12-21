@@ -1,6 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Warp.Core.Data;
 using Warp.Core.Data.Entities;
 using Warp.Core.Entities;
 using Warp.Core.Enums;
@@ -76,12 +77,18 @@ internal sealed class UnhandledJobTypeCheck
             return null;
         }
 
+        // Names that differ only in case are one key on SQL Server: one finding, its counts summed, the first spelling
+        // (ordinal order) kept, so the log and the stored report agree and the save does not fail on the key.
         var findings = stored
             .Select(x => (Problem: ProblemOf(x), Row: x))
             .Where(x => x.Problem != null)
-            .GroupBy(x => (Problem: x.Problem!.Value, Name: NameOf(x.Problem!.Value, x.Row)))
-            .Select(x => new UnhandledJobTypeFinding(x.Key.Problem, x.Key.Name, x.Sum(y => (long)y.Row.Count), x.Any(y => y.Row.AtLeast)))
+            .GroupBy(x => (x.Row.Kind, Problem: x.Problem!.Value, Name: NameOf(x.Problem!.Value, x.Row)))
+            .Select(x => new UnhandledJobTypeFinding(x.Key.Problem, x.Key.Name, x.Sum(y => (long)y.Row.Count), x.Any(y => y.Row.AtLeast), x.Key.Kind))
             .OrderBy(x => x.Name, StringComparer.Ordinal)
+            .ThenBy(x => x.Kind)
+            .ThenBy(x => x.Problem)
+            .GroupBy(x => ServerGaugeKeys.UnhandledType(serverId, x.Problem, x.Name, x.Kind), StoreKeyComparer.For(context))
+            .Select(x => x.First() with { Jobs = x.Sum(y => y.Jobs), AtLeast = x.Any(y => y.AtLeast) })
             .ToList();
 
         try
@@ -117,6 +124,7 @@ internal sealed class UnhandledJobTypeCheck
             .Select(x =>
                 new OldestRow
                 {
+                    Id = x.Id,
                     Type = x.Type,
                     HandlerType = x.HandlerType,
                     Queue = x.Queue,
@@ -135,27 +143,14 @@ internal sealed class UnhandledJobTypeCheck
             : null;
         try
         {
-            var drained = queues.ToHashSet(StringComparer.Ordinal);
-            var stored = new List<StoredJobType>();
+            var reads = new List<StateRead>();
             foreach (var (kind, state) in States)
             {
                 var rows = await OldestQuery(context, kind, state, limit).ToListAsync(ct);
-                var atLeast = rows.Count >= limit;
-                stored.AddRange(rows
-                    .Where(x => kind == JobKind.Message || drained.Contains(x.Queue))
-                    .GroupBy(x => (x.Type, x.HandlerType))
-                    .Select(x =>
-                        new StoredJobType
-                        {
-                            Kind = kind,
-                            Type = x.Key.Type,
-                            HandlerType = x.Key.HandlerType,
-                            Count = x.Count(),
-                            AtLeast = atLeast,
-                        }));
+                reads.Add(new StateRead(kind, rows, rows.Count >= limit));
             }
 
-            return stored;
+            return Tally(reads, queues);
         }
         finally
         {
@@ -166,6 +161,30 @@ internal sealed class UnhandledJobTypeCheck
 
             context.Database.SetCommandTimeout(timeout);
         }
+    }
+
+    // A job that changes state between two reads is seen twice: counted once, where it was read first. Each read's
+    // bound flag stays with the rows that read returned. Jobs are kept on the drained queues, messages on any.
+    internal static List<StoredJobType> Tally(IEnumerable<StateRead> reads, IReadOnlyCollection<string> queues)
+    {
+        var drained = queues.ToHashSet(StringComparer.Ordinal);
+        var seen = new HashSet<Guid>();
+
+        return [.. reads
+            .SelectMany(read => read.Rows
+                .Where(x => seen.Add(x.Id))
+                .Where(x => read.Kind == JobKind.Message || drained.Contains(x.Queue))
+                .GroupBy(x => (x.Type, x.HandlerType))
+                .Select(x =>
+                    new StoredJobType
+                    {
+                        Kind = read.Kind,
+                        Type = x.Key.Type,
+                        HandlerType = x.Key.HandlerType,
+                        Count = x.Count(),
+                        AtLeast = read.AtLeast,
+                    })),
+        ];
     }
 
     private static async Task StoreAsync(DbContext context, Guid serverId, List<UnhandledJobTypeFinding> findings, CancellationToken ct)
@@ -182,10 +201,9 @@ internal sealed class UnhandledJobTypeCheck
             .Select(x =>
                 new Statistic
                 {
-                    Key = ServerGaugeKeys.UnhandledType(serverId, x.Problem, x.Name),
+                    Key = ServerGaugeKeys.UnhandledType(serverId, x.Problem, x.Name, x.Kind),
                     Value = ServerGaugeKeys.UnhandledJobs(x.Jobs, x.AtLeast),
-                })
-            .DistinctBy(x => x.Key, StringComparer.Ordinal);
+                });
         context.Set<Statistic>().AddRange(rows);
         await context.SaveChangesAsync(ct);
         await transaction.CommitAsync(ct);
@@ -249,8 +267,12 @@ internal sealed class UnhandledJobTypeCheck
         public bool AtLeast { get; init; }
     }
 
+    internal sealed record StateRead(JobKind Kind, IReadOnlyList<OldestRow> Rows, bool AtLeast);
+
     internal sealed class OldestRow
     {
+        public Guid Id { get; init; }
+
         public string? Type { get; init; }
 
         public string? HandlerType { get; init; }

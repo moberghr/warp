@@ -65,12 +65,14 @@ check looks at the oldest waiting jobs: the oldest 5,000 of each state (`Enqueue
 `Processing`, and messages not yet routed), which is where jobs created before a deploy are. It keeps the jobs on
 the queues its worker groups drain, and the messages on any queue. It then reports each type it cannot run: a type
 that is not in the application, a type with no handler registered, or a routed job whose handler class is gone.
-When a state holds more jobs than the check reads, its counts read "at least". Jobs of other applications that
+When a state holds more jobs than the check reads, its counts read "at least". A handler class that still exists but
+is no longer registered is not reported. Jobs of other applications that
 share the database sit on queues this server does not drain, so they are not reported.
 
 - **Log:** one Warning listing each type with its job count.
 - **Dashboard:** a line at the top of the Dashboard page, naming each type, the server that cannot run it, its
-  version, and how many jobs it counted when it started. Each type links to the list of its jobs.
+  version, and how many jobs it counted when it started. Each job type links to the list of its jobs; a message
+  type, a handler class and a name too long for the stored report are shown without a link.
 
 No job is changed. Each server counts once, at its own start, and the line is not updated afterwards: jobs deleted
 later still show until that server restarts, and the line goes when the server does.

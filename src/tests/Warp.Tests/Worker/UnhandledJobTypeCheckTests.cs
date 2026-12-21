@@ -92,9 +92,37 @@ public abstract class UnhandledJobTypeCheckTestsBase : IAsyncLifetime
 
         findings.ShouldNotBeNull().ShouldBe(
         [
-            new UnhandledJobTypeFinding(UnhandledTypeProblem.NoHandler, typeof(BarrierMessage).FullName!, 1),
+            new UnhandledJobTypeFinding(UnhandledTypeProblem.NoHandler, typeof(BarrierMessage).FullName!, 1, Kind: JobKind.Message),
             new UnhandledJobTypeFinding(UnhandledTypeProblem.NoHandler, typeof(CounterRequest).FullName!, 1),
         ]);
+        (await StoredAsync()).Select(x => x.Key).ShouldBe(
+            [
+                ServerGaugeKeys.UnhandledType(_serverId, UnhandledTypeProblem.NoHandler, typeof(BarrierMessage).FullName!, JobKind.Message),
+                ServerGaugeKeys.UnhandledType(_serverId, UnhandledTypeProblem.NoHandler, typeof(CounterRequest).FullName!),
+            ],
+            ignoreOrder: true);
+    }
+
+    // SQL Server's default collation makes the two spellings one key: one entry, counts summed, the first spelling
+    // (ordinal order) kept, so the save keeps the report. PostgreSQL and SQLite keep them apart.
+    [TimedFact]
+    public async Task RunAsync_TwoRemovedTypesThatDifferOnlyInCase_StoresOneEntryWhereTheKeyIgnoresCase()
+    {
+        await InsertAsync(
+            Job("Shop.Orders.sendInvoice, Shop.Orders", State.Enqueued),
+            Job("Shop.Orders.SendInvoice, Shop.Orders", State.Enqueued),
+            Job("Shop.Orders.SendInvoice, Shop.Orders", State.Scheduled),
+            Job("Shop.Orders.CancelOrder, Shop.Orders", State.Enqueued));
+        var ignoresCase = _fixture.CreateContext().Database.ProviderName!.Contains("SqlServer", StringComparison.Ordinal);
+
+        var findings = await Check().RunAsync(_fixture.CreateContext(), _serverId, DrainedQueues, Ct);
+
+        var cancel = new UnhandledJobTypeFinding(UnhandledTypeProblem.TypeNotFound, "Shop.Orders.CancelOrder", 1);
+        UnhandledJobTypeFinding[] expected = ignoresCase
+            ? [cancel, new(UnhandledTypeProblem.TypeNotFound, "Shop.Orders.SendInvoice", 3)]
+            : [cancel, new(UnhandledTypeProblem.TypeNotFound, "Shop.Orders.SendInvoice", 2), new(UnhandledTypeProblem.TypeNotFound, "Shop.Orders.sendInvoice", 1)];
+        findings.ShouldNotBeNull().ShouldBe(expected);
+        (await StoredAsync()).Select(x => x.Value).ShouldBe(expected.Select(x => x.Jobs), ignoreOrder: true);
     }
 
     [TimedFact]

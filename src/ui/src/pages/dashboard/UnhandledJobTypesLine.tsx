@@ -17,6 +17,11 @@ function serverText(x: UnhandledJobTypeServer): string {
   return `not handled by server ${x.server}${version} (${jobs} when it started, ${formatDateTimeMinute(x.checkedAt)})`;
 }
 
+// Only a job type's full stored name finds its jobs: a handler class, a cut name or a message type gets no link.
+function linksToJobs(x: UnhandledJobType): boolean {
+  return x.problem !== 'handler-not-found' && !x.nameCut && x.kind !== 'message';
+}
+
 // Job types that registered servers found unfinished jobs of at their start and cannot run (#558). A server that
 // claims one fails it. Nothing is shown when every type is handled.
 export function UnhandledJobTypesLine({ types }: { types: UnhandledJobType[] | undefined }) {
@@ -33,10 +38,11 @@ export function UnhandledJobTypesLine({ types }: { types: UnhandledJobType[] | u
       </div>
       <ul className="mt-2 space-y-1">
         {types.map((x) => (
-          <li key={`${x.problem}:${x.name}`}>
-            {x.problem === 'handler-not-found'
-              ? <span className="font-mono">{shortType(x.name)}</span>
-              : <Link to={`/jobs/by-type/${encodeURIComponent(x.name)}`} className="font-mono hover:underline">{shortType(x.name)}</Link>}
+          <li key={`${x.kind ?? 'job'}:${x.problem}:${x.name}`}>
+            {linksToJobs(x)
+              ? <Link to={`/jobs/by-type/${encodeURIComponent(x.name)}`} className="font-mono hover:underline">{shortType(x.name)}</Link>
+              : <span className="font-mono">{shortType(x.name)}{x.nameCut ? '…' : ''}</span>}
+            {x.kind === 'message' ? ' (message)' : ''}
             {' — '}
             {problemText[x.problem]}: {x.servers.map(serverText).join('; ')}
           </li>

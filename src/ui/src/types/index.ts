@@ -75,6 +75,10 @@ export interface DashboardStatistics {
 export interface UnhandledJobType {
   /** The stored type name without its assembly part; the handler class's for `handler-not-found`. */
   name: string;
+  /** The name was too long for the stored report and was cut: it finds no job. */
+  nameCut?: boolean;
+  /** `message` for a message not yet routed; the jobs-by-type list lists jobs only. */
+  kind?: 'job' | 'message';
   problem: 'type-not-found' | 'no-handler' | 'handler-not-found';
   servers: UnhandledJobTypeServer[];
 }
