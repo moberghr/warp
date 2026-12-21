@@ -22,6 +22,7 @@ public abstract class WebhookLostAttemptTestsBase : IntegrationTestBase
     private readonly CountingWebhookHandler _calls = new();
     private readonly ExhaustedCallRecorder _exhausted = new();
     private readonly NotifierEventRecorder _events = new();
+    private readonly TrackedStatusRecorder _trackedStatus = new();
 
     protected WebhookLostAttemptTestsBase(IDatabaseFixture fixture)
         : base(fixture)
@@ -67,6 +68,42 @@ public abstract class WebhookLostAttemptTestsBase : IntegrationTestBase
         _exhausted.CountFor(deliveryId).ShouldBe(0);
     }
 
+    // An application that must not miss a dead delivery polls Status = Exhausted with LastAttemptSince. The give-up time
+    // is stamped as an ordinary exhaustion stamps its attempt, so the poll finds a delivery whose earlier attempts
+    // recorded nothing (null) or recorded long before the poll window.
+    [TimedTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Execute_PastTheResend_FoundByTheExhaustedPoll(bool lastAttemptLongAgo)
+    {
+        await using var server = await StartServerAsync();
+        var lastAttemptAt = lastAttemptLongAgo ? DateTime.UtcNow.AddDays(-2) : (DateTime?)null;
+        var deliveryId = await SeedPendingAsync(server, attemptCount: 3, trackEndpointHealth: false, lastAttemptAt);
+        var pollFrom = DateTime.UtcNow.AddMinutes(-1);
+
+        var jobId = await RunExecutorAsync(server, deliveryId);
+
+        await server.WaitForJobState(jobId, State.Completed);
+        using var scope = server.GetService<IServiceScopeFactory>().CreateScope();
+        var dead = await scope.ServiceProvider.GetRequiredService<IWebhookQueryService>().GetDeliveries(
+            new WebhookDeliveryFilter { Status = WebhookDeliveryStatus.Exhausted, LastAttemptSince = pollFrom },
+            Ct);
+        dead.Items.Select(x => x.Id).ShouldContain(deliveryId);
+    }
+
+    // As on an ordinary exhaustion, a handler reading the delivery through the job scope's context sees it Exhausted.
+    [TimedFact]
+    public async Task Execute_PastTheResend_HandlerReadingThroughTheScopedContextSeesExhausted()
+    {
+        await using var server = await StartServerAsync();
+        var deliveryId = await SeedPendingAsync(server, attemptCount: 3, trackEndpointHealth: false);
+
+        var jobId = await RunExecutorAsync(server, deliveryId);
+
+        await server.WaitForJobState(jobId, State.Completed);
+        _trackedStatus.StatusFor(deliveryId).ShouldBe(WebhookDeliveryStatus.Exhausted);
+    }
+
     // A tracked final failure parks; a lost worker is no failure of the endpoint, so this ending never parks and leaves
     // the endpoint as it was.
     [TimedFact]
@@ -106,13 +143,15 @@ public abstract class WebhookLostAttemptTestsBase : IntegrationTestBase
             {
                 services.AddSingleton(_exhausted);
                 services.AddSingleton(_events);
+                services.AddSingleton(_trackedStatus);
+                services.AddScoped<IWebhookDeliveryExhaustedHandler, TrackedStatusReadingHandler>();
                 services.AddSingleton<IWarpNotifier>(sp => new RecordingNotifier(sp.GetRequiredService<NotifierEventRecorder>()));
                 services.AddHttpClient("warp-webhooks")
                     .ConfigurePrimaryHttpMessageHandler(() => _calls);
             });
     }
 
-    private static async Task<Guid> SeedPendingAsync(WarpTestServer server, int attemptCount, bool trackEndpointHealth)
+    private static async Task<Guid> SeedPendingAsync(WarpTestServer server, int attemptCount, bool trackEndpointHealth, DateTime? lastAttemptAt = null)
     {
         var deliveryId = Guid.NewGuid();
         var ctx = server.CreateContext();
@@ -130,6 +169,7 @@ public abstract class WebhookLostAttemptTestsBase : IntegrationTestBase
             Status = WebhookDeliveryStatus.Pending,
             AttemptCount = attemptCount,
             NextAttemptAt = DateTime.UtcNow.AddMinutes(-5),
+            LastAttemptAt = lastAttemptAt,
             CreatedAt = DateTime.UtcNow,
         });
         await ctx.SaveChangesAsync(Ct);
@@ -168,5 +208,50 @@ internal sealed class CountingWebhookHandler : HttpMessageHandler
         Interlocked.Increment(ref _count);
 
         return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("\"ok\"") });
+    }
+}
+
+/// <summary>Records the status a handler reads for a delivery through the job scope's context.</summary>
+internal sealed class TrackedStatusRecorder
+{
+    private readonly Dictionary<Guid, WebhookDeliveryStatus> _statuses = [];
+    private readonly Lock _gate = new();
+
+    public void Record(Guid deliveryId, WebhookDeliveryStatus status)
+    {
+        lock (_gate)
+        {
+            _statuses[deliveryId] = status;
+        }
+    }
+
+    public WebhookDeliveryStatus? StatusFor(Guid deliveryId)
+    {
+        lock (_gate)
+        {
+            return _statuses.TryGetValue(deliveryId, out var status) ? status : null;
+        }
+    }
+}
+
+/// <summary>Exhausted handler that reads the delivery with FindAsync on the scoped context, as an application might.</summary>
+internal sealed class TrackedStatusReadingHandler : IWebhookDeliveryExhaustedHandler
+{
+    private readonly TestContext _context;
+    private readonly TrackedStatusRecorder _recorder;
+
+    public TrackedStatusReadingHandler(TestContext context, TrackedStatusRecorder recorder)
+    {
+        _context = context;
+        _recorder = recorder;
+    }
+
+    public async Task OnDeliveryExhaustedAsync(WebhookDeliveryExhausted delivery, CancellationToken cancellationToken)
+    {
+        var row = await _context.Set<WebhookDelivery>().FindAsync([delivery.DeliveryId], cancellationToken);
+        if (row is not null)
+        {
+            _recorder.Record(delivery.DeliveryId, row.Status);
+        }
     }
 }

@@ -1,3 +1,4 @@
+using System.Linq.Expressions;
 using System.Net;
 using System.Net.Http;
 using System.Net.Http.Headers;
@@ -5,6 +6,7 @@ using System.Net.Sockets;
 using System.Text;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.ChangeTracking;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -352,8 +354,7 @@ internal sealed class ExecuteWebhookDeliveryHandler<TContext> : IJobHandler<Exec
         if (exhausted)
         {
             await InvokeExhaustedHandlersAsync(delivery, delivery.AttemptCount, cancellationToken);
-            delivery.ExhaustedCallbackPending = false;
-            await _publisher.SaveChangesAsync(cancellationToken);
+            await ClearExhaustedCallbackAsync(delivery, cancellationToken);
         }
     }
 
@@ -361,6 +362,11 @@ internal sealed class ExecuteWebhookDeliveryHandler<TContext> : IJobHandler<Exec
     // endpoint, and a parked delivery's release would start the attempts again.
     private async Task ExhaustLostAttemptsAsync(WebhookDelivery delivery, CancellationToken cancellationToken)
     {
+        var givenUpAt = _timeProvider.GetUtcNow().UtcDateTime;
+
+        // LastAttemptAt is stamped as an ordinary exhaustion's outcome write stamps it, so the documented poll on
+        // Status = Exhausted and LastAttemptSince finds this delivery too; status code and failure reason stay as the
+        // last recorded attempt wrote them.
         var exhausted = await _context.Set<WebhookDelivery>()
             .Where(x => x.Id == delivery.Id)
             .Where(x => x.Status == WebhookDeliveryStatus.Pending)
@@ -370,7 +376,8 @@ internal sealed class ExecuteWebhookDeliveryHandler<TContext> : IJobHandler<Exec
                 s => s
                     .SetProperty(x => x.Status, WebhookDeliveryStatus.Exhausted)
                     .SetProperty(x => x.ExhaustedCallbackPending, true)
-                    .SetProperty(x => x.NextAttemptAt, (DateTime?)null),
+                    .SetProperty(x => x.NextAttemptAt, (DateTime?)null)
+                    .SetProperty(x => x.LastAttemptAt, givenUpAt),
                 cancellationToken);
 
         if (exhausted == 0)
@@ -378,15 +385,44 @@ internal sealed class ExecuteWebhookDeliveryHandler<TContext> : IJobHandler<Exec
             return;
         }
 
+        // The tracked entity follows the row, as it does on an ordinary exhaustion (which writes through it): a handler
+        // reading the delivery through this scope's context sees it Exhausted.
+        var entry = _context.Entry(delivery);
+        SetTracked(entry, x => x.Status, WebhookDeliveryStatus.Exhausted);
+        SetTracked(entry, x => x.ExhaustedCallbackPending, true);
+        SetTracked(entry, x => x.NextAttemptAt, null);
+        SetTracked(entry, x => x.LastAttemptAt, givenUpAt);
+
         WarpTelemetry.WebhookDeliveries.Add(1, new KeyValuePair<string, object?>("outcome", "exhausted"));
         _logger.LogWarning("Webhook delivery {DeliveryId} ended Exhausted without another send: {Attempts} attempts were started and the last ones recorded no outcome.", delivery.Id, delivery.AttemptCount);
 
         // As for an ordinary exhaustion: the callback after the commit, then the flag cleared. A loss in between is
         // recovered by the flag check at the top of the next run.
         await InvokeExhaustedHandlersAsync(delivery, delivery.AttemptCount, cancellationToken);
+        await ClearExhaustedCallbackAsync(delivery, cancellationToken);
+    }
+
+    // Clears the callback flag of the exhaustion this run settled, and only that one: a Redeliver moves ExpireAt strictly
+    // forward (and resets AttemptCount), so a run whose callback outlived a redeliver never clears the flag of a later
+    // exhaustion, whose own recovery still needs it.
+    private async Task ClearExhaustedCallbackAsync(WebhookDelivery delivery, CancellationToken cancellationToken)
+    {
         await _context.Set<WebhookDelivery>()
             .Where(x => x.Id == delivery.Id)
+            .Where(x => x.AttemptCount == delivery.AttemptCount)
+            .Where(x => x.ExpireAt == delivery.ExpireAt)
+            .Where(x => x.ExhaustedCallbackPending)
             .ExecuteUpdateAsync(s => s.SetProperty(x => x.ExhaustedCallbackPending, false), cancellationToken);
+
+        SetTracked(_context.Entry(delivery), x => x.ExhaustedCallbackPending, false);
+    }
+
+    // A value a statement already wrote: current and original both, so a later save of the tracked entity writes nothing.
+    private static void SetTracked<TValue>(EntityEntry<WebhookDelivery> entry, Expression<Func<WebhookDelivery, TValue>> property, TValue value)
+    {
+        var propertyEntry = entry.Property(property);
+        propertyEntry.CurrentValue = value;
+        propertyEntry.OriginalValue = value;
     }
 
     private enum EndpointOutcome
