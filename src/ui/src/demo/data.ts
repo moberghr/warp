@@ -304,10 +304,11 @@ export function getCountersDemo() {
 
     { key: 'stats:succeeded', value: 15847 },
 
-    // failed: 29 + 6 attributed, 12 unattributed
+    // failed: 29 + 6 + 2 attributed, 10 unattributed
     { key: 'stats:failed', value: 47 },
     { key: 'stats:failed-retry-exhausted', value: 29 },
     { key: 'stats:failed-saga', value: 6 },
+    { key: 'stats:failed-recovery-limit', value: 2 },
 
     // deleted: 24 + 18 + 11 + 4 attributed, 5 unattributed
     { key: 'stats:deleted', value: 62 },

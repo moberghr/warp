@@ -334,6 +334,15 @@ public class WarpServerConfiguration : WarpConfiguration
     public bool RestartStaleJobsByDefault { get; set; } = true;
 
     /// <summary>
+    /// How many times stale job recovery may requeue one job whose worker stopped renewing its keep-alive.
+    /// With 3, recovery requeues a job three times and the fourth lost run ends it <c>Failed</c> with the
+    /// reason <c>recovery-limit</c>. A requeue from the dashboard or <c>IJobCommandService</c> starts the count
+    /// again; a retry and a graceful hand-back at shutdown are not counted. <c>null</c> means no limit. Must be
+    /// at least 1: to never restart a stale job, set <see cref="RestartStaleJobsByDefault"/> to <c>false</c>.
+    /// </summary>
+    public int? MaxJobRecoveries { get; set; } = 3;
+
+    /// <summary>
     /// Worker Id should be unique for each worker. If you need to control the worker id, you can set it here.
     /// </summary>
     public Guid ServerId { get; set; } = Guid.NewGuid();

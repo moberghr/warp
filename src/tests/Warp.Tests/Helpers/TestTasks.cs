@@ -154,13 +154,15 @@ public static class TestTasks
         string? applicationName = null,
         string? webhookQueue = null,
         string defaultQueue = "default",
-        TimeSpan? jobExpirationTimeout = null)
+        TimeSpan? jobExpirationTimeout = null,
+        int? maxJobRecoveries = 3)
         where TContext : DbContext
     {
         var configuration = new WarpServerConfiguration
         {
             InvisibilityTimeout = invisibilityTimeout,
             RestartStaleJobsByDefault = restartByDefault,
+            MaxJobRecoveries = maxJobRecoveries,
             ApplicationName = applicationName,
             DefaultQueue = defaultQueue,
         };

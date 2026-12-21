@@ -214,6 +214,7 @@ Only `failed` and `deleted` sit under the umbrella. A **requeue is not a termina
 | `CircuitBreaker` | `circuitbreaker` | The breaker held the job back and rescheduled it |
 | `NonRetryable` | `non-retryable` | The retry decision (`RetryOptions.Decide`) failed the job with budget left |
 | `Cancelled` | `cancelled` | A running job was cancelled (`CancelJob`) and ended `Failed`; see [Job Cancellation](./cancellation.md) |
+| `RecoveryLimitReached` | `recovery-limit` | Crash recovery had already requeued the job `MaxJobRecoveries` times and its worker stopped again; the job ended `Failed`. See [Recovery limit](../operations/crash-recovery.md#recovery-limit) |
 
 A custom pipeline behaviour may set `Reason` on any outcome it constructs:
 
@@ -228,7 +229,7 @@ _jobContext.Outcome = new JobOutcome
 
 It is an enum rather than a string on purpose. A free-form reason would let one caller mint a `Statistic` row per tenant, per key, or per URL; the bounded set is what keeps this family a fixed number of keys regardless of traffic.
 
-`Manual` and `Recovery` are the two members not stamped on a `JobOutcome` — no pipeline runs for them. The dashboard requeue paths and crash recovery write their keys directly, using the same tokens so the breakdown reads uniformly.
+`Manual`, `Recovery` and `RecoveryLimitReached` are not stamped on a `JobOutcome` — no pipeline runs for them. The dashboard requeue paths and crash recovery write their keys directly, using the same tokens so the breakdown reads uniformly.
 
 ### An unmapped reason degrades, it does not throw
 

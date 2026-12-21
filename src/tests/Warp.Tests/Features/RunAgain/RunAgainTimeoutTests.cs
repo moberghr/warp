@@ -136,17 +136,17 @@ public class RunAgainTimeoutTests
         var timeout = new TimeoutPipelineBehavior<TimedPollJob, Unit>(ctx, time, Options.Create(new TimeoutOptions()), NullLogger<TimeoutPipelineBehavior<TimedPollJob, Unit>>.Instance);
         var runAgain = new RunAgainPipelineBehavior<TimedPollJob, Unit>(ctx, new RunAgainSettings(20), time, NullLogger.Instance);
 
-        RequestHandlerDelegate<TimedPollJob, Unit> handler = (_, _) =>
+        return runAgainInside
+            ? timeout.HandleAsync(new TimedPollJob(), (r, ct) => runAgain.HandleAsync(r, Handler, ct), CancellationToken.None)
+            : runAgain.HandleAsync(new TimedPollJob(), (r, ct) => timeout.HandleAsync(r, Handler, ct), CancellationToken.None);
+
+        Task<Unit> Handler(TimedPollJob request, CancellationToken ct)
         {
             time.Advance(ignoreTheTokenFor);
             ctx.RunAgainIn(TimeSpan.FromMinutes(1));
 
             return Task.FromResult(Unit.Value);
-        };
-
-        return runAgainInside
-            ? timeout.HandleAsync(new TimedPollJob(), (r, ct) => runAgain.HandleAsync(r, handler, ct), CancellationToken.None)
-            : runAgain.HandleAsync(new TimedPollJob(), (r, ct) => timeout.HandleAsync(r, handler, ct), CancellationToken.None);
+        }
     }
 
     public sealed class TimedPollJob : IJob;
