@@ -62,5 +62,6 @@ public static class ScenarioCatalog
         new ParentKillScenario(ParentFault.FanOut),
         new ParentKillScenario(ParentFault.Finalize),
         new ActivationKillScenario(),
+        new OutboxScenario(),
     ];
 }

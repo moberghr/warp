@@ -34,6 +34,7 @@ public static class WorkerHost
             {
                 services.AddSingleton(new EffectStore(options.EffectsPath));
                 services.AddSingleton(new Gate(options.GatePath));
+                options.Extras?.Apply(services, options);
                 services.AddDbContext<FaultContext>(db => db
                     .UseNpgsql(options.ConnectionString)
                     .UseSnakeCaseNamingConvention());
