@@ -130,7 +130,7 @@ export default function JobListPage() {
 
     return entry && rowsVersion !== undefined && entry.version > rowsVersion && entry.count !== rowsCount ? entry.version : null;
   });
-  // Processing only: the jobs whose handler is running now, from the servers' heartbeats (#560). Only the number is
+  // Processing only: the jobs a worker is executing now (pipeline included), from the servers' heartbeats (#560). Only the number is
   // subscribed to, so a status update that leaves it alone does not re-render the page. Null while no server reports it.
   const runningJobs = useDashboardStore((x) => (activeState === 'processing' ? (x.stats?.runningJobs ?? null) : null));
   useRunningJobsRefresh(activeState === 'processing');

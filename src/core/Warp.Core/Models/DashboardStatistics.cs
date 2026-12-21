@@ -23,11 +23,13 @@ public sealed class DashboardStatistics
     public int Servers { get; set; }
 
     /// <summary>
-    /// How many job handlers are running now, summed over the servers' last heartbeats (#560); null while no server
-    /// reports it. <see cref="Processing"/> counts the job table's rows, which also holds, for a moment, finished jobs
+    /// How many jobs a worker is executing now, its pipeline included (a job held by a behaviour before its handler
+    /// is called counts, even when it is then put back without the handler running), summed over the servers' last
+    /// heartbeats (#560); null while no server reports it. <see cref="Processing"/> counts the job table's rows, which also holds, for a moment, finished jobs
     /// waiting for their worker group's completion batch and prefetched jobs no worker has started, so it can be higher
-    /// than the number of workers; this cannot. It is as fresh as the heartbeat (<c>HealthCheckInterval</c>, 5 s by
-    /// default), so it can trail a change by that long.
+    /// than the number of workers; this cannot. A change is stored at the server's next heartbeat
+    /// (<c>HealthCheckInterval</c>, 5 s by default), so a reader of this value sees it up to that long late, plus
+    /// however often it reads.
     /// </summary>
     public int? RunningJobs { get; set; }
 
