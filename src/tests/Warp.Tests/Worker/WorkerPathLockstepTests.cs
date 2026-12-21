@@ -4,6 +4,7 @@ using System.Text.RegularExpressions;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using Shouldly;
 using Warp.Core.Data.Entities;
 using Warp.Core.Entities;
@@ -62,6 +63,9 @@ public abstract partial class WorkerPathLockstepTestsBase : IntegrationTestBase
         FailedFromARowThatHadAnExpiry = 22,
         CompletedAfterATransientWriteFailure = 23,
         TakenOverWhileRunning = 24,
+        TakenOverThenHostStopped = 25,
+        TakenOverThenCompleted = 26,
+        TakenOverThenThrew = 27,
     }
 
     // The request changing a SECOND time before the completion is saved (rule 8.5: a delete over a cancel makes
@@ -101,6 +105,9 @@ public abstract partial class WorkerPathLockstepTestsBase : IntegrationTestBase
     [InlineData(Scenario.FailedFromARowThatHadAnExpiry)]
     [InlineData(Scenario.CompletedAfterATransientWriteFailure)]
     [InlineData(Scenario.TakenOverWhileRunning)]
+    [InlineData(Scenario.TakenOverThenHostStopped)]
+    [InlineData(Scenario.TakenOverThenCompleted)]
+    [InlineData(Scenario.TakenOverThenThrew)]
     public async Task FinalizedRow_IsTheSameInSingleWorkerAndDispatcherMode(Scenario scenario)
     {
         // On SQLite the single worker reads the mode inside its finalizing transaction, which holds the one write
@@ -222,6 +229,9 @@ public abstract partial class WorkerPathLockstepTestsBase : IntegrationTestBase
                 break;
 
             case Scenario.TakenOverWhileRunning:
+            case Scenario.TakenOverThenHostStopped:
+            case Scenario.TakenOverThenCompleted:
+            case Scenario.TakenOverThenThrew:
                 // #576: the row was taken back and claimed by another run while the handler ran. The monitor stops the
                 // handler and the attempt ends without a write: the row stays the other run's, with only its "Created"
                 // row and the "Processing" row the monitor had already written, and nothing counted for the ending.
@@ -229,6 +239,7 @@ public abstract partial class WorkerPathLockstepTestsBase : IntegrationTestBase
                 single["(job log events)"].ShouldBe("Created, Processing");
                 counted.ShouldNotContain(x => x.StartsWith("counter stats:", StringComparison.Ordinal));
                 counted.ShouldNotContain(x => x.StartsWith("counter jobstat", StringComparison.Ordinal));
+                single["(error occurrences)"].ShouldBe("0");
                 break;
 
             case Scenario.CancelIgnoredThenFailedAfterReturning:
@@ -252,6 +263,7 @@ public abstract partial class WorkerPathLockstepTestsBase : IntegrationTestBase
         var barrier = new BarrierSignal();
         var deleteAfterRead = new DeleteAfterTheModeRead(Fixture);
         var writeFailsOnce = new CompletionWriteFailsOnce();
+        WarpTestServer? stopped = null;
 
         // The host is stopped before anything is read: a graceful stop flushes the in-memory counter
         // buffer, so the counters below are complete rather than whatever a timer had written so far. It also
@@ -289,9 +301,24 @@ public abstract partial class WorkerPathLockstepTestsBase : IntegrationTestBase
                 {
                     services.AddServerContextInterceptor(writeFailsOnce);
                 }
+
+                if (scenario == Scenario.TakenOverThenHostStopped)
+                {
+                    // The stop gives up on the held handler: by then every worker's token has fired.
+                    services.Configure<HostOptions>(x => x.ShutdownTimeout = TimeSpan.FromMilliseconds(500));
+                }
             }))
         {
             jobId = await RunScenarioAsync(server, scenario, barrier, deleteAfterRead, ct);
+            stopped = server;
+        }
+
+        if (scenario == Scenario.TakenOverThenHostStopped)
+        {
+            // #576: the handler throws only now, its host token cancelled as well as its job token; the attempt must
+            // still take the early exit, in both modes.
+            barrier.CanFinish.Release();
+            (await stopped.WaitForWorkToEndAsync(TimeSpan.FromSeconds(5))).ShouldBeTrue("the held worker did not finish");
         }
 
         if (scenario == Scenario.CompletedAfterATransientWriteFailure && !useDispatcher)
@@ -324,6 +351,23 @@ public abstract partial class WorkerPathLockstepTestsBase : IntegrationTestBase
             .Select(x => x.EventType)
             .ToListAsync(ct);
         row["(job log events)"] = string.Join(", ", events.Order(StringComparer.Ordinal));
+
+        // Rule 8.33: an error occurrence is part of the ending both modes compose (#576: a stray one is what a stopping
+        // host caused for a taken-over attempt). ErrorGroupAggregator drains the inbox on its own timer, its first pass
+        // at startup included, so the inbox alone depends on when it ran: the occurrences it folded are counted too
+        // (the database is reset before each mode runs, and it folds in one transaction).
+        if (scenario is Scenario.TakenOverWhileRunning or Scenario.TakenOverThenHostStopped or Scenario.TakenOverThenCompleted or Scenario.TakenOverThenThrew)
+        {
+            var inbox = await ctx.Set<ErrorOccurrence>()
+                .AsNoTracking()
+                .Where(x => x.JobId == jobId)
+                .CountAsync(ct);
+            var folded = await ctx.Set<ErrorGroup>()
+                .AsNoTracking()
+                .Where(x => x.Source == ErrorSource.Job)
+                .SumAsync(x => x.Count, ct);
+            row["(error occurrences)"] = (inbox + folded).ToString(CultureInfo.InvariantCulture);
+        }
 
         // What each path counted. Pending Counter rows and folded Statistic rows are one total.
         var counters = await ctx.Set<Counter>()
@@ -440,6 +484,29 @@ public abstract partial class WorkerPathLockstepTestsBase : IntegrationTestBase
                 // worker to end the attempt.
                 (await barrier.Running.WaitAsync(TimeSpan.FromSeconds(5), ct)).ShouldBeTrue("the handler was never cancelled");
                 barrier.CanFinish.Release();
+                break;
+
+            case Scenario.TakenOverThenCompleted:
+            case Scenario.TakenOverThenThrew:
+                // A handler that ignores its token: once released after the takeover it returns, or throws an error of
+                // its own. Either way the attempt ends without a write (#576).
+                jobId = await publisher.Enqueue(new IgnoresTokenThenEndsRequest { Throws = scenario == Scenario.TakenOverThenThrew });
+                await publisher.SaveChangesAsync(ct);
+                (await barrier.Running.WaitAsync(TimeSpan.FromSeconds(5), ct)).ShouldBeTrue("the handler never started");
+                await server.WaitForJobLog(jobId, "Processing");
+                await TakeOverAsync(server, jobId, ct);
+                (await barrier.Running.WaitAsync(TimeSpan.FromSeconds(5), ct)).ShouldBeTrue("the handler's token was never cancelled");
+                barrier.CanFinish.Release();
+                break;
+
+            case Scenario.TakenOverThenHostStopped:
+                // As above, but the handler stays held once cancelled: the host stops first (RunToRestAsync).
+                jobId = await publisher.Enqueue(new CancelledThenPinnedRequest());
+                await publisher.SaveChangesAsync(ct);
+                (await barrier.Running.WaitAsync(TimeSpan.FromSeconds(5), ct)).ShouldBeTrue("the handler never started");
+                await server.WaitForJobLog(jobId, "Processing");
+                await TakeOverAsync(server, jobId, ct);
+                (await barrier.Running.WaitAsync(TimeSpan.FromSeconds(5), ct)).ShouldBeTrue("the handler was never cancelled");
                 break;
 
             case Scenario.CancelIgnoredThenFailedAfterReturning:

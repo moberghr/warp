@@ -32,6 +32,10 @@ public class TakenOverRequest : IJob
 
     // False: the handler never looks at its token and returns once released, whatever happened to its job.
     public bool ObservesToken { get; set; } = true;
+
+    // True: once its token is cancelled the handler reports it, then waits on the barrier before it throws, holding the
+    // window between the monitor's cancel and the worker's arm.
+    public bool PinnedAfterCancel { get; set; }
 }
 
 /// <summary>Parks on the barrier until released or until its token is cancelled, which it reports.</summary>
@@ -59,6 +63,11 @@ public class TakenOverCommand : IJobHandler<TakenOverRequest>
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             _signal.ReportCancelled(message.Label);
+            if (message.PinnedAfterCancel)
+            {
+                await _signal.CanFinish.WaitAsync(CancellationToken.None);
+            }
+
             throw;
         }
     }

@@ -302,6 +302,104 @@ public abstract class RunningJobMonitorFailureTestsBase : IAsyncLifetime
 
     // A tick takes a job's rows before it writes them, so from then on the job's completion does not carry
     // them: a host that stopped without waiting for the tick lost them with the process.
+    // The group claims a job again while an earlier run of it still runs (taken back by recovery, #576): the earlier
+    // registration is displaced, so no tick would ever renew or cancel it; it is cancelled as taken over at once, and
+    // the new run is not.
+    [TimedFact]
+    public async Task Register_TheSameJobRegisteredForAnotherRun_CancelsTheDisplacedRunAsTakenOver()
+    {
+        // Arrange
+        var ct = Xunit.TestContext.Current.CancellationToken;
+        var jobId = await InsertProcessingJobAsync();
+        using var ticks = new TickCounter();
+        var monitor = CreateMonitor(ticks.Renew(NoCancellations), new RecordingLogger());
+        using var earlierCts = new CancellationTokenSource();
+        using var laterCts = new CancellationTokenSource();
+        var watch = new TaskCompletionSource<RunningJobMonitor.IWatchedJob>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var seen = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var registration = earlierCts.Token.Register(() => seen.TrySetResult(watch.Task.Result.TakenOver));
+        using var earlier = monitor.Register(Run(jobId), new JobLogCollector { JobId = jobId }, new JobProgressCollector { JobId = jobId }, new DeferredJobLog(), earlierCts, CancellationToken.None);
+        watch.SetResult(earlier);
+
+        // Act
+        using var later = monitor.Register(Run(jobId), new JobLogCollector { JobId = jobId }, new JobProgressCollector { JobId = jobId }, new DeferredJobLog(), laterCts, CancellationToken.None);
+
+        // Assert
+        (await seen.Task.WaitAsync(TimeSpan.FromSeconds(5), ct)).ShouldBeTrue();
+        earlier.RequestedCancellation.ShouldBe(CancellationMode.None);
+        await ticks.WaitForTickAfterNowAsync(ct);
+        laterCts.IsCancellationRequested.ShouldBeFalse();
+        later.TakenOver.ShouldBeFalse();
+    }
+
+    // The rows a tick took from a job its renewal then names as no longer the run's are not written: the job is
+    // another run's, and a late progress value would stand as that run's. Another job keeps the ticks going.
+    [TimedFact]
+    public async Task Tick_TheRenewalNamesAJobAsNotRenewed_ItsRowsFromThatTickAreNotWritten()
+    {
+        // Arrange
+        var ct = Xunit.TestContext.Current.CancellationToken;
+        var lostId = await InsertProcessingJobAsync();
+        var otherId = await InsertProcessingJobAsync();
+        using var ticks = new TickCounter();
+        var monitor = CreateMonitor(ticks.Renew((_, runs, _, _) => Task.FromResult(Renewal([], [.. runs.Select(x => x.JobId).Where(x => x == lostId)]))), new RecordingLogger());
+        using var lostCts = new CancellationTokenSource();
+        using var otherCts = new CancellationTokenSource();
+        var progress = new JobProgressCollector { JobId = lostId };
+        progress.Report("step", 50);
+        var cancelled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var registration = lostCts.Token.Register(() => cancelled.TrySetResult());
+        using var other = Register(monitor, otherId, otherCts, new DeferredJobLog());
+
+        // Act
+        using var lost = monitor.Register(Run(lostId), OneLine(lostId), progress, new DeferredJobLog(), lostCts, CancellationToken.None);
+
+        // Assert
+        await cancelled.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+        await ticks.WaitForTickAfterNowAsync(ct);
+        (await CountLogsAsync(lostId)).ShouldBe(0);
+    }
+
+    // A taken-over handler is stopped before the tick's save, so a slow save does not keep it running: the save here
+    // is held open (another job's rows) until the test has seen the cancel.
+    [TimedFact]
+    public async Task Tick_TheLogSaveIsSlow_ATakenOverHandlerIsCancelledBeforeItEnds()
+    {
+        // Arrange
+        var ct = Xunit.TestContext.Current.CancellationToken;
+        var lostId = await InsertProcessingJobAsync();
+        var otherId = await InsertProcessingJobAsync();
+        using var saving = new SemaphoreSlim(0);
+        using var hold = new ManualResetEventSlim();
+        var monitor = CreateMonitor(
+            (_, runs, _, _) => Task.FromResult(Renewal([], [.. runs.Select(x => x.JobId).Where(x => x == lostId)])),
+            new RecordingLogger(),
+            onContext: context => context.SavingChanges += (_, _) =>
+            {
+                saving.Release();
+                hold.Wait(TimeSpan.FromSeconds(5));
+            });
+        using var lostCts = new CancellationTokenSource();
+        using var otherCts = new CancellationTokenSource();
+        var cancelled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var registration = lostCts.Token.Register(() => cancelled.TrySetResult());
+        try
+        {
+            // Act
+            using var lost = Register(monitor, lostId, lostCts, new DeferredJobLog());
+            using var other = Register(monitor, otherId, otherCts, new DeferredJobLog(), OneLine(otherId));
+            (await saving.WaitAsync(TimeSpan.FromSeconds(5), ct)).ShouldBeTrue("the tick never saved");
+
+            // Assert: while the save is still held.
+            await cancelled.Task.WaitAsync(TimeSpan.FromSeconds(2), ct);
+            hold.IsSet.ShouldBeFalse();
+        }
+        finally
+        {
+            hold.Set();
+        }
+    }
+
     [TimedFact]
     public async Task StopAsync_ATickHoldsTheRowsOfAFinishedJob_WaitsUntilTheyAreWritten()
     {

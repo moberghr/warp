@@ -142,14 +142,25 @@ internal sealed class RunningJobMonitor
     {
         var entry = new Entry(this, run, logs, progress, processingLog, jobCts, _timeProvider.GetTimestamp(), stoppingToken);
         Interlocked.Increment(ref _running);
+        Entry? displaced;
         lock (_gate)
         {
+            _entries.TryGetValue(run.JobId, out displaced);
             _entries[run.JobId] = entry;
             if (_loop == null && !_stopping.Task.IsCompleted)
             {
                 _sinceRenewal = TimeSpan.Zero;
                 _loop = Task.Run(RunAsync, CancellationToken.None);
             }
+        }
+
+        // The same job claimed again by this group while an earlier run of it still runs: a claim needs the row
+        // Enqueued, which only StaleJobRecovery makes of a running job, so the earlier run is taken over (#576). Its
+        // entry is no longer renewed, so it is cancelled here, outside the lock and not awaited.
+        if (displaced != null)
+        {
+            _logger.LogDebug("Job {jobId} was claimed again while an earlier run of it still ran; cancelling the earlier handler", run.JobId);
+            _ = CancelAsync(displaced, CancellationMode.None, takenOver: true);
         }
 
         return entry;
@@ -279,6 +290,10 @@ internal sealed class RunningJobMonitor
             if (renew)
             {
                 renewal = await RenewAsync(context, watched).ConfigureAwait(false);
+                if (renewal?.NotRenewed is { Count: > 0 } notRenewed)
+                {
+                    LetGoOfTakenOver(watched.FindAll(x => notRenewed.Contains(x.JobId)), taken, logs);
+                }
             }
 
             if (logs.Count > 0)
@@ -316,19 +331,30 @@ internal sealed class RunningJobMonitor
             _logger.LogInformation("Job {jobId} cancellation requested, cancelling handler", entry.JobId);
             _ = CancelAsync(entry, cancellation.Mode, takenOver: false);
         }
+    }
 
-        // Rows the renewal left alone because they are no longer the run's: StaleJobRecovery took the job back
-        // while its handler ran. Its writes would be refused anyway, so the handler is stopped (#576).
-        foreach (var jobId in renewal.NotRenewed ?? [])
+    // Entries whose row the renewal left alone because it is no longer the run's: StaleJobRecovery took the job
+    // back while its handler ran, and its writes would be refused anyway (#576). The handler is stopped at once,
+    // before the tick's save, which a slow database would otherwise hold up; not awaited, and a throwing token
+    // callback ends in CancelAsync's catch. Only entries this renewal was sent for: a job of the same id registered
+    // since is another run. The rows the tick took from them, and any still waiting for a retry, are not written:
+    // the job is the other run's now, and a late progress value would stand as the new run's.
+    private void LetGoOfTakenOver(List<Entry> lost, List<Taken> taken, List<JobLog> logs)
+    {
+        foreach (var entry in lost)
         {
-            if (watched.Find(x => x.JobId == jobId) is not { } entry)
-            {
-                continue;
-            }
-
             _logger.LogDebug("Job {jobId} is no longer this run's: it was taken back while its handler ran; cancelling the handler", entry.JobId);
             _ = CancelAsync(entry, CancellationMode.None, takenOver: true);
         }
+
+        var dropped = taken.FindAll(x => lost.Contains(x.Entry));
+        foreach (var rows in dropped)
+        {
+            logs.RemoveAll(rows.Rows.Contains);
+        }
+
+        taken.RemoveAll(dropped.Contains);
+        _unwritten.RemoveAll(x => lost.Contains(x.Entry));
     }
 
     // Null when the renewal failed: a renewal that did not run reports nothing, never a job as not renewed.

@@ -1,9 +1,12 @@
+using System.Diagnostics;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using Shouldly;
 using Warp.Core.Data.Entities;
 using Warp.Core.Entities;
 using Warp.Core.Enums;
+using Warp.Core.Logging;
 using Warp.Core.Services;
 using Warp.Tests.Fixtures;
 using Warp.Tests.Helpers;
@@ -67,18 +70,23 @@ public abstract class TakenOverHandlerIntegrationTestsBase : IntegrationTestBase
         await AssertBelongsToTheSecondRunAsync(takenOver, secondRun);
     }
 
-    // A handler that never looks at its token runs to its end, as before: its write is refused by the run id.
+    // A handler that never looks at its token runs to its end; its return then sends nothing for the job, not even a
+    // write the run id would refuse.
     [TimedTheory]
     [InlineData(true)]
     [InlineData(false)]
-    public async Task Renewal_JobTakenOverWhileAHandlerThatIgnoresItsTokenRuns_ItsReturnWritesNothing(bool useDispatcher)
+    public async Task Renewal_JobTakenOverWhileAHandlerThatIgnoresItsTokenRuns_ItsReturnSendsNothing(bool useDispatcher)
     {
         // Arrange
+        using var spans = new ActivityListenerHarness();
         var signal = new TakenOverSignal();
+        var recorder = new StatementRecorder();
+        var mark = -1;
+        signal.OnCancelled = () => Volatile.Write(ref mark, recorder.Statements.Count);
         Guid takenOver;
         Guid other;
         TakenOverRow secondRun;
-        await using (var server = await StartAsync(signal, useDispatcher))
+        await using (var server = await StartAsync(signal, useDispatcher, services => services.AddServerContextInterceptor(recorder)))
         {
             var publisher = server.CreatePublisher();
             takenOver = await publisher.Enqueue(new TakenOverRequest { Label = "taken over", ObservesToken = false });
@@ -104,6 +112,19 @@ public abstract class TakenOverHandlerIntegrationTestsBase : IntegrationTestBase
 
         signal.CancelledLabels.ShouldBe(["taken over"]);
         await AssertBelongsToTheSecondRunAsync(takenOver, secondRun);
+
+        var statements = recorder.Statements;
+        var at = Volatile.Read(ref mark);
+        at.ShouldBeGreaterThan(0);
+        statements.Take(at).ShouldContain(x => Names(x, takenOver), "no renewal of the job was recognised");
+        statements.Skip(at).Where(x => Names(x, takenOver)).Select(x => x.Sql).ShouldBeEmpty();
+
+        // Ended as taken over on its span too, not as succeeded: the check after the handler returned decided it, in
+        // dispatcher mode as well, where the refused completion is a command the recorder cannot see.
+        var id = takenOver.ToString();
+        bool OfJob(Activity x) => string.Equals(x.GetTagItem(WarpTelemetryAttributes.MessagingMessageId)?.ToString(), id, StringComparison.Ordinal);
+        var ended = await spans.WaitForAsync("process default", x => x.Any(OfJob), Ct);
+        ended.Where(OfJob).ShouldHaveSingleItem().GetTagItem(WarpTelemetryAttributes.WarpJobStatus).ShouldBe("taken-over");
     }
 
     // The attempt's end sends nothing for the job: no write, and no read of the row after a refused one. The rows alone
@@ -151,6 +172,62 @@ public abstract class TakenOverHandlerIntegrationTestsBase : IntegrationTestBase
         at.ShouldBeGreaterThan(0);
         statements.Take(at).ShouldContain(x => Names(x, takenOver), "no renewal of the job was recognised");
         statements.Skip(at).Where(x => Names(x, takenOver)).Select(x => x.Sql).ShouldBeEmpty();
+    }
+
+    // The host starts stopping after the monitor cancelled the handler and before it throws: the worker's token is then
+    // cancelled too, and the attempt must still end without a write (no failure arm, no error occurrence). The host's
+    // stop gives up after ShutdownTimeout with the handler still held, by when every worker's token has fired.
+    [TimedTheory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Renewal_TakenOverAndTheHostStopsBeforeTheHandlerThrows_EndsWithoutAWrite(bool useDispatcher)
+    {
+        // Arrange
+        var signal = new TakenOverSignal();
+        var recorder = new StatementRecorder();
+        var mark = -1;
+        signal.OnCancelled = () => Volatile.Write(ref mark, recorder.Statements.Count);
+        var server = await StartAsync(
+            signal,
+            useDispatcher,
+            services =>
+            {
+                services.AddServerContextInterceptor(recorder);
+                services.Configure<HostOptions>(x => x.ShutdownTimeout = TimeSpan.FromMilliseconds(500));
+            });
+        Guid takenOver;
+        TakenOverRow secondRun;
+        try
+        {
+            try
+            {
+                var publisher = server.CreatePublisher();
+                takenOver = await publisher.Enqueue(new TakenOverRequest { Label = "taken over", PinnedAfterCancel = true });
+                await publisher.SaveChangesAsync(Ct);
+                (await signal.Running.WaitAsync(TimeSpan.FromSeconds(5), Ct)).ShouldBeTrue("the handler never started");
+                secondRun = await TakeOverAsync(server, takenOver);
+                (await signal.Cancelled.WaitAsync(TimeSpan.FromSeconds(5), Ct)).ShouldBeTrue("the taken-over handler was never cancelled");
+            }
+            finally
+            {
+                // Act: the host stops while the handler is held after its cancel.
+                await server.DisposeAsync();
+            }
+        }
+        finally
+        {
+            signal.CanFinish.Release();
+        }
+
+        (await server.WaitForWorkToEndAsync(TimeSpan.FromSeconds(5))).ShouldBeTrue("the held worker did not finish");
+
+        // Assert
+        var statements = recorder.Statements;
+        var at = Volatile.Read(ref mark);
+        at.ShouldBeGreaterThan(0);
+        statements.Take(at).ShouldContain(x => Names(x, takenOver), "no renewal of the job was recognised");
+        statements.Skip(at).Where(x => Names(x, takenOver)).Select(x => x.Sql).ShouldBeEmpty();
+        await AssertRowAndLogAsync(takenOver, secondRun);
     }
 
     private static async Task WaitForBothHandlersAsync(TakenOverSignal signal)
@@ -222,7 +299,8 @@ public abstract class TakenOverHandlerIntegrationTestsBase : IntegrationTestBase
                 configureServices?.Invoke(services);
             });
 
-    private async Task AssertBelongsToTheSecondRunAsync(Guid jobId, TakenOverRow secondRun)
+    // The row as the second run holds it, the job's log as the takeover left it, and no error occurrence for it.
+    private async Task AssertRowAndLogAsync(Guid jobId, TakenOverRow secondRun)
     {
         await using var context = Fixture.CreateContext();
         var row = await context.Set<Job>()
@@ -239,6 +317,15 @@ public abstract class TakenOverHandlerIntegrationTestsBase : IntegrationTestBase
         (await EventsAsync(Fixture.CreateContext(), jobId)).ShouldBe(secondRun.Events);
 
         (await context.Set<ErrorOccurrence>().AsNoTracking().Where(x => x.JobId == jobId).CountAsync(Ct)).ShouldBe(0);
+
+        // Nor one ErrorGroupAggregator already folded out of the inbox: no job in these tests fails.
+        (await context.Set<ErrorGroup>().AsNoTracking().Where(x => x.Source == ErrorSource.Job).CountAsync(Ct)).ShouldBe(0);
+    }
+
+    private async Task AssertBelongsToTheSecondRunAsync(Guid jobId, TakenOverRow secondRun)
+    {
+        await AssertRowAndLogAsync(jobId, secondRun);
+        await using var context = Fixture.CreateContext();
 
         // The other job's success is the only outcome counted.
         var counters = await context.Set<Counter>()

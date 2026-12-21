@@ -231,6 +231,12 @@ internal sealed class WarpWorkerService<TContext> : IWarpWorkerService
             await JobAttempt.ExecuteAsync(job, handlerScope.ServiceProvider, jobCts.Token);
             handlerStopwatch.Stop();
             handlerReturned = true;
+            if (monitoring.TakenOver)
+            {
+                EndTakenOver(monitoring, activity);
+
+                return true;
+            }
 
             // The handler owns its DbContext and commits its own work (rule 6.17): the worker never
             // resolves or saves it.
@@ -276,6 +282,13 @@ internal sealed class WarpWorkerService<TContext> : IWarpWorkerService
                 return ifCancelled;
             });
         }
+        catch (Exception) when (!handlerReturned && monitoring.TakenOver)
+        {
+            // Whatever the handler threw and whatever the host token says: the job is another run's (#576).
+            EndTakenOver(monitoring, activity);
+
+            return true;
+        }
         catch (ObjectDisposedException) when (NeverRunDecision.HandsBack(handlerReturned, cancellationToken.IsCancellationRequested, execution, jobContext?.Outcome))
         {
             // The host stopped and disposed its services while a behaviour before the handler still needed them
@@ -303,21 +316,6 @@ internal sealed class WarpWorkerService<TContext> : IWarpWorkerService
             handlerScope = null;
 
             handlerStopwatch?.Stop();
-            if (monitoring.TakenOver)
-            {
-                // The monitor found the row no longer this run's: StaleJobRecovery took the job back while the
-                // handler ran, and it may be running again elsewhere (#576). The job is that run's, so this attempt
-                // ends without a write, as a refused write ends: no state, no log row, no counter, no error
-                // occurrence (lockstep with WarpDispatcherWorker, rule 8.33).
-                monitoring.Dispose();
-                ClearStaged();
-                JobAttempt.RecordTakenOver(activity);
-                JobLogContext.Current = null;
-                JobExecutionContext.Current = null;
-
-                return true;
-            }
-
             JobAttempt.RecordCancelled(activity, job, jobTypeName);
             JobLogContext.Current = null;
             JobExecutionContext.Current = null;
@@ -1030,4 +1028,16 @@ internal sealed class WarpWorkerService<TContext> : IWarpWorkerService
     }
 
     private readonly record struct JobMeters(string? Type, string? HandlerType, string Queue, string? ExecutionToken, double? DurationMs, string? RequeueReason, bool DeadlineMissed);
+
+    // The monitor found the row no longer this run's: StaleJobRecovery took the job back while the handler ran, and it
+    // may be running again elsewhere (#576). The job is that run's, so the attempt ends without a write, however its
+    // handler ended (returned, threw, cancelled, host stopping): no state, no log row, no counter, no error occurrence,
+    // no outcome recorded. Checked once the handler has ended, before anything of an outcome is composed (lockstep
+    // with WarpDispatcherWorker, rule 8.33). The finally block disposes the handler scope and clears the contexts.
+    private void EndTakenOver(RunningJobMonitor.IWatchedJob monitoring, Activity? activity)
+    {
+        monitoring.Dispose();
+        ClearStaged();
+        JobAttempt.RecordTakenOver(activity);
+    }
 }
