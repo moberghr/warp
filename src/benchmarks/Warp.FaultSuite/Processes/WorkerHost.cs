@@ -52,6 +52,7 @@ public static class WorkerHost
                     }
 
                     SuiteTimings.Apply(config);
+                    options.Extras?.Apply(config);
                 });
             })
             .Build();

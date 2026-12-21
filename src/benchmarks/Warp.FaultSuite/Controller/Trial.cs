@@ -21,7 +21,7 @@ namespace Warp.FaultSuite.Controller;
 /// accepted. Every wait here is on a condition read from the database or the effect store, with a deadline;
 /// nothing waits a fixed time.
 /// </summary>
-public sealed class Trial : IAsyncDisposable
+public sealed partial class Trial : IAsyncDisposable
 {
     private static readonly TimeSpan PollInterval = TimeSpan.FromMilliseconds(100);
     private static readonly TimeSpan StartDeadline = TimeSpan.FromSeconds(60);
@@ -103,7 +103,7 @@ public sealed class Trial : IAsyncDisposable
     /// Starts a worker process and returns once its server row has beaten since the launch. A relayed worker
     /// reaches the database only through its own <see cref="Relay"/>, which the trial can then cut.
     /// </summary>
-    public async Task<WorkerProcess> StartWorkerAsync(string name, int workers, bool dispatcher = true, bool relayed = false, int prefetch = 0)
+    public async Task<WorkerProcess> StartWorkerAsync(string name, int workers, bool dispatcher = true, bool relayed = false, int prefetch = 0, Func<WorkerOptions, WorkerOptions>? configure = null)
     {
         var launchedAt = await DatabaseNowAsync();
         Relay? relay = null;
@@ -116,6 +116,7 @@ public sealed class Trial : IAsyncDisposable
         }
 
         var options = new WorkerOptions(name, connectionString, workers, Path.Combine(Folder, "effects.db"), Path.Combine(Folder, "gate-open"), dispatcher, prefetch);
+        options = configure?.Invoke(options) ?? options;
         var worker = WorkerProcess.Start(options, Path.Combine(Folder, $"{name}.log"));
         _workers.Add(worker);
         if (relay is not null)

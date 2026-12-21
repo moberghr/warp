@@ -1,0 +1,223 @@
+using System.Diagnostics;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using Warp.Core;
+using Warp.Core.Data.Entities;
+using Warp.Core.Enums;
+using Warp.FaultSuite.Ledger;
+using Warp.FaultSuite.Processes;
+using Warp.FaultSuite.Scenarios;
+
+namespace Warp.FaultSuite.Controller;
+
+/// <summary>A kill that aimed at a server task's unit of work: who was killed, when, and the rows it was writing.</summary>
+public sealed record TaskKill(WorkerProcess Worker, DateTime KilledAt, IReadOnlyList<Guid> Writing, string Lease);
+
+// The trial's parts for parents, server tasks and scenario checks.
+public sealed partial class Trial
+{
+    private static readonly TimeSpan ProbeInterval = TimeSpan.FromMilliseconds(5);
+
+    /// <summary>Publishes messages in one committed save; only then are their ids accepted.</summary>
+    public async Task<IReadOnlyList<Guid>> PublishMessagesAsync<T>(int count, string kind)
+        where T : class, Warp.Core.Handlers.IMessage, new()
+    {
+        await using var scope = _host.Services.CreateAsyncScope();
+        var publisher = scope.ServiceProvider.GetRequiredService<IPublisher>();
+        var ids = new List<Guid>(count);
+        for (var i = 0; i < count; i++)
+        {
+            ids.Add(await publisher.Publish(new T()));
+        }
+
+        await publisher.SaveChangesAsync();
+        Accept(ids, kind);
+        Note($"published {count} {kind} messages");
+
+        return ids;
+    }
+
+    /// <summary>
+    /// Publishes <paramref name="batches"/> batches of <paramref name="items"/> jobs each, every batch with a continuation
+    /// batch of one job, in one committed save. Returns the batch ids and the continuation ids.
+    /// </summary>
+    public async Task<(IReadOnlyList<Guid> Batches, IReadOnlyList<Guid> Continuations)> PublishBatchesAsync<TItem, TFollowUp>(int batches, int items, string kind)
+        where TItem : class, Warp.Core.Handlers.IJob, new()
+        where TFollowUp : class, Warp.Core.Handlers.IJob, new()
+    {
+        await using var scope = _host.Services.CreateAsyncScope();
+        var publisher = scope.ServiceProvider.GetRequiredService<IBatchPublisher>();
+        var batchIds = new List<Guid>(batches);
+        var continuationIds = new List<Guid>(batches);
+        for (var i = 0; i < batches; i++)
+        {
+            var batch = await publisher.StartNew(Enumerable.Range(0, items).Select(_ => new TItem()).ToList());
+            batchIds.Add(batch);
+            continuationIds.Add(await publisher.ContinueBatchWith([new TFollowUp()], batch));
+        }
+
+        await publisher.SaveChangesAsync();
+        Accept([.. batchIds, .. continuationIds], kind);
+        Note($"published {batches} {kind} batches of {items} jobs, each with a continuation of one job");
+
+        return (batchIds, continuationIds);
+    }
+
+    /// <summary>The live worker process named <paramref name="name"/>, if the trial started one.</summary>
+    public WorkerProcess? WorkerNamed(string name) =>
+        _workers.LastOrDefault(x => string.Equals(x.Options.Name, name, StringComparison.Ordinal) && !x.HasExited);
+
+    /// <summary>
+    /// Kills the server holding <paramref name="task"/>'s lease at a moment when an open transaction is writing rows of
+    /// <paramref name="kind"/> that still read <paramref name="state"/>: inside that task's unit of work, as seen from
+    /// outside. Returns null when that moment did not come before the deadline (nothing was killed). Whether the kill
+    /// fell inside the unit of work is decided afterwards from what became of the rows it was writing; the moment
+    /// can pass between the look and the kill.
+    /// </summary>
+    public async Task<TaskKill?> KillWhileWritingAsync(string task, JobKind kind, State state, TimeSpan deadline)
+    {
+        var kill = await KillOnLookAsync(task, $"{kind} rows", deadline, async probe =>
+        {
+            var (ids, holder) = await probe.InFlightAsync(task, kind, state);
+
+            return (ids, ids.Count, holder);
+        });
+
+        return kill is { } found ? new TaskKill(found.Worker, found.KilledAt, found.Seen, await RecoveryLeaseAsync()) : null;
+    }
+
+    // Looks every few milliseconds; the first look that sees rows being written while a live worker of the trial holds the
+    // task's lease kills that worker at once.
+    private async Task<(WorkerProcess Worker, DateTime KilledAt, T Seen)?> KillOnLookAsync<T>(
+        string task,
+        string what,
+        TimeSpan deadline,
+        Func<WriteProbe, Task<(T Seen, int Count, string? Holder)>> look)
+    {
+        await using var probe = await QueryAsync(context => WriteProbe.OpenAsync(ConnectionString, context));
+        var watch = Stopwatch.StartNew();
+        var looks = 0;
+        var seen = 0;
+        while (watch.Elapsed < deadline)
+        {
+            looks++;
+            var (rows, count, holder) = await look(probe);
+            if (count > 0)
+            {
+                seen++;
+            }
+
+            if (count > 0 && holder is not null && WorkerNamed(holder) is { } worker)
+            {
+                FastSignal.Kill(worker.Pid);
+                await KillAsync(worker);
+
+                // Read after the kill, so the look and the kill are as close as they can be. A write the dying unit of
+                // work committed is stamped before the kill, and so before this; a rewrite by another server waits for
+                // the lease to lapse, seconds after it.
+                var killedAt = await DatabaseNowAsync();
+                Note($"{task}: {holder} held the lease while an open transaction wrote {count} {what} (look {looks}, {watch.Elapsed.TotalSeconds:F1} s)");
+
+                return (worker, killedAt, rows);
+            }
+
+            await Task.Delay(ProbeInterval);
+        }
+
+        Note($"{task}: no open transaction writing {what} under a live lease holder in {looks} looks over {deadline.TotalSeconds:F0} s ({seen} looks saw rows written)");
+
+        return null;
+    }
+
+    /// <summary>
+    /// Waits until none of the given rows is active; a liveness failure lists the ones still active at the deadline.
+    /// For rows the trial did not accept itself (a parent's children), which <see cref="QuiesceAsync"/> does not see.
+    /// </summary>
+    public async Task<IReadOnlyList<Guid>> QuiesceRowsAsync(IReadOnlyList<Guid> ids, string what, TimeSpan deadline)
+    {
+        try
+        {
+            await WaitUntilAsync(what, deadline, async () => await CountActiveAsync(ids) == 0);
+
+            return [];
+        }
+        catch (TimeoutException)
+        {
+            return await ActiveAsync([.. ids]);
+        }
+    }
+
+    /// <summary>Every row under the given parents, at any depth.</summary>
+    public async Task<List<TreeRow>> DescendantsAsync(IEnumerable<Guid> parents)
+    {
+        var rows = await QueryAsync(context => ParentLedger.ReadTreeAsync(context));
+
+        return ParentLedger.Descendants(rows, parents);
+    }
+
+    /// <summary>
+    /// The trial's verdict from the database and the effect store: the job rules over every accepted job and every
+    /// child of an accepted parent, the parent rules over the parents, and the scenario's own checks.
+    /// </summary>
+    public async Task<(LedgerSnapshot Snapshot, LedgerResult Result)> CheckAsync(ScenarioRun run)
+    {
+        var snapshot = await QueryAsync(context => LedgerReader.ReadAsync(context));
+        var attempts = await Effects.ReadAttemptsAsync();
+        var jobs = run.Expected;
+        var extra = new List<LedgerViolation>();
+        var jobSnapshot = snapshot;
+        if (run.Parents is { } plan)
+        {
+            var tree = await QueryAsync(context => ParentLedger.ReadTreeAsync(context));
+            var parentIds = plan.Parents
+                .Select(x => x.Id)
+                .ToHashSet();
+            var dead = _deaths
+                .Select(x => x.ProcessId)
+                .ToHashSet();
+            var faulted = attempts
+                .Where(x => dead.Contains(x.ProcessId))
+                .Select(x => x.JobId)
+                .Concat(plan.Faulted)
+                .ToHashSet();
+            var descendants = ParentLedger.Descendants(tree, parentIds);
+            var parents = descendants
+                .Where(x => x.Kind != JobKind.Job)
+                .Select(x => x.Id)
+                .Concat(parentIds)
+                .ToHashSet();
+            var children = descendants
+                .Where(x => x.Kind == JobKind.Job)
+                .Select(x => new ExpectedJob(x.Id, plan.ChildState, faulted.Contains(x.Id) ? JobExposure.Faulted : JobExposure.Untouched))
+                .ToList();
+            jobs = [.. jobs, .. children];
+
+            // The job rules see the children; the parents, which no handler runs, are the parent rules' alone.
+            jobSnapshot = snapshot with
+            {
+                Jobs = [.. snapshot.Jobs.Where(x => !parents.Contains(x.Id))],
+                Logs = [.. snapshot.Logs.Where(x => !parents.Contains(x.JobId))],
+            };
+            extra.AddRange(ParentLedger.Evaluate(plan.Parents, tree, snapshot.Logs));
+            var stray = parents.Count(x => !parentIds.Contains(x));
+            Note($"ledger: {plan.Parents.Count} parents, {children.Count} child jobs, {stray} nested parents not declared");
+        }
+
+        if (run.AfterStop is { } check)
+        {
+            extra.AddRange(await check());
+        }
+
+        var result = LedgerCheck.Evaluate(jobSnapshot, new LedgerInput(jobs, attempts, _deaths, run.Rules));
+
+        return (snapshot, result with { Violations = [.. result.Violations, .. extra] });
+    }
+
+    private void Accept(IEnumerable<Guid> ids, string kind)
+    {
+        lock (_acceptedLock)
+        {
+            _accepted.AddRange(ids.Select(x => (x, kind)));
+        }
+    }
+}

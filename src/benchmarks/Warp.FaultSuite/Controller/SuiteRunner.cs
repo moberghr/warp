@@ -116,7 +116,7 @@ public static class SuiteRunner
         LedgerResult? ledger = null;
         if (run is not null)
         {
-            var (snapshot, result) = await trial.CheckAsync(run.Expected, run.Rules);
+            var (snapshot, result) = await trial.CheckAsync(run);
             ledger = result;
             await WriteEvidenceAsync(folder, result, snapshot, run);
         }
