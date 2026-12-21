@@ -517,6 +517,32 @@ export interface CounterRow {
   depth: number;
   muted?: boolean;
   warn?: boolean;
+  /** What a reason row means, shown on hover. Only for the reasons Core writes (OutcomeReasonTokens). */
+  description?: string;
+}
+
+// One line per OutcomeReason token, the same under every state it can appear in. A token Core adds without an
+// entry here still renders, with no description.
+export const OUTCOME_REASON_DESCRIPTIONS: Record<string, string> = {
+  retry: 'The attempt failed and the retry addon scheduled another one.',
+  'retry-exhausted': 'The attempt failed and no retries were left.',
+  concurrency: 'A mutex or semaphore was held: requeued in Wait mode, deleted in Skip mode.',
+  ratelimit: 'A rate limit was reached.',
+  timeout: 'The timeout addon ended the attempt.',
+  saga: 'The saga could not take the message (busy, conflict, missing correlation or a moot timeout).',
+  manual: 'Requeued from the dashboard or IJobCommandService.',
+  recovery: 'Its worker stopped renewing its keep-alive, and crash recovery requeued the job.',
+  circuitbreaker: 'The circuit was open, so the attempt was rescheduled past the reset window.',
+  'non-retryable': 'The retry decision failed the job with retries left.',
+  cancelled: 'An operator cancelled the running job.',
+  'run-again': 'The handler asked to run again later.',
+  'run-again-limit': 'The handler asked to run again more often than its limit allows.',
+  'recovery-limit':
+    'Its worker stopped responding again after crash recovery had already requeued it MaxJobRecoveries times; a manual requeue starts the count again.',
+};
+
+function reasonDescription(reasonKey: string, total: string): string | undefined {
+  return OUTCOME_REASON_DESCRIPTIONS[reasonKey.slice(total.length + 1)];
 }
 
 // The outcome family is a hierarchy, not an alphabetical list: state totals with a reason breakdown under
@@ -577,7 +603,13 @@ export function buildOutcomeRows(counters: CounterEntry[]): CounterRow[] {
 
     let attributed = 0;
     for (const reason of reasons) {
-      outcomes.push({ key: reason.key, label: reason.key, value: reason.value, depth: depth + 1 });
+      outcomes.push({
+        key: reason.key,
+        label: reason.key,
+        value: reason.value,
+        depth: depth + 1,
+        description: reasonDescription(reason.key, group.total),
+      });
       claimed.add(reason.key);
       attributed += reason.value;
     }

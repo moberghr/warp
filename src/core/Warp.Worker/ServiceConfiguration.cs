@@ -128,6 +128,15 @@ public static class ServiceConfiguration
                 + "scheduled jobs are never activated and messages never routed.");
         }
 
+        // Zero would fail every stale job on its first lost run, which RestartStaleJobsByDefault = false already
+        // says plainly; a negative value means nothing.
+        if (builder.MaxJobRecoveries is { } maxJobRecoveries && maxJobRecoveries < 1)
+        {
+            throw new InvalidOperationException(
+                $"MaxJobRecoveries must be at least 1 when set (was {maxJobRecoveries}). Set it to null for no limit, "
+                + "or set RestartStaleJobsByDefault to false to fail a stale job instead of restarting it.");
+        }
+
         // null is how the idle collection is turned off; zero or a negative value would collect after every
         // job, which no one means.
         if (builder.CollectWhenIdleAfter is { } collectWhenIdleAfter && collectWhenIdleAfter <= TimeSpan.Zero)
