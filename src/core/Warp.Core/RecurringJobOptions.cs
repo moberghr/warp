@@ -3,8 +3,13 @@ namespace Warp.Core;
 /// <summary>
 /// How a recurring job's schedule is read and when it ends. Pass to
 /// <see cref="IRecurringJobPublisher.AddOrUpdateRecurringJob{T}"/>; every member is optional, and a
-/// definition registered without options keeps the defaults (UTC, <see cref="MissedRunPolicy.Skip"/>,
-/// no end).
+/// definition registered without options keeps the defaults (UTC, no end).
+/// <para>
+/// There is no option for missed runs: an occurrence the scheduler finds more than twice
+/// <c>RecurringJobSchedulerInterval</c> late, and never less than one minute, does not run (no server
+/// was scheduling at its time, or the previous run was still alive). The definition runs at its next
+/// occurrence.
+/// </para>
 /// </summary>
 public sealed class RecurringJobOptions
 {
@@ -15,9 +20,6 @@ public sealed class RecurringJobOptions
     /// at the first moment after the gap; a time in the hour repeated when they go back runs once.
     /// </summary>
     public TimeZoneInfo? TimeZone { get; init; }
-
-    /// <summary>What the scheduler does with occurrences that fell due while it was not running.</summary>
-    public MissedRunPolicy MissedRuns { get; init; } = MissedRunPolicy.Skip;
 
     /// <summary>
     /// No occurrence after this instant fires; an occurrence exactly at it still does. Once the next
@@ -30,25 +32,4 @@ public sealed class RecurringJobOptions
     /// skipped occurrences do not count. Must be at least 1.
     /// </summary>
     public int? MaxRuns { get; init; }
-}
-
-/// <summary>
-/// What the scheduler does with a recurring job's occurrences that fell due while no scheduler was
-/// running (downtime), or while the previous run was still in progress.
-/// </summary>
-public enum MissedRunPolicy
-{
-    /// <summary>All the missed occurrences together make one run, as soon as the scheduler sees them.</summary>
-    RunOnce = 1,
-
-    /// <summary>Every missed occurrence makes its own run (at most 100 per scheduler tick; the rest follow).</summary>
-    RunAll = 2,
-
-    /// <summary>
-    /// The default. Missed occurrences do not run; the definition waits for its next occurrence. An occurrence
-    /// is missed when the scheduler finds it more than twice <c>RecurringJobSchedulerInterval</c> late (30
-    /// seconds by default), so one picked up on the scheduler's normal cadence still runs, and one that fell
-    /// due during a restart or an outage does not.
-    /// </summary>
-    Skip = 3,
 }

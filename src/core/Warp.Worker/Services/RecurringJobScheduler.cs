@@ -39,6 +39,7 @@ internal sealed class RecurringJobScheduler<TContext> : IServerTask
     private readonly WarpServerConfiguration _configuration;
     private readonly ILogger<RecurringJobScheduler<TContext>> _logger;
     private List<Notification> _pendingNotifications = [];
+    private List<(string? Name, int Count)> _pendingMissed = [];
 
     public RecurringJobScheduler(
         IWarpServerContext serverContext,
@@ -87,6 +88,14 @@ internal sealed class RecurringJobScheduler<TContext> : IServerTask
     // about them rather than wait out its own backoff.
     public async Task OnCommittedAsync(CancellationToken ct)
     {
+        // Logged after the commit, so a pass that rolled back (another server's save won) reports nothing.
+        foreach (var (name, count) in _pendingMissed)
+        {
+            LogMissed(name, count);
+        }
+
+        _pendingMissed = [];
+
         if (_pendingNotifications.Count == 0)
         {
             return;
@@ -104,6 +113,7 @@ internal sealed class RecurringJobScheduler<TContext> : IServerTask
         var scheduled = 0;
         var skipped = 0;
         var missed = 0;
+        _pendingMissed = [];
 
         var recurringJobs = await _context.Set<RecurringJob>()
             .Where(x => x.NextExecution != null && x.NextExecution <= now)
@@ -155,33 +165,29 @@ internal sealed class RecurringJobScheduler<TContext> : IServerTask
                 continue;
             }
 
-            var due = DueOccurrences(recurringJob, cron, zone, now);
+            var due = DueOccurrence(recurringJob, cron, zone, now);
 
-            foreach (var occurrence in due.Occurrences)
+            if (due.OnTime is { } occurrence)
             {
                 Fire(recurringJob, occurrence, now);
                 scheduled++;
             }
 
-            if (due.Dropped)
+            if (due.Missed > 0)
             {
-                // One row for the occurrences the Skip policy dropped this tick, not one per occurrence:
-                // a long downtime on a frequent cron would otherwise write thousands.
+                // One row for the occurrences dropped this tick, not one per occurrence: a long downtime
+                // on a frequent cron would otherwise write thousands.
                 _context.Set<RecurringJobLog>().Add(new RecurringJobLog
                 {
                     RecurringJobId = recurringJob.Id,
                     Skipped = true,
                     CreatedAt = now,
                 });
+                _pendingMissed.Add((recurringJob.Name, due.Missed));
                 missed++;
             }
 
-            // RunAll continues after the last occurrence it fired, not after now: when the catch-up cap
-            // stopped short, the next missed occurrence is still due and the next tick fires it.
-            var from = due.Occurrences.Count > 0 && recurringJob.MissedRuns == MissedRunPolicy.RunAll
-                ? due.Occurrences[^1]
-                : now;
-            recurringJob.NextExecution = RecurringSchedule.Next(cron, from, zone, recurringJob);
+            recurringJob.NextExecution = RecurringSchedule.Next(cron, now, zone, recurringJob);
         }
 
         // A skip still mutates rows (the Skipped log plus the advanced NextExecution), and so does a
@@ -199,52 +205,59 @@ internal sealed class RecurringJobScheduler<TContext> : IServerTask
         return (scheduled, skipped, missed);
     }
 
-    // The occurrences to fire this tick under the definition's missed-run policy, and whether any due
-    // occurrence was dropped. NextExecution is the first due occurrence.
-    private (List<DateTime> Occurrences, bool Dropped) DueOccurrences(RecurringJob recurringJob, CronExpression cron, TimeZoneInfo zone, DateTime now)
+    // The occurrence to fire this tick, if one is on time, and how many due occurrences were missed.
+    // NextExecution is the first due occurrence. A missed one never runs: one run of a definition is
+    // alive at a time, and a catch-up run would stand beside or right behind the one on time.
+    private (DateTime? OnTime, int Missed) DueOccurrence(RecurringJob recurringJob, CronExpression cron, TimeZoneInfo zone, DateTime now)
     {
         var first = RecurringSchedule.Bounded(recurringJob.NextExecution, recurringJob);
 
         if (first is null)
         {
-            return ([], false);
+            return (null, 0);
         }
 
-        switch (recurringJob.MissedRuns ?? MissedRunPolicy.Skip)
+        var onTimeFrom = now - OnTimeWindow();
+
+        if (first >= onTimeFrom)
         {
-            case MissedRunPolicy.RunAll:
-                var remaining = Math.Min(RecurringJobSchedulerConstants.MaxCatchUpRunsPerTick, (recurringJob.MaxRuns ?? int.MaxValue) - recurringJob.RunCount);
-                var later = cron.GetOccurrences(first.Value, now, zone, fromInclusive: false, toInclusive: true)
-                    .TakeWhile(x => recurringJob.EndAt is null || x <= recurringJob.EndAt);
-
-                return ([.. later.Prepend(first.Value).Take(remaining)], false);
-
-            case MissedRunPolicy.Skip:
-                // Skip is the policy of a null column too: what predates the column runs by the default.
-                var onTimeFrom = now - OnTimeWindow();
-
-                if (first >= onTimeFrom)
-                {
-                    return ([first.Value], false);
-                }
-
-                // The first due occurrence was missed; a later one may still be on time.
-                var onTime = RecurringSchedule.Bounded(cron.GetNextOccurrence(onTimeFrom, zone, inclusive: true), recurringJob);
-
-                return onTime <= now ? ([onTime.Value], true) : ([], true);
-
-            default:
-                // RunOnce: one run for every occurrence due.
-                return ([first.Value], false);
+            return (first, 0);
         }
+
+        // The first due occurrence was missed; a later one may still be on time.
+        var onTime = RecurringSchedule.Bounded(cron.GetNextOccurrence(onTimeFrom, zone, inclusive: true), recurringJob);
+        var missedUntil = onTime is { } next && next <= now ? next : now;
+        var missed = cron.GetOccurrences(first.Value, missedUntil, zone, fromInclusive: true, toInclusive: false)
+            .TakeWhile(x => recurringJob.EndAt is null || x <= recurringJob.EndAt)
+            .Take(RecurringJobSchedulerConstants.MaxCountedMissedRuns)
+            .Count();
+
+        return (onTime <= now ? onTime : null, missed);
     }
 
-    // How late an occurrence can be found and still count as on time under Skip: two scheduler intervals.
-    // Not a grace for downtime, the scheduler's own cadence: a pass that starts just before an occurrence
-    // finds it one interval later, and a pass delayed by its own work or by the lease moving to another
-    // server after one died adds up to about one more. Anything later means no scheduler ran at the time.
-    private TimeSpan OnTimeWindow() =>
-        (_configuration.RecurringJobSchedulerInterval ?? RecurringJobSchedulerConstants.DefaultInterval) * 2;
+    // How late an occurrence can be found and still run: two scheduler intervals, and never under a
+    // minute. Not a grace for downtime, the margin that keeps a run alive while a server IS up: a pass
+    // that starts just before an occurrence finds it one interval later, and a pass delayed by its own
+    // work or by the lease moving to another server (15 to 30 s by default) plus the next tick adds more.
+    private TimeSpan OnTimeWindow()
+    {
+        var twoIntervals = (_configuration.RecurringJobSchedulerInterval ?? RecurringJobSchedulerConstants.DefaultInterval) * 2;
+
+        return twoIntervals > RecurringJobSchedulerConstants.MinOnTimeWindow ? twoIntervals : RecurringJobSchedulerConstants.MinOnTimeWindow;
+    }
+
+    // Name and count only: a definition's payload may hold user data (rule 1.2).
+    private void LogMissed(string? name, int missed)
+    {
+        if (missed >= RecurringJobSchedulerConstants.MaxCountedMissedRuns)
+        {
+            _logger.LogWarning("Recurring job {RecurringJobName} skipped {MissedRuns} or more runs whose time had passed: no scheduler ran then, or the previous run was still alive.", name, missed);
+
+            return;
+        }
+
+        _logger.LogWarning("Recurring job {RecurringJobName} skipped {MissedRuns} runs whose time had passed: no scheduler ran then, or the previous run was still alive.", name, missed);
+    }
 
     // Null when the stored zone is not on this server (a definition registered on another OS, say):
     // the definition is left due, so it fires on a server that has the zone, and the error says why.
@@ -303,9 +316,12 @@ internal sealed class RecurringJobScheduler<TContext> : IServerTask
 
 file static class RecurringJobSchedulerConstants
 {
-    // Bounds one tick's insert for a RunAll definition after a long downtime; the rest follow on later ticks.
-    public const int MaxCatchUpRunsPerTick = 100;
+    // The missed runs counted for the Warning: counting a per-second cron after a long downtime would
+    // walk every occurrence.
+    public const int MaxCountedMissedRuns = 10_000;
 
     // The scheduler's default interval, for the on-time window of a server whose scheduler is switched off.
     public static readonly TimeSpan DefaultInterval = TimeSpan.FromSeconds(15);
+
+    public static readonly TimeSpan MinOnTimeWindow = TimeSpan.FromMinutes(1);
 }

@@ -6,14 +6,13 @@ import {
   isLastRunOutcomeUnknown,
   describeCron,
   isUtcZone,
-  missedRunsLabel,
   runsLabel,
   hasEnded,
   endedReason,
   endLabel,
   scheduleNotes,
 } from './recurringModel';
-import { MissedRunPolicy, State } from '@/types';
+import { State } from '@/types';
 
 describe('lastRunTime', () => {
   it('is the last run, not the scheduler bookkeeping, when a manual trigger came later', () => {
@@ -130,14 +129,6 @@ describe('isUtcZone', () => {
   });
 });
 
-describe('missedRunsLabel', () => {
-  it('labels every policy', () => {
-    expect(missedRunsLabel(MissedRunPolicy.RunOnce)).toBe('Run once');
-    expect(missedRunsLabel(MissedRunPolicy.RunAll)).toBe('Run each missed occurrence');
-    expect(missedRunsLabel(MissedRunPolicy.Skip)).toBe('Skip missed occurrences');
-  });
-});
-
 describe('the end of a definition', () => {
   const running = { nextExecution: '2026-12-01T08:00:00Z', endAt: null, maxRuns: null, runCount: 4 };
 
@@ -178,13 +169,10 @@ describe('the end of a definition', () => {
 
 describe('scheduleNotes', () => {
   it('is empty for a definition registered without options', () => {
-    expect(scheduleNotes({ missedRuns: MissedRunPolicy.Skip, endAt: null, maxRuns: null, runCount: 7 })).toEqual([]);
+    expect(scheduleNotes({ endAt: null, maxRuns: null, runCount: 7 })).toEqual([]);
   });
 
-  it('names a policy other than the default (Skip) and the end', () => {
-    expect(scheduleNotes({ missedRuns: MissedRunPolicy.RunOnce, endAt: null, maxRuns: 5, runCount: 1 })).toEqual([
-      'Missed runs: Run once',
-      'Ends: 1 of 5 runs',
-    ]);
+  it('names the end', () => {
+    expect(scheduleNotes({ endAt: null, maxRuns: 5, runCount: 1 })).toEqual(['Ends: 1 of 5 runs']);
   });
 });

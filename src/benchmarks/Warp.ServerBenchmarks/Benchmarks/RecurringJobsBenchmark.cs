@@ -104,18 +104,16 @@ public class RecurringJobsBenchmark
             Cron = NeverDuringTheRun,
             CreatedAt = now,
             NextExecution = now.AddYears(1),
-
-            // Fire however late the harness makes them due: the default (Skip) would drop an occurrence a
-            // minute old, and the benchmark measures firings, not skips.
-            MissedRuns = MissedRunPolicy.RunOnce,
         }));
         await context.SaveChangesAsync();
     }
 
     // Harness work (it stands in for the clock reaching the definitions' due time), not counted as Warp's.
+    // Due a few seconds ago, inside the scheduler's on-time window: an occurrence found later than that
+    // is skipped, and the benchmark measures firings.
     private Task MakeAllDueAsync()
     {
-        var due = DateTime.UtcNow.AddMinutes(-1);
+        var due = DateTime.UtcNow.AddSeconds(-5);
 
         return _fixture.HarnessAsync(x => x.Set<RecurringJob>()
             .TagWith(Harness.Tag)

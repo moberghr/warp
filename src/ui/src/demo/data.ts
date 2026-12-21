@@ -1,4 +1,4 @@
-import { State, CancellationMode, MissedRunPolicy } from '@/types';
+import { State, CancellationMode } from '@/types';
 import { STATE_META, STATE_ORDER } from '@/utils/format';
 import type { ClientApplicationOverview, ClientIssueEvent } from '@/types/client';
 import type {
@@ -969,8 +969,8 @@ export function getBatches(state?: string): JobGroupModel[] {
 // Recurring jobs
 // ============================================================
 
-// A definition registered without options: UTC, missed occurrences skipped, no end.
-const scheduleDefaults = { timeZone: null, missedRuns: MissedRunPolicy.Skip, endAt: null, maxRuns: null, runCount: 0 } as const;
+// A definition registered without options: UTC, no end.
+const scheduleDefaults = { timeZone: null, endAt: null, maxRuns: null, runCount: 0 } as const;
 
 export const recurringJobs: RecurringJobModel[] = [
   {
@@ -1043,15 +1043,15 @@ export const recurringJobs: RecurringJobModel[] = [
     ...scheduleDefaults,
   },
   {
-    // Read in a time zone, runs once for what it missed, and stops at the end of June: the schedule
-    // reading names the zone, and the hint and detail page show the policy and the end.
+    // Read in a time zone and stops at the end of June: the schedule reading names the zone, and the
+    // hint and detail page show the end.
     id: 8, name: 'Morning Briefing', cron: '0 9 * * 1-5',
     type: 'Acme.Reports.MorningBriefingRequest',
     nextExecution: future(7200), lastExecution: ago(79200), createdAt: ago(86400 * 20),
     disabledAt: null,
     hasLastRun: true, lastRunAt: ago(79200),
     lastJobId: uid(908), lastState: State.Completed, lastRunCleanedUp: false,
-    timeZone: 'Europe/Zagreb', missedRuns: MissedRunPolicy.RunOnce,
+    timeZone: 'Europe/Zagreb',
     endAt: '2027-06-30T22:00:00Z', maxRuns: null, runCount: 14,
   },
   {
@@ -1062,7 +1062,7 @@ export const recurringJobs: RecurringJobModel[] = [
     disabledAt: null,
     hasLastRun: true, lastRunAt: ago(86400),
     lastJobId: uid(909), lastState: State.Completed, lastRunCleanedUp: false,
-    timeZone: null, missedRuns: MissedRunPolicy.RunAll,
+    timeZone: null,
     endAt: null, maxRuns: 3, runCount: 3,
   },
 ];

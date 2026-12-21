@@ -10,7 +10,7 @@ import { RelativeTime } from '@/components/RelativeTime';
 import { LoadingState, ErrorState } from '@/components/PageState';
 import { usePersistedPageSize } from '@/hooks/usePersistedPageSize';
 import { shortType, formatDateTimeMinute, shortId } from '@/utils/format';
-import { describeCron, endedReason, endLabel, isUtcZone, lastRunTime, missedRunsLabel, runsLabel } from './recurringModel';
+import { describeCron, endedReason, endLabel, isUtcZone, lastRunTime, runsLabel } from './recurringModel';
 import { Hint } from '@/components/ui/tooltip';
 import { decodeUrlSafeId } from '@/lib/urlSafeId';
 import type { RecurringJobDetailModel, RecurringJobHistoryModel, PagedList } from '@/types';
@@ -154,7 +154,6 @@ export default function RecurringDetailPage() {
                 <span className="text-muted-foreground">Time zone:</span>{' '}
                 {isUtcZone(detail.timeZone) ? 'UTC' : detail.timeZone}
               </div>
-              <div><span className="text-muted-foreground">Missed runs:</span> {missedRunsLabel(detail.missedRuns)}</div>
               {end && <div><span className="text-muted-foreground">Ends:</span> {end}</div>}
               <div><span className="text-muted-foreground">Scheduled runs:</span> {runsLabel(detail)}</div>
               <div>

@@ -229,15 +229,6 @@ export interface TraceGraph {
   isTruncated: boolean;
 }
 
-// Mirrors Warp.Core.MissedRunPolicy (EnumMirrorTests): what the scheduler does with occurrences missed
-// while it was not running.
-export const MissedRunPolicy = {
-  RunOnce: 1,
-  RunAll: 2,
-  Skip: 3,
-} as const;
-export type MissedRunPolicy = (typeof MissedRunPolicy)[keyof typeof MissedRunPolicy];
-
 export interface RecurringJobModel {
   id: number;
   name: string;
@@ -260,7 +251,6 @@ export interface RecurringJobModel {
   lastRunCleanedUp: boolean;
   // The time zone id the cron is read in; null is UTC.
   timeZone: string | null;
-  missedRuns: MissedRunPolicy;
   // No occurrence after this instant runs. With maxRuns, what ends the definition by itself.
   endAt: string | null;
   maxRuns: number | null;

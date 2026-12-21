@@ -17,11 +17,10 @@ public interface IRecurringJobPublisher
     /// the job name and saves changes immediately (callers should NOT call SaveChanges after this
     /// method).
     /// <para>
-    /// <paramref name="options"/> sets the time zone the cron is read in, what happens to occurrences
-    /// missed while no scheduler ran, and when the definition ends; <c>null</c> keeps the defaults
-    /// (UTC, <see cref="MissedRunPolicy.Skip"/>, no end). Re-registering with the same cron and time
-    /// zone keeps a pending occurrence, so registering on every start does not drop missed runs, and
-    /// keeps the run count, so a definition that reached <see cref="RecurringJobOptions.MaxRuns"/> stays ended.
+    /// <paramref name="options"/> sets the time zone the cron is read in and when the definition ends;
+    /// <c>null</c> keeps the defaults (UTC, no end). Re-registering with the same cron and time zone
+    /// keeps a pending occurrence, so registering on every start does not move an occurrence that is
+    /// due but not yet scheduled past now, and keeps the run count, so a definition that reached <see cref="RecurringJobOptions.MaxRuns"/> stays ended.
     /// </para>
     /// </summary>
     Task AddOrUpdateRecurringJob<T>(T message, string name, string cron, RecurringJobOptions? options = null)
@@ -68,9 +67,10 @@ internal sealed class RecurringJobPublisher<TContext> : IRecurringJobPublisher
                 .Where(x => x.Name == jobName)
                 .FirstOrDefaultAsync();
 
-            // An unchanged schedule keeps its pending occurrence: an app that registers on every start
-            // would otherwise move an occurrence missed during its downtime past now, and the scheduler
-            // could never apply the missed-run policy to it.
+            // An unchanged schedule keeps its pending occurrence: an app that restarts just after a due
+            // time registers before the scheduler's first pass, and recomputing from now would move that
+            // occurrence past now even when the pass still finds it on time. One found too late is
+            // skipped by the scheduler, with its history row.
             var pending = recurringJob is { NextExecution: not null }
                 && string.Equals(recurringJob.Cron, cron, StringComparison.Ordinal)
                 && string.Equals(recurringJob.TimeZoneId, timeZoneId, StringComparison.Ordinal)
@@ -89,7 +89,6 @@ internal sealed class RecurringJobPublisher<TContext> : IRecurringJobPublisher
             recurringJob.Message = jobMessage;
             recurringJob.Type = jobType;
             recurringJob.TimeZoneId = timeZoneId;
-            recurringJob.MissedRuns = options.MissedRuns;
             recurringJob.EndAt = options.EndAt?.UtcDateTime;
             recurringJob.MaxRuns = options.MaxRuns;
             recurringJob.NextExecution = pending is null
@@ -108,11 +107,6 @@ internal sealed class RecurringJobPublisher<TContext> : IRecurringJobPublisher
     // Returns the time zone id to store: null for UTC.
     private static string? ValidateOptions(RecurringJobOptions options)
     {
-        if (!Enum.IsDefined(options.MissedRuns))
-        {
-            throw new ArgumentOutOfRangeException(nameof(options), options.MissedRuns, "Unknown missed-run policy.");
-        }
-
         if (options.MaxRuns < 1)
         {
             throw new ArgumentOutOfRangeException(nameof(options), options.MaxRuns, "MaxRuns must be at least 1.");

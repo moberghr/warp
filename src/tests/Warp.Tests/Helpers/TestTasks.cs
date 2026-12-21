@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Warp.Core;
@@ -248,7 +249,9 @@ public static class TestTasks
         TContext context,
         TimeProvider timeProvider,
         ServerTaskSignals<TContext>? signals = null,
-        IWarpNotificationTransport? transport = null)
+        IWarpNotificationTransport? transport = null,
+        WarpServerConfiguration? configuration = null,
+        ILogger<RecurringJobScheduler<TContext>>? logger = null)
         where TContext : DbContext
     {
         return new RecurringJobScheduler<TContext>(
@@ -256,8 +259,8 @@ public static class TestTasks
             timeProvider,
             transport ?? NullTransport,
             signals ?? new ServerTaskSignals<TContext>(),
-            Options.Create(new WarpServerConfiguration()),
-            NullLogger<RecurringJobScheduler<TContext>>.Instance);
+            Options.Create(configuration ?? new WarpServerConfiguration()),
+            logger ?? NullLogger<RecurringJobScheduler<TContext>>.Instance);
     }
 
     internal static ExpirationCleanup<TContext> CreateExpirationCleanup<TContext>(

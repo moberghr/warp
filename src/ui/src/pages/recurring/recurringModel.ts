@@ -1,5 +1,5 @@
 import cronstrue from 'cronstrue';
-import { MissedRunPolicy, type RecurringJobModel } from '@/types';
+import type { RecurringJobModel } from '@/types';
 import { formatDateTimeMinute } from '@/utils/format';
 
 // Pure read-side model for the recurring surfaces (the counterModel precedent), so the two cells
@@ -77,17 +77,6 @@ export function isUtcZone(timeZone: string | null | undefined): boolean {
   return !timeZone || UtcZoneIds.has(timeZone.toLowerCase());
 }
 
-export function missedRunsLabel(policy: MissedRunPolicy): string {
-  switch (policy) {
-    case MissedRunPolicy.RunOnce:
-      return 'Run once';
-    case MissedRunPolicy.RunAll:
-      return 'Run each missed occurrence';
-    default:
-      return 'Skip missed occurrences';
-  }
-}
-
 type ScheduleFields = Pick<RecurringJobModel, 'nextExecution' | 'endAt' | 'maxRuns' | 'runCount'>;
 
 // "12 of 30 runs" with a run limit, the bare count without one.
@@ -130,13 +119,10 @@ export function endLabel(job: Pick<RecurringJobModel, 'endAt' | 'maxRuns' | 'run
 }
 
 // The lines the list's schedule hint adds below the reading, only for what differs from the defaults.
-export function scheduleNotes(job: Pick<RecurringJobModel, 'missedRuns' | 'endAt' | 'maxRuns' | 'runCount'>): string[] {
+export function scheduleNotes(job: Pick<RecurringJobModel, 'endAt' | 'maxRuns' | 'runCount'>): string[] {
   const end = endLabel(job);
 
-  return [
-    job.missedRuns === MissedRunPolicy.Skip ? null : `Missed runs: ${missedRunsLabel(job.missedRuns)}`,
-    end ? `Ends: ${end}` : null,
-  ].filter((x): x is string => x !== null);
+  return end ? [`Ends: ${end}`] : [];
 }
 
 function reachedMaxRuns(job: Pick<RecurringJobModel, 'maxRuns' | 'runCount'>): boolean {

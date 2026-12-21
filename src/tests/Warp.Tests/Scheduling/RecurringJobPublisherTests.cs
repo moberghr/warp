@@ -98,15 +98,6 @@ public sealed class RecurringJobPublisherTests
         await Should.ThrowAsync<ArgumentOutOfRangeException>(() => publisher.AddOrUpdateRecurringJob(new UnitRequest(), "nightly", "0 3 * * *", new RecurringJobOptions { MaxRuns = maxRuns }));
     }
 
-    [TimedFact]
-    public async Task AddOrUpdateRecurringJob_UnknownMissedRunPolicy_ThrowsArgumentOutOfRange()
-    {
-        await using var ctx = NewContext();
-        var publisher = new RecurringJobPublisher<TestContext>(ctx, new FakeTimeProvider(Now), new FakeLockProvider());
-
-        await Should.ThrowAsync<ArgumentOutOfRangeException>(() => publisher.AddOrUpdateRecurringJob(new UnitRequest(), "nightly", "0 3 * * *", new RecurringJobOptions { MissedRuns = (MissedRunPolicy)99 }));
-    }
-
     private static TestContext NewContext()
     {
         return new TestContext(
