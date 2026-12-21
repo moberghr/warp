@@ -36,6 +36,11 @@ public sealed class JobContext : IJobContext
 
     internal JobProgressCollector? ProgressCollector { get; set; }
 
+    // Set by the run-again behaviour around the handler: RunAgainIn refuses when nothing will read the request.
+    internal bool RunAgainArmed { get; set; }
+
+    internal TimeSpan? RunAgainDelay { get; set; }
+
     public T GetMetadata<T>()
         where T : class, IJobMetadata
     {

@@ -128,6 +128,69 @@ budget), `RequestType`, `HandlerType` and `JobId`, so rules for one job type go 
   [Job Cancellation](/docs/features/cancellation).
 - The callback is global; there is no per-handler variant. Match on `ctx.RequestType` / `ctx.HandlerType`.
 
+## Run again later (poll until done)
+
+A handler that waits for something outside itself (a render, a report, a payment settling) can end its run with
+"not yet, run me again later" instead of failing or sleeping. Register the addon, then call `RunAgainIn`:
+
+```csharp
+builder.Services.AddWarpServer<AppDbContext>(opt =>
+{
+    opt.AddRunAgain(); // default limit: 20 runs again per job
+});
+
+[RunAgainLimit(30)]
+public class CheckRenderHandler : IJobHandler<CheckRender>
+{
+    private readonly IJobContext _context;
+    private readonly IRenderClient _client;
+
+    public CheckRenderHandler(IJobContext context, IRenderClient client)
+    {
+        _context = context;
+        _client = client;
+    }
+
+    public async Task HandleAsync(CheckRender job, CancellationToken ct)
+    {
+        var status = await _client.GetStatus(job.RenderId, ct);
+        if (status is RenderStatus.Pending)
+        {
+            // Grow the delay yourself if you want: the count is 0 on the first run.
+            var minutes = Math.Min(2 << _context.RunAgainCount(), 30);
+            _context.RunAgainIn(TimeSpan.FromMinutes(minutes));
+
+            return;
+        }
+
+        // ... the render is done
+    }
+}
+```
+
+- **The same job runs again**: the row goes back to `Scheduled` for that time, with the same id and trace. No new
+  job is created. Scheduled activation brings it back when it is due, so it runs within `ScheduledActivationInterval`
+  of its time.
+- **It is neither a failure nor a retry.** The retry count is untouched and the retry budget is not spent. Each run
+  again is counted as `stats:requeued` and `stats:requeued-run-again`, so the Counters page tells "still waiting"
+  from "failing".
+- **The limit.** `[RunAgainLimit(n)]` on the job class or the handler (the handler's wins), else the default given to
+  `AddRunAgain(defaultMaxRuns)`. The first run does not count: with `[RunAgainLimit(3)]` a job runs at most four
+  times. A request past the limit ends the job `Failed` with the reason `run-again-limit` (`stats:failed-run-again-limit`).
+  Like any failed job it is kept until someone deletes or requeues it, and it counts for the circuit breaker.
+  The limit is resolved at the job's first run and written onto the row (`IRunAgainMetadata.RunAgainMaxRuns`).
+- **The delay must be positive**; `RunAgainIn` throws `ArgumentOutOfRangeException` otherwise. Called twice in one
+  run, the last delay wins. `RunAgainCount()` reads how many times the job has been run again.
+- **A throw wins.** If the handler throws after `RunAgainIn`, the request is dropped and retry decides as for any
+  failure. An outcome another behaviour set (a timeout, a mutex) also wins over the request.
+- **Cancel and delete.** A job cancelled while it runs ends `Failed` as cancelled instead of running again; a deleted
+  one ends `Deleted`.
+- **Timeout.** A `PerAttempt` timeout gives every run a fresh budget. A `Total` timeout keeps counting across runs: a
+  run that starts past the deadline is ended by the timeout.
+- **Messages.** A routed message's handler job runs again with the same handler, and its message waits for it.
+- Without `opt.AddRunAgain()`, or outside a job run by a worker (an in-memory `Send`), `RunAgainIn` throws
+  `InvalidOperationException` rather than letting the job complete as if nothing had been asked.
+
 ## Named Queues
 
 ```csharp

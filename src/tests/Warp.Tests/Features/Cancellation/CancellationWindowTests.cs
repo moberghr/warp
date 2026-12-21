@@ -35,6 +35,8 @@ public abstract class CancellationWindowTestsBase : IntegrationTestBase
     [InlineData(PinnedEnding.RequeueNow, 0, false)]
     [InlineData(PinnedEnding.RescheduleLater, 0, true)]
     [InlineData(PinnedEnding.RescheduleLater, 0, false)]
+    [InlineData(PinnedEnding.RunAgain, 0, true)]
+    [InlineData(PinnedEnding.RunAgain, 0, false)]
     public async Task GivenJobDeletedWhileRunning_WhenItsAttemptFailsOrAsksToRunAgain_ThenItEndsDeleted(PinnedEnding ending, int maxRetries, bool useDispatcher)
     {
         var started = DateTime.UtcNow;
@@ -108,6 +110,8 @@ public abstract class CancellationWindowTestsBase : IntegrationTestBase
     [InlineData(PinnedEnding.RequeueNow, 0, false)]
     [InlineData(PinnedEnding.RescheduleLater, 0, true)]
     [InlineData(PinnedEnding.RescheduleLater, 0, false)]
+    [InlineData(PinnedEnding.RunAgain, 0, true)]
+    [InlineData(PinnedEnding.RunAgain, 0, false)]
     public async Task GivenJobCancelledWhileRunning_WhenItsAttemptAsksToRunAgain_ThenItEndsFailedAsCancelled(PinnedEnding ending, int maxRetries, bool useDispatcher)
     {
         var started = DateTime.UtcNow;
