@@ -3,7 +3,6 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
-using Npgsql;
 using Warp.Core;
 using Warp.Core.Data.Entities;
 using Warp.Core.Entities;
@@ -11,7 +10,6 @@ using Warp.Core.Enums;
 using Warp.FaultSuite.Effects;
 using Warp.FaultSuite.Ledger;
 using Warp.FaultSuite.Processes;
-using Warp.Provider.PostgreSql;
 
 namespace Warp.FaultSuite.Controller;
 
@@ -70,10 +68,8 @@ public sealed partial class Trial : IAsyncDisposable
             .ConfigureLogging(logging => logging.ClearProviders())
             .ConfigureServices(services =>
             {
-                services.AddDbContext<FaultContext>(db => db
-                    .UseNpgsql(connectionString)
-                    .UseSnakeCaseNamingConvention());
-                services.AddWarp<FaultContext>(config => config.UsePostgreSql());
+                services.AddDbContext<FaultContext>(db => db.UseSuiteDatabase(connectionString));
+                services.AddWarp<FaultContext>(config => config.UseSuiteProvider(connectionString));
             })
             .Build();
 
@@ -110,9 +106,9 @@ public sealed partial class Trial : IAsyncDisposable
         var connectionString = ConnectionString;
         if (relayed)
         {
-            var target = new NpgsqlConnectionStringBuilder(ConnectionString);
-            relay = new Relay(target.Host!, target.Port);
-            connectionString = new NpgsqlConnectionStringBuilder(ConnectionString) { Host = "127.0.0.1", Port = relay.Port }.ConnectionString;
+            var (host, port) = SuiteProvider.Target(ConnectionString);
+            relay = new Relay(host, port);
+            connectionString = SuiteProvider.ThroughRelay(ConnectionString, relay.Port);
         }
 
         var options = new WorkerOptions(name, connectionString, workers, Path.Combine(Folder, "effects.db"), Path.Combine(Folder, "gate-open"), dispatcher, prefetch);
@@ -384,7 +380,7 @@ public sealed partial class Trial : IAsyncDisposable
     /// <summary>The database's own clock, the one Warp stamps job logs with.</summary>
     public Task<DateTime> DatabaseNowAsync() =>
         QueryAsync(context => context.Database
-            .SqlQueryRaw<DateTime>("SELECT now() AS \"Value\"")
+            .SqlQueryRaw<DateTime>(SuiteProvider.NowSql(ConnectionString))
             .SingleAsync());
 
     public Task<int> CountAsync(IReadOnlyCollection<Guid> ids, State state) =>

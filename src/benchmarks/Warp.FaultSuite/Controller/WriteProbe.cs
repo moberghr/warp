@@ -1,3 +1,5 @@
+using System.Data.Common;
+using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata;
 using Npgsql;
@@ -12,7 +14,10 @@ namespace Warp.FaultSuite.Controller;
 /// inside its unit of work. It reads the database's own bookkeeping, never Warp's, so the moment needs no hook in
 /// the library. On PostgreSQL a row an open transaction updated or locked still shows its old version to other
 /// sessions, with that transaction's id in <c>xmax</c>; a row whose <c>xmax</c> transaction is still in progress is
-/// being written right now.
+/// being written right now. On SQL Server a row another transaction holds is the one a read that skips locked rows
+/// (<c>READPAST</c>) does not see and a read that ignores locks (<c>NOLOCK</c>) does; its committed state cannot be read
+/// without row versioning, which would change the system under test, so there the rows are matched by kind alone and
+/// the scenario's judgement afterwards decides whether the kill landed.
 /// </summary>
 public sealed class WriteProbe : IAsyncDisposable
 {
@@ -26,11 +31,11 @@ public sealed class WriteProbe : IAsyncDisposable
 
     private const string Epoch = "WITH epoch AS (SELECT (pg_snapshot_xmax(pg_current_snapshot())::text::bigint >> 32) << 32 AS base)";
 
-    private readonly NpgsqlConnection _connection;
+    private readonly DbConnection _connection;
     private readonly string _jobs;
     private readonly string _holder;
 
-    private WriteProbe(NpgsqlConnection connection, string jobs, string holder)
+    private WriteProbe(DbConnection connection, string jobs, string holder)
     {
         _connection = connection;
         _jobs = jobs;
@@ -42,6 +47,11 @@ public sealed class WriteProbe : IAsyncDisposable
         var job = Table<Job>(context);
         var task = Table<ClusterTask>(context);
         var server = Table<Server>(context);
+        if (SuiteProvider.Of(connectionString) == SuiteProviderKind.SqlServer)
+        {
+            return await OpenSqlServerAsync(connectionString, job, task, server);
+        }
+
         var jobs = $"""
             {Epoch}
             SELECT x."{job.Column(nameof(Job.Id))}"
@@ -72,13 +82,10 @@ public sealed class WriteProbe : IAsyncDisposable
     /// </summary>
     public async Task<(IReadOnlyList<Guid> Ids, string? Holder)> InFlightAsync(string task, JobKind kind, State state)
     {
-        await using var batch = new NpgsqlBatch(_connection);
-        var rows = new NpgsqlBatchCommand(_jobs);
-        rows.Parameters.AddWithValue("kind", (int)kind);
-        rows.Parameters.AddWithValue("state", (int)state);
-        batch.BatchCommands.Add(rows);
-        batch.BatchCommands.Add(HolderCommand(task));
-        await using var reader = await batch.ExecuteReaderAsync();
+        await using var command = Command($"{_jobs};\n{_holder}", task);
+        Add(command, "kind", (int)kind);
+        Add(command, "state", (int)state);
+        await using var reader = await command.ExecuteReaderAsync();
         var ids = new List<Guid>();
         while (await reader.ReadAsync())
         {
@@ -90,22 +97,58 @@ public sealed class WriteProbe : IAsyncDisposable
 
     public async ValueTask DisposeAsync() => await _connection.DisposeAsync();
 
-    private static async Task<string?> ReadHolderAsync(NpgsqlDataReader reader)
+    private static async Task<string?> ReadHolderAsync(DbDataReader reader)
     {
         await reader.NextResultAsync();
 
         return await reader.ReadAsync() ? reader.GetString(0) : null;
     }
 
-    private NpgsqlBatchCommand HolderCommand(string task)
+    private static void Add(DbCommand command, string name, object value)
     {
-        var command = new NpgsqlBatchCommand(_holder);
-        command.Parameters.AddWithValue("task", task);
+        var parameter = command.CreateParameter();
+        parameter.ParameterName = name;
+        parameter.Value = value;
+        command.Parameters.Add(parameter);
+    }
+
+    private static async Task<WriteProbe> OpenSqlServerAsync(
+        string connectionString,
+        (string Name, Func<string, string> Column) job,
+        (string Name, Func<string, string> Column) task,
+        (string Name, Func<string, string> Column) server)
+    {
+        var jobs = $"""
+            SELECT x."{job.Column(nameof(Job.Id))}" FROM {job.Name} x WITH (NOLOCK)
+            WHERE x."{job.Column(nameof(Job.Kind))}" = @kind
+            EXCEPT
+            SELECT x."{job.Column(nameof(Job.Id))}" FROM {job.Name} x WITH (READCOMMITTEDLOCK, READPAST)
+            WHERE x."{job.Column(nameof(Job.Kind))}" = @kind
+            """;
+        // NOLOCK: the scheduler holds the lease row while it renews it, and who holds it is all this needs.
+        var holder = $"""
+            SELECT s."{server.Column(nameof(Server.ServerName))}"
+            FROM {task.Name} t WITH (NOLOCK)
+            JOIN {server.Name} s WITH (NOLOCK) ON s."{server.Column(nameof(Server.Id))}" = t."{task.Column(nameof(ClusterTask.ClaimedBy))}"
+            WHERE t."{task.Column(nameof(ClusterTask.Name))}" = @task
+              AND t."{task.Column(nameof(ClusterTask.LeaseUntil))}" > SYSUTCDATETIME()
+            """;
+        var connection = new SqlConnection(connectionString);
+        await connection.OpenAsync();
+
+        return new WriteProbe(connection, jobs, holder);
+    }
+
+    private DbCommand Command(string sql, string task)
+    {
+        var command = _connection.CreateCommand();
+        command.CommandText = sql;
+        Add(command, "task", task);
 
         return command;
     }
 
-    private static (string Name, Func<string, string> Column) Table<T>(DbContext context)
+    internal static (string Name, Func<string, string> Column) Table<T>(DbContext context)
     {
         var entity = context.Model.FindEntityType(typeof(T)) ?? throw new InvalidOperationException($"No {typeof(T).Name} entity in the model.");
         var table = StoreObjectIdentifier.Table(entity.GetTableName()!, entity.GetSchema());

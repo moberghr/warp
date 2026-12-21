@@ -3,8 +3,8 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Warp.Core;
+using Warp.FaultSuite.Controller;
 using Warp.FaultSuite.Effects;
-using Warp.Provider.PostgreSql;
 using Warp.Worker;
 
 namespace Warp.FaultSuite.Processes;
@@ -35,13 +35,11 @@ public static class WorkerHost
                 services.AddSingleton(new EffectStore(options.EffectsPath));
                 services.AddSingleton(new Gate(options.GatePath));
                 options.Extras?.Apply(services, options);
-                services.AddDbContext<FaultContext>(db => db
-                    .UseNpgsql(options.ConnectionString)
-                    .UseSnakeCaseNamingConvention());
+                services.AddDbContext<FaultContext>(db => db.UseSuiteDatabase(options.ConnectionString));
 
                 services.AddWarpServer<FaultContext>(config =>
                 {
-                    config.UsePostgreSql();
+                    config.UseSuiteProvider(options.ConnectionString);
                     config.ServerName = options.Name;
                     config.WorkerCount = options.Workers;
                     config.UseDispatcher = options.Dispatcher;

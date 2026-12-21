@@ -5,7 +5,7 @@ using Warp.FaultSuite.Scenarios;
 
 // Two roles in one binary:
 //   worker --name=… --connection=… --workers=N --effects=… --gate=…   (started by the controller)
-//   run [--scenarios=control,kill-busy,kill-all] [--repeat=N] [--output=dir] [--image=postgres:18]
+//   run [--scenarios=control,kill-busy,kill-all] [--repeat=N] [--output=dir] [--image=postgres:18 | mcr.microsoft.com/mssql/server:2022-latest]
 CultureInfo.DefaultThreadCurrentCulture = CultureInfo.InvariantCulture;
 CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
 
@@ -18,7 +18,7 @@ if (args.Length > 0 && string.Equals(args[0], "worker", StringComparison.Ordinal
 
 if (args.Length == 0 || !string.Equals(args[0], "run", StringComparison.Ordinal))
 {
-    Console.WriteLine("usage: Warp.FaultSuite run [--scenarios=a,b] [--repeat=N] [--output=dir] [--image=postgres:18]");
+    Console.WriteLine("usage: Warp.FaultSuite run [--scenarios=a,b] [--repeat=N] [--output=dir] [--image=postgres:18 | mcr.microsoft.com/mssql/server:2022-latest]");
     Console.WriteLine();
     foreach (var known in ScenarioCatalog.All)
     {
