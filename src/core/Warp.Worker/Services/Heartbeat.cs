@@ -34,8 +34,8 @@ namespace Warp.Worker.Services;
 /// <para>
 /// On a server with a worker it also reports how many job handlers are running now (#560), from the worker groups'
 /// running-job monitors, as the gauge <see cref="ServerGaugeKeys.RunningJobs"/>: written after the heartbeat
-/// statement and only when the count changed since the last write, so an idle server pays nothing for it and nothing
-/// on the job's path writes for it. The dashboard sums it beside the job table's <c>Processing</c> count, which also
+/// statement on every beat (one small statement per server per beat, as the server row itself), and nothing on the
+/// job's path writes for it. The dashboard sums it beside the job table's <c>Processing</c> count, which also
 /// holds finished jobs waiting for their completion batch and prefetched jobs no worker has started.
 /// </para>
 /// </summary>
@@ -157,65 +157,46 @@ internal sealed class Heartbeat<TContext> : IServerTask
             return;
         }
 
-        var running = _monitors.RunningJobCount;
-        if (!_monitors.IsUnreported(running))
-        {
-            return;
-        }
-
-        // The gauge is a reading for the dashboard: a write that fails must never fail the beat above (pause state,
-        // leases, the server's own liveness). It is tried again at the next beat, as the count is still unreported.
+        // Written on every beat, never cached: two passes for one server can overlap, and a cached "already written"
+        // let a pass that wrote last with an older count leave it stored for good. Now a late writer is wrong only
+        // until the next beat, which is the freshness the dashboard states. The gauge is a reading for the dashboard,
+        // so a write that fails must never fail the beat above (pause state, leases, the server's own liveness).
         try
         {
-            if (await WriteGaugeAsync(ServerGaugeKeys.RunningJobs(_configuration.ServerId), running, ct))
-            {
-                _monitors.Reported(running);
-            }
+            await WriteGaugeAsync(ServerGaugeKeys.RunningJobs(_configuration.ServerId), _monitors.RunningJobCount, ct);
         }
         catch (Exception e) when (!ct.IsCancellationRequested)
         {
             // Nothing a failed save added may stay tracked on this scope's context.
             _context.ChangeTracker.Clear();
-            if (_monitors.GaugeWriteFailed())
-            {
-                _logger.LogWarning(e, "Could not write this server's running-job count for the dashboard; it is tried again at each heartbeat");
-            }
-            else
-            {
-                _logger.LogDebug(e, "Could not write this server's running-job count for the dashboard again");
-            }
+            _logger.LogWarning(e, "Could not write this server's running-job count for the dashboard; it is written again at the next heartbeat");
         }
     }
 
-    // Update, else insert. Two passes for one server can overlap (the loop's beat and a RunOnce), and both can find no
-    // row: the second insert then fails on the key. That is another writer of this server's own reading winning, so it
-    // is not an error, and returns false so the count is written again at the next beat. Any other failure is thrown.
-    private async Task<bool> WriteGaugeAsync(string key, int running, CancellationToken ct)
+    // Update, else insert. Two overlapping passes can both find no row: the second insert then fails on the key. The
+    // row is this server's own reading, written by the other pass, so that is not an error; any other failure is thrown.
+    private async Task WriteGaugeAsync(string key, int running, CancellationToken ct)
     {
         var updated = await _context.Set<Statistic>()
             .Where(x => x.Key == key)
             .ExecuteUpdateAsync(x => x.SetProperty(y => y.Value, running), ct);
         if (updated > 0)
         {
-            return true;
+            return;
         }
 
         _context.Set<Statistic>().Add(new Statistic { Key = key, Value = running });
         try
         {
             await _context.SaveChangesAsync(ct);
-
-            return true;
         }
         catch (DbUpdateException)
         {
             _context.ChangeTracker.Clear();
-            if (await _context.Set<Statistic>().AnyAsync(x => x.Key == key, ct))
+            if (!await _context.Set<Statistic>().AnyAsync(x => x.Key == key, ct))
             {
-                return false;
+                throw;
             }
-
-            throw;
         }
     }
 

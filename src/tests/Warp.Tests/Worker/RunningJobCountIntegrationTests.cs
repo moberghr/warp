@@ -70,7 +70,7 @@ public abstract class RunningJobCountIntegrationTestsBase : IntegrationTestBase
 
         var status = await new DashboardStatsService<TestContext>(server.CreateContext(), TimeProvider.System).GetWarpStatus();
 
-        // The count changed since the beat that wrote 1, so the next beat wrote it again.
+        // Every beat writes the count, so the beat after the handler returned stored 0 over the 1.
         status.RunningJobs.ShouldBe(0);
     }
 
@@ -122,6 +122,40 @@ public abstract class RunningJobCountIntegrationTestsBase : IntegrationTestBase
         (await CountGaugesAsync()).ShouldBe(1);
         var status = await new DashboardStatsService<TestContext>(server.CreateContext(), TimeProvider.System).GetWarpStatus();
         status.RunningJobs.ShouldBe(0);
+    }
+
+    // Overlapping passes write in any order. Pass A stores 0 and is held before it ends; pass B stores 1 while a
+    // handler runs; then A ends. Once the handler has returned, the next beat must store 0: nothing may remember a
+    // count as already written (a cache of it once kept the stored 1 for good).
+    [TimedFact]
+    public async Task RunHeartbeatOnce_PassesOverlappedAndTheHandlerReturned_NextBeatStoresTheTrueCount()
+    {
+        var barrier = new BarrierSignal();
+        var pin = new HoldFirstGaugeInsert();
+        await using var server = await StartAsync(barrier, services => services.AddServerContextInterceptor(pin));
+        var passA = server.RunHeartbeatOnceAsync(Ct);
+        (await pin.Held.WaitAsync(TimeSpan.FromSeconds(5), Ct)).ShouldBeTrue("pass A never wrote the gauge");
+        var publisher = server.CreatePublisher();
+        await publisher.Enqueue(new BarrierRequest());
+        await publisher.SaveChangesAsync(Ct);
+        try
+        {
+            (await barrier.Running.WaitAsync(TimeSpan.FromSeconds(5), Ct)).ShouldBeTrue("the handler never started");
+            await server.RunHeartbeatOnceAsync(Ct);
+        }
+        finally
+        {
+            pin.Release();
+            barrier.CanFinish.Release();
+        }
+
+        await passA;
+        await server.WaitForCompletion();
+        (await ReadGaugeAsync()).ShouldBe(1);
+
+        await server.RunHeartbeatOnceAsync(Ct);
+
+        (await ReadGaugeAsync()).ShouldBe(0);
     }
 
     [TimedFact]
@@ -185,6 +219,16 @@ public abstract class RunningJobCountIntegrationTestsBase : IntegrationTestBase
             .CountAsync(Ct);
     }
 
+    private async Task<long> ReadGaugeAsync()
+    {
+        await using var context = Fixture.CreateContext();
+
+        return await context.Set<Statistic>()
+            .Where(x => x.Key.StartsWith(ServerGaugeKeys.Prefix))
+            .Select(x => x.Value)
+            .SingleAsync(Ct);
+    }
+
     private static bool WritesTheGauge(DbCommand command) =>
         command.CommandText.Contains("UPDATE", StringComparison.OrdinalIgnoreCase)
         && command.Parameters
@@ -218,6 +262,35 @@ public abstract class RunningJobCountIntegrationTestsBase : IntegrationTestBase
                 }
 
                 await _all.Task.WaitAsync(TimeSpan.FromSeconds(5), cancellationToken);
+            }
+
+            return result;
+        }
+    }
+
+    // Holds the first save that inserted the gauge, after it committed (held inside the save, its transaction would
+    // keep pass B's update waiting on the row), until released.
+    private sealed class HoldFirstGaugeInsert : SaveChangesInterceptor
+    {
+        private readonly TaskCompletionSource _release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private int _armed = 1;
+
+        public SemaphoreSlim Held { get; } = new(0);
+
+        public void Release() => _release.TrySetResult();
+
+        public override async ValueTask<int> SavedChangesAsync(
+            SaveChangesCompletedEventData eventData,
+            int result,
+            CancellationToken cancellationToken = default)
+        {
+            var savedTheGauge = eventData.Context!.ChangeTracker
+                .Entries<Statistic>()
+                .Any(x => x.Entity.Key.StartsWith(ServerGaugeKeys.Prefix, StringComparison.Ordinal));
+            if (savedTheGauge && Interlocked.CompareExchange(ref _armed, 0, 1) == 1)
+            {
+                Held.Release();
+                await _release.Task.WaitAsync(TimeSpan.FromSeconds(5), cancellationToken);
             }
 
             return result;
