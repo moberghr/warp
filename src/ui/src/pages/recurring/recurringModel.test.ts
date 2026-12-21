@@ -153,7 +153,7 @@ describe('the end of a definition', () => {
     const job = { ...running, nextExecution: null, endAt: '2027-06-30T22:00:00Z' };
 
     expect(hasEnded(job)).toBe(true);
-    expect(endedReason(job)).toMatch(/^Ended: no occurrence before \d{4}-\d{2}-\d{2} \d{2}:\d{2}$/);
+    expect(endedReason(job)).toMatch(/^Ended: no further occurrence on or before \d{4}-\d{2}-\d{2} \d{2}:\d{2}$/);
   });
 
   it('a cleared next execution with no end set is not an ending', () => {

@@ -105,7 +105,7 @@ export function endedReason(job: ScheduleFields): string | null {
     return `Ended after ${job.runCount} of ${job.maxRuns} runs`;
   }
 
-  return `Ended: no occurrence before ${formatDateTimeMinute(job.endAt!)}`;
+  return `Ended: no further occurrence on or before ${formatDateTimeMinute(job.endAt!)}`;
 }
 
 // The end a running definition was given, or null without one: "until 2027-06-30 00:00, 3 of 10 runs".

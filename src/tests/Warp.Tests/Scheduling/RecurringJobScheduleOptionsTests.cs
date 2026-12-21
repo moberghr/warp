@@ -204,6 +204,28 @@ public abstract class RecurringJobScheduleOptionsTestsBase : IAsyncLifetime
     }
 
     [TimedFact]
+    public async Task ScheduleRecurringJobsAsync_StoredZoneUnknownToThisServer_LogsAnErrorLeavesItDueAndFiresTheOther()
+    {
+        // A zone stored by a server on another OS: this server cannot read the cron, so it leaves that definition as
+        // it is (due, for a server that has the zone) and schedules the others.
+        await SeedAsync("elsewhere", "0 * * * *", Utc(2026, 11, 30, 12, 0), x => x.TimeZoneId = "Nowhere/Unknown_Zone");
+        await SeedAsync("hourly", "0 * * * *", Utc(2026, 11, 30, 12, 0), _ => { });
+        var logger = new WarningLogger();
+        var scheduler = TestTasks.CreateRecurringJobScheduler(_fixture.CreateContext(), new FakeTimeProvider(Now), logger: logger);
+
+        await scheduler.ExecuteAsync(CancellationToken.None);
+
+        var unknown = await ReadAsync("elsewhere");
+        var other = await ReadAsync("hourly");
+        logger.Errors.ShouldHaveSingleItem().ShouldContain("Nowhere/Unknown_Zone");
+        unknown.NextExecution.ShouldBe(Utc(2026, 11, 30, 12, 0));
+        (await CountLogsAsync(unknown.Id, skipped: false)).ShouldBe(0);
+        (await CountLogsAsync(unknown.Id, skipped: true)).ShouldBe(0);
+        (await CountLogsAsync(other.Id, skipped: false)).ShouldBe(1);
+        (await CountJobsAsync()).ShouldBe(1);
+    }
+
+    [TimedFact]
     public async Task OnCommittedAsync_AfterAPassThatMissedNothing_DoesNotWarn()
     {
         await SeedAsync("hourly", "0 * * * *", Utc(2026, 11, 30, 12, 0), _ => { });
@@ -989,6 +1011,8 @@ public abstract class RecurringJobScheduleOptionsTestsBase : IAsyncLifetime
     {
         public List<string> Warnings { get; } = [];
 
+        public List<string> Errors { get; } = [];
+
         public IDisposable? BeginScope<TState>(TState state)
             where TState : notnull
             => null;
@@ -1000,6 +1024,11 @@ public abstract class RecurringJobScheduleOptionsTestsBase : IAsyncLifetime
             if (logLevel == LogLevel.Warning)
             {
                 Warnings.Add(formatter(state, exception));
+            }
+
+            if (logLevel == LogLevel.Error)
+            {
+                Errors.Add(formatter(state, exception));
             }
         }
     }
