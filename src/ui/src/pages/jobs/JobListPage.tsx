@@ -13,6 +13,7 @@ import { usePersistedPageSize } from '@/hooks/usePersistedPageSize';
 import { useListParams } from '@/hooks/useListParams';
 import { isLiveCountState, useJobCountsStore, useLiveStatsWhile } from '@/stores/jobCounts';
 import { useDashboardStore } from '@/stores/dashboard';
+import { useRunningJobsRefresh } from './useRunningJobsRefresh';
 import {
   DELETE_ONE_DESCRIPTION,
   DELETED_CAN_BE_REQUEUED_MANY,
@@ -132,6 +133,7 @@ export default function JobListPage() {
   // Processing only: the jobs whose handler is running now, from the servers' heartbeats (#560). Only the number is
   // subscribed to, so a status update that leaves it alone does not re-render the page. Null while no server reports it.
   const runningJobs = useDashboardStore((x) => (activeState === 'processing' ? (x.stats?.runningJobs ?? null) : null));
+  useRunningJobsRefresh(activeState === 'processing');
   const refetchedFor = useRef<string | null>(null);
   const missedWhileHidden = useRef(false);
   const [shownAgain, setShownAgain] = useState(0);

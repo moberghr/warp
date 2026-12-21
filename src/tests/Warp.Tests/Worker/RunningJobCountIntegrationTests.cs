@@ -3,6 +3,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Shouldly;
 using Warp.Core.Data.Entities;
 using Warp.Core.Enums;
+using Warp.Core.Models;
 using Warp.Core.Services;
 using Warp.Tests.Fixtures;
 using Warp.Tests.TestData.Handlers;
@@ -70,6 +71,40 @@ public abstract class RunningJobCountIntegrationTestsBase : IntegrationTestBase
         status.RunningJobs.ShouldBe(0);
     }
 
+    // A handler that ignores its token: the monitor stops watching the job once it has cancelled it, and the
+    // handler still holds its worker until it returns, so it is still running. Both worker modes.
+    [TimedTheory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task GetWarpStatus_CancelledHandlerStillRunning_StillCountsIt(bool useDispatcher)
+    {
+        var barrier = new BarrierSignal();
+        await using var server = await StartAsync(barrier, useDispatcher);
+        var publisher = server.CreatePublisher();
+        var jobId = await publisher.Enqueue(new CancelledThenPinnedRequest());
+        await publisher.SaveChangesAsync(Ct);
+        DashboardStatistics status;
+        try
+        {
+            (await barrier.Running.WaitAsync(TimeSpan.FromSeconds(5), Ct)).ShouldBeTrue("the handler never started");
+            await server.CreateCommandService().CancelJob(jobId);
+
+            // Released again once the handler has seen its token cancelled, which the monitor does after it has
+            // stopped watching the job; the handler then waits, still running.
+            (await barrier.Running.WaitAsync(TimeSpan.FromSeconds(5), Ct)).ShouldBeTrue("the handler was never cancelled");
+            await server.RunHeartbeatOnceAsync(Ct);
+
+            status = await new DashboardStatsService<TestContext>(server.CreateContext(), TimeProvider.System).GetWarpStatus();
+        }
+        finally
+        {
+            barrier.CanFinish.Release();
+        }
+
+        status.RunningJobs.ShouldBe(1);
+        await server.WaitForJobState(jobId, State.Failed);
+    }
+
     [TimedFact]
     public async Task StopAsync_ServerThatReportedItsRunningJobs_RemovesTheGaugeWithTheServer()
     {
@@ -82,14 +117,14 @@ public abstract class RunningJobCountIntegrationTestsBase : IntegrationTestBase
         (await CountGaugesAsync()).ShouldBe(0);
     }
 
-    private Task<WarpTestServer> StartAsync(BarrierSignal barrier) =>
+    private Task<WarpTestServer> StartAsync(BarrierSignal barrier, bool useDispatcher = true) =>
         WarpTestServer.StartAsync(
             Fixture,
             config =>
             {
-                config.UseDispatcher = true;
+                config.UseDispatcher = useDispatcher;
                 config.WorkerCount = 1;
-                config.PrefetchCount = 1;
+                config.PrefetchCount = useDispatcher ? 1 : null;
                 config.HealthCheckInterval = null;
             },
             services => services.AddSingleton(barrier));
