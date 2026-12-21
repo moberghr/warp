@@ -121,7 +121,12 @@ internal static class JobAttempt
             return;
         }
 
-        var jobHandlerType = JobDispatcher.DiscoverJobHandler(messageType, provider) ?? throw new WarpException($"No handler registered for {messageType.Name}");
+        // The host's cache builds a handler only to learn its type the first time a job type runs; a provider without
+        // a server (a worker built on its own, as tests do) learns it on every attempt, as before the cache.
+        var handlerTypes = provider.GetService<JobHandlerTypes>();
+        var jobHandlerType = (handlerTypes != null
+            ? handlerTypes.Resolve(messageType, provider)
+            : JobDispatcher.DiscoverJobHandler(messageType, provider)) ?? throw new WarpException($"No handler registered for {messageType.Name}");
         job.HandlerType = jobHandlerType.AssemblyQualifiedName;
         jobContext.HandlerType = jobHandlerType;
         await JobDispatcher.ExecuteJobHandler(payload, messageType, jobHandlerType, provider, cancellationToken);
