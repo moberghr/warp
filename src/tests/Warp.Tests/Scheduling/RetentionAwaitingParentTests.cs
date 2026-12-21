@@ -131,6 +131,31 @@ public abstract class RetentionAwaitingParentTestsBase : IAsyncLifetime
     }
 
     [TimedFact]
+    public async Task RunCleanup_OldestExpiredRowsHeldByARunningBatch_SkipsThemAndDeletesTheRestInOneRun()
+    {
+        var ct = Xunit.TestContext.Current.CancellationToken;
+        var ctx = _fixture.CreateContext();
+        var batchId = Guid.NewGuid();
+        ctx.Set<Job>().Add(Parent(batchId, JobKind.Batch, 3));
+        var held = new[] { Child(batchId, State.Completed, -20), Child(batchId, State.Completed, -10) };
+        ctx.Set<Job>().AddRange(held);
+        ctx.Set<Job>().Add(Child(batchId, State.Processing, null));
+        ctx.Set<Job>().AddRange(Standalone(-3), Standalone(-2), Standalone(-1));
+        await ctx.SaveChangesAsync(ct);
+
+        // One row a batch: the run goes on past the two held rows, batch after batch, until nothing expired is left.
+        var deleted = await Warp.Tests.Helpers.TestTasks.CreateExpirationCleanup(_fixture.CreateContext(), TimeProvider.System, batchSize: 1)
+            .RunCleanupAsync(CancellationToken.None);
+
+        deleted.ShouldBe(3);
+        var remaining = await _fixture.CreateContext().Set<Job>()
+            .Where(x => x.ExpireAt != null)
+            .Select(x => x.Id)
+            .ToListAsync(ct);
+        remaining.ShouldBe(held.Select(x => x.Id), ignoreOrder: true, "the age pass keeps the held children and deletes every other expired row in one run");
+    }
+
+    [TimedFact]
     public async Task RunOrchestration_CountTrimRanBeforeThePass_EndsTheBatchAndReleasesItsContinuation()
     {
         var ct = Xunit.TestContext.Current.CancellationToken;
