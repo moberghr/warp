@@ -455,7 +455,7 @@ const CAPABILITIES = [
     items: [
       ["Transactional outbox", "/docs/features/outbox-pattern"],
       ["Recurring jobs", "/docs/features/recurring-jobs"],
-      ["Batches and continuations", "/docs/patterns/jobs#batches"],
+      ["Batches and continuations", "/docs/features/batches-and-continuations"],
       [
         "Queues and worker groups",
         "/docs/operations/configuration#worker-groups",

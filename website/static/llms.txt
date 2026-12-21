@@ -28,6 +28,7 @@ Facts an agent should get right:
 - [Outbox Pattern](https://moberghr.github.io/warp/docs/features/outbox-pattern.md): Transactional outbox: a job is saved in the same transaction as your business data; staging many jobs in one save and saving them in chunks
 - [Recurring Jobs](https://moberghr.github.io/warp/docs/features/recurring-jobs.md): Cron-based scheduling, deduplication, execution history
 - [Sagas](https://moberghr.github.io/warp/docs/features/sagas.md): Correlated stateful workflows, [Correlate] / [StartsSaga], delete-on-completion
+- [Batches and Continuations](https://moberghr.github.io/warp/docs/features/batches-and-continuations.md): Run a job or a batch after another finishes: N jobs then one, stages in order, ContinuationOptions
 - [Background Services](https://moberghr.github.io/warp/docs/features/background-services.md): WarpBackgroundService supervisor loops, PerServer / Singleton lease scope
 - [Job Metadata](https://moberghr.github.io/warp/docs/features/metadata.md): Key-value metadata, publish pipeline behaviors, IJobContext
 - [Job Cancellation](https://moberghr.github.io/warp/docs/features/cancellation.md): Graceful CancellationMode, handler CancellationToken, transitive batch cancel
