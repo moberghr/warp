@@ -163,27 +163,31 @@ internal sealed class UnhandledJobTypeCheck
         }
     }
 
-    // A job that changes state between two reads is seen twice: counted once, where it was read first. Each read's
-    // bound flag stays with the rows that read returned. Jobs are kept on the drained queues, messages on any.
+    // A job that changes state between two reads is seen twice: counted once, where it was read first. A type is a
+    // lower bound when ANY read that returned one of its jobs was full, the duplicate's read included: more jobs of it
+    // may lie beyond that read's bound. Jobs are kept on the drained queues, messages on any.
     internal static List<StoredJobType> Tally(IEnumerable<StateRead> reads, IReadOnlyCollection<string> queues)
     {
         var drained = queues.ToHashSet(StringComparer.Ordinal);
         var seen = new HashSet<Guid>();
-
-        return [.. reads
+        var observed = reads
             .SelectMany(read => read.Rows
-                .Where(x => seen.Add(x.Id))
                 .Where(x => read.Kind == JobKind.Message || drained.Contains(x.Queue))
-                .GroupBy(x => (x.Type, x.HandlerType))
-                .Select(x =>
-                    new StoredJobType
-                    {
-                        Kind = read.Kind,
-                        Type = x.Key.Type,
-                        HandlerType = x.Key.HandlerType,
-                        Count = x.Count(),
-                        AtLeast = read.AtLeast,
-                    })),
+                .Select(x => (read.Kind, Row: x, read.AtLeast, First: seen.Add(x.Id))))
+            .ToList();
+
+        return [.. observed
+            .GroupBy(x => (x.Kind, x.Row.Type, x.Row.HandlerType))
+            .Where(x => x.Any(y => y.First))
+            .Select(x =>
+                new StoredJobType
+                {
+                    Kind = x.Key.Kind,
+                    Type = x.Key.Type,
+                    HandlerType = x.Key.HandlerType,
+                    Count = x.Count(y => y.First),
+                    AtLeast = x.Any(y => y.AtLeast),
+                }),
         ];
     }
 
