@@ -12,6 +12,7 @@ import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { RelativeTime } from '@/components/RelativeTime';
 import { shortType, formatDateTimeExact, shortId, formatMs, kindLabel } from '@/utils/format';
 import { addonChips } from '@/lib/addonChips';
+import { errorMessage } from '@/lib/apiError';
 import { LoadingState, ErrorState } from '@/components/PageState';
 import { useRealtimeRefetch } from '@/hooks/useRealtimeRefetch';
 import { useLivePoll } from '@/hooks/useLivePoll';
@@ -614,7 +615,7 @@ export default function DetailPage() {
                     : null;
           action
             ?.then(refresh)
-            .catch((err: unknown) => toast.error(err instanceof Error ? err.message : 'The action failed'));
+            .catch((err: unknown) => toast.error(errorMessage(err, 'The action failed')));
           setPending(null);
         }}
       />

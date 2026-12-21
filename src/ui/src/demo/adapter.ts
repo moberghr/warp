@@ -153,7 +153,8 @@ export function createDemoAdapter(isLoginMode: boolean) {
 
     // All POST/DELETE routes return success
     if (method === 'post') {
-      if (url.includes('/bulk/')) {
+      // The bulk calls and requeueing every failed job of a type answer with what they did (BulkResult).
+      if (url.includes('/bulk/') || url.startsWith('/jobs/failed/requeue-by-type')) {
         return resolve({ succeeded: 5, skipped: 0 }, config);
       }
 

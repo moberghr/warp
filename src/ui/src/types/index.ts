@@ -256,6 +256,13 @@ export interface RecurringJobModel {
   lastState: State | null;
   // lastState came from the stamp: the outcome is known, but there is no job detail page to open.
   lastRunCleanedUp: boolean;
+  // The time zone id the cron is read in; null is UTC.
+  timeZone: string | null;
+  // No occurrence after this instant runs. With maxRuns, what ends the definition by itself.
+  endAt: string | null;
+  maxRuns: number | null;
+  // Scheduled runs so far; manual triggers and skipped occurrences are not counted.
+  runCount: number;
 }
 
 export interface RecurringJobDetailModel extends RecurringJobModel {

@@ -6,9 +6,9 @@ sidebar_position: 6
 
 ## Unreleased
 
-**One migration, on SQL Server only: the job table's parent index is recreated to carry `Kind`. Nothing else in this release needs a migration, and no configuration is required; a few behaviour changes are listed under [Upgrading from 10.1](#upgrading-from-101) with what to do.** A continuation scheduled for later **waits for its time** after its parent releases it. Scheduled activation **works in batches** of `ServerTaskBatchSize`. Captured headers of adapter and endpoint calls are **hidden by name part**, as webhook reads already were. Both worker modes and stale recovery **end a job the same way**. Long finished lists in the dashboard are **ordered by creation time**. What 11.0 removes is **marked obsolete**, and [Preparing for 11.0](./operations/upgrading-to-11.md) lists it.
+**One migration: on every database four additive columns on the recurring-job table, and on SQL Server also the job table's parent index, recreated to carry `Kind`. No configuration is required; a few behaviour changes are listed under [Upgrading from 10.1](#upgrading-from-101) with what to do.** Recurring jobs take **a time zone and an end** (a date or a run count), and **no longer catch up after downtime**. A continuation scheduled for later **waits for its time** after its parent releases it. Scheduled activation **works in batches** of `ServerTaskBatchSize`. Captured headers of adapter and endpoint calls are **hidden by name part**, as webhook reads already were. Both worker modes and stale recovery **end a job the same way**. Long finished lists in the dashboard are **ordered by creation time**. What 11.0 removes is **marked obsolete**, and [Preparing for 11.0](./operations/upgrading-to-11.md) lists it.
 
-**About the migration.** Nothing fails without it: the dashboard's batch list stays slow on a large table until it is applied. PostgreSQL and SQLite need no migration (EF generates an empty one). Two indexes for large installations are [documented as optional](./operations/optional-indexes.md) and are not part of the migration.
+**About the migration.** The recurring-job columns are read by every process that registers or schedules a recurring job, so apply the migration before any process of this release starts. The SQL Server index part fails nothing when missing: the dashboard's batch list stays slow on a large table until it is applied. Two indexes for large installations are [documented as optional](./operations/optional-indexes.md) and are not part of the migration.
 
 ### Dashboard: large-table reads
 
@@ -23,8 +23,9 @@ The figures below were measured once, on a lab database of 1.1 million jobs (one
 
 Generate it with `dotnet ef migrations add <Name>`.
 
+- **Every database:** four columns added to the recurring-job table: `TimeZoneId` (nullable text, up to 100 characters), `EndAt` (nullable time), `MaxRuns` (nullable integer) and `RunCount` (integer, default `0`). Existing definitions read as UTC with no end.
 - **SQL Server:** two operations on the job table's parent index (`ParentJobId`, `CurrentState`): `DropIndex`, then `CreateIndex` under the same name, still filtered on `ParentJobId IS NOT NULL`, now with `INCLUDE (Kind)` (the `SqlServer:Include` annotation). Measured: the index 9% larger; log written per job within run-to-run noise (about 1.5% more, inside the spread of the runs).
-- **PostgreSQL and SQLite:** an empty migration. Their model snapshot gains a `SqlServer:Include` annotation on the parent index, which their providers ignore.
+- **PostgreSQL and SQLite:** the index part is empty. Their model snapshot gains a `SqlServer:Include` annotation on the parent index, which their providers ignore.
 
 **On a large job table, rebuild it without blocking writes.** EF runs both operations inside the migration's transaction, so the job table stays locked from the drop until the build commits, and the batch reads have no index in between. Either apply the migration in a quiet window, or replace the two operations in the generated migration with:
 
@@ -43,7 +44,7 @@ CREATE INDEX [IX_Job_ParentJobId_CurrentState] ON [warp].[Job] ([ParentJobId], [
 
 `ONLINE = ON` needs Enterprise or Developer edition, Azure SQL Database or Managed Instance. On other editions remove it (`WITH (DROP_EXISTING = ON)`) and run the statement in a quiet window: writes to the job table wait for the build.
 
-Then keep the generated migration (so the model snapshot matches) with its `Up` emptied, or mark it applied. The build is one command under the migration's command timeout (30 seconds by default): raise it for the run on a large table. A filtered index needs `QUOTED_IDENTIFIER ON` (see the 8.0 upgrade).
+Then keep the generated migration (so the model snapshot matches), but remove from its `Up` only the parent index's two operations (`DropIndex` and `CreateIndex`), and apply it: the four `AddColumn` operations on the recurring-job table must still run, since every process that registers or schedules a recurring job reads those columns. Do not empty `Up` or mark the migration applied. The index build is one command under the migration's command timeout (30 seconds by default): raise it for the run on a large table. A filtered index needs `QUOTED_IDENTIFIER ON` (see the 8.0 upgrade).
 
 ### Optional indexes
 
@@ -59,6 +60,21 @@ Two indexes help some large installations and cost every installation that has t
 - `BatchPublisherExtensions.StartNew` / `ContinueBatchWith`: the `IBatchPublisher` methods for any sequence of jobs (an array, a LINQ query), so a batch no longer needs a `ToList()` first. The sequence is enumerated once. `IBatchPublisher` itself is unchanged, and a call with a `List<T>` binds to it as before. See [Batches and continuations](./features/batches-and-continuations.md#batches).
 - `IWarpJobRunner` and `JobRunOutcome` (`Warp.Worker.Testing`): run one waiting job from an application's test, through the real worker and pipeline, and get the state its attempt left it in. Registered by `AddWarpServer`; used with `RemoveWarpHostedServices()`; works on SQLite with no container. See [Tests that run one job](./operations/testing-apps.md#tests-that-run-one-job-iwarpjobrunner).
 - Documented and now covered by tests on every provider: a batch can continue a **message**, and runs once every handler job of its fan-out has ended. See [When a message's handlers are done](./features/batches-and-continuations.md#when-a-messages-handlers-are-done).
+
+### Recurring jobs: time zone, end, no catch-up
+
+A new `AddOrUpdateRecurringJob` overload takes `RecurringJobOptions`; the three-argument one is unchanged. See [Recurring Jobs](./features/recurring-jobs.md#time-zone-and-an-end).
+
+- **`TimeZone`:** the cron is read in that zone instead of UTC. A time in the hour skipped when the clocks go forward runs at the end of the gap; a time in the hour repeated when they go back runs once.
+- **One run at a time.** A recurring job never has two runs alive (`Enqueued`, `Scheduled` or `Processing`). The scheduler now also waits for a run in `Scheduled` (a delayed retry or a limit) and checks every run of the definition, not only the newest; a manual trigger while a run is alive is refused (`RecurringJobRunInProgressException`; the dashboard API answers 409 with the reason), and so is a requeue of one of its runs while another is alive (a bulk requeue skips it and counts it as skipped). A run waiting for a delayed retry holds the job, so occurrences that pass the on-time window meanwhile are skipped.
+- **Missed runs do not run** (one behaviour, no option). An occurrence the scheduler finds more than twice `RecurringJobSchedulerInterval` late, and never less than one minute, is skipped: one Skipped history entry and one Warning (the recurring job's name and how many runs) stand for the skipped runs of a pass, and the definition runs at its next occurrence. That covers a restart whose first scheduler pass comes later than that, an outage, and an occurrence held back that long behind its still-running previous run. An occurrence picked up on the scheduler's normal cadence, or after the lease moved to another server, still runs. See [After downtime](./features/recurring-jobs.md#after-downtime).
+- **At most one run per scheduler pass.** A cron tighter than `RecurringJobSchedulerInterval` (every 5 seconds under the default 15-second pass, say) runs at that interval; the occurrences between passes are not recorded or reported as skipped.
+- **`EndAt` and `MaxRuns`:** after the last occurrence before `EndAt`, or after `MaxRuns` scheduled runs, the definition stops by itself: its next execution is cleared. Manual triggers still run it and do not count.
+- **Re-registering keeps the schedule's state.** With the same cron and time zone, a pending occurrence stays as it is, so a restart just after a due time still runs it if the first scheduler pass is on time; and the run count is kept, so a definition that reached `MaxRuns` stays ended.
+- **`RecurringJobModel`** reports `TimeZone`, `EndAt`, `MaxRuns` and `RunCount`. The list shows ended definitions last on every database.
+- **The recurring scheduler does not wait for a timer-task slot**: a pass held behind two long server tasks no longer finds occurrences late.
+- **Requeueing a continuation no longer reopens the job it hangs off.** Requeueing a failed continuation (single, bulk or all failed of a type) set its finished parent job back to `Processing`, and nothing ever ended it: it stayed `Processing` with no expiry, and for a run of a recurring job it held its definition for good. A message or batch parent is still reopened, as before; the Orchestrator ends it again.
+- **Dashboard:** the schedule's reading names the zone when it is not UTC; the detail page shows the time zone, the end and the run count; an ended definition reads **Ended**, with the reason.
 
 ### Scheduling
 
@@ -104,7 +120,7 @@ No behaviour changes: the members and types that 11.0 removes or makes internal 
 
 ### Upgrading from 10.1
 
-Apply the [SQL Server migration](#migration-next-release); nothing else needs one. Then check these:
+Apply the [migration](#migration-next-release) before any process of this release starts. Then check these:
 
 1. **`ServerTaskBatchSize` below 1** now stops `AddWarpServer` at startup. Set it to 1 or more, or remove it for the default.
 2. **A provider of your own** implementing `IWarpSqlQueries<TContext>` adds the `limit` parameter to `ActivateScheduledJobsAsync`.
@@ -113,6 +129,10 @@ Apply the [SQL Server migration](#migration-next-release); nothing else needs on
 5. **Code that reads the deploy verdict's reason text** sees the new duration format; read the numeric fields instead of parsing the text.
 6. **Log filters or alerts on failed attempts** see one Warning in both worker modes, without the stack trace.
 7. **A build that treats warnings as errors** stops at the new `[Obsolete]` warnings where it uses one of those members. Move to the replacement named in the warning, or suppress `CS0618` for those lines until you do.
+8. **A recurring job no longer catches up after downtime.** A recurring job that was not registered again at startup used to run once, when a server came back, for the occurrences it missed; it now waits for its next time. This applies to existing definitions, and there is no option to bring the catch-up back. An occurrence found up to twice `RecurringJobSchedulerInterval` late, and never less than one minute, still runs; a single-server deploy that brings the first scheduler pass later than that past a daily job's time means it does not run that day. A recurring job that must run after an outage can check what it missed when it next runs.
+9. **Triggering a recurring job while a run of it is alive is refused.** `IRecurringJobService.TriggerRecurringJob` throws `RecurringJobRunInProgressException` and creates no job, and `POST {prefix}/api/recurring/{id}/trigger` answers **409** with the reason instead of 200. Code that triggers on a timer of its own catches the exception, and a client of the API handles the 409. A run waiting for a delayed retry now also holds the definition, so the scheduler starts no next run until it ends.
+10. **Recurring jobs with a time zone, an end date or a run limit wait for every server.** During a rolling upgrade a server still on the earlier version can take the recurring scheduler, and it does not know `TimeZone`, `EndAt` or `MaxRuns` (nor the one-run-at-a-time check): it would compute such a definition's next run in UTC and keep running it past its end. Register definitions with `RecurringJobOptions` only once every server runs this release. The rest of this release's recurring-job behaviour needs every server on it too, with or without options: a server on the earlier version that takes the scheduler still catches up after downtime and starts a run while the previous one waits in `Scheduled`, so missed runs are skipped and one run at a time holds only once every server that can run the scheduler is upgraded. An implementation of `IRecurringJobPublisher` needs no change: the new overload has a default body.
+11. **Requeueing a run of a recurring job while another run of it is alive is refused.** `IJobCommandService.RequeueJob` throws `RecurringJobRunInProgressException` and leaves the job as it was, and `POST {prefix}/api/jobs/{jobId}/requeue` answers **409** with the reason instead of 200. `BulkRequeueJobs` and `RequeueFailedJobsByType` skip such runs and count them in `Skipped` (they never leave two runs of one recurring job alive at once), so a bulk result can report skipped jobs that are still `Failed`. A client of the API handles the 409. During a rolling upgrade a dashboard process still on the earlier version requeues without the check.
 
 ## 10.1.0
 

@@ -2,7 +2,7 @@ namespace Warp.Core;
 
 /// <summary>
 /// Canonicalizes the recurring-job name — the identity every public API keys on
-/// (<see cref="IRecurringJobPublisher.AddOrUpdateRecurringJob{T}"/> registers by it,
+/// (<see cref="IRecurringJobPublisher.AddOrUpdateRecurringJob{T}(T, string, string, RecurringJobOptions)"/> registers by it,
 /// <see cref="Warp.Core.Services.IRecurringJobService"/> triggers/enables/deletes by it, and the
 /// dashboard addresses a definition by its URL-safe encoding).
 /// </summary>

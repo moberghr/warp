@@ -27,9 +27,9 @@ await recurringPublisher.AddOrUpdateRecurringJob(
 
 ## How It Works
 
-1. **Registration**: `AddOrUpdateRecurringJob` stores the cron expression, message payload, and type. Sets `NextExecution` to the next cron occurrence.
-2. **Scheduling**: `RecurringJobScheduler` polls every 15 seconds. When `NextExecution <= now`, it creates a job with `ScheduleTime = now` (ready for immediate execution) and updates `NextExecution` to the next cron occurrence.
-3. **Deduplication**: Before creating a new job, the scheduler checks the most recent `RecurringJobLog` entry. If that job is still `Enqueued` or `Processing`, it skips — no duplicate jobs.
+1. **Registration**: `AddOrUpdateRecurringJob` stores the cron expression, message payload, type and [options](#time-zone-and-an-end). Sets `NextExecution` to the next cron occurrence.
+2. **Scheduling**: `RecurringJobScheduler` polls every 15 seconds. When `NextExecution <= now`, it creates a job with `ScheduleTime = now` (ready for immediate execution) and updates `NextExecution` to the next cron occurrence. An occurrence it finds too late does not run: see [After downtime](#after-downtime).
+3. **One run at a time**: Before creating a new job, the scheduler checks every run of the definition. If one is still `Enqueued`, `Scheduled` (waiting for a delayed retry or a limit) or `Processing`, it waits — no second run. An occurrence held back longer than the on-time window is skipped (see [One run at a time](#one-run-at-a-time)).
 4. **Execution**: The created job is a regular job. Workers pick it up, execute the handler, and it follows the normal lifecycle. Once the scheduler's transaction commits, it fires a `JobEnqueued` wake — the in-process signal that shortcuts an idle worker's polling backoff, plus the cross-process push notification when `UseDatabasePush()` is enabled — so a firing is claimed promptly instead of waiting out the backoff.
 
 ### Stages that depend on each other
@@ -87,11 +87,81 @@ Standard 5-part cron (minute, hour, day, month, weekday) and 6-part with seconds
 0 */5 * * * *   Every 5 minutes, on the minute
 ```
 
+## Time zone and an end
+
+Pass `RecurringJobOptions` as the last argument. Every member is optional; without options a definition reads its cron in UTC and never ends.
+
+:::caution[Rolling upgrades]
+A server on a version before these options can still take the recurring scheduler during a rolling upgrade, and it does not know the time zone, the end date or the run limit: it computes the next run in UTC and keeps running past the end. Register definitions that use `RecurringJobOptions` only once every server runs the new version.
+:::
+
+```csharp
+await recurringPublisher.AddOrUpdateRecurringJob(
+    new SendDailyReport(),
+    name: "daily-report",
+    cron: "0 9 * * 1-5",
+    new RecurringJobOptions
+    {
+        TimeZone = TimeZoneInfo.FindSystemTimeZoneById("Europe/Zagreb"),
+        EndAt = new DateTimeOffset(2027, 6, 30, 0, 0, 0, TimeSpan.FromHours(2)),
+    });
+```
+
+The dashboard API's `RecurringJobModel` reports them as `TimeZone`, `EndAt`, `MaxRuns` and `RunCount`. `NextExecution`, `LastExecution` and `EndAt` are always stored and reported in UTC.
+
+On the dashboard, the schedule's plain-English reading names the zone when it is not UTC (`At 09:00 AM (Europe/Zagreb)`); next and last execution are shown as before. On the list, hovering the schedule also shows the end. The detail page lists the time zone, the end and the scheduled runs so far (`3 of 10` with a run limit). A definition that has ended reads **Ended** in place of its status and its next execution, with the reason (`Ended after 3 of 3 runs`) on hover and on the detail page.
+
+### Time zone
+
+`TimeZone` reads the cron in that zone: `0 9 * * *` in `Europe/Zagreb` runs at 09:00 Zagreb time, which is 08:00 UTC in winter and 07:00 UTC in summer. The zone must be a system time zone, because the scheduler finds it again by its id; registration refuses one it cannot find (`ArgumentException`). A server that cannot find the zone (one on another operating system without it) logs an error and leaves the definition due for a server that can.
+
+Daylight-saving changes:
+
+| Change | What runs |
+|---|---|
+| Clocks go forward (02:00 → 03:00): `30 2 * * *` names a time that does not exist that day | It runs at the end of the gap, 03:00 |
+| Clocks go back (03:00 → 02:00): `30 2 * * *` names a time that happens twice | It runs once, at the first 02:30 |
+| Clocks go back, and the hour field is `*` or a step (`*/15 * * * *`) | It runs in both copies of the repeated hour, as the clock shows them |
+
+### An end
+
+- **`EndAt`**: no occurrence after this instant runs; one exactly at it does.
+- **`MaxRuns`**: the number of scheduled runs the definition makes. Manual triggers and skipped occurrences (disabled, or missed) do not count; `RunCount` holds the count so far.
+
+When the next occurrence lies past `EndAt`, or `RunCount` reaches `MaxRuns`, the definition stops by itself: `NextExecution` is cleared and the scheduler no longer visits it. The definition and its history stay; delete it when you no longer need them. A manual trigger still runs an ended definition. Registering it again keeps its `RunCount`, so an application that registers on every start does not start it over; raise `MaxRuns` or move `EndAt` to let it run again.
+
+
+## After downtime
+
+An occurrence runs only when the scheduler finds it on time: at most twice `RecurringJobSchedulerInterval` late, and never less than one minute (one minute with the default 15-second interval). That margin covers the scheduler's own cadence, a pass that starts late, and the scheduling lease moving to another server when one stops, so with a server up a run is not lost to the scheduler's timing. It is still skipped when an earlier run of the job is alive past the margin, or when a pass is delayed past it (a long stall of the server or the database). Anything found later does not run, and there is no setting to change that:
+
+- **A restart or deploy across a due time.** When the first scheduler pass after the restart comes more than the margin past an occurrence, that run does not happen. A daily job due at 10:00 on a single server that is down from 09:59 to 10:02 does not run that day; the next run is tomorrow at 10:00. With several servers deployed one at a time, another server runs it on time (during an upgrade, one on the earlier version may: see the rolling-upgrade note under [Time zone and an end](#time-zone-and-an-end)).
+- **An outage.** None of the occurrences that fell due while no server ran is made up. If the scheduler is back within the margin of the newest one, that one runs; otherwise the definition runs at its next occurrence.
+- **A run held back by the previous one.** While the previous run is still `Enqueued`, `Scheduled` or `Processing`, the next occurrence waits. If the previous run ends within the margin, the waiting occurrence runs; if it is still alive past the margin, that occurrence is skipped too. Skipped occurrences are recorded, and a definition past its end ends, while the run is still alive.
+- **A schedule more frequent than the scheduler.** A recurring job runs at most once per scheduler pass, so a cron tighter than `RecurringJobSchedulerInterval` (every 5 seconds under the default 15-second pass, say) runs at that interval. When a pass finds several occurrences on time, it runs the oldest one and passes over the rest without recording or reporting them: they never run one behind another. Only occurrences older than the margin are skipped runs.
+
+The skipped occurrences of one scheduler pass leave one **Skipped** entry in the history, and the scheduler logs a Warning naming the recurring job and how many runs it skipped.
+
+The margin is worked out from each server's own `RecurringJobSchedulerInterval`, while the cluster runs the scheduler on the interval of the server that started last: keep the setting the same on every server.
+
+Registering the same definition again (as an application does on every start) keeps a pending occurrence when the cron and time zone are unchanged, so a restart just after a due time still runs it if the first pass is on time. Changing either computes the next occurrence again from now. A time zone with UTC's rules (`TimeZoneInfo.Utc`, say) is stored as the default is, so passing one is not a change.
 ## Policy attributes on recurring job types
 
 Recurring firings are staged directly by the scheduler — they never pass through the publish pipeline — but contract-declared policy is resolved at execution, so `[Mutex]`, `[Semaphore]`, `[RateLimit]`, `[Timeout(Scope = PerAttempt)]`, `[Retry]` and `[CircuitBreaker]` on the job type all apply to firings. A recurring job is the most likely thing you want to mutex: with `[Mutex]` on the type, a firing that starts while the previous one is still running is skipped (`Deleted`) or requeued per the configured `ConcurrencyMode`.
 
 One exception: `[Timeout(Scope = Total)]` measures from enqueue and needs a publish-time deadline, which this path cannot produce — the attribute is refused on recurring firings (Warp logs a one-time warning), and the firing then behaves as if unattributed: a configured `PerAttempt` global default still applies to it. Use `Scope = PerAttempt`.
+
+## One run at a time
+
+A recurring job never has two runs alive at once: a run is alive while its job is `Enqueued`, `Scheduled` or `Processing`. The scheduler starts no run while one is alive, a [manual trigger](#manual-trigger) is refused, and so is a requeue of one of its runs from the dashboard (see [Requeueing a run](#requeueing-a-run)). A run waiting for a delayed retry holds the job too, so occurrences that pass the on-time window meanwhile are skipped. Two servers, two triggers, or a trigger and a requeue, that start a run at the same moment cannot both succeed: each start saves the definition with the version it read, and the later save fails.
+
+### Requeueing a run
+
+A job a recurring job created (by the scheduler or a trigger) is one of its runs, and requeueing it starts that run again. While another run of the same recurring job is alive, the requeue is refused and the job stays as it was: `IJobCommandService.RequeueJob` throws `RecurringJobRunInProgressException`, and the dashboard API answers **409** with the reason (`A run of this recurring job is still in progress.`), which the dashboard shows as its error. Requeueing the alive run itself (a run waiting in `Scheduled`) is allowed: it starts no second run.
+
+A bulk requeue (`BulkRequeueJobs`, and **Requeue all failed** of a type) is not refused as a whole: it skips such runs and counts them in the result's `Skipped`, and requeues the rest. It never leaves two runs of one recurring job alive at once: of several runs of one recurring job, it requeues one and skips the others while that one is alive. A job that is not a run of a recurring job is requeued as before; telling them apart costs one indexed read per 500 jobs.
+
+The run is found through its history entry. A run whose entry the history cleanup removed (it keeps the newest 100 per recurring job) is requeued like any job.
 
 ## Manual Trigger
 
@@ -103,6 +173,8 @@ await svc.TriggerRecurringJob("session-cleanup");
 ```
 
 The definition's cron schedule is untouched: the trigger stages one extra job with `ScheduleTime = now`, writes its `RecurringJobLog` entry, and fires the `JobEnqueued` wake, so a worker claims it without waiting out its polling backoff. `NextExecution` still points at the next natural cron occurrence, and the stored `LastExecution` stays at the last occurrence the scheduler fired. The triggered run is still the definition's last run: the dashboard's **Last Execution** and **Last Result** show it (see [Execution History](#execution-history)). The job's own log says how it started: its `Created` entry reads `Job {id} was created by a manual trigger of recurring job {n}`.
+
+While a run of the definition is still alive, a trigger is refused and creates no job: `TriggerRecurringJob` throws `RecurringJobRunInProgressException`, and the dashboard API answers **409** with the reason (`A run of this recurring job is still in progress.`), which the page shows as its error. See [One run at a time](#one-run-at-a-time).
 
 An explicit trigger deliberately **ignores `DisabledAt`** — it is an operator override, so a disabled definition still produces a real job (see [Behavior](#behavior)).
 
@@ -147,6 +219,8 @@ The scheduler's entry in the server-task history counts the two outcomes separat
 | Disable | Scheduler creates "Skipped" log entries instead of jobs; `LastExecution` stops advancing and the dashboard shows `—` for next execution |
 | Enable | Next cron tick creates a real job as normal |
 | Manual Trigger while disabled | Creates a real job — explicit trigger ignores disabled state. It becomes the definition's last run on the dashboard |
+| Manual Trigger while a run is alive | Refused (409 on the dashboard API), no job created |
+| Requeue of a run while another run is alive | Refused (409 on the dashboard API), the job stays as it was; a bulk requeue skips it |
 | `AddOrUpdateRecurringJob` while disabled | Updates the definition (cron, payload) but does not change disabled state |
 
 ### Execution History
@@ -155,7 +229,7 @@ Skipped executions appear in the dashboard history with an orange **Skipped** ba
 
 ## Updating a Recurring Job
 
-Call `AddOrUpdateRecurringJob` again with the same name. The cron expression, payload, and type are updated. `NextExecution` is recalculated.
+Call `AddOrUpdateRecurringJob` again with the same name. The cron expression, payload, type and options are updated. `NextExecution` is recalculated when the cron or the time zone changed; otherwise a pending occurrence is kept, and the scheduler runs or skips it as [After downtime](#after-downtime) says. `RunCount` is kept either way.
 
 ```csharp
 // Change from hourly to every 30 minutes
@@ -172,3 +246,5 @@ await recurringJobService.DeleteRecurringJob("session-cleanup");
 ```
 
 Or use the delete button on the dashboard.
+
+Deleting a recurring job does not stop a run of it that is already alive, and a recurring job registered again under the same name is a new one that does not know that run, so its first run can start beside it.

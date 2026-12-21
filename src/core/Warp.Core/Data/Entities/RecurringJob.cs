@@ -27,6 +27,18 @@ public class RecurringJob : IConcurrencyToken
 
     public DateTime? DisabledAt { get; set; }
 
+    // The system time zone id the cron expression is read in; null reads it in UTC.
+    public string? TimeZoneId { get; set; }
+
+    // No occurrence after this instant (UTC) fires.
+    public DateTime? EndAt { get; set; }
+
+    public int? MaxRuns { get; set; }
+
+    // Scheduled runs made so far (manual triggers and skips excluded). Kept across re-registration,
+    // so an app that registers on every start does not restart a definition that already ended.
+    public int RunCount { get; set; }
+
     [ConcurrencyCheck]
     public Guid Version { get; set; }
 }
