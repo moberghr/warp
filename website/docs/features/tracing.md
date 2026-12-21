@@ -109,6 +109,8 @@ Trace context is automatically propagated:
 - When a message is routed to multiple handlers, all child jobs inherit the publisher's span
 - Batch children inherit the same parent span
 
+For batches, continuations and running a step once a group of jobs has finished, see [Batches and continuations](/docs/features/batches-and-continuations).
+
 ### Log Correlation
 
 `AddWarpServer` automatically configures `ActivityTrackingOptions` so TraceId, SpanId, and ParentId appear in your log output:
