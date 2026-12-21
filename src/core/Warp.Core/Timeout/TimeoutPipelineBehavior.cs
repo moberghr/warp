@@ -3,6 +3,7 @@ using Microsoft.Extensions.Options;
 using Warp.Core.Enums;
 using Warp.Core.Handlers;
 using Warp.Core.Policies;
+using Warp.Core.RunAgain;
 
 namespace Warp.Core.Timeout;
 
@@ -112,9 +113,10 @@ internal sealed class TimeoutPipelineBehavior<TRequest, TResponse> : IPipelineBe
         using var cts = new CancellationTokenSource(delay, _timeProvider);
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, cts.Token);
 
+        TResponse response;
         try
         {
-            return await next(request, linked.Token);
+            response = await next(request, linked.Token);
         }
         catch (Exception exception) when (cts.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
         {
@@ -149,6 +151,53 @@ internal sealed class TimeoutPipelineBehavior<TRequest, TResponse> : IPipelineBe
 
             return default!;
         }
+
+        // A polling handler checks quickly and never looks at its token, so a Total deadline that only cancels the
+        // token would never stop it: past the deadline, a run that returned asking to run again ends as a timed-out
+        // run does. Whichever way the two behaviours are registered: inside this one the run-again outcome is already
+        // set, outside it the handler's request is still pending. PerAttempt is unchanged (each run has its budget).
+        if (effectiveScope == TimeoutScope.Total
+            && cts.IsCancellationRequested
+            && !cancellationToken.IsCancellationRequested
+            && TakeRunAgain())
+        {
+            var message = $"Timed out (deadline exceeded, {seconds}s total budget): not run again";
+            if (effectiveMode == TimeoutMode.Fail)
+            {
+                throw new TimeoutException(message);
+            }
+
+            _jobContext.Outcome = new JobOutcome
+            {
+                State = State.Deleted,
+                Reason = OutcomeReason.Timeout,
+                LogMessage = message,
+            };
+        }
+
+        return response;
+    }
+
+    // Takes back a run-again the handler asked for, set as an outcome or still pending; false when there is none.
+    private bool TakeRunAgain()
+    {
+        var taken = false;
+        if (_jobContext.Outcome is { Reason: OutcomeReason.RunAgain })
+        {
+            // The run-again behaviour counted this run again when it set the outcome; it will not happen.
+            var runAgain = _jobContext.GetMetadata<IRunAgainMetadata>();
+            runAgain.RunAgainCount = Math.Max(0, runAgain.RunAgainCount - 1);
+            _jobContext.Outcome = null;
+            taken = true;
+        }
+
+        if (_jobContext is JobContext { RunAgainDelay: not null } jobContext)
+        {
+            jobContext.RunAgainDelay = null;
+            taken = true;
+        }
+
+        return taken;
     }
 
     private void WarnOnce(ref int flag, string message)

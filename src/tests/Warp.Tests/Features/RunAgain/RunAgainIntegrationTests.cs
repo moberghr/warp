@@ -5,8 +5,11 @@ using Warp.Core.Data.Entities;
 using Warp.Core.Entities;
 using Warp.Core.Enums;
 using Warp.Core.Handlers;
+using Warp.Core.Helper;
 using Warp.Core.Logging;
+using Warp.Core.Retry;
 using Warp.Core.RunAgain;
+using Warp.Core.Timeout;
 using Warp.Tests.Fixtures;
 using Warp.Tests.Helpers;
 using Warp.Tests.TestData.Handlers;
@@ -141,10 +144,60 @@ public abstract class RunAgainIntegrationTestsBase : IntegrationTestBase
         runs[2].GetTagItem(WarpTelemetryAttributes.WarpJobStatus).ShouldBe("failed");
     }
 
+    [TimedTheory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task RunAgainIn_PastATotalDeleteDeadline_EndsDeletedAsTimedOut(bool useDispatcher)
+    {
+        // The handler never looks at its token; the deadline still stops it running again.
+        var (job, _, totals) = await RunAsync(useDispatcher, new RunAgainForeverRequest(), State.Deleted, TotalDeadline(TimeoutMode.Delete, -60));
+
+        Metadata(job).RunAgainCount.ShouldBe(0);
+        totals.GetValueOrDefault("stats:deleted-timeout").ShouldBe(1);
+        totals.ShouldNotContainKey("stats:requeued-run-again");
+    }
+
+    [TimedTheory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task RunAgainIn_PastATotalFailDeadline_EndsWithTheTimeoutFailure(bool useDispatcher)
+    {
+        var (job, _, totals) = await RunAsync(useDispatcher, new RunAgainForeverRequest(), State.Failed, TotalDeadline(TimeoutMode.Fail, -60));
+
+        Metadata(job).RunAgainCount.ShouldBe(0);
+        job.ExpireAt.ShouldBeNull();
+        totals.ShouldNotContainKey("stats:requeued-run-again");
+        totals.ShouldNotContainKey("stats:failed-run-again-limit");
+    }
+
+    [TimedTheory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task RunAgainIn_BeforeATotalDeadline_StillRunsAgain(bool useDispatcher)
+    {
+        // Runs again up to its limit of 2, as it does without a timeout.
+        var (job, _, totals) = await RunAsync(useDispatcher, new RunAgainForeverRequest(), State.Failed, TotalDeadline(TimeoutMode.Delete, 3600));
+
+        Metadata(job).RunAgainCount.ShouldBe(2);
+        totals.GetValueOrDefault("stats:requeued-run-again").ShouldBe(2);
+        totals.GetValueOrDefault("stats:failed-run-again-limit").ShouldBe(1);
+    }
+
+    private static JobParameters TotalDeadline(TimeoutMode mode, int secondsFromNow) =>
+        new JobParameters()
+            .Configure<ITimeoutMetadata>(x =>
+            {
+                x.TimeoutSeconds = 30;
+                x.TimeoutScope = TimeoutScope.Total;
+                x.TimeoutMode = mode;
+                x.TimeoutDeadlineUtc = DateTime.UtcNow.AddSeconds(secondsFromNow);
+            })
+            .Configure<IRetryMetadata>(x => x.MaxRetries = 0);
+
     private static IRunAgainMetadata Metadata(Job job) =>
         new JobContext { Metadata = MetadataSerializer.Deserialize(job.Metadata) }.GetMetadata<IRunAgainMetadata>();
 
-    private async Task<(Job Job, List<JobLog> Logs, Dictionary<string, long> Totals)> RunAsync<TRequest>(bool useDispatcher, TRequest request, State expected)
+    private async Task<(Job Job, List<JobLog> Logs, Dictionary<string, long> Totals)> RunAsync<TRequest>(bool useDispatcher, TRequest request, State expected, JobParameters? parameters = null)
         where TRequest : class, IJob
     {
         var ct = Xunit.TestContext.Current.CancellationToken;
@@ -154,7 +207,7 @@ public abstract class RunAgainIntegrationTestsBase : IntegrationTestBase
         await using (var server = await WarpTestServer.StartAsync(Fixture, cfg => cfg.UseDispatcher = useDispatcher))
         {
             var publisher = server.CreatePublisher();
-            jobId = await publisher.Enqueue(request);
+            jobId = parameters is null ? await publisher.Enqueue(request) : await publisher.Enqueue(request, parameters);
             await publisher.SaveChangesAsync(ct);
             await server.WaitForJobState(jobId, expected, timeout: TimeSpan.FromSeconds(8));
         }

@@ -181,15 +181,19 @@ public class CheckRenderHandler : IJobHandler<CheckRender>
   Like any failed job it is kept until someone deletes or requeues it. It is not counted as a circuit-breaker
   failure: a poll that never finished is not a failing dependency, and a run that asks to run again is a
   successful run for the breaker.
-  The limit is resolved at the job's first run and written onto the row (`IRunAgainMetadata.RunAgainMaxRuns`).
+  A `[RunAgainLimit]` value is resolved at the job's first run and written onto the row
+  (`IRunAgainMetadata.RunAgainMaxRuns`), so it stays fixed for that job. The `AddRunAgain` default is not written:
+  it is read at every run, so changing it also changes jobs that are already running again.
 - **The delay must be positive**; `RunAgainIn` throws `ArgumentOutOfRangeException` otherwise. Called twice in one
   run, the last delay wins. `RunAgainCount()` reads how many times the job has been run again.
 - **A throw wins.** If the handler throws after `RunAgainIn`, the request is dropped and retry decides as for any
   failure. An outcome another behaviour set (a timeout, a mutex) also wins over the request.
 - **Cancel and delete.** A job cancelled while it runs ends `Failed` as cancelled instead of running again; a deleted
   one ends `Deleted`.
-- **Timeout.** A `PerAttempt` timeout gives every run a fresh budget. A `Total` timeout keeps counting across runs: a
-  run that starts past the deadline is ended by the timeout.
+- **Timeout.** A `PerAttempt` timeout gives every run a fresh budget. A `Total` timeout keeps counting across runs,
+  and once its deadline has passed the job is not run again, even if the handler ignores its token and returns
+  after `RunAgainIn`: the run ends as a timed-out run does (`Delete` mode: `Deleted`; `Fail` mode: the timeout
+  failure, which retry sees as usual). This holds in either registration order of `AddTimeout` and `AddRunAgain`.
 - **Messages.** A routed message's handler job runs again with the same handler, and its message waits for it.
 - Without `opt.AddRunAgain()`, or outside a job run by a worker (an in-memory `Send`), `RunAgainIn` throws
   `InvalidOperationException` rather than letting the job complete as if nothing had been asked.
