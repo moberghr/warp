@@ -72,7 +72,8 @@ internal class RunAgainPipelineBehavior<TRequest, TResponse> : IPipelineBehavior
         var maxRuns = meta.RunAgainMaxRuns ?? _settings.DefaultMaxRuns;
         if (meta.RunAgainCount >= maxRuns)
         {
-            // A real, terminal failure: counted as one (the circuit breaker included), never auto-deleted.
+            // Terminal and never auto-deleted, but not a circuit-breaker failure: a poll that never finished says
+            // nothing about the dependency's health (the breaker only counts what the handler throws).
             _jobContext.Outcome = new JobOutcome
             {
                 State = State.Failed,

@@ -1,11 +1,14 @@
+using System.Diagnostics;
 using Microsoft.EntityFrameworkCore;
 using Shouldly;
 using Warp.Core.Data.Entities;
 using Warp.Core.Entities;
 using Warp.Core.Enums;
 using Warp.Core.Handlers;
+using Warp.Core.Logging;
 using Warp.Core.RunAgain;
 using Warp.Tests.Fixtures;
+using Warp.Tests.Helpers;
 using Warp.Tests.TestData.Handlers;
 
 namespace Warp.Tests.Features.RunAgain;
@@ -106,6 +109,36 @@ public abstract class RunAgainIntegrationTestsBase : IntegrationTestBase
         child.HandlerType.ShouldNotBeNull();
         child.HandlerType.ShouldContain(nameof(RunAgainOnceMessageHandler));
         Metadata(child).RunAgainCount.ShouldBe(1);
+    }
+
+    [TimedTheory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task RunAgainIn_PastItsLimit_OnlyTheFailedRunsSpanIsAnError(bool useDispatcher)
+    {
+        // A returned Failed outcome is a failure on the span too (JobAttempt, shared by both modes); the runs that
+        // asked to run again keep the status they had.
+        var ct = Xunit.TestContext.Current.CancellationToken;
+        using var harness = new ActivityListenerHarness();
+
+        await using var server = await WarpTestServer.StartAsync(Fixture, cfg => cfg.UseDispatcher = useDispatcher);
+        var publisher = server.CreatePublisher();
+        var jobId = await publisher.Enqueue(new RunAgainForeverRequest());
+        await publisher.SaveChangesAsync(ct);
+
+        var id = jobId.ToString();
+        bool OfJob(Activity x) => string.Equals(x.GetTagItem(WarpTelemetryAttributes.MessagingMessageId)?.ToString(), id, StringComparison.Ordinal);
+        var spans = await harness.WaitForAsync("process default", x => x.Count(OfJob) >= 3, ct);
+        var runs = spans
+            .Where(OfJob)
+            .OrderBy(x => x.StartTimeUtc)
+            .ToList();
+
+        runs.Count.ShouldBe(3);
+        runs[0].Status.ShouldBe(ActivityStatusCode.Unset);
+        runs[1].Status.ShouldBe(ActivityStatusCode.Unset);
+        runs[2].Status.ShouldBe(ActivityStatusCode.Error);
+        runs[2].GetTagItem(WarpTelemetryAttributes.WarpJobStatus).ShouldBe("failed");
     }
 
     private static IRunAgainMetadata Metadata(Job job) =>

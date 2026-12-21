@@ -156,8 +156,9 @@ public class CheckRenderHandler : IJobHandler<CheckRender>
         var status = await _client.GetStatus(job.RenderId, ct);
         if (status is RenderStatus.Pending)
         {
-            // Grow the delay yourself if you want: the count is 0 on the first run.
-            var minutes = Math.Min(2 << _context.RunAgainCount(), 30);
+            // Grow the delay yourself if you want: the count is 0 on the first run. The shift is
+            // capped so a high count cannot overflow into a zero or negative delay.
+            var minutes = Math.Min(2 << Math.Min(_context.RunAgainCount(), 4), 30);
             _context.RunAgainIn(TimeSpan.FromMinutes(minutes));
 
             return;
@@ -177,7 +178,9 @@ public class CheckRenderHandler : IJobHandler<CheckRender>
 - **The limit.** `[RunAgainLimit(n)]` on the job class or the handler (the handler's wins), else the default given to
   `AddRunAgain(defaultMaxRuns)`. The first run does not count: with `[RunAgainLimit(3)]` a job runs at most four
   times. A request past the limit ends the job `Failed` with the reason `run-again-limit` (`stats:failed-run-again-limit`).
-  Like any failed job it is kept until someone deletes or requeues it, and it counts for the circuit breaker.
+  Like any failed job it is kept until someone deletes or requeues it. It is not counted as a circuit-breaker
+  failure: a poll that never finished is not a failing dependency, and a run that asks to run again is a
+  successful run for the breaker.
   The limit is resolved at the job's first run and written onto the row (`IRunAgainMetadata.RunAgainMaxRuns`).
 - **The delay must be positive**; `RunAgainIn` throws `ArgumentOutOfRangeException` otherwise. Called twice in one
   run, the last delay wins. `RunAgainCount()` reads how many times the job has been run again.

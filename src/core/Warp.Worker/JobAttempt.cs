@@ -158,6 +158,14 @@ internal static class JobAttempt
             activity?.SetTag(WarpTelemetryAttributes.WarpJobStatus, outcomeStatus);
             activity?.SetTag(WarpTelemetryAttributes.WarpJobDurationMs, durationMs);
             activity?.AddEvent(new ActivityEvent($"warp.job.{outcomeStatus}"));
+
+            // A behaviour can end the job Failed without a throw (a run-again limit, a saga with no instance):
+            // the span says so, as RecordFailed does for a thrown failure.
+            if (outcome.State == State.Failed)
+            {
+                activity?.SetStatus(ActivityStatusCode.Error, outcome.LogMessage is { } reason ? WarpTelemetry.TruncateMessage(reason, 256) : null);
+            }
+
             RecordCompleted(job, jobTypeName, outcomeStatus, durationMs);
 
             return;
