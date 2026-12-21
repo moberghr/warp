@@ -1,0 +1,258 @@
+using Microsoft.EntityFrameworkCore;
+using Shouldly;
+using Warp.Core.Entities;
+using Warp.Core.Enums;
+using Warp.Tests.Fixtures;
+
+namespace Warp.Tests.Scheduling;
+
+// Retention against an unfinished parent: a child gets ExpireAt when it completes, while its batch or message is
+// still running, and both delete paths of ExpirationCleanup take any leaf with an expiry. These tests ask whether
+// the cleanup keeps the finished children of a parent that has not ended, and what the Orchestrator does with the
+// parent once the cleanup has run.
+[GenerateDatabaseTests]
+public abstract class RetentionAwaitingParentTestsBase : IAsyncLifetime
+{
+    private readonly IDatabaseFixture _fixture;
+
+    protected RetentionAwaitingParentTestsBase(IDatabaseFixture fixture) => _fixture = fixture;
+
+    public async ValueTask InitializeAsync() => await _fixture.ResetAsync();
+
+    public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+
+    [TimedFact]
+    public async Task RunCountBasedCleanup_CompletedChildrenOfARunningBatch_KeepsThem()
+    {
+        var ct = Xunit.TestContext.Current.CancellationToken;
+        var ctx = _fixture.CreateContext();
+        var batchId = Guid.NewGuid();
+        ctx.Set<Job>().Add(Parent(batchId, JobKind.Batch, 3));
+        var completed = new[] { Child(batchId, State.Completed, -2), Child(batchId, State.Completed, -1) };
+        ctx.Set<Job>().AddRange(completed);
+        ctx.Set<Job>().Add(Child(batchId, State.Processing, null));
+        for (var i = 1; i <= 3; i++)
+        {
+            ctx.Set<Job>().Add(Standalone(i));
+        }
+
+        await ctx.SaveChangesAsync(ct);
+
+        // Five expirable rows over a limit of three: the two oldest are the running batch's finished children.
+        await Warp.Tests.Helpers.TestTasks.CreateExpirationCleanup(_fixture.CreateContext(), TimeProvider.System)
+            .RunCountBasedCleanupAsync(maxCount: 3, batchSize: 1000, CancellationToken.None);
+
+        var ids = completed.Select(x => x.Id).ToList();
+        var kept = await _fixture.CreateContext().Set<Job>()
+            .Where(x => ids.Contains(x.Id))
+            .CountAsync(ct);
+        kept.ShouldBe(2, "the finished children of a batch that is still running must outlive the count trim");
+    }
+
+    [TimedFact]
+    public async Task RunCountBasedCleanup_CompletedChildrenOfARoutedMessage_KeepsThem()
+    {
+        var ct = Xunit.TestContext.Current.CancellationToken;
+        var ctx = _fixture.CreateContext();
+        var messageId = Guid.NewGuid();
+        ctx.Set<Job>().Add(Parent(messageId, JobKind.Message, 0));
+        var completed = new[] { Child(messageId, State.Completed, -2), Child(messageId, State.Completed, -1) };
+        ctx.Set<Job>().AddRange(completed);
+        ctx.Set<Job>().Add(Child(messageId, State.Processing, null));
+        for (var i = 1; i <= 3; i++)
+        {
+            ctx.Set<Job>().Add(Standalone(i));
+        }
+
+        await ctx.SaveChangesAsync(ct);
+
+        await Warp.Tests.Helpers.TestTasks.CreateExpirationCleanup(_fixture.CreateContext(), TimeProvider.System)
+            .RunCountBasedCleanupAsync(maxCount: 3, batchSize: 1000, CancellationToken.None);
+
+        var ids = completed.Select(x => x.Id).ToList();
+        var kept = await _fixture.CreateContext().Set<Job>()
+            .Where(x => ids.Contains(x.Id))
+            .CountAsync(ct);
+        kept.ShouldBe(2, "the finished children of a message that is still running must outlive the count trim");
+    }
+
+    [TimedFact]
+    public async Task RunCleanup_ExpiredChildOfABatchRunningPastTheRetention_KeepsIt()
+    {
+        var ct = Xunit.TestContext.Current.CancellationToken;
+        var ctx = _fixture.CreateContext();
+        var batchId = Guid.NewGuid();
+        ctx.Set<Job>().Add(Parent(batchId, JobKind.Batch, 2));
+        var finished = Child(batchId, State.Completed, -1);
+        ctx.Set<Job>().Add(finished);
+        ctx.Set<Job>().Add(Child(batchId, State.Processing, null));
+        await ctx.SaveChangesAsync(ct);
+
+        // A batch that runs longer than JobExpirationTimeout: its first child's expiry has passed.
+        await Warp.Tests.Helpers.TestTasks.CreateExpirationCleanup(_fixture.CreateContext(), TimeProvider.System)
+            .RunCleanupAsync(CancellationToken.None);
+
+        var kept = await _fixture.CreateContext().Set<Job>()
+            .Where(x => x.Id == finished.Id)
+            .AnyAsync(ct);
+        kept.ShouldBeTrue("a finished child of a batch that is still running must outlive the age sweep");
+    }
+
+    [TimedFact]
+    public async Task RunOrchestration_EveryChildTrimmedBeforeThePass_EndsTheBatchAndReleasesItsContinuation()
+    {
+        var ct = Xunit.TestContext.Current.CancellationToken;
+        var ctx = _fixture.CreateContext();
+        var batchId = Guid.NewGuid();
+        var continuationId = Guid.NewGuid();
+        ctx.Set<Job>().Add(Parent(batchId, JobKind.Batch, 2));
+        ctx.Set<Job>().AddRange(Child(batchId, State.Completed, -2), Child(batchId, State.Completed, -1));
+        var waiting = AddContinuation(ctx, batchId, continuationId);
+        await ctx.SaveChangesAsync(ct);
+
+        // Arrange through the cleanup itself, so the parent is left exactly as it leaves it: every child finished,
+        // the count trim ran before the Orchestrator's pass and took both.
+        await Warp.Tests.Helpers.TestTasks.CreateExpirationCleanup(_fixture.CreateContext(), TimeProvider.System)
+            .RunCountBasedCleanupAsync(maxCount: 0, batchSize: 1000, CancellationToken.None);
+
+        await RunOrchestrationTwiceAsync();
+
+        var read = _fixture.CreateContext();
+        var batch = await read.Set<Job>()
+            .Where(x => x.Id == batchId)
+            .SingleAsync(ct);
+        batch.CurrentState.ShouldBe(State.Completed, "a batch whose children all completed must end");
+        var grandchild = await read.Set<Job>()
+            .Where(x => x.Id == waiting.Id)
+            .SingleAsync(ct);
+        grandchild.CurrentState.ShouldBe(State.Enqueued, "the batch's continuation must be released");
+    }
+
+    [TimedFact]
+    public async Task RunOrchestration_CompletedChildrenTrimmedThenTheLastOneCompletes_EndsTheBatchAndReleasesItsContinuation()
+    {
+        var ct = Xunit.TestContext.Current.CancellationToken;
+        var ctx = _fixture.CreateContext();
+        var batchId = Guid.NewGuid();
+        var continuationId = Guid.NewGuid();
+        ctx.Set<Job>().Add(Parent(batchId, JobKind.Batch, 3));
+        ctx.Set<Job>().AddRange(Child(batchId, State.Completed, -2), Child(batchId, State.Completed, -1));
+        var last = Child(batchId, State.Processing, null);
+        ctx.Set<Job>().Add(last);
+        var waiting = AddContinuation(ctx, batchId, continuationId);
+        await ctx.SaveChangesAsync(ct);
+
+        await Warp.Tests.Helpers.TestTasks.CreateExpirationCleanup(_fixture.CreateContext(), TimeProvider.System)
+            .RunCountBasedCleanupAsync(maxCount: 0, batchSize: 1000, CancellationToken.None);
+        await _fixture.CreateContext().Set<Job>()
+            .Where(x => x.Id == last.Id)
+            .ExecuteUpdateAsync(x => x.SetProperty(y => y.CurrentState, State.Completed), ct);
+
+        await RunOrchestrationTwiceAsync();
+
+        var read = _fixture.CreateContext();
+        var batch = await read.Set<Job>()
+            .Where(x => x.Id == batchId)
+            .SingleAsync(ct);
+        batch.CurrentState.ShouldBe(State.Completed);
+        var grandchild = await read.Set<Job>()
+            .Where(x => x.Id == waiting.Id)
+            .SingleAsync(ct);
+        grandchild.CurrentState.ShouldBe(State.Enqueued);
+    }
+
+    [TimedFact]
+    public async Task RunOrchestration_EveryChildOfAMessageTrimmedBeforeThePass_EndsTheMessage()
+    {
+        var ct = Xunit.TestContext.Current.CancellationToken;
+        var ctx = _fixture.CreateContext();
+        var messageId = Guid.NewGuid();
+        ctx.Set<Job>().Add(Parent(messageId, JobKind.Message, 0));
+        ctx.Set<Job>().AddRange(Child(messageId, State.Completed, -2), Child(messageId, State.Completed, -1));
+        await ctx.SaveChangesAsync(ct);
+
+        await Warp.Tests.Helpers.TestTasks.CreateExpirationCleanup(_fixture.CreateContext(), TimeProvider.System)
+            .RunCountBasedCleanupAsync(maxCount: 0, batchSize: 1000, CancellationToken.None);
+
+        await RunOrchestrationTwiceAsync();
+
+        var message = await _fixture.CreateContext().Set<Job>()
+            .Where(x => x.Id == messageId)
+            .SingleAsync(ct);
+        message.CurrentState.ShouldBe(State.Completed, "a message whose handlers all completed must end");
+    }
+
+    private static Job Parent(Guid id, JobKind kind, int jobCount) =>
+        new()
+        {
+            Id = id,
+            Kind = kind,
+            CurrentState = State.Processing,
+            CreateTime = DateTime.UtcNow.AddHours(-3),
+            ScheduleTime = DateTime.UtcNow.AddHours(-3),
+            Queue = "default",
+            JobCount = jobCount,
+        };
+
+    private static Job Child(Guid parentId, State state, int? expiredHoursAgo) =>
+        new()
+        {
+            Id = Guid.NewGuid(),
+            Kind = JobKind.Job,
+            CurrentState = state,
+            CreateTime = DateTime.UtcNow.AddHours(-3),
+            ScheduleTime = DateTime.UtcNow.AddHours(-3),
+            Queue = "default",
+            ParentJobId = parentId,
+            ExpireAt = expiredHoursAgo is { } hours ? DateTime.UtcNow.AddHours(hours) : null,
+        };
+
+    private static Job Standalone(int expiresInHours) =>
+        new()
+        {
+            Id = Guid.NewGuid(),
+            Kind = JobKind.Job,
+            CurrentState = State.Completed,
+            CreateTime = DateTime.UtcNow,
+            ScheduleTime = DateTime.UtcNow,
+            Queue = "default",
+            ExpireAt = DateTime.UtcNow.AddHours(expiresInHours),
+        };
+
+    private static Job AddContinuation(DbContext ctx, Guid parentId, Guid continuationId)
+    {
+        ctx.Set<Job>().Add(new Job
+        {
+            Id = continuationId,
+            Kind = JobKind.Batch,
+            CurrentState = State.Awaiting,
+            CreateTime = DateTime.UtcNow,
+            ScheduleTime = DateTime.UtcNow,
+            Queue = "default",
+            ParentJobId = parentId,
+            JobCount = 1,
+        });
+        var grandchild = new Job
+        {
+            Id = Guid.NewGuid(),
+            Kind = JobKind.Job,
+            CurrentState = State.Awaiting,
+            CreateTime = DateTime.UtcNow,
+            ScheduleTime = DateTime.UtcNow,
+            Queue = "default",
+            ParentJobId = continuationId,
+        };
+        ctx.Set<Job>().Add(grandchild);
+
+        return grandchild;
+    }
+
+    // Two passes, as OrchestrationTaskTests does: the first ends the parent, the second releases its continuation.
+    private async Task RunOrchestrationTwiceAsync()
+    {
+        await Warp.Tests.Helpers.TestTasks.CreateOrchestrator(_fixture.CreateContext(), TimeProvider.System, TimeSpan.FromDays(1))
+            .RunOrchestrationCoreAsync(CancellationToken.None);
+        await Warp.Tests.Helpers.TestTasks.CreateOrchestrator(_fixture.CreateContext(), TimeProvider.System, TimeSpan.FromDays(1))
+            .RunOrchestrationCoreAsync(CancellationToken.None);
+    }
+}
