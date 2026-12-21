@@ -10,6 +10,7 @@ using Warp.Core.Enums;
 using Warp.Core.Events;
 using Warp.Core.Logging;
 using Warp.Core.Notifiers;
+using Warp.Core.Services;
 
 namespace Warp.Worker.Services;
 
@@ -30,6 +31,13 @@ namespace Warp.Worker.Services;
 /// on each beat: the offset corrects the <see cref="DatabaseClock"/> every server component reads, and past
 /// <c>ClockSkewWarningThreshold</c> it is reported once per excursion (Warning log + notification).
 /// </para>
+/// <para>
+/// On a server with a worker it also reports how many job handlers are running now (#560), from the worker groups'
+/// running-job monitors, as the gauge <see cref="ServerGaugeKeys.RunningJobs"/>: written after the heartbeat
+/// statement and only when the count changed since the last write, so an idle server pays nothing for it and nothing
+/// on the job's path writes for it. The dashboard sums it beside the job table's <c>Processing</c> count, which also
+/// holds finished jobs waiting for their completion batch and prefetched jobs no worker has started.
+/// </para>
 /// </summary>
 internal sealed class Heartbeat<TContext> : IServerTask
     where TContext : DbContext
@@ -43,6 +51,7 @@ internal sealed class Heartbeat<TContext> : IServerTask
     private readonly ServerTaskSignals<TContext> _signals;
     private readonly HeartbeatLeaseTracker _leaseTracker;
     private readonly ClockSkewState _skew;
+    private readonly RunningJobMonitorRegistry _monitors;
     private readonly WarpNotifierDispatcher _notifier;
     private readonly ILogger<Heartbeat<TContext>> _logger;
 
@@ -56,10 +65,12 @@ internal sealed class Heartbeat<TContext> : IServerTask
         ServerTaskSignals<TContext> signals,
         HeartbeatLeaseTracker leaseTracker,
         ClockSkewState skew,
+        RunningJobMonitorRegistry monitors,
         WarpNotifierDispatcher notifier,
         ILogger<Heartbeat<TContext>> logger)
     {
         _skew = skew;
+        _monitors = monitors;
         _notifier = notifier;
         _logger = logger;
         _context = serverContext.Context;
@@ -132,7 +143,38 @@ internal sealed class Heartbeat<TContext> : IServerTask
             _signals.PublishBackgroundServiceLeaseLost(lost);
         }
 
+        // Last: the heartbeat runs outside a transaction, so a failure here never undoes the beat above.
+        await ReportRunningJobsAsync(ct);
+
         return null;
+    }
+
+    private async Task ReportRunningJobsAsync(CancellationToken ct)
+    {
+        // No monitor: a server without a worker (or whose worker has not started yet) runs no job, and reports nothing.
+        if (_monitors.Count == 0)
+        {
+            return;
+        }
+
+        var running = _monitors.RunningJobCount;
+        if (!_monitors.IsUnreported(running))
+        {
+            return;
+        }
+
+        // One writer per key (this server), so update-then-insert cannot race another insert.
+        var key = ServerGaugeKeys.RunningJobs(_configuration.ServerId);
+        var updated = await _context.Set<Statistic>()
+            .Where(x => x.Key == key)
+            .ExecuteUpdateAsync(x => x.SetProperty(y => y.Value, running), ct);
+        if (updated == 0)
+        {
+            _context.Set<Statistic>().Add(new Statistic { Key = key, Value = running });
+            await _context.SaveChangesAsync(ct);
+        }
+
+        _monitors.Reported(running);
     }
 
     private async Task ReportSkewAsync(TimeSpan offset)

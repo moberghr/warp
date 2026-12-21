@@ -8,9 +8,18 @@ Browse jobs by state using the left sidebar: Enqueued, Scheduled, Processing, Co
 
 Each state shows a count. Bulk requeue or delete with checkboxes.
 
-In dispatcher mode (the default) a finished job stays Processing until its worker group writes its
-[completion batch](/docs/features/batched-completions), usually within 100 ms, so the Processing total can
-briefly be higher than the number of workers.
+The Processing total counts the jobs whose state is Processing, which is more than the jobs being run. In
+dispatcher mode (the default) a finished job stays Processing until its worker group writes its
+[completion batch](/docs/features/batched-completions), usually within 100 ms, and a job claimed ahead of the
+workers (`PrefetchCount`) is Processing before a worker starts it. So the total can briefly be higher than the
+number of workers.
+
+Beside it, **running** is how many jobs have a handler running now: each server counts its own and reports the
+number with its heartbeat, and the dashboard adds them up. It never counts a finished job waiting for its batch or a
+prefetched job, so it never exceeds the number of workers. It is as fresh as the heartbeat (`HealthCheckInterval`,
+every 5 seconds by default), so it can trail a change by that long. A server reports the number only when it has
+changed, and a server without a worker reports none; while no server reports one, the dashboard shows no running
+count. The status API carries it as `runningJobs`.
 
 Under a separator below them sits [Retrying](/docs/dashboard/retrying) — jobs waiting on their next
 attempt. It is a filtered view over Scheduled and Enqueued rather than a state of its own, so those

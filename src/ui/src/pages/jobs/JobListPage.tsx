@@ -12,6 +12,7 @@ import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { usePersistedPageSize } from '@/hooks/usePersistedPageSize';
 import { useListParams } from '@/hooks/useListParams';
 import { isLiveCountState, useJobCountsStore, useLiveStatsWhile } from '@/stores/jobCounts';
+import { useDashboardStore } from '@/stores/dashboard';
 import {
   DELETE_ONE_DESCRIPTION,
   DELETED_CAN_BE_REQUEUED_MANY,
@@ -128,6 +129,9 @@ export default function JobListPage() {
 
     return entry && rowsVersion !== undefined && entry.version > rowsVersion && entry.count !== rowsCount ? entry.version : null;
   });
+  // Processing only: the jobs whose handler is running now, from the servers' heartbeats (#560). Only the number is
+  // subscribed to, so a status update that leaves it alone does not re-render the page. Null while no server reports it.
+  const runningJobs = useDashboardStore((x) => (activeState === 'processing' ? (x.stats?.runningJobs ?? null) : null));
   const refetchedFor = useRef<string | null>(null);
   const missedWhileHidden = useRef(false);
   const [shownAgain, setShownAgain] = useState(0);
@@ -351,6 +355,7 @@ export default function JobListPage() {
         <h1 className="text-2xl font-bold">{title} Jobs</h1>
         <span className="flex items-center gap-1 text-sm text-muted-foreground">
           {data && <>{totalCount} total</>}
+          {data && runningJobs !== null && <span>· {runningJobs} running</span>}
           {isLoadingList && <Skeleton aria-hidden="true" className="h-4 w-16" />}
           {hint && (
             <Hint text={hint}>

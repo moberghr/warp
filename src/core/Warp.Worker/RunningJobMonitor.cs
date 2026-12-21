@@ -108,6 +108,23 @@ internal sealed class RunningJobMonitor
     public bool IsWatching => Volatile.Read(ref _loop) != null;
 
     /// <summary>
+    /// How many of this group's jobs have a handler running now: a job is registered just before its handler
+    /// starts and leaves when the handler returns, before its completion is written. So, unlike the job table's
+    /// <c>Processing</c> rows, this never counts a finished job waiting for its completion batch or a prefetched
+    /// job no worker has started. A read only, taken by the heartbeat (#560).
+    /// </summary>
+    public int RunningCount
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _entries.Count;
+            }
+        }
+    }
+
+    /// <summary>
     /// Starts watching a job. Dispose the result when the job's handler has returned, before its
     /// finalizing write: from then on the job is neither renewed nor flushed by this monitor.
     /// </summary>

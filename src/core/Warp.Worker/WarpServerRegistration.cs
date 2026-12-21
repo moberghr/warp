@@ -9,6 +9,7 @@ using Warp.Core.Data;
 using Warp.Core.Data.Entities;
 using Warp.Core.Data.Queries;
 using Warp.Core.Enums;
+using Warp.Core.Services;
 
 namespace Warp.Worker;
 
@@ -314,6 +315,12 @@ internal sealed class WarpServerRegistration<TContext> : IHostedService
 
         await context.Set<BackgroundServiceInstance>()
             .Where(x => x.ServerId == server.Id)
+            .ExecuteDeleteAsync(ct);
+
+        // The heartbeat's running-job gauge goes with the server row.
+        var gaugeKey = ServerGaugeKeys.RunningJobs(server.Id);
+        await context.Set<Statistic>()
+            .Where(x => x.Key == gaugeKey)
             .ExecuteDeleteAsync(ct);
 
         context.Set<Server>().Remove(server);
