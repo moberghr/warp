@@ -65,11 +65,13 @@ public sealed class ReplyLostScenario(bool dispatcher = true) : IScenario
         trial.SetRelay(w1, RelayMode.Pass);
 
         var stuck = await trial.QuiesceAsync(SuiteTimings.RecoveryBound + TimeSpan.FromSeconds(30));
+        var (probe, health) = await trial.ProveHealthyAsync(w1);
         trial.Measure("completions discarded", trial.CountLogLines(w1, "Discarding the completion"));
         var expected = pinned
             .Select(x => landedJobs.Contains(x)
                 ? new ExpectedJob(x, State.Completed, JobExposure.Faulted, ExactRequeues: 0, ExactAttempts: 1)
                 : new ExpectedJob(x, State.Completed, JobExposure.Faulted))
+            .Append(new ExpectedJob(probe, State.Completed, JobExposure.Untouched))
             .ToList();
 
         return new ScenarioRun(
@@ -77,6 +79,7 @@ public sealed class ReplyLostScenario(bool dispatcher = true) : IScenario
             new TrialRules(Control: false, RecoveryExpected: landedJobs.Count < pinned.Count, ExplainedOverlapAllowed: false),
             stuck,
             null,
-            landed);
+            landed,
+            AfterStop: () => Task.FromResult(health));
     }
 }

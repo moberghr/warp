@@ -13,12 +13,16 @@ namespace Warp.FaultSuite.Scenarios;
 /// through relays. The database goes away for every worker (connections reset, new ones refused) for longer
 /// than <c>InvisibilityTimeout</c>, then comes back. Once both servers beat again and each pinned job has
 /// either been requeued or had its keep-alive renewed, the jobs are released. Every job must end exactly once;
-/// two attempts of one job may overlap only where a recovery row explains it.
+/// two attempts of one job may overlap only where a recovery row explains it. A third worker, idle on a queue of its
+/// own and cut too, gets jobs published during the outage; each must run once, and the time from the link's return to
+/// their completion is reported.
 /// </summary>
 public sealed class LongOutageScenario : IScenario
 {
     private const int LoadJobs = 400;
     private const int CompletedBeforeOutage = 40;
+    private const int Arrivals = 20;
+    private const string ArrivalQueue = "fault-arrivals";
 
     public string Name => "outage-long";
 
@@ -36,6 +40,10 @@ public sealed class LongOutageScenario : IScenario
             async () => await trial.Effects.CountRunningAsync(AttemptKinds.Pinned, w1.Pid) == 2
                 && await trial.CountAsync(pinned, State.Processing) == 2);
         var w2 = await trial.StartWorkerAsync("w2", 4, relayed: true);
+
+        // An idle worker on a queue of its own: jobs published to it during the outage show whether a wake lost while
+        // the link was down leaves them waiting out a polling backoff once it is back.
+        var w3 = await trial.StartWorkerAsync("w3", 2, relayed: true, configure: x => x with { Extras = new WorkerExtras { Queues = [ArrivalQueue] } });
         var load = await trial.PublishAsync<WorkJob>(LoadJobs, AttemptKinds.Load);
         await trial.WaitUntilAsync(
             $"{CompletedBeforeOutage} load jobs completed",
@@ -45,6 +53,8 @@ public sealed class LongOutageScenario : IScenario
         var downAt = await trial.DatabaseNowAsync();
         trial.SetRelay(w1, RelayMode.Down);
         trial.SetRelay(w2, RelayMode.Down);
+        trial.SetRelay(w3, RelayMode.Down);
+        var arrivals = await trial.PublishToQueueAsync<ShortJob>(Arrivals, ArrivalQueue, AttemptKinds.Probe);
 
         // The outage's length is the fault itself, measured on the database clock.
         var outage = SuiteTimings.InvisibilityTimeout + TimeSpan.FromSeconds(5);
@@ -55,12 +65,13 @@ public sealed class LongOutageScenario : IScenario
         var upAt = await trial.DatabaseNowAsync();
         trial.SetRelay(w1, RelayMode.Pass);
         trial.SetRelay(w2, RelayMode.Pass);
+        trial.SetRelay(w3, RelayMode.Pass);
         trial.Measure("outage", upAt - downAt);
 
         await trial.WaitUntilAsync(
             "both servers beat again",
             TimeSpan.FromSeconds(60),
-            () => trial.AllBeatSinceAsync(["w1", "w2"], upAt));
+            () => trial.AllBeatSinceAsync(["w1", "w2", "w3"], upAt));
         await trial.WaitUntilAsync(
             "each pinned job requeued or renewed",
             SuiteTimings.RecoveryBound,
@@ -75,9 +86,12 @@ public sealed class LongOutageScenario : IScenario
         trial.Note("gate opened");
         var stuck = await trial.QuiesceAsync(SuiteTimings.RecoveryBound + TimeSpan.FromSeconds(30));
         trial.Measure("first completion after outage", await trial.FirstTerminalSinceAsync(load, upAt) - upAt);
+        trial.Measure("arrivals: first done after outage", await trial.FirstTerminalSinceAsync(arrivals, upAt) - upAt);
+        trial.Measure("arrivals: last done after outage", await trial.LastTerminalAsync(arrivals) - upAt);
         var expected = pinned
             .Concat(load)
             .Select(x => new ExpectedJob(x, State.Completed, JobExposure.Faulted))
+            .Concat(arrivals.Select(x => new ExpectedJob(x, State.Completed, JobExposure.Untouched)))
             .ToList();
 
         return new ScenarioRun(

@@ -85,6 +85,7 @@ public static class SuiteRunner
         TrialOutcome outcome;
         await using (var trial = await Trial.CreateAsync(folder, connectionString))
         {
+            await trial.MarkDeadlocksAsync();
             outcome = await ExecuteAsync(trial, scenario, repetition, folder, databaseName);
         }
 

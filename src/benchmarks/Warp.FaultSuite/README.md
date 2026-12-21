@@ -105,6 +105,8 @@ against staged ledgers on every provider. Hard invariants (any one fails the tri
 - **L14** outcome stats never count more jobs than ended that way
 - **L15** the control trial is perfect, its success count included
 - **L16** never more live attempts under a concurrency key than its limit; no held job ends Deleted or Failed
+- **D1** no database deadlock in the control trial (every trial reports its count)
+- **F1** after `reply-lost` and `cut-claim`, the faulted worker runs a new job and stops clean on SIGTERM
 
 Re-runs, recovery time, the `stats:succeeded` deficit and each scenario's own measurements (the report's
 last column) are reported, never failed: a handler killed mid-run is run again by design, and worker-path

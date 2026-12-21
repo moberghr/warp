@@ -4,6 +4,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Warp.Core;
 using Warp.Core.Data.Entities;
 using Warp.Core.Enums;
+using Warp.FaultSuite.Jobs;
 using Warp.FaultSuite.Ledger;
 using Warp.FaultSuite.Processes;
 using Warp.FaultSuite.Scenarios;
@@ -17,6 +18,8 @@ public sealed record TaskKill(WorkerProcess Worker, DateTime KilledAt, IReadOnly
 public sealed partial class Trial
 {
     private static readonly TimeSpan ProbeInterval = TimeSpan.FromMilliseconds(5);
+
+    private long _deadlocksAtStart;
 
     /// <summary>Publishes messages in one committed save; only then are their ids accepted.</summary>
     public async Task<IReadOnlyList<Guid>> PublishMessagesAsync<T>(int count, string kind)
@@ -33,6 +36,25 @@ public sealed partial class Trial
         await publisher.SaveChangesAsync();
         Accept(ids, kind);
         Note($"published {count} {kind} messages");
+
+        return ids;
+    }
+
+    /// <summary>Publishes jobs to one queue in one committed save; only then are their ids accepted.</summary>
+    public async Task<IReadOnlyList<Guid>> PublishToQueueAsync<T>(int count, string queue, string kind)
+        where T : class, Warp.Core.Handlers.IJob, new()
+    {
+        await using var scope = _host.Services.CreateAsyncScope();
+        var publisher = scope.ServiceProvider.GetRequiredService<IPublisher>();
+        var ids = new List<Guid>(count);
+        for (var i = 0; i < count; i++)
+        {
+            ids.Add(await publisher.Enqueue(new T(), queue));
+        }
+
+        await publisher.SaveChangesAsync();
+        Accept(ids, kind);
+        Note($"published {count} {kind} jobs to queue {queue}");
 
         return ids;
     }
@@ -166,6 +188,52 @@ public sealed partial class Trial
         }
     }
 
+    /// <summary>
+    /// After a transient fault, proves the faulted worker is healthy: it runs a new job (published now, accepted, a
+    /// probe) and then stops by itself on SIGTERM with exit code 0, leaving no job claimed under its name for recovery
+    /// to take back. Returns the probe's id, for the scenario's expected jobs, and one F1 violation per failed check.
+    /// Call it once every faulted job is terminal, with the worker the only one running.
+    /// </summary>
+    public async Task<(Guid Probe, IReadOnlyList<LedgerViolation> Findings)> ProveHealthyAsync(WorkerProcess worker)
+    {
+        var name = worker.Options.Name;
+        var findings = new List<LedgerViolation>();
+        var probe = (await PublishAsync<ShortJob>(1, AttemptKinds.Probe))[0];
+        try
+        {
+            await WaitUntilAsync($"{name} ran a new job after the fault", TimeSpan.FromSeconds(30), async () => await CountAsync([probe], State.Completed) == 1);
+        }
+        catch (TimeoutException ex)
+        {
+            findings.Add(new LedgerViolation("F1", probe, ex.Message));
+        }
+
+        var ranOn = (await Effects.ReadAttemptsAsync())
+            .Where(x => x.JobId == probe)
+            .Select(x => x.ProcessId)
+            .ToList();
+        if (!ranOn.Contains(worker.Pid))
+        {
+            findings.Add(new LedgerViolation("F1", probe, $"the probe job did not run on {name} (attempts on pids: {string.Join(", ", ranOn)})"));
+        }
+
+        var stopped = await StopAsync(worker);
+        if (!stopped || worker.ExitCode != 0)
+        {
+            findings.Add(new LedgerViolation("F1", null, $"{name} did not stop clean on SIGTERM: {(stopped ? $"exit code {worker.ExitCode}" : "killed at the deadline or gone before")}"));
+        }
+
+        var held = await HeldByAsync(worker);
+        if (held.Count > 0)
+        {
+            findings.Add(new LedgerViolation("F1", held[0], $"{name} stopped with {held.Count} jobs still claimed under its name"));
+        }
+
+        Measure("healthy after fault", findings.Count == 0 ? "yes" : "no");
+
+        return (probe, findings);
+    }
+
     /// <summary>Every row under the given parents, at any depth.</summary>
     public async Task<List<TreeRow>> DescendantsAsync(IEnumerable<Guid> parents)
     {
@@ -227,10 +295,27 @@ public sealed partial class Trial
             extra.AddRange(await check());
         }
 
+        // A deadlock the deadlock retry absorbed changes no outcome, so only this count shows a lock-order regression.
+        // A trial's database is fresh, and every worker has stopped and flushed its statistics by now.
+        var deadlocks = await DeadlocksAsync() - _deadlocksAtStart;
+        Measure("deadlocks", deadlocks);
+        if (run.Rules.Control && deadlocks > 0)
+        {
+            extra.Add(new LedgerViolation("D1", null, $"{deadlocks} database deadlocks in the control trial"));
+        }
+
         var result = LedgerCheck.Evaluate(jobSnapshot, new LedgerInput(jobs, attempts, _deaths, run.Rules));
 
         return (snapshot, result with { Violations = [.. result.Violations, .. extra] });
     }
+
+    /// <summary>Reads the database's deadlock count before the trial starts; the trial reports what it adds.</summary>
+    public async Task MarkDeadlocksAsync() => _deadlocksAtStart = await DeadlocksAsync();
+
+    private Task<long> DeadlocksAsync() =>
+        QueryAsync(context => context.Database
+            .SqlQueryRaw<long>(SuiteProvider.DeadlocksSql(ConnectionString))
+            .SingleAsync());
 
     private void Accept(IEnumerable<Guid> ids, string kind)
     {
