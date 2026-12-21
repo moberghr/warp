@@ -54,8 +54,10 @@ job itself never fails, so a finding never blocks a release.
 | `prefetch-share-N` | none: two idle workers at prefetch N get a burst, then a trickle | every job ends once; reports jobs per worker and the longest claimed-but-not-started wait while the other worker had a free slot |
 | `prefetch-stop-N` | SIGTERM of a worker at prefetch N once it is seen full | every job ends once; reports whether claimed jobs that never started ran while stopping, were handed back or were recovered, and how long until they ran |
 
-`kill-busy`, `pause-late`, `reply-lost`, `cut-completion` and `kill-after-complete` also run in single-worker
-mode under the name with `-single` appended (dispatcher off on every worker).
+`kill-busy`, `pause-late`, `cut-completion` and `kill-after-complete` also run in single-worker mode under the
+name with `-single` appended (dispatcher off on every worker). A lost commit reply in single-worker mode is not
+exercised by this suite: its completion is one explicit transaction, which a byte relay cannot split; the retry
+of that write is covered by `TransientFinalizingWriteTests` and `FinalizingWriteRetryTests` in `Warp.Tests`.
 
 A fault lands only when the target provably holds its jobs: a pinned handler records its start in the
 effect store and then waits at a gate (a file the controller creates). The controller waits until two

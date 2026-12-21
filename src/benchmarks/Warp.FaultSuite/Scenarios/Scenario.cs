@@ -45,7 +45,6 @@ public static class ScenarioCatalog
         new PauseLateAttemptScenario(),
         new PauseLateAttemptScenario(dispatcher: false),
         new ReplyLostScenario(),
-        new ReplyLostScenario(dispatcher: false),
         new CutCompletionScenario(),
         new CutCompletionScenario(dispatcher: false),
         new CutClaimScenario(),
