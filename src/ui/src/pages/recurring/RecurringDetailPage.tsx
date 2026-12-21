@@ -15,6 +15,7 @@ import { Hint } from '@/components/ui/tooltip';
 import { decodeUrlSafeId } from '@/lib/urlSafeId';
 import type { RecurringJobDetailModel, RecurringJobHistoryModel, PagedList } from '@/types';
 import * as api from '@/api';
+import { useTriggerRecurringJob } from '@/api/hooks/useRecurring';
 
 export default function RecurringDetailPage() {
   // The route segment is the URL-safe base64 of the definition's NAME (the identity the API keys
@@ -28,6 +29,7 @@ export default function RecurringDetailPage() {
   const [page, setPage] = useState(0);
   const [pageSize, setPageSize] = usePersistedPageSize();
   const [pending, setPending] = useState<'trigger' | 'delete' | 'disable' | null>(null);
+  const trigger = useTriggerRecurringJob();
 
   useEffect(() => {
     if (name) {
@@ -69,10 +71,15 @@ export default function RecurringDetailPage() {
     setDetail(await api.getRecurringJob(detail.name));
   };
 
-  const handleTrigger = async () => {
-    await api.triggerRecurringJob(detail.name);
-    setDetail(await api.getRecurringJob(detail.name));
-    fetchJobs();
+  // Through the list's mutation: a refused trigger (409, a run still in progress) shows the server's
+  // reason as the error toast, and the page refreshes only after a trigger that ran.
+  const handleTrigger = () => {
+    trigger.mutate(detail.name, {
+      onSuccess: async () => {
+        setDetail(await api.getRecurringJob(detail.name));
+        fetchJobs();
+      },
+    });
   };
 
   const handleDelete = async () => {

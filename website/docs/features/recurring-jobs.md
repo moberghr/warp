@@ -126,11 +126,14 @@ An occurrence runs only when the scheduler finds it on time: at most twice `Recu
 
 - **A restart or deploy across a due time.** When the first scheduler pass after the restart comes more than the margin past an occurrence, that run does not happen. A daily job due at 10:00 on a single server that is down from 09:59 to 10:02 does not run that day; the next run is tomorrow at 10:00. With several servers deployed one at a time, another server runs it on time.
 - **An outage.** None of the occurrences that fell due while no server ran is made up. If the scheduler is back within the margin of the newest one, that one runs; otherwise the definition runs at its next occurrence.
-- **A run held back by the previous one.** While the previous run is still `Enqueued`, `Scheduled` or `Processing`, the next occurrence waits. If the previous run ends within the margin, the waiting occurrence runs; if it is still alive past the margin, that occurrence is skipped too.
+- **A run held back by the previous one.** While the previous run is still `Enqueued`, `Scheduled` or `Processing`, the next occurrence waits. If the previous run ends within the margin, the waiting occurrence runs; if it is still alive past the margin, that occurrence is skipped too. Skipped occurrences are recorded, and a definition past its end ends, while the run is still alive.
+- **A schedule more frequent than the margin.** When the scheduler finds several occurrences on time (a six-field cron every 30 seconds found 45 seconds late, say), it runs the oldest one and counts the rest as skipped: they never run one behind another.
 
 The skipped occurrences of one scheduler pass leave one **Skipped** entry in the history, and the scheduler logs a Warning naming the recurring job and how many runs it skipped.
 
-Registering the same definition again (as an application does on every start) keeps a pending occurrence when the cron and time zone are unchanged, so a restart just after a due time still runs it if the first pass is on time. Changing either computes the next occurrence again from now.
+The margin is worked out from each server's own `RecurringJobSchedulerInterval`, while the cluster runs the scheduler on the interval of the server that started last: keep the setting the same on every server.
+
+Registering the same definition again (as an application does on every start) keeps a pending occurrence when the cron and time zone are unchanged, so a restart just after a due time still runs it if the first pass is on time. Changing either computes the next occurrence again from now. A time zone with UTC's rules (`TimeZoneInfo.Utc`, say) is stored as the default is, so passing one is not a change.
 ## Policy attributes on recurring job types
 
 Recurring firings are staged directly by the scheduler — they never pass through the publish pipeline — but contract-declared policy is resolved at execution, so `[Mutex]`, `[Semaphore]`, `[RateLimit]`, `[Timeout(Scope = PerAttempt)]`, `[Retry]` and `[CircuitBreaker]` on the job type all apply to firings. A recurring job is the most likely thing you want to mutex: with `[Mutex]` on the type, a firing that starts while the previous one is still running is skipped (`Deleted`) or requeued per the configured `ConcurrencyMode`.

@@ -519,6 +519,121 @@ public abstract class RecurringJobScheduleOptionsTestsBase : IAsyncLifetime
         detail.RunCount.ShouldBe(4);
     }
 
+    [TimedFact]
+    public async Task AddOrUpdateRecurringJob_ExplicitUtcOnADefaultUtcDefinition_KeepsItDue()
+    {
+        // Stored as the default is: an explicit UTC is not a zone change, so the pending occurrence stays.
+        var due = Utc(2026, 11, 30, 12, 0);
+        await SeedAsync("hourly", "0 * * * *", due, _ => { });
+        var publisher = new RecurringJobPublisher<TestContext>(_fixture.CreateContext(), new FakeTimeProvider(Now), new FakeLockProvider());
+
+        await publisher.AddOrUpdateRecurringJob(new UnitRequest(), "hourly", "0 * * * *", new RecurringJobOptions { TimeZone = TimeZoneInfo.Utc });
+
+        var stored = await ReadAsync("hourly");
+        stored.TimeZoneId.ShouldBeNull();
+        stored.NextExecution.ShouldBe(due);
+    }
+
+    [TimedFact]
+    public async Task AddOrUpdateRecurringJob_TriggerCommitsBetweenItsReadAndItsSave_SavesOnASecondRead()
+    {
+        // Registration read the definition and is held before its save; a trigger commits a run, which
+        // claims the definition's Version. The held save conflicts, and registration reads again.
+        await SeedAsync("hourly", "0 * * * *", Utc(2026, 11, 30, 13, 0), _ => { });
+        using var readByRegistration = new SemaphoreSlim(0);
+        using var registrationMaySave = new SemaphoreSlim(0);
+        var held = 0;
+        var registrationContext = _fixture.CreateContext();
+        registrationContext.SavingChanges += (_, _) =>
+        {
+            if (Interlocked.Exchange(ref held, 1) == 0)
+            {
+                readByRegistration.Release();
+                registrationMaySave.Wait(TimeSpan.FromSeconds(5)).ShouldBeTrue();
+            }
+        };
+        var publisher = new RecurringJobPublisher<TestContext>(registrationContext, new FakeTimeProvider(Now), new FakeLockProvider());
+        var registration = Task.Run(() => publisher.AddOrUpdateRecurringJob(new UnitRequest(), "hourly", "30 * * * *"), Ct);
+        (await readByRegistration.WaitAsync(TimeSpan.FromSeconds(5), Ct)).ShouldBeTrue();
+        await new RecurringJobService<TestContext>(_fixture.CreateContext(), new FakeTimeProvider(Now), new NullNotificationTransport(), TestTasks.NullSignals)
+            .TriggerRecurringJob("hourly");
+
+        registrationMaySave.Release();
+        await registration;
+
+        var stored = await ReadAsync("hourly");
+        stored.Cron.ShouldBe("30 * * * *");
+        stored.NextExecution.ShouldBe(Utc(2026, 11, 30, 12, 30));
+        (await CountJobsAsync()).ShouldBe(1);
+    }
+
+    [TimedFact]
+    public async Task GetRecurringJobs_EndedBesideActive_ListsTheActiveFirst()
+    {
+        await SeedAsync("a-ended", "0 * * * *", nextExecution: null, _ => { });
+        await SeedAsync("b-active", "0 * * * *", Utc(2026, 11, 30, 13, 0), _ => { });
+        var svc = new RecurringJobService<TestContext>(_fixture.CreateContext(), new FakeTimeProvider(Now), new NullNotificationTransport(), TestTasks.NullSignals);
+
+        var page = await svc.GetRecurringJobs(new BaseListRequest { Page = 0, PageSize = 20 });
+
+        page.Items.Select(x => x.Name).ShouldBe(["b-active", "a-ended"]);
+    }
+
+    [TimedFact]
+    public async Task ScheduleRecurringJobsAsync_RunAliveWhileTheDefinitionPassesItsEnd_RecordsTheMissedRunAndEnds()
+    {
+        // The 11:00 run waits for a retry until 14:00; the 12:00 occurrence is the last before EndAt 12:30.
+        await SeedPreviousRunAsync("hourly", State.Scheduled, retryAt: Utc(2026, 11, 30, 14, 0));
+        await _fixture.CreateContext().Set<RecurringJob>()
+            .Where(x => x.Name == "hourly")
+            .ExecuteUpdateAsync(x => x.SetProperty(y => y.EndAt, Utc(2026, 11, 30, 12, 30)), Ct);
+
+        await ScheduleAsync(new DateTimeOffset(2026, 11, 30, 13, 0, 10, TimeSpan.Zero));
+
+        var stored = await ReadAsync("hourly");
+        stored.NextExecution.ShouldBeNull();
+        (await CountLogsAsync(stored.Id, skipped: true)).ShouldBe(1);
+        (await CountJobsAsync()).ShouldBe(1);
+    }
+
+    [TimedFact]
+    public async Task ScheduleRecurringJobsAsync_OccurrencesAfterTheOneFiredInsideTheWindow_CountAsMissed()
+    {
+        // Every 30 s, found 45 s late: 12:00:00 runs, 12:00:30 is passed over and counted, never run behind it.
+        await SeedAsync("half-minute", "*/30 * * * * *", Utc(2026, 11, 30, 12, 0), _ => { });
+
+        await ScheduleAsync(new DateTimeOffset(2026, 11, 30, 12, 0, 45, TimeSpan.Zero));
+
+        var stored = await ReadAsync("half-minute");
+        (await CountJobsAsync()).ShouldBe(1);
+        (await CountLogsAsync(stored.Id, skipped: true)).ShouldBe(1);
+        stored.NextExecution.ShouldBe(Utc(2026, 11, 30, 12, 1));
+    }
+
+    [TimedFact]
+    public async Task TriggerRecurringJob_HistoryLongerThanAStatementsParameterLimit_StillRuns()
+    {
+        // 2,200 finished runs, as when the history cleanup has not run: more ids than SQL Server takes as
+        // separate parameters (2,100), so the check sends them as one.
+        await SeedAsync("hourly", "0 * * * *", Utc(2026, 11, 30, 13, 0), _ => { });
+        var ctx = _fixture.CreateContext();
+        var recurringJobId = await ctx.Set<RecurringJob>()
+            .Where(x => x.Name == "hourly")
+            .Select(x => x.Id)
+            .FirstAsync(Ct);
+        var jobs = Enumerable.Range(0, 2_200)
+            .Select(_ => new Job { Id = Guid.NewGuid(), Kind = JobKind.Job, CurrentState = State.Completed, Type = "t", Message = "{}", CreateTime = Now.UtcDateTime, ScheduleTime = Now.UtcDateTime, Queue = "default" })
+            .ToList();
+        ctx.Set<Job>().AddRange(jobs);
+        ctx.Set<RecurringJobLog>().AddRange(jobs.Select(x => new RecurringJobLog { RecurringJobId = recurringJobId, JobId = x.Id, CreatedAt = Now.UtcDateTime }));
+        await ctx.SaveChangesAsync(Ct);
+        var svc = new RecurringJobService<TestContext>(_fixture.CreateContext(), new FakeTimeProvider(Now), new NullNotificationTransport(), TestTasks.NullSignals);
+
+        await svc.TriggerRecurringJob("hourly");
+
+        (await CountJobsAsync()).ShouldBe(2_201);
+    }
+
     private static DateTime Utc(int year, int month, int day, int hour, int minute) =>
         new(year, month, day, hour, minute, 0, DateTimeKind.Utc);
 

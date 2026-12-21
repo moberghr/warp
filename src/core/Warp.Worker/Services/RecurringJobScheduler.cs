@@ -121,14 +121,6 @@ internal sealed class RecurringJobScheduler<TContext> : IServerTask
 
         foreach (var recurringJob in recurringJobs)
         {
-            // One run alive at a time: the occurrence waits (and is skipped once past the window). A fired
-            // run changes the definition, so its Version is claimed in this save: a trigger or another
-            // pass that read the same definition fails its own save.
-            if (await RecurringJobRuns.AnyAliveAsync(_context, recurringJob.Id, ct))
-            {
-                continue;
-            }
-
             var zone = FindZone(recurringJob);
 
             if (zone is null)
@@ -163,14 +155,25 @@ internal sealed class RecurringJobScheduler<TContext> : IServerTask
             }
 
             var due = DueOccurrence(recurringJob, cron, zone, now);
+            var missedRuns = due.Missed;
 
-            if (due.OnTime is { } occurrence)
+            // One run alive at a time: a live run holds back only the job. The occurrence stays pending
+            // while it is on time and is skipped once past the window; missed occurrences and the end are
+            // recorded meanwhile. A fired run changes the definition, so its Version is claimed in this
+            // save: a trigger or another pass that read the same definition fails its own save.
+            var held = due.OnTime is not null && await RecurringJobRuns.AnyAliveAsync(_context, recurringJob.Id, ct);
+
+            if (due.OnTime is { } occurrence && !held)
             {
                 Fire(recurringJob, occurrence, now);
                 scheduled++;
+
+                // The next occurrence is worked out from now, so on-time occurrences after the one fired
+                // are passed over: missed, never run one behind another.
+                missedRuns += CountOccurrences(cron, zone, recurringJob, occurrence, now);
             }
 
-            if (due.Missed > 0)
+            if (missedRuns > 0)
             {
                 // One row for the occurrences dropped this tick, not one per occurrence: a long downtime
                 // on a frequent cron would otherwise write thousands.
@@ -180,11 +183,11 @@ internal sealed class RecurringJobScheduler<TContext> : IServerTask
                     Skipped = true,
                     CreatedAt = now,
                 });
-                _pendingMissed.Add((recurringJob.Name, due.Missed));
+                _pendingMissed.Add((recurringJob.Name, missedRuns));
                 missed++;
             }
 
-            recurringJob.NextExecution = RecurringSchedule.Next(cron, now, zone, recurringJob);
+            recurringJob.NextExecution = held ? due.OnTime : RecurringSchedule.Next(cron, now, zone, recurringJob);
         }
 
         // A skip still mutates rows (the Skipped log plus the advanced NextExecution), and so does a
@@ -231,6 +234,14 @@ internal sealed class RecurringJobScheduler<TContext> : IServerTask
 
         return (onTime <= now ? onTime : null, missed);
     }
+
+    // Occurrences after the one fired, up to and including now: RecurringSchedule.Next steps over them.
+    // None once that run was the last of MaxRuns: the definition has ended, nothing after it was missed.
+    private static int CountOccurrences(CronExpression cron, TimeZoneInfo zone, RecurringJob recurringJob, DateTime fired, DateTime now) =>
+        RecurringSchedule.HasRunOut(recurringJob) ? 0 : cron.GetOccurrences(fired, now, zone, fromInclusive: false, toInclusive: true)
+            .TakeWhile(x => recurringJob.EndAt is null || x <= recurringJob.EndAt)
+            .Take(RecurringJobSchedulerConstants.MaxCountedMissedRuns)
+            .Count();
 
     // How late an occurrence can be found and still run: two scheduler intervals, and never under a
     // minute. Not a grace for downtime, the margin that keeps a run alive while a server IS up: a pass

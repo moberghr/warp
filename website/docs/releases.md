@@ -59,14 +59,15 @@ Two indexes help some large installations and cost every installation that has t
 
 ### Recurring jobs: time zone, end, no catch-up
 
-`AddOrUpdateRecurringJob` takes an optional `RecurringJobOptions`. See [Recurring Jobs](./features/recurring-jobs.md#time-zone-and-an-end).
+A new `AddOrUpdateRecurringJob` overload takes `RecurringJobOptions`; the three-argument one is unchanged. See [Recurring Jobs](./features/recurring-jobs.md#time-zone-and-an-end).
 
 - **`TimeZone`:** the cron is read in that zone instead of UTC. A time in the hour skipped when the clocks go forward runs at the end of the gap; a time in the hour repeated when they go back runs once.
 - **One run at a time.** A recurring job never has two runs alive (`Enqueued`, `Scheduled` or `Processing`). The scheduler now also waits for a run in `Scheduled` (a delayed retry or a limit) and checks every run of the definition, not only the newest; a manual trigger while a run is alive is refused (`RecurringJobRunInProgressException`; the dashboard API answers 409 with the reason). A run waiting for a delayed retry holds the job, so occurrences that pass the on-time window meanwhile are skipped.
 - **Missed runs do not run** (one behaviour, no option). An occurrence the scheduler finds more than twice `RecurringJobSchedulerInterval` late, and never less than one minute, is skipped: one Skipped history entry and one Warning (the recurring job's name and how many runs) stand for the skipped runs of a pass, and the definition runs at its next occurrence. That covers a restart whose first scheduler pass comes later than that, an outage, and an occurrence held back that long behind its still-running previous run. An occurrence picked up on the scheduler's normal cadence, or after the lease moved to another server, still runs. See [After downtime](./features/recurring-jobs.md#after-downtime).
 - **`EndAt` and `MaxRuns`:** after the last occurrence before `EndAt`, or after `MaxRuns` scheduled runs, the definition stops by itself: its next execution is cleared. Manual triggers still run it and do not count.
 - **Re-registering keeps the schedule's state.** With the same cron and time zone, a pending occurrence stays as it is, so a restart just after a due time still runs it if the first scheduler pass is on time; and the run count is kept, so a definition that reached `MaxRuns` stays ended.
-- **`RecurringJobModel`** reports `TimeZone`, `EndAt`, `MaxRuns` and `RunCount`.
+- **`RecurringJobModel`** reports `TimeZone`, `EndAt`, `MaxRuns` and `RunCount`. The list shows ended definitions last on every database.
+- **The recurring scheduler does not wait for a timer-task slot**: a pass held behind two long server tasks no longer finds occurrences late.
 - **Dashboard:** the schedule's reading names the zone when it is not UTC; the detail page shows the time zone, the end and the run count; an ended definition reads **Ended**, with the reason.
 
 ### Scheduling
@@ -122,7 +123,7 @@ Apply the [migration](#migration-next-release) before any process of this releas
 7. **A build that treats warnings as errors** stops at the new `[Obsolete]` warnings where it uses one of those members. Move to the replacement named in the warning, or suppress `CS0618` for those lines until you do.
 8. **A recurring job no longer catches up after downtime.** A recurring job that was not registered again at startup used to run once, when a server came back, for the occurrences it missed; it now waits for its next time. This applies to existing definitions, and there is no option to bring the catch-up back. An occurrence found up to twice `RecurringJobSchedulerInterval` late, and never less than one minute, still runs; a single-server deploy that brings the first scheduler pass later than that past a daily job's time means it does not run that day. A recurring job that must run after an outage can check what it missed when it next runs.
 9. **Triggering a recurring job while a run of it is alive is refused.** `IRecurringJobService.TriggerRecurringJob` throws `RecurringJobRunInProgressException` and creates no job, and `POST {prefix}/api/recurring/{id}/trigger` answers **409** with the reason instead of 200. Code that triggers on a timer of its own catches the exception, and a client of the API handles the 409. A run waiting for a delayed retry now also holds the definition, so the scheduler starts no next run until it ends.
-10. **An implementation or mock of `IRecurringJobPublisher`** adds the `options` parameter to `AddOrUpdateRecurringJob`, and a mock setup matches that parameter too.
+10. **An implementation of `IRecurringJobPublisher`** adds the new `AddOrUpdateRecurringJob` overload with `RecurringJobOptions`. The three-argument overload is unchanged, so callers compiled against an earlier version, and mock setups on it, keep working.
 
 ## 10.1.0
 

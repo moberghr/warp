@@ -75,6 +75,23 @@ function encode(name: string) {
   return btoa(name).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
 
+const inProgress = 'A run of this recurring job is still in progress.';
+
+// The demo data, except that every trigger is refused the way the server refuses one while a run is alive.
+const refusingTriggers = (): AxiosAdapter => {
+  const demo = createDemoAdapter(false);
+
+  return (config: InternalAxiosRequestConfig) => {
+    if (config.method === 'post' && /\/trigger$/.test(config.url ?? '')) {
+      const response = { status: 409, statusText: 'Conflict', headers: {}, config, data: { status: 409, detail: inProgress } } as AxiosResponse;
+
+      return Promise.reject(new AxiosError('Request failed with status code 409', 'ERR_BAD_REQUEST', config, null, response));
+    }
+
+    return demo(config);
+  };
+};
+
 describe('recurring list', () => {
   afterEach(() => {
     api.defaults.adapter = createDemoAdapter(false);
@@ -83,25 +100,14 @@ describe('recurring list', () => {
 
   it('shows the server\'s reason when a trigger is refused while a run is in progress, and keeps the button', async () => {
     const error = vi.spyOn(toast, 'error').mockImplementation(() => 0);
-    const demo = createDemoAdapter(false);
-    const detail = 'A run of this recurring job is still in progress.';
-    const refusing: AxiosAdapter = (config: InternalAxiosRequestConfig) => {
-      if (config.method === 'post' && /\/trigger$/.test(config.url ?? '')) {
-        const response = { status: 409, statusText: 'Conflict', headers: {}, config, data: { status: 409, detail } } as AxiosResponse;
-
-        return Promise.reject(new AxiosError('Request failed with status code 409', 'ERR_BAD_REQUEST', config, null, response));
-      }
-
-      return demo(config);
-    };
-    api.defaults.adapter = refusing;
+    api.defaults.adapter = refusingTriggers();
     renderAt('/recurring');
 
     const row = await rowFor('Morning Briefing');
     fireEvent.click(within(row).getByRole('button', { name: 'Trigger' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Trigger' }));
 
-    await waitFor(() => expect(error).toHaveBeenCalledWith(detail));
+    await waitFor(() => expect(error).toHaveBeenCalledWith(inProgress));
     expect((within(row).getByRole('button', { name: 'Trigger' }) as HTMLButtonElement).disabled).toBe(false);
   });
 
@@ -404,6 +410,23 @@ describe('recurring detail', () => {
 
     return Array.from(table.querySelectorAll('tbody tr')) as HTMLElement[];
   };
+
+  afterEach(() => {
+    api.defaults.adapter = createDemoAdapter(false);
+    vi.restoreAllMocks();
+  });
+
+  it('shows the server\'s reason when a trigger is refused while a run is in progress', async () => {
+    const error = vi.spyOn(toast, 'error').mockImplementation(() => 0);
+    api.defaults.adapter = refusingTriggers();
+    renderAt(`/recurring/${encode('Morning Briefing')}`);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Trigger' }));
+    fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Trigger' }));
+
+    await waitFor(() => expect(error).toHaveBeenCalledWith(inProgress));
+    expect((screen.getByRole('button', { name: 'Trigger' }) as HTMLButtonElement).disabled).toBe(false);
+  });
 
   it('reports a definition only ever triggered manually the way the list does', async () => {
     renderAt(`/recurring/${encode('Nightly Summary')}`);

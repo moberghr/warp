@@ -11,7 +11,7 @@ namespace Warp.Core.Services;
 
 /// <summary>
 /// Reads and operates on recurring job definitions. Every single-definition method keys on the
-/// <c>name</c> the definition was registered under (<see cref="IRecurringJobPublisher.AddOrUpdateRecurringJob{T}"/>)
+/// <c>name</c> the definition was registered under (<see cref="IRecurringJobPublisher.AddOrUpdateRecurringJob{T}(T, string, string, RecurringJobOptions)"/>)
 /// — the identity a caller already holds, unique-indexed, and stable across a delete-and-re-register
 /// (the surrogate <c>Id</c> is not). Names are trimmed before lookup, so they match however the
 /// caller spaced them. A name no definition matches throws <see cref="ArgumentException"/> from the
@@ -58,8 +58,11 @@ internal sealed class RecurringJobService<TContext> : IRecurringJobService
 
     public async Task<PagedList<RecurringJobModel>> GetRecurringJobs(BaseListRequest request)
     {
+        // Ended definitions (no next run) last on every provider: the providers disagree on where a
+        // null sorts.
         var page = await _context.Set<RecurringJob>()
-            .OrderBy(x => x.NextExecution)
+            .OrderBy(x => x.NextExecution == null)
+            .ThenBy(x => x.NextExecution)
             .ThenBy(x => x.Name)
             .Select(x => new RecurringJobModel
             {

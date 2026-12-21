@@ -15,7 +15,14 @@ public interface IRecurringJobPublisher
     /// The name is trimmed and must be non-empty and at most 200 characters. Does not create job
     /// instances — that is handled by <c>RecurringJobScheduler</c>. Acquires a distributed lock on
     /// the job name and saves changes immediately (callers should NOT call SaveChanges after this
-    /// method).
+    /// method). The definition reads its cron in UTC and does not end; see the overload with
+    /// <see cref="RecurringJobOptions"/> to change either.
+    /// </summary>
+    Task AddOrUpdateRecurringJob<T>(T message, string name, string cron)
+        where T : class, IJob;
+
+    /// <summary>
+    /// Registers or updates a recurring job definition, as the overload without options does.
     /// <para>
     /// <paramref name="options"/> sets the time zone the cron is read in and when the definition ends;
     /// <c>null</c> keeps the defaults (UTC, no end). Re-registering with the same cron and time zone
@@ -23,13 +30,18 @@ public interface IRecurringJobPublisher
     /// due but not yet scheduled past now, and keeps the run count, so a definition that reached <see cref="RecurringJobOptions.MaxRuns"/> stays ended.
     /// </para>
     /// </summary>
-    Task AddOrUpdateRecurringJob<T>(T message, string name, string cron, RecurringJobOptions? options = null)
+    Task AddOrUpdateRecurringJob<T>(T message, string name, string cron, RecurringJobOptions? options)
         where T : class, IJob;
 }
 
 file static class RecurringJobPublisherConstants
 {
     public static readonly TimeSpan LockTimeout = TimeSpan.FromSeconds(15);
+
+    // A scheduler pass or a trigger that commits between registration's read and its save claims the
+    // definition's Version first; registration reads again. Each attempt needs another such commit in
+    // that moment, so three is plenty.
+    public const int SaveAttempts = 3;
 }
 
 internal sealed class RecurringJobPublisher<TContext> : IRecurringJobPublisher
@@ -46,7 +58,11 @@ internal sealed class RecurringJobPublisher<TContext> : IRecurringJobPublisher
         _lockProvider = lockProvider;
     }
 
-    public async Task AddOrUpdateRecurringJob<T>(T message, string name, string cron, RecurringJobOptions? options = null)
+    public Task AddOrUpdateRecurringJob<T>(T message, string name, string cron)
+        where T : class, IJob =>
+        AddOrUpdateRecurringJob(message, name, cron, options: null);
+
+    public async Task AddOrUpdateRecurringJob<T>(T message, string name, string cron, RecurringJobOptions? options)
         where T : class, IJob
     {
         var jobName = RecurringJobName.Normalize(name);
@@ -59,49 +75,72 @@ internal sealed class RecurringJobPublisher<TContext> : IRecurringJobPublisher
 
         await using (handle)
         {
-            var now = _timeProvider.GetUtcNow().UtcDateTime;
-            var jobMessage = JsonSerializer.Serialize(message);
-            var jobType = message.GetType().AssemblyQualifiedName!;
+            var registration = new Registration(jobName, cron, cronExpression, timeZoneId, options, JsonSerializer.Serialize(message), message.GetType().AssemblyQualifiedName!);
 
-            var recurringJob = await _context.Set<RecurringJob>()
-                .Where(x => x.Name == jobName)
-                .FirstOrDefaultAsync();
-
-            // An unchanged schedule keeps its pending occurrence: an app that restarts just after a due
-            // time registers before the scheduler's first pass, and recomputing from now would move that
-            // occurrence past now even when the pass still finds it on time. One found too late is
-            // skipped by the scheduler, with its history row.
-            var pending = recurringJob is { NextExecution: not null }
-                && string.Equals(recurringJob.Cron, cron, StringComparison.Ordinal)
-                && string.Equals(recurringJob.TimeZoneId, timeZoneId, StringComparison.Ordinal)
-                    ? recurringJob.NextExecution
-                    : null;
-
-            var isNew = recurringJob == null;
-            recurringJob ??= new RecurringJob
+            // The last attempt's conflict is not caught, so the loop never ends without a save or a throw.
+            for (var attempt = 1; attempt <= RecurringJobPublisherConstants.SaveAttempts; attempt++)
             {
-                Name = jobName,
-                CreatedAt = now,
-            };
+                try
+                {
+                    await SaveAsync(registration);
 
-            recurringJob.UpdatedAt = isNew ? null : now;
-            recurringJob.Cron = cron;
-            recurringJob.Message = jobMessage;
-            recurringJob.Type = jobType;
-            recurringJob.TimeZoneId = timeZoneId;
-            recurringJob.EndAt = options.EndAt?.UtcDateTime;
-            recurringJob.MaxRuns = options.MaxRuns;
-            recurringJob.NextExecution = pending is null
-                ? RecurringSchedule.Next(cronExpression, now, RecurringSchedule.Zone(timeZoneId), recurringJob)
-                : RecurringSchedule.Bounded(pending, recurringJob);
-
-            if (isNew)
-            {
-                await _context.Set<RecurringJob>().AddAsync(recurringJob);
+                    return;
+                }
+                catch (DbUpdateConcurrencyException ex) when (attempt < RecurringJobPublisherConstants.SaveAttempts)
+                {
+                    // Only the definition is let go and read again: the context may be the application's,
+                    // and its other pending changes are saved with the next attempt as they would have been.
+                    foreach (var entry in ex.Entries)
+                    {
+                        entry.State = EntityState.Detached;
+                    }
+                }
             }
-
-            await _context.SaveChangesAsync();
         }
+    }
+
+    private async Task SaveAsync(Registration registration)
+    {
+        var now = _timeProvider.GetUtcNow().UtcDateTime;
+
+        var recurringJob = await _context.Set<RecurringJob>()
+            .Where(x => x.Name == registration.Name)
+            .FirstOrDefaultAsync();
+
+        // An unchanged schedule keeps its pending occurrence: an app that restarts just after a due
+        // time registers before the scheduler's first pass, and recomputing from now would move that
+        // occurrence past now even when the pass still finds it on time. One found too late is
+        // skipped by the scheduler, with its history row.
+        var pending = recurringJob is { NextExecution: not null }
+            && string.Equals(recurringJob.Cron, registration.Cron, StringComparison.Ordinal)
+            && string.Equals(recurringJob.TimeZoneId, registration.TimeZoneId, StringComparison.Ordinal)
+                ? recurringJob.NextExecution
+                : null;
+
+        var isNew = recurringJob == null;
+        recurringJob ??= new RecurringJob
+        {
+            Name = registration.Name,
+            CreatedAt = now,
+        };
+
+        recurringJob.UpdatedAt = isNew ? null : now;
+        recurringJob.Cron = registration.Cron;
+        recurringJob.Message = registration.Message;
+        recurringJob.Type = registration.Type;
+        recurringJob.TimeZoneId = registration.TimeZoneId;
+        recurringJob.EndAt = registration.Options.EndAt?.UtcDateTime;
+        recurringJob.MaxRuns = registration.Options.MaxRuns;
+        recurringJob.NextExecution = pending is null
+            ? RecurringSchedule.Next(registration.CronExpression, now, RecurringSchedule.Zone(registration.TimeZoneId), recurringJob)
+            : RecurringSchedule.Bounded(pending, recurringJob);
+
+        if (isNew)
+        {
+            await _context.Set<RecurringJob>().AddAsync(recurringJob);
+        }
+
+        await _context.SaveChangesAsync();
     }
 
     // Returns the time zone id to store: null for UTC.
@@ -117,10 +156,14 @@ internal sealed class RecurringJobPublisher<TContext> : IRecurringJobPublisher
             return null;
         }
 
-        // The scheduler finds the zone again by its id, so a zone it cannot find is refused here.
+        // The scheduler finds the zone again by its id, so a zone it cannot find is refused here. A zone
+        // with UTC's rules is stored as the default is (null): an explicit UTC must not read as a zone
+        // change on re-registration, which would drop a pending occurrence.
         try
         {
-            return TimeZoneInfo.FindSystemTimeZoneById(options.TimeZone.Id).Id;
+            var zone = TimeZoneInfo.FindSystemTimeZoneById(options.TimeZone.Id);
+
+            return zone.HasSameRules(TimeZoneInfo.Utc) ? null : zone.Id;
         }
         catch (Exception ex) when (ex is TimeZoneNotFoundException or InvalidTimeZoneException)
         {
@@ -142,4 +185,6 @@ internal sealed class RecurringJobPublisher<TContext> : IRecurringJobPublisher
                 ex);
         }
     }
+
+    private sealed record Registration(string Name, string Cron, CronExpression CronExpression, string? TimeZoneId, RecurringJobOptions Options, string Message, string Type);
 }

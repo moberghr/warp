@@ -15,7 +15,8 @@ internal static class RecurringJobRuns
     // Two steps, state decided in memory (rule 6.11's lesson): the definition's job ids through the
     // RecurringJobId index (the history keeps about 100 rows), then those jobs' states by primary key
     // alone. With the states in SQL, PostgreSQL read every alive job in the table through the job state
-    // index instead, as one join and as two steps alike.
+    // index instead, as one join and as two steps alike. The ids go as ONE collection parameter: a
+    // history the cleanup has not trimmed yet can hold more than SQL Server's 2,100 parameters.
     public static async Task<bool> AnyAliveAsync(DbContext context, int recurringJobId, CancellationToken ct)
     {
         var jobIds = await context.Set<RecurringJobLog>()
@@ -30,7 +31,7 @@ internal static class RecurringJobRuns
         }
 
         var states = await context.Set<Job>()
-            .Where(x => jobIds.Contains(x.Id))
+            .Where(x => EF.Parameter(jobIds).Contains(x.Id))
             .Select(x => x.CurrentState)
             .ToListAsync(ct);
 

@@ -2,7 +2,7 @@ namespace Warp.Core;
 
 /// <summary>
 /// How a recurring job's schedule is read and when it ends. Pass to
-/// <see cref="IRecurringJobPublisher.AddOrUpdateRecurringJob{T}"/>; every member is optional, and a
+/// <see cref="IRecurringJobPublisher.AddOrUpdateRecurringJob{T}(T, string, string, RecurringJobOptions)"/>; every member is optional, and a
 /// definition registered without options keeps the defaults (UTC, no end).
 /// <para>
 /// There is no option for missed runs: an occurrence the scheduler finds more than twice
