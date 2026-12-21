@@ -61,5 +61,6 @@ public static class ScenarioCatalog
         .. PrefetchMeasures.Depths.Select(x => new PrefetchStopScenario(x)),
         new ParentKillScenario(ParentFault.FanOut),
         new ParentKillScenario(ParentFault.Finalize),
+        new ActivationKillScenario(),
     ];
 }

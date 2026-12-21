@@ -63,6 +63,25 @@ public sealed partial class Trial
         return (batchIds, continuationIds);
     }
 
+    /// <summary>Schedules jobs for <paramref name="dueAt"/> (UTC, database clock) in one committed save; only then are their ids accepted.</summary>
+    public async Task<IReadOnlyList<Guid>> ScheduleAsync<T>(int count, DateTime dueAt, string kind)
+        where T : class, Warp.Core.Handlers.IJob, new()
+    {
+        await using var scope = _host.Services.CreateAsyncScope();
+        var publisher = scope.ServiceProvider.GetRequiredService<IPublisher>();
+        var ids = new List<Guid>(count);
+        for (var i = 0; i < count; i++)
+        {
+            ids.Add(await publisher.Schedule(new T(), dueAt));
+        }
+
+        await publisher.SaveChangesAsync();
+        Accept(ids, kind);
+        Note($"scheduled {count} {kind} jobs for {dueAt:HH:mm:ss.fff}");
+
+        return ids;
+    }
+
     /// <summary>The live worker process named <paramref name="name"/>, if the trial started one.</summary>
     public WorkerProcess? WorkerNamed(string name) =>
         _workers.LastOrDefault(x => string.Equals(x.Options.Name, name, StringComparison.Ordinal) && !x.HasExited);
