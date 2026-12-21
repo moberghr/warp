@@ -43,6 +43,14 @@ public static class WorkerHost
                     config.UsePostgreSql();
                     config.ServerName = options.Name;
                     config.WorkerCount = options.Workers;
+                    config.UseDispatcher = options.Dispatcher;
+
+                    // Zero keeps the shipped default (no prefetch) rather than setting it.
+                    if (options.Prefetch > 0)
+                    {
+                        config.PrefetchCount = options.Prefetch;
+                    }
+
                     SuiteTimings.Apply(config);
                 });
             })

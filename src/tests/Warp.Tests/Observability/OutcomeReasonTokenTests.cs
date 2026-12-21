@@ -57,6 +57,7 @@ public class OutcomeReasonTokenTests
         OutcomeReasonTokens.For(OutcomeReason.Cancelled).ShouldBe("cancelled");
         OutcomeReasonTokens.For(OutcomeReason.RunAgain).ShouldBe("run-again");
         OutcomeReasonTokens.For(OutcomeReason.RunAgainLimitReached).ShouldBe("run-again-limit");
+        OutcomeReasonTokens.For(OutcomeReason.RecoveryLimitReached).ShouldBe("recovery-limit");
     }
 
     [TimedFact]

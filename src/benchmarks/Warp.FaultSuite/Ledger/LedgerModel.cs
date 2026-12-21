@@ -16,7 +16,7 @@ public enum JobExposure
 }
 
 /// <summary>A job the system accepted (its enqueue committed), and how it must end.</summary>
-public sealed record ExpectedJob(Guid Id, State ExpectedState, JobExposure Exposure, int? ExactRequeues = null);
+public sealed record ExpectedJob(Guid Id, State ExpectedState, JobExposure Exposure, int? ExactRequeues = null, int? ExactAttempts = null);
 
 /// <summary>One handler attempt, as the handler recorded it in the effect store.</summary>
 public sealed record HandlerAttempt(Guid JobId, Guid AttemptId, int ProcessId, DateTime StartedAt, DateTime? FinishedAt);
@@ -28,8 +28,9 @@ public sealed record ProcessDeath(int ProcessId, DateTime DiedAt);
 /// What the trial allows. <paramref name="Control"/>: the no-fault trial, which must be perfect.
 /// <paramref name="RecoveryExpected"/>: the fault leaves jobs to crash recovery. <paramref name="ExplainedOverlapAllowed"/>:
 /// two attempts of one job may run at once when a recovery row explains it (a paused process, not a killed one).
+/// <paramref name="HandBacksAllowed"/>: a stopping worker may hand jobs it never started back, on any job.
 /// </summary>
-public sealed record TrialRules(bool Control, bool RecoveryExpected, bool ExplainedOverlapAllowed);
+public sealed record TrialRules(bool Control, bool RecoveryExpected, bool ExplainedOverlapAllowed, bool HandBacksAllowed = false);
 
 public sealed record LedgerInput(
     IReadOnlyList<ExpectedJob> Jobs,
@@ -64,6 +65,8 @@ public sealed record LedgerNumbers(
     int Reruns,
     int JobsRerun,
     int RecoveryRequeues,
+    int HandBacks,
+    int ExplainedOverlaps,
     long StatsSucceeded,
     long StatsDeficit);
 

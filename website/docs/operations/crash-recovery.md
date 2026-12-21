@@ -22,6 +22,7 @@ Warp uses a **sliding invisibility timeout** to detect and recover from worker/s
 - **A handler that outlived its claim is stopped**: a worker that is alive but missed its keep-alives (a long pause, a lost connection) can have its job requeued and claimed by another worker while its handler still runs. Its next keep-alive finds the row no longer its own and cancels the handler's `CancellationToken`; the attempt ends without writing anything, since the job now belongs to the other run. A handler that ignores its token runs to its end, and then writes nothing either. Its writes were refused before too: what is new is that the handler stops.
 - **A pending cancel or delete is settled, not requeued**: a stale job that an operator had asked to stop ends `Failed` (a cancel, counted under `stats:failed-cancelled`) or `Deleted` (a delete). See [Job Cancellation](/docs/features/cancellation).
 - **A job that never started is not left for recovery**: when a server stops after a worker took a job but before its handler started, the worker puts it back to `Enqueued` at once, counted nowhere, so a [NoRestart](../features/no-restart.md#a-job-that-never-started) job is not failed for a run that never happened. Recovery takes it only if that write fails.
+- **A job is recovered a bounded number of times**: after `MaxJobRecoveries` requeues (default 3) the next lost run ends the job `Failed`. See [Recovery limit](#recovery-limit).
 - **Recovered jobs are picked up immediately**: a requeue announces itself like any other enqueue, so a worker is woken as soon as the recovery transaction commits rather than waiting out its polling backoff (up to `MaxPollingInterval`, which `UseDatabasePush()` raises to 5 minutes).
 
 ## Configuration
@@ -32,6 +33,9 @@ builder.Services.AddWarpServer<AppDbContext>(options =>
     // How long before a stale job is requeued (default: 5 minutes)
     options.InvisibilityTimeout = TimeSpan.FromMinutes(5);
 
+    // How many times recovery may requeue one job (default: 3; null = no limit)
+    options.MaxJobRecoveries = 3;
+
     // Server heartbeat timeout (default: 5 minutes)
     options.HealthCheckTimeout = TimeSpan.FromMinutes(5);
 
@@ -39,6 +43,25 @@ builder.Services.AddWarpServer<AppDbContext>(options =>
     options.HealthCheckInterval = TimeSpan.FromSeconds(10);
 });
 ```
+
+## Recovery limit
+
+A job that takes its process down each time it runs would otherwise be requeued and run again for good, and each run would stop the other jobs of that process with it. `MaxJobRecoveries` (on `WarpServerConfiguration`, default `3`) bounds that. With 3, crash recovery requeues a job three times and the fourth lost run ends it `Failed` instead of being requeued:
+
+- `ExpireAt` stays empty, like every failed job, so the job stays in the Failed list until you requeue or delete it.
+- One log row, `Failed` at level Error: `Failed by crash recovery — its worker stopped responding again after crash recovery had requeued it 3 times (MaxJobRecoveries = 3)`.
+- Counted under `stats:failed` and `stats:failed-recovery-limit` (reason `RecoveryLimitReached`). No issue entry and no notification are raised: no exception was caught, as for a `[NoRestart]` job that recovery fails.
+- A parent batch or message, and a continuation waiting on the job, see it end like any failed child.
+
+**What counts.** The count is the job's recovery requeues since its last manual requeue, read from its own log: recovery writes a `Requeued` row at level Warning, and a requeue from the dashboard or `IJobCommandService` (one job or many) writes one at level Information, which starts the count again. A retry and a hand-back at shutdown (a job whose handler never started) write no `Requeued` row and do not count. No column is added.
+
+**What comes first.** A pending cancel or delete ends the job as requested, and a job that does not restart (`[NoRestart]`, `.WithRestart(false)` or `RestartStaleJobsByDefault = false`) ends `Failed` as opted out, whatever its count. The limit applies only to a job that would otherwise be requeued, and never to the jobs that send webhook deliveries: those are recovered as before, because each delivery keeps its own attempt count and retry schedule.
+
+**Settings.** `null` means no limit, the behaviour before this setting. A value below 1 stops `AddWarpServer` at startup; to never restart a stale job, set `RestartStaleJobsByDefault = false`.
+
+**Cost.** One read per recovery pass, for all the jobs it would requeue, on the job log's `(JobId, EventType, Timestamp)` index: one index seek per job, returning only its `Requeued` rows. It does not grow with the size of the log table.
+
+**During a rolling upgrade** a server of an earlier version that runs the recovery pass requeues without a limit. A server of this version counts every recovery, including those written by earlier servers, so a job may be recovered more than `MaxJobRecoveries` times while both versions run, never fewer.
 
 ## Clock skew between servers
 

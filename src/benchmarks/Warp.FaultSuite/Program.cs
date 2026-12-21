@@ -18,29 +18,41 @@ if (args.Length > 0 && string.Equals(args[0], "worker", StringComparison.Ordinal
 
 if (args.Length == 0 || !string.Equals(args[0], "run", StringComparison.Ordinal))
 {
-    Console.WriteLine("usage: Warp.FaultSuite run [--scenarios=a,b] [--repeat=N] [--output=dir] [--image=postgres:18]");
-    Console.WriteLine();
-    foreach (var known in ScenarioCatalog.All)
-    {
-        Console.WriteLine($"  {known.Name,-10} {known.Question}");
-    }
-
-    return 2;
+    return Usage();
 }
 
 string? Option(string name) =>
     args.FirstOrDefault(x => x.StartsWith($"--{name}=", StringComparison.Ordinal))?[(name.Length + 3)..];
 
 var names = Option("scenarios")?.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+var unknown = (names ?? [])
+    .Where(x => !ScenarioCatalog.All.Any(y => string.Equals(y.Name, x, StringComparison.Ordinal)))
+    .ToList();
+if (unknown.Count > 0)
+{
+    Console.WriteLine($"unknown scenario: {string.Join(", ", unknown)}");
+
+    return Usage();
+}
+
 var scenarios = names is null
     ? ScenarioCatalog.All
-    : [.. names.Select(Find)];
-IScenario Find(string name) =>
-    ScenarioCatalog.All.FirstOrDefault(x => string.Equals(x.Name, name, StringComparison.Ordinal))
-    ?? throw new InvalidOperationException($"Unknown scenario '{name}'");
+    : [.. names.Select(x => ScenarioCatalog.All.First(y => string.Equals(y.Name, x, StringComparison.Ordinal)))];
 
 var repetitions = int.Parse(Option("repeat") ?? "1", CultureInfo.InvariantCulture);
 var output = Option("output") ?? Path.Combine("artifacts", "fault-suite");
 var image = Option("image") ?? "postgres:18";
 
 return await SuiteRunner.RunAsync(scenarios, repetitions, output, image);
+
+static int Usage()
+{
+    Console.WriteLine("usage: Warp.FaultSuite run [--scenarios=a,b] [--repeat=N] [--output=dir] [--image=postgres:18]");
+    Console.WriteLine();
+    foreach (var known in ScenarioCatalog.All)
+    {
+        Console.WriteLine($"  {known.Name,-26} {known.Question}");
+    }
+
+    return 2;
+}
