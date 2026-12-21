@@ -1,4 +1,11 @@
+using System.Net;
+using System.Net.Http.Json;
+using System.Text.Json;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.TestHost;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Time.Testing;
 using Shouldly;
@@ -6,8 +13,11 @@ using Warp.Core;
 using Warp.Core.Data.Entities;
 using Warp.Core.Entities;
 using Warp.Core.Enums;
+using Warp.Core.Models;
 using Warp.Core.Notifications;
 using Warp.Core.Services;
+using Warp.Dashboard;
+using Warp.Dashboard.Endpoints;
 using Warp.Tests.Fixtures;
 using Warp.Tests.Helpers;
 using Warp.Tests.TestData.Handlers;
@@ -234,6 +244,7 @@ public abstract class RecurringJobScheduleOptionsTestsBase : IAsyncLifetime
 
     [TimedTheory]
     [InlineData(State.Enqueued)]
+    [InlineData(State.Scheduled)]
     [InlineData(State.Processing)]
     public async Task ScheduleRecurringJobsAsync_PreviousRunStillAlive_StartsNoSecondRunUntilItEnds(State previousState)
     {
@@ -250,6 +261,97 @@ public abstract class RecurringJobScheduleOptionsTestsBase : IAsyncLifetime
 
         (await CountJobsAsync()).ShouldBe(2);
         (await ReadAsync("hourly")).NextExecution.ShouldBe(Utc(2026, 11, 30, 13, 0));
+    }
+
+    [TimedFact]
+    public async Task ScheduleRecurringJobsAsync_PreviousRunWaitingForADelayedRetry_StartsNoSecondRun()
+    {
+        // The 11:00 run failed and its retry waits until 12:10 in Scheduled: it holds the definition.
+        await SeedPreviousRunAsync("hourly", State.Scheduled, retryAt: Utc(2026, 11, 30, 12, 10));
+
+        await ScheduleAsync(Now);
+
+        (await CountJobsAsync()).ShouldBe(1);
+        (await ReadAsync("hourly")).NextExecution.ShouldBe(Utc(2026, 11, 30, 12, 0));
+    }
+
+    [TimedFact]
+    public async Task ScheduleRecurringJobsAsync_OlderRunAliveBehindANewerFinishedRun_StartsNoSecondRun()
+    {
+        // A manual trigger at 11:30 finished, but the 11:00 run is still processing behind its newer log row.
+        await SeedPreviousRunAsync("hourly", State.Processing);
+        await SeedRunAsync("hourly", State.Completed, Utc(2026, 11, 30, 11, 30), Utc(2026, 11, 30, 11, 30));
+
+        await ScheduleAsync(Now);
+
+        (await CountJobsAsync()).ShouldBe(2);
+        (await ReadAsync("hourly")).NextExecution.ShouldBe(Utc(2026, 11, 30, 12, 0));
+    }
+
+    [TimedTheory]
+    [InlineData(State.Enqueued)]
+    [InlineData(State.Scheduled)]
+    [InlineData(State.Processing)]
+    public async Task TriggerRecurringJob_RunAlive_RefusesAndCreatesNoJob(State aliveState)
+    {
+        await SeedPreviousRunAsync("hourly", aliveState);
+        var svc = new RecurringJobService<TestContext>(_fixture.CreateContext(), new FakeTimeProvider(Now), new NullNotificationTransport(), TestTasks.NullSignals);
+
+        var refusal = await Should.ThrowAsync<RecurringJobRunInProgressException>(() => svc.TriggerRecurringJob("hourly"));
+
+        refusal.Message.ShouldBe("A run of this recurring job is still in progress.");
+        (await CountJobsAsync()).ShouldBe(1);
+    }
+
+    [TimedFact]
+    public async Task TriggerRecurringJob_TwoAtOnce_StartOneRun()
+    {
+        // The first trigger found nothing alive and is held before its save; the second commits its run.
+        // The held save then fails on the definition's Version, and its retry sees the run alive.
+        await SeedAsync("hourly", "0 * * * *", Utc(2026, 11, 30, 13, 0), _ => { });
+        using var checkedByFirst = new SemaphoreSlim(0);
+        using var firstMaySave = new SemaphoreSlim(0);
+        var held = 0;
+        var firstContext = _fixture.CreateContext();
+        firstContext.SavingChanges += (_, _) =>
+        {
+            if (Interlocked.Exchange(ref held, 1) == 0)
+            {
+                checkedByFirst.Release();
+                firstMaySave.Wait(TimeSpan.FromSeconds(5)).ShouldBeTrue();
+            }
+        };
+        var first = new RecurringJobService<TestContext>(firstContext, new FakeTimeProvider(Now), new NullNotificationTransport(), TestTasks.NullSignals);
+        var second = new RecurringJobService<TestContext>(_fixture.CreateContext(), new FakeTimeProvider(Now), new NullNotificationTransport(), TestTasks.NullSignals);
+        var firstTrigger = Task.Run(() => first.TriggerRecurringJob("hourly"), Ct);
+        (await checkedByFirst.WaitAsync(TimeSpan.FromSeconds(5), Ct)).ShouldBeTrue();
+
+        await second.TriggerRecurringJob("hourly");
+
+        firstMaySave.Release();
+        await Should.ThrowAsync<RecurringJobRunInProgressException>(() => firstTrigger);
+        (await CountJobsAsync()).ShouldBe(1);
+    }
+
+    [TimedFact]
+    public async Task TriggerEndpoint_RunAlive_Returns409WithTheReason()
+    {
+        await SeedPreviousRunAsync("hourly", State.Processing);
+        var fixture = _fixture;
+        var builder = WebApplication.CreateBuilder();
+        builder.WebHost.UseTestServer();
+        builder.Services.AddScoped<IRecurringJobService>(_ => new RecurringJobService<TestContext>(fixture.CreateContext(), new FakeTimeProvider(Now), new NullNotificationTransport(), TestTasks.NullSignals));
+        await using var app = builder.Build();
+        app.MapWarpApiEndpoints(new WarpDashboardOptions(), []);
+        await app.StartAsync(Ct);
+        using var client = app.GetDashboardTestClient();
+
+        var response = await client.PostAsync($"/warp/api/recurring/{UrlSafeId.Encode("hourly")}/trigger", content: null, Ct);
+
+        response.StatusCode.ShouldBe(HttpStatusCode.Conflict);
+        var problem = await response.Content.ReadFromJsonAsync<JsonElement>(Ct);
+        problem.GetProperty("detail").GetString().ShouldBe("A run of this recurring job is still in progress.");
+        (await CountJobsAsync()).ShouldBe(1);
     }
 
     [TimedFact]
@@ -438,9 +540,15 @@ public abstract class RecurringJobScheduleOptionsTestsBase : IAsyncLifetime
     }
 
     // The 11:00 run of an hourly definition whose 12:00 occurrence is due, in the given state.
-    private async Task<Guid> SeedPreviousRunAsync(string name, State state)
+    private async Task<Guid> SeedPreviousRunAsync(string name, State state, DateTime? retryAt = null)
     {
         await SeedAsync(name, "0 * * * *", Utc(2026, 11, 30, 12, 0), _ => { });
+
+        return await SeedRunAsync(name, state, retryAt ?? Utc(2026, 11, 30, 11, 0), Utc(2026, 11, 30, 11, 0));
+    }
+
+    private async Task<Guid> SeedRunAsync(string name, State state, DateTime scheduleTime, DateTime loggedAt)
+    {
         var ctx = _fixture.CreateContext();
         var recurringJobId = await ctx.Set<RecurringJob>()
             .Where(x => x.Name == name)
@@ -453,8 +561,8 @@ public abstract class RecurringJobScheduleOptionsTestsBase : IAsyncLifetime
             CurrentState = state,
             Type = typeof(UnitRequest).AssemblyQualifiedName,
             Message = "{}",
-            CreateTime = Utc(2026, 11, 30, 11, 0),
-            ScheduleTime = Utc(2026, 11, 30, 11, 0),
+            CreateTime = loggedAt,
+            ScheduleTime = scheduleTime,
             Queue = "default",
         };
         ctx.Set<Job>().Add(job);
@@ -462,7 +570,7 @@ public abstract class RecurringJobScheduleOptionsTestsBase : IAsyncLifetime
         {
             RecurringJobId = recurringJobId,
             JobId = job.Id,
-            CreatedAt = Utc(2026, 11, 30, 11, 0),
+            CreatedAt = loggedAt,
         });
         await ctx.SaveChangesAsync(Ct);
 

@@ -17,8 +17,8 @@ namespace Warp.Worker.Services;
 /// <summary>
 /// Polls recurring jobs and creates the next occurrence when due. Decouples scheduling
 /// from execution — recurring jobs fire regardless of whether the previous execution
-/// succeeded or failed. The dedup check uses the latest RecurringJobLog entry rather
-/// than the oldest to catch the correct outstanding job.
+/// succeeded or failed, but never while a run of the definition is still alive (enqueued,
+/// scheduled or processing).
 /// <para>
 /// A firing lands directly in <see cref="State.Enqueued"/>, so it must announce itself like every
 /// other enqueue site (Publisher, MessageRouter, ScheduledJobActivation, the worker outbox): without
@@ -121,13 +121,10 @@ internal sealed class RecurringJobScheduler<TContext> : IServerTask
 
         foreach (var recurringJob in recurringJobs)
         {
-            var latestLog = await _context.Set<RecurringJobLog>()
-                .Where(l => l.RecurringJobId == recurringJob.Id)
-                .OrderByDescending(l => l.CreatedAt)
-                .Select(l => new { l.JobId, JobState = l.Job != null ? l.Job.CurrentState : (State?)null })
-                .FirstOrDefaultAsync(ct);
-
-            if (latestLog?.JobState is State.Enqueued or State.Processing)
+            // One run alive at a time: the occurrence waits (and is skipped once past the window). A fired
+            // run changes the definition, so its Version is claimed in this save: a trigger or another
+            // pass that read the same definition fails its own save.
+            if (await RecurringJobRuns.AnyAliveAsync(_context, recurringJob.Id, ct))
             {
                 continue;
             }

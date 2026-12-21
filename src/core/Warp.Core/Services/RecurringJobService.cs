@@ -3,6 +3,7 @@ using Warp.Core.Data.Entities;
 using Warp.Core.Entities;
 using Warp.Core.Enums;
 using Warp.Core.Events;
+using Warp.Core.Helper;
 using Warp.Core.Models;
 using Warp.Core.Notifications;
 
@@ -24,6 +25,11 @@ public interface IRecurringJobService
 
     Task<PagedList<RecurringJobHistoryModel>> GetRecurringJobHistory(string name, BaseListRequest request);
 
+    /// <summary>
+    /// Runs the recurring job now, outside its schedule. Refused with
+    /// <see cref="RecurringJobRunInProgressException"/> while a run of it is still alive (enqueued,
+    /// scheduled or processing): one run of a recurring job is alive at a time.
+    /// </summary>
     Task TriggerRecurringJob(string name);
 
     Task DeleteRecurringJob(string name);
@@ -146,39 +152,34 @@ internal sealed class RecurringJobService<TContext> : IRecurringJobService
 
     public async Task TriggerRecurringJob(string name)
     {
-        var recurringJob = await LoadByName(name);
-
-        var now = _timeProvider.GetUtcNow().UtcDateTime;
-
-        var job = new Job
+        // The last attempt's conflict is not caught, so the loop never ends without a save or a throw.
+        for (var attempt = 1; attempt <= RecurringJobServiceConstants.TriggerAttempts; attempt++)
         {
-            Type = recurringJob.Type,
-            Message = recurringJob.Message,
-            CreateTime = now,
-            ScheduleTime = now,
-            CurrentState = State.Enqueued,
-            Queue = recurringJob.Queue,
-        };
+            var recurringJob = await LoadByName(name);
 
-        await _context.Set<Job>().AddAsync(job);
-        await _context.Set<JobLog>().AddAsync(new JobLog
-        {
-            JobId = job.Id,
-            EventType = JobLogEventTypes.Created,
-            Timestamp = now,
-            Level = "Information",
-            Message = $"Job {job.Id} was created by a manual trigger of recurring job {recurringJob.Id}",
-        });
-        _context.Set<RecurringJobLog>().Add(new RecurringJobLog
-        {
-            RecurringJobId = recurringJob.Id,
-            JobId = job.Id,
-            CreatedAt = now,
-        });
+            if (await RecurringJobRuns.AnyAliveAsync(_context, recurringJob.Id, CancellationToken.None))
+            {
+                throw new RecurringJobRunInProgressException();
+            }
 
-        // RecurringJob.LastExecution is deliberately left alone: it is the scheduler's record of the
-        // cron occurrence it last fired. The read side takes "last run" from the log row above.
-        await EnqueueNotifyingSave.SaveChangesAsync(_context, _signals, _notificationTransport, CancellationToken.None);
+            StageRun(recurringJob);
+
+            // Claims the definition: the save matches the Version read above, so a trigger or a scheduler
+            // pass that read the same definition and saved first makes this save fail, and the next
+            // attempt sees its run alive.
+            recurringJob.Version = Guid.NewGuid();
+
+            try
+            {
+                await EnqueueNotifyingSave.SaveChangesAsync(_context, _signals, _notificationTransport, CancellationToken.None);
+
+                return;
+            }
+            catch (DbUpdateConcurrencyException) when (attempt < RecurringJobServiceConstants.TriggerAttempts)
+            {
+                _context.ChangeTracker.Clear();
+            }
+        }
     }
 
     public async Task DeleteRecurringJob(string name)
@@ -200,6 +201,39 @@ internal sealed class RecurringJobService<TContext> : IRecurringJobService
         var recurringJob = await LoadByName(name);
         recurringJob.DisabledAt = _timeProvider.GetUtcNow().UtcDateTime;
         await _context.SaveChangesAsync();
+    }
+
+    private void StageRun(RecurringJob recurringJob)
+    {
+        var now = _timeProvider.GetUtcNow().UtcDateTime;
+        var job = new Job
+        {
+            Type = recurringJob.Type,
+            Message = recurringJob.Message,
+            CreateTime = now,
+            ScheduleTime = now,
+            CurrentState = State.Enqueued,
+            Queue = recurringJob.Queue,
+        };
+
+        _context.Set<Job>().Add(job);
+        _context.Set<JobLog>().Add(new JobLog
+        {
+            JobId = job.Id,
+            EventType = JobLogEventTypes.Created,
+            Timestamp = now,
+            Level = "Information",
+            Message = $"Job {job.Id} was created by a manual trigger of recurring job {recurringJob.Id}",
+        });
+
+        // RecurringJob.LastExecution is deliberately left alone: it is the scheduler's record of the
+        // cron occurrence it last fired. The read side takes "last run" from this log row.
+        _context.Set<RecurringJobLog>().Add(new RecurringJobLog
+        {
+            RecurringJobId = recurringJob.Id,
+            JobId = job.Id,
+            CreatedAt = now,
+        });
     }
 
     // Tracked load for the four command methods — they all mutate or remove the row, so this is the
@@ -266,4 +300,10 @@ internal sealed class RecurringJobService<TContext> : IRecurringJobService
             item.LastRunCleanedUp = run.CleanedUp;
         }
     }
+}
+
+file static class RecurringJobServiceConstants
+{
+    // A trigger that lost its claim to another writer reads again; one that keeps losing gives up.
+    public const int TriggerAttempts = 3;
 }

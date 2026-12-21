@@ -29,7 +29,7 @@ await recurringPublisher.AddOrUpdateRecurringJob(
 
 1. **Registration**: `AddOrUpdateRecurringJob` stores the cron expression, message payload, type and [options](#time-zone-and-an-end). Sets `NextExecution` to the next cron occurrence.
 2. **Scheduling**: `RecurringJobScheduler` polls every 15 seconds. When `NextExecution <= now`, it creates a job with `ScheduleTime = now` (ready for immediate execution) and updates `NextExecution` to the next cron occurrence. An occurrence it finds too late does not run: see [After downtime](#after-downtime).
-3. **Deduplication**: Before creating a new job, the scheduler checks the most recent `RecurringJobLog` entry. If that job is still `Enqueued` or `Processing`, it waits — no duplicate jobs. An occurrence held back longer than the on-time window is skipped (see [After downtime](#after-downtime)).
+3. **One run at a time**: Before creating a new job, the scheduler checks every run of the definition. If one is still `Enqueued`, `Scheduled` (waiting for a delayed retry or a limit) or `Processing`, it waits — no second run. An occurrence held back longer than the on-time window is skipped (see [One run at a time](#one-run-at-a-time)).
 4. **Execution**: The created job is a regular job. Workers pick it up, execute the handler, and it follows the normal lifecycle. Once the scheduler's transaction commits, it fires a `JobEnqueued` wake — the in-process signal that shortcuts an idle worker's polling backoff, plus the cross-process push notification when `UseDatabasePush()` is enabled — so a firing is claimed promptly instead of waiting out the backoff.
 
 ## Execution History
@@ -115,7 +115,7 @@ Daylight-saving changes:
 ### An end
 
 - **`EndAt`**: no occurrence after this instant runs; one exactly at it does.
-- **`MaxRuns`**: the number of scheduled runs the definition makes. Manual triggers and skipped occurrences (disabled, or dropped by `Skip`) do not count; `RunCount` holds the count so far.
+- **`MaxRuns`**: the number of scheduled runs the definition makes. Manual triggers and skipped occurrences (disabled, or missed) do not count; `RunCount` holds the count so far.
 
 When the next occurrence lies past `EndAt`, or `RunCount` reaches `MaxRuns`, the definition stops by itself: `NextExecution` is cleared and the scheduler no longer visits it. The definition and its history stay; delete it when you no longer need them. A manual trigger still runs an ended definition. Registering it again keeps its `RunCount`, so an application that registers on every start does not start it over; raise `MaxRuns` or move `EndAt` to let it run again.
 
@@ -126,7 +126,7 @@ An occurrence runs only when the scheduler finds it on time: at most twice `Recu
 
 - **A restart or deploy across a due time.** When the first scheduler pass after the restart comes more than the margin past an occurrence, that run does not happen. A daily job due at 10:00 on a single server that is down from 09:59 to 10:02 does not run that day; the next run is tomorrow at 10:00. With several servers deployed one at a time, another server runs it on time.
 - **An outage.** None of the occurrences that fell due while no server ran is made up. If the scheduler is back within the margin of the newest one, that one runs; otherwise the definition runs at its next occurrence.
-- **A run held back by the previous one.** While the previous run is still `Enqueued` or `Processing`, the next occurrence waits. If the previous run ends within the margin, the waiting occurrence runs; if it is still alive past the margin, that occurrence is skipped too.
+- **A run held back by the previous one.** While the previous run is still `Enqueued`, `Scheduled` or `Processing`, the next occurrence waits. If the previous run ends within the margin, the waiting occurrence runs; if it is still alive past the margin, that occurrence is skipped too.
 
 The skipped occurrences of one scheduler pass leave one **Skipped** entry in the history, and the scheduler logs a Warning naming the recurring job and how many runs it skipped.
 
@@ -136,6 +136,10 @@ Registering the same definition again (as an application does on every start) ke
 Recurring firings are staged directly by the scheduler — they never pass through the publish pipeline — but contract-declared policy is resolved at execution, so `[Mutex]`, `[Semaphore]`, `[RateLimit]`, `[Timeout(Scope = PerAttempt)]`, `[Retry]` and `[CircuitBreaker]` on the job type all apply to firings. A recurring job is the most likely thing you want to mutex: with `[Mutex]` on the type, a firing that starts while the previous one is still running is skipped (`Deleted`) or requeued per the configured `ConcurrencyMode`.
 
 One exception: `[Timeout(Scope = Total)]` measures from enqueue and needs a publish-time deadline, which this path cannot produce — the attribute is refused on recurring firings (Warp logs a one-time warning), and the firing then behaves as if unattributed: a configured `PerAttempt` global default still applies to it. Use `Scope = PerAttempt`.
+
+## One run at a time
+
+A recurring job never has two runs alive at once: a run is alive while its job is `Enqueued`, `Scheduled` or `Processing`. The scheduler starts no run while one is alive, and a [manual trigger](#manual-trigger) is refused. A run waiting for a delayed retry holds the job too, so occurrences that pass the on-time window meanwhile are skipped. Two servers, or two triggers, that start a run at the same moment cannot both succeed: each start saves the definition with the version it read, and the later save fails.
 
 ## Manual Trigger
 
@@ -147,6 +151,8 @@ await svc.TriggerRecurringJob("session-cleanup");
 ```
 
 The definition's cron schedule is untouched: the trigger stages one extra job with `ScheduleTime = now`, writes its `RecurringJobLog` entry, and fires the `JobEnqueued` wake, so a worker claims it without waiting out its polling backoff. `NextExecution` still points at the next natural cron occurrence, and the stored `LastExecution` stays at the last occurrence the scheduler fired. The triggered run is still the definition's last run: the dashboard's **Last Execution** and **Last Result** show it (see [Execution History](#execution-history)). The job's own log says how it started: its `Created` entry reads `Job {id} was created by a manual trigger of recurring job {n}`.
+
+While a run of the definition is still alive, a trigger is refused and creates no job: `TriggerRecurringJob` throws `RecurringJobRunInProgressException`, and the dashboard API answers **409** with the reason (`A run of this recurring job is still in progress.`), which the page shows as its error. See [One run at a time](#one-run-at-a-time).
 
 An explicit trigger deliberately **ignores `DisabledAt`** — it is an operator override, so a disabled definition still produces a real job (see [Behavior](#behavior)).
 
@@ -191,6 +197,7 @@ The scheduler's entry in the server-task history counts the two outcomes separat
 | Disable | Scheduler creates "Skipped" log entries instead of jobs; `LastExecution` stops advancing and the dashboard shows `—` for next execution |
 | Enable | Next cron tick creates a real job as normal |
 | Manual Trigger while disabled | Creates a real job — explicit trigger ignores disabled state. It becomes the definition's last run on the dashboard |
+| Manual Trigger while a run is alive | Refused (409 on the dashboard API), no job created |
 | `AddOrUpdateRecurringJob` while disabled | Updates the definition (cron, payload) but does not change disabled state |
 
 ### Execution History

@@ -1,8 +1,9 @@
-import { describe, it, expect, beforeAll, beforeEach } from 'vitest';
+import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from 'vitest';
 import { act, render, screen, within, fireEvent, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter, Routes, Route } from 'react-router-dom';
-import type { AxiosResponse } from 'axios';
+import { AxiosError, type AxiosAdapter, type AxiosResponse, type InternalAxiosRequestConfig } from 'axios';
+import { toast } from 'sonner';
 import api from '@/api/client';
 import { createDemoAdapter } from '@/demo/adapter';
 import * as data from '@/demo/data';
@@ -75,6 +76,35 @@ function encode(name: string) {
 }
 
 describe('recurring list', () => {
+  afterEach(() => {
+    api.defaults.adapter = createDemoAdapter(false);
+    vi.restoreAllMocks();
+  });
+
+  it('shows the server\'s reason when a trigger is refused while a run is in progress, and keeps the button', async () => {
+    const error = vi.spyOn(toast, 'error').mockImplementation(() => 0);
+    const demo = createDemoAdapter(false);
+    const detail = 'A run of this recurring job is still in progress.';
+    const refusing: AxiosAdapter = (config: InternalAxiosRequestConfig) => {
+      if (config.method === 'post' && /\/trigger$/.test(config.url ?? '')) {
+        const response = { status: 409, statusText: 'Conflict', headers: {}, config, data: { status: 409, detail } } as AxiosResponse;
+
+        return Promise.reject(new AxiosError('Request failed with status code 409', 'ERR_BAD_REQUEST', config, null, response));
+      }
+
+      return demo(config);
+    };
+    api.defaults.adapter = refusing;
+    renderAt('/recurring');
+
+    const row = await rowFor('Morning Briefing');
+    fireEvent.click(within(row).getByRole('button', { name: 'Trigger' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Trigger' }));
+
+    await waitFor(() => expect(error).toHaveBeenCalledWith(detail));
+    expect((within(row).getByRole('button', { name: 'Trigger' }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
   // #475: the page used to be a bare "Loading..." line until the list answered.
   it('keeps its columns and shows skeleton rows while the list loads', async () => {
     const { container } = renderAt('/recurring');

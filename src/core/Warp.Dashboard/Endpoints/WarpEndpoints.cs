@@ -215,7 +215,15 @@ internal static class WarpEndpoints
         apiGroup.MapPost("recurring/{id}/trigger", async ([FromServices] IRecurringJobService svc, string id) =>
             await RecurringAction(id, async name =>
             {
-                await svc.TriggerRecurringJob(name);
+                try
+                {
+                    await svc.TriggerRecurringJob(name);
+                }
+                catch (RecurringJobRunInProgressException ex)
+                {
+                    // One run alive at a time: nothing was created. The page shows the detail as its error toast.
+                    return Results.Problem(detail: ex.Message, statusCode: StatusCodes.Status409Conflict);
+                }
 
                 return Results.Ok();
             }));
