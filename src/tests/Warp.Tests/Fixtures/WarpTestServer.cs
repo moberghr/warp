@@ -45,12 +45,12 @@ public class WarpTestServer : IAsyncDisposable
     private readonly IDatabaseFixture _fixture;
     private Task _workEnded = Task.CompletedTask;
     private IReadOnlyList<WorkLoop> _workLoops = [];
-    private Guid _stoppedServerId;
 
-    private WarpTestServer(IHost host, IDatabaseFixture fixture)
+    private WarpTestServer(IHost host, IDatabaseFixture fixture, Guid serverId)
     {
         _host = host;
         _fixture = fixture;
+        ServerId = serverId;
     }
 
     public IPublisher CreatePublisher()
@@ -79,14 +79,9 @@ public class WarpTestServer : IAsyncDisposable
         return scope.ServiceProvider.GetRequiredService<IServerCommandService>();
     }
 
-    public Guid ServerId
-    {
-        get
-        {
-            var config = _host.Services.GetRequiredService<Microsoft.Extensions.Options.IOptions<WarpServerConfiguration>>().Value;
-            return config.ServerId;
-        }
-    }
+    // Read once at start, not from the host's services: a test that races DisposeAsync (GracefulShutdownOrderingTests)
+    // may ask for it after the host, and so its service provider, has been disposed.
+    public Guid ServerId { get; }
 
     internal PauseStateHolder PauseState => _host.Services.GetRequiredService<PauseStateHolder>();
 
@@ -459,7 +454,7 @@ public class WarpTestServer : IAsyncDisposable
 
         TestLifecycleTrace.Record($"WarpTestServer.StartAsync returned (server={serverId})");
 
-        return new WarpTestServer(host, fixture);
+        return new WarpTestServer(host, fixture, serverId);
     }
 
     /// <summary>
@@ -731,11 +726,7 @@ public class WarpTestServer : IAsyncDisposable
     {
         var effectiveTimeout = timeout ?? TimeSpan.FromSeconds(8);
 
-        // Capture ServerId before building any LINQ predicates. EF's expression-tree funcletizer
-        // evaluates captured members lazily at materialization time, so a getter that reads from
-        // _host.Services would throw ObjectDisposedException if the host disposed between query
-        // build and execution (tests that race DisposeAsync against this method, e.g.
-        // GracefulShutdownOrderingTests). Same rationale in WaitForBackgroundServiceDeleted.
+        // A local, not the property, in the predicate: EF evaluates captured members at materialization time.
         var serverId = ServerId;
         var deadline = DateTime.UtcNow + effectiveTimeout;
         while (DateTime.UtcNow < deadline)
@@ -776,8 +767,7 @@ public class WarpTestServer : IAsyncDisposable
     {
         var effectiveTimeout = timeout ?? TimeSpan.FromSeconds(8);
 
-        // Capture ServerId before DisposeAsync can race the predicate's lazy funcletization —
-        // see WaitForBackgroundServiceState for the full rationale.
+        // A local, not the property, in the predicate: EF evaluates captured members at materialization time.
         var serverId = ServerId;
         var deadline = DateTime.UtcNow + effectiveTimeout;
         while (DateTime.UtcNow < deadline)
@@ -872,9 +862,7 @@ public class WarpTestServer : IAsyncDisposable
                 $"[WARP-PRE-STOP-DIAG server={ServerId}] capture failed: {ex.GetType().Name}: {ex.Message}");
         }
 
-        // Read now: ServerId resolves from the host's services, which are gone once it is disposed.
-        _stoppedServerId = ServerId;
-        (_workEnded, _workLoops) = await StopAndDisposeAsync(_host, _fixture, _stoppedServerId);
+        (_workEnded, _workLoops) = await StopAndDisposeAsync(_host, _fixture, ServerId);
     }
 
     /// <summary>
@@ -897,22 +885,22 @@ public class WarpTestServer : IAsyncDisposable
             // Which loop is stuck is the whole question when this fails; the assertion message cannot say it.
             var stuck = _workLoops.Where(x => !x.Loop.IsCompleted).ToList();
             await Console.Error.WriteLineAsync(
-                $"[WARP-WORK-NOT-ENDED server={_stoppedServerId}] still running after {timeout}: {string.Join(", ", stuck.Select(x => x.Name))}");
+                $"[WARP-WORK-NOT-ENDED server={ServerId}] still running after {timeout}: {string.Join(", ", stuck.Select(x => x.Name))}");
             foreach (var loop in stuck)
             {
                 await Console.Error.WriteLineAsync(
-                    $"[WARP-WORK-NOT-ENDED server={_stoppedServerId}] {loop.Name} awaits:{Environment.NewLine}{string.Join(Environment.NewLine, AsyncChain.Describe(loop.Loop))}");
+                    $"[WARP-WORK-NOT-ENDED server={ServerId}] {loop.Name} awaits:{Environment.NewLine}{string.Join(Environment.NewLine, AsyncChain.Describe(loop.Loop))}");
                 await Console.Error.WriteLineAsync(
-                    $"[WARP-WORK-NOT-ENDED server={_stoppedServerId}] pending async methods of {loop.Name} and its parts:{Environment.NewLine}{string.Join(Environment.NewLine, AsyncChain.DescribeMethodsOf(Parts(loop.Owner)))}");
+                    $"[WARP-WORK-NOT-ENDED server={ServerId}] pending async methods of {loop.Name} and its parts:{Environment.NewLine}{string.Join(Environment.NewLine, AsyncChain.DescribeMethodsOf(Parts(loop.Owner)))}");
                 if (string.Equals(loop.Name, "ServerTaskHost", StringComparison.Ordinal))
                 {
-                    await Console.Error.WriteLineAsync($"[WARP-WORK-NOT-ENDED server={_stoppedServerId}] {ServerTaskRuns(loop.Owner)}");
+                    await Console.Error.WriteLineAsync($"[WARP-WORK-NOT-ENDED server={ServerId}] {ServerTaskRuns(loop.Owner)}");
                 }
             }
 
             if (_fixture is SqliteClassFixture sqlite)
             {
-                await Console.Error.WriteLineAsync($"[WARP-WORK-NOT-ENDED server={_stoppedServerId}] {WriteGateState(sqlite)}");
+                await Console.Error.WriteLineAsync($"[WARP-WORK-NOT-ENDED server={ServerId}] {WriteGateState(sqlite)}");
             }
 
             return false;
