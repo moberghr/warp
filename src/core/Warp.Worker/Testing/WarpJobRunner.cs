@@ -20,7 +20,7 @@ namespace Warp.Worker.Testing;
 // Runs one job on a worker group of its own: one worker, built by the factory every server's dispatcher host uses
 // (DispatcherGroupFactory), fed by a claim of exactly that job instead of the dispatcher's claim loop. Nothing on the
 // worker path is changed or added for it (rule 6.1): the worker gets the job through its channel as from a dispatcher.
-internal sealed class WarpJobRunner<TContext> : IWarpJobRunner
+internal sealed class WarpJobRunner<TContext> : IWarpJobRunner, IDisposable
     where TContext : DbContext
 {
     private readonly WarpServerConfiguration _configuration;
@@ -30,6 +30,10 @@ internal sealed class WarpJobRunner<TContext> : IWarpJobRunner
     private readonly WarpCounterBuffer _counterBuffer;
     private readonly DispatcherGroupFactory<TContext> _groups;
     private readonly ILogger _logger;
+
+    // Calls run one at a time, from the claim to the outcome read: an overlapping call could otherwise drain the other's
+    // counters before they are written, or claim its immediate retry before it reads its state. Not disposed (rule 2.22).
+    private readonly SemaphoreSlim _gate = new(1, 1);
 
     public WarpJobRunner(
         IOptions<WarpServerConfiguration> configuration,
@@ -61,7 +65,26 @@ internal sealed class WarpJobRunner<TContext> : IWarpJobRunner
     public async Task<JobRunOutcome> RunNextAsync<TJob>(CancellationToken cancellationToken = default)
         where TJob : class, IJob
     {
-        var job = await ClaimNextAsync(typeof(TJob), cancellationToken);
+        await _gate.WaitAsync(cancellationToken);
+        try
+        {
+            return await RunNextAsync(typeof(TJob), cancellationToken);
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    public void Dispose()
+    {
+        // _gate is deliberately not disposed (rule 2.22): a call may still be waiting on it when the host disposes the
+        // runner, and a disposed SemaphoreSlim can leave that wait pending forever. It holds no unmanaged resource.
+    }
+
+    private async Task<JobRunOutcome> RunNextAsync(Type jobType, CancellationToken cancellationToken)
+    {
+        var job = await ClaimNextAsync(jobType, cancellationToken);
 
         // From here the job is Processing and has to end, so nothing below waits on the caller's token. Cancelling the
         // call cancels the job as the dashboard does (a cancel request the running-job monitor reads at its next

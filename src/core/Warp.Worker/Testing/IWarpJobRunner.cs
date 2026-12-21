@@ -23,7 +23,7 @@ public interface IWarpJobRunner
     /// One attempt: a job that retry puts back is <see cref="Core.Enums.State.Enqueued"/> or, with a retry delay,
     /// <see cref="Core.Enums.State.Scheduled"/> afterwards. A further call runs an enqueued retry; a scheduled one is
     /// not due and is not run. Message routing, batch and continuation release, and scheduled activation are server
-    /// tasks and do not run here.
+    /// tasks and do not run here. Calls on one runner run one at a time; two jobs running at once need a real server.
     /// </remarks>
     /// <typeparam name="TJob">The job's own type, as it was published.</typeparam>
     /// <param name="cancellationToken">

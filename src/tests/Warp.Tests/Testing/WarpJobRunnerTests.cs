@@ -236,6 +236,30 @@ public abstract class WarpJobRunnerTestsBase : IntegrationTestBase
         cancelled.ShouldBe(1);
     }
 
+    [TimedFact]
+    public async Task RunNextAsync_OverlappingCalls_TheSecondStartsOnlyOnceTheFirstHasWrittenItsJob()
+    {
+        var ct = Xunit.TestContext.Current.CancellationToken;
+        var barrier = new BarrierSignal();
+        await using var server = await StartAsync(services => services.AddSingleton(barrier));
+        var publisher = server.CreatePublisher();
+        var first = await publisher.Enqueue(new BarrierRequest(), new JobParameters { ScheduleTime = DateTime.UtcNow.AddSeconds(-2) });
+        var second = await publisher.Enqueue(new BarrierRequest(), new JobParameters { ScheduleTime = DateTime.UtcNow.AddSeconds(-1) });
+        await publisher.SaveChangesAsync(ct);
+
+        var runFirst = server.JobRunner.RunNextAsync<BarrierRequest>(ct);
+        (await barrier.Running.WaitAsync(TimeSpan.FromSeconds(5), ct)).ShouldBeTrue("the first handler never started");
+        var runSecond = server.JobRunner.RunNextAsync<BarrierRequest>(ct);
+        barrier.CanFinish.Release();
+
+        // The second handler starts only after the first call has written its job and returned.
+        (await barrier.Running.WaitAsync(TimeSpan.FromSeconds(5), ct)).ShouldBeTrue("the second handler never started");
+        (await StateOf(first)).ShouldBe(State.Completed);
+        barrier.CanFinish.Release();
+        (await runFirst).ShouldBe(new(first, State.Completed));
+        (await runSecond).ShouldBe(new(second, State.Completed));
+    }
+
     private Task<WarpTestServer> StartAsync(Action<IServiceCollection>? configureServices = null) =>
         WarpTestServer.StartAsync(
             Fixture,
