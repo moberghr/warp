@@ -239,7 +239,7 @@ internal sealed class UnhandledJobTypeCheck
     // The worker's own checks (JobAttempt.ExecuteAsync, MessageRouter), made without creating a handler.
     private UnhandledTypeProblem? ProblemOf(StoredJobType row)
     {
-        var type = row.Type == null ? null : JobTypes.Resolve(row.Type);
+        var type = row.Type == null ? null : TryLoad(row.Type, JobTypes.Resolve);
         if (type == null)
         {
             return UnhandledTypeProblem.TypeNotFound;
@@ -247,7 +247,7 @@ internal sealed class UnhandledJobTypeCheck
 
         if (row.HandlerType != null)
         {
-            return JobTypes.ResolveHandler(row.HandlerType) == null ? UnhandledTypeProblem.HandlerNotFound : null;
+            return TryLoad(row.HandlerType, JobTypes.ResolveHandler) == null ? UnhandledTypeProblem.HandlerNotFound : null;
         }
 
         // A job's type must be a job and a message's a message (the handler interfaces' constraints).
@@ -260,6 +260,21 @@ internal sealed class UnhandledJobTypeCheck
         }
 
         return _services.IsService(handler.MakeGenericType(type)) ? null : UnhandledTypeProblem.NoHandler;
+    }
+
+    // Type.GetType returns null for a type that is not there, but throws for a name it cannot load (an assembly
+    // version it cannot parse or bind, a broken assembly). The worker cannot run such a job either: it is not found,
+    // and the rest of the report goes on.
+    private static Type? TryLoad(string name, Func<string, Type?> resolve)
+    {
+        try
+        {
+            return resolve(name);
+        }
+        catch (Exception ex) when (ex is FileLoadException or FileNotFoundException or BadImageFormatException or TypeLoadException or ArgumentException or System.Reflection.TargetInvocationException)
+        {
+            return null;
+        }
     }
 
     internal sealed class StoredJobType

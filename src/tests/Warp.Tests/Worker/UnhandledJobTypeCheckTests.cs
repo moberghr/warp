@@ -139,6 +139,26 @@ public abstract class UnhandledJobTypeCheckTestsBase : IAsyncLifetime
             ignoresCase ? [new UnhandledJobTypeFinding(UnhandledTypeProblem.TypeNotFound, "Shop.Orders.SendInvoice", 1)] : []);
     }
 
+    // Type.GetType throws for a name it cannot load (here a version it cannot parse) instead of returning null: that
+    // job is reported as not found, and the other types are still reported.
+    [TimedFact]
+    public async Task RunAsync_TypeAndHandlerClassWhoseLoadThrows_AreReportedAsNotFoundBesideTheOthers()
+    {
+        await InsertAsync(
+            Job("Shop.Orders.Broken, Shop.Orders, Version=x", State.Enqueued),
+            Job(typeof(CounterRequest).AssemblyQualifiedName!, State.Enqueued, handlerType: "Shop.Orders.BrokenHandler, Shop.Orders, Version=x"),
+            Job(GoneType, State.Enqueued));
+
+        var findings = await Check().RunAsync(_fixture.CreateContext(), _serverId, DrainedQueues, Ct);
+
+        findings.ShouldNotBeNull().ShouldBe(
+        [
+            new UnhandledJobTypeFinding(UnhandledTypeProblem.TypeNotFound, "Shop.Orders.Broken", 1),
+            new UnhandledJobTypeFinding(UnhandledTypeProblem.HandlerNotFound, "Shop.Orders.BrokenHandler", 1),
+            new UnhandledJobTypeFinding(UnhandledTypeProblem.TypeNotFound, "Shop.Orders.SendInvoice", 1),
+        ]);
+    }
+
     [TimedFact]
     public async Task RunAsync_JobOfARemovedTypeOnAQueueTheServerDoesNotDrain_IsNotReported()
     {
