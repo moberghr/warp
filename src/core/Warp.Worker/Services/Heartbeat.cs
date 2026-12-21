@@ -163,18 +163,60 @@ internal sealed class Heartbeat<TContext> : IServerTask
             return;
         }
 
-        // One writer per key (this server), so update-then-insert cannot race another insert.
-        var key = ServerGaugeKeys.RunningJobs(_configuration.ServerId);
+        // The gauge is a reading for the dashboard: a write that fails must never fail the beat above (pause state,
+        // leases, the server's own liveness). It is tried again at the next beat, as the count is still unreported.
+        try
+        {
+            if (await WriteGaugeAsync(ServerGaugeKeys.RunningJobs(_configuration.ServerId), running, ct))
+            {
+                _monitors.Reported(running);
+            }
+        }
+        catch (Exception e) when (!ct.IsCancellationRequested)
+        {
+            // Nothing a failed save added may stay tracked on this scope's context.
+            _context.ChangeTracker.Clear();
+            if (_monitors.GaugeWriteFailed())
+            {
+                _logger.LogWarning(e, "Could not write this server's running-job count for the dashboard; it is tried again at each heartbeat");
+            }
+            else
+            {
+                _logger.LogDebug(e, "Could not write this server's running-job count for the dashboard again");
+            }
+        }
+    }
+
+    // Update, else insert. Two passes for one server can overlap (the loop's beat and a RunOnce), and both can find no
+    // row: the second insert then fails on the key. That is another writer of this server's own reading winning, so it
+    // is not an error, and returns false so the count is written again at the next beat. Any other failure is thrown.
+    private async Task<bool> WriteGaugeAsync(string key, int running, CancellationToken ct)
+    {
         var updated = await _context.Set<Statistic>()
             .Where(x => x.Key == key)
             .ExecuteUpdateAsync(x => x.SetProperty(y => y.Value, running), ct);
-        if (updated == 0)
+        if (updated > 0)
         {
-            _context.Set<Statistic>().Add(new Statistic { Key = key, Value = running });
-            await _context.SaveChangesAsync(ct);
+            return true;
         }
 
-        _monitors.Reported(running);
+        _context.Set<Statistic>().Add(new Statistic { Key = key, Value = running });
+        try
+        {
+            await _context.SaveChangesAsync(ct);
+
+            return true;
+        }
+        catch (DbUpdateException)
+        {
+            _context.ChangeTracker.Clear();
+            if (await _context.Set<Statistic>().AnyAsync(x => x.Key == key, ct))
+            {
+                return false;
+            }
+
+            throw;
+        }
     }
 
     private async Task ReportSkewAsync(TimeSpan offset)

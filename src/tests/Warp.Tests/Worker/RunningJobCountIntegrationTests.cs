@@ -1,4 +1,6 @@
+using System.Data.Common;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using Shouldly;
 using Warp.Core.Data.Entities;
@@ -6,6 +8,7 @@ using Warp.Core.Enums;
 using Warp.Core.Models;
 using Warp.Core.Services;
 using Warp.Tests.Fixtures;
+using Warp.Tests.Helpers;
 using Warp.Tests.TestData.Handlers;
 
 namespace Warp.Tests.Worker;
@@ -105,6 +108,36 @@ public abstract class RunningJobCountIntegrationTestsBase : IntegrationTestBase
         await server.WaitForJobState(jobId, State.Failed);
     }
 
+    // Two passes for one server can overlap (the loop's beat and a RunOnce, as on CI): both are held right after
+    // their update found no row, so both insert, and the second fails on the key. Neither beat may fail for it.
+    [TimedFact]
+    public async Task RunHeartbeatOnce_TwoPassesRaceToInsertTheGauge_BothSucceedAndOneRowIsWritten()
+    {
+        var pin = new GaugeWritePin(arrivals: 2);
+        await using var server = await StartAsync(new BarrierSignal(), services => services.AddServerContextInterceptor(pin));
+
+        await Task.WhenAll(server.RunHeartbeatOnceAsync(Ct), server.RunHeartbeatOnceAsync(Ct));
+
+        pin.Arrived.ShouldBe(2);
+        (await CountGaugesAsync()).ShouldBe(1);
+        var status = await new DashboardStatsService<TestContext>(server.CreateContext(), TimeProvider.System).GetWarpStatus();
+        status.RunningJobs.ShouldBe(0);
+    }
+
+    [TimedFact]
+    public async Task RunHeartbeatOnce_GaugeWriteFails_BeatSucceedsAndTheNextBeatWritesIt()
+    {
+        var fault = new FailFirstGaugeWrite();
+        await using var server = await StartAsync(new BarrierSignal(), services => services.AddServerContextInterceptor(fault));
+        await server.RunHeartbeatOnceAsync(Ct);
+        fault.Failures.ShouldBe(1);
+        (await CountGaugesAsync()).ShouldBe(0);
+
+        await server.RunHeartbeatOnceAsync(Ct);
+
+        (await CountGaugesAsync()).ShouldBe(1);
+    }
+
     [TimedFact]
     public async Task StopAsync_ServerThatReportedItsRunningJobs_RemovesTheGaugeWithTheServer()
     {
@@ -116,6 +149,20 @@ public abstract class RunningJobCountIntegrationTestsBase : IntegrationTestBase
 
         (await CountGaugesAsync()).ShouldBe(0);
     }
+
+    private Task<WarpTestServer> StartAsync(BarrierSignal barrier, Action<IServiceCollection> configureServices) =>
+        WarpTestServer.StartAsync(
+            Fixture,
+            config =>
+            {
+                config.WorkerCount = 1;
+                config.HealthCheckInterval = null;
+            },
+            services =>
+            {
+                services.AddSingleton(barrier);
+                configureServices(services);
+            });
 
     private Task<WarpTestServer> StartAsync(BarrierSignal barrier, bool useDispatcher = true) =>
         WarpTestServer.StartAsync(
@@ -136,5 +183,65 @@ public abstract class RunningJobCountIntegrationTestsBase : IntegrationTestBase
         return await context.Set<Statistic>()
             .Where(x => x.Key.StartsWith(ServerGaugeKeys.Prefix))
             .CountAsync(Ct);
+    }
+
+    private static bool WritesTheGauge(DbCommand command) =>
+        command.CommandText.Contains("UPDATE", StringComparison.OrdinalIgnoreCase)
+        && command.Parameters
+            .Cast<DbParameter>()
+            .Any(x => x.Value is string value && value.StartsWith(ServerGaugeKeys.Prefix, StringComparison.Ordinal));
+
+    // Holds each gauge update after it ran (and found no row) until `arrivals` passes have got there, so all of them
+    // go on to insert. After the update, not before the insert: on SQLite the write gate is held while a statement
+    // runs, and is free again here.
+    private sealed class GaugeWritePin : DbCommandInterceptor
+    {
+        private readonly int _arrivals;
+        private readonly TaskCompletionSource _all = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private int _arrived;
+
+        public GaugeWritePin(int arrivals) => _arrivals = arrivals;
+
+        public int Arrived => Volatile.Read(ref _arrived);
+
+        public override async ValueTask<int> NonQueryExecutedAsync(
+            DbCommand command,
+            CommandExecutedEventData eventData,
+            int result,
+            CancellationToken cancellationToken = default)
+        {
+            if (WritesTheGauge(command) && Interlocked.Increment(ref _arrived) <= _arrivals)
+            {
+                if (Volatile.Read(ref _arrived) == _arrivals)
+                {
+                    _all.TrySetResult();
+                }
+
+                await _all.Task.WaitAsync(TimeSpan.FromSeconds(5), cancellationToken);
+            }
+
+            return result;
+        }
+    }
+
+    private sealed class FailFirstGaugeWrite : DbCommandInterceptor
+    {
+        private int _failures;
+
+        public int Failures => Volatile.Read(ref _failures);
+
+        public override ValueTask<InterceptionResult<int>> NonQueryExecutingAsync(
+            DbCommand command,
+            CommandEventData eventData,
+            InterceptionResult<int> result,
+            CancellationToken cancellationToken = default)
+        {
+            if (WritesTheGauge(command) && Interlocked.CompareExchange(ref _failures, 1, 0) == 0)
+            {
+                throw new InvalidOperationException("Injected failure: the gauge write could not reach the database");
+            }
+
+            return base.NonQueryExecutingAsync(command, eventData, result, cancellationToken);
+        }
     }
 }

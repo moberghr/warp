@@ -15,6 +15,7 @@ internal sealed class RunningJobMonitorRegistry
     // The running-job count the heartbeat last wrote, so an unchanged count costs no statement. Only the heartbeat,
     // which runs one beat at a time, touches it.
     private int? _reported;
+    private bool _gaugeFailing;
 
     /// <summary>How many monitors were added: one per worker group the hosts started.</summary>
     public int Count => Volatile.Read(ref _monitors).Length;
@@ -54,8 +55,21 @@ internal sealed class RunningJobMonitorRegistry
     /// <summary>Whether <paramref name="count"/> differs from the count last written (<see cref="Reported"/>).</summary>
     public bool IsUnreported(int count) => _reported != count;
 
-    /// <summary>Records that <paramref name="count"/> was written.</summary>
-    public void Reported(int count) => _reported = count;
+    /// <summary>Records that <paramref name="count"/> was written, which ends a run of failed writes.</summary>
+    public void Reported(int count)
+    {
+        _reported = count;
+        _gaugeFailing = false;
+    }
+
+    /// <summary>Records a failed write; true for the first of a run, so it is logged once at Warning, not every beat.</summary>
+    public bool GaugeWriteFailed()
+    {
+        var first = !_gaugeFailing;
+        _gaugeFailing = true;
+
+        return first;
+    }
 
     public void Add(RunningJobMonitor monitor)
     {
