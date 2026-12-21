@@ -66,12 +66,8 @@ internal sealed class CompletionBatch
         IReadOnlyList<JobLog> logs,
         CancellationToken cancellationToken);
 
-    // Transient-deadlock retry budget for the whole batch flush. Three attempts with a short
-    // exponential backoff is enough to clear a SQL Server 1205 / PG 40P01 storm in practice
-    // without masking real defects (a deadlock that survives 3 retries indicates a structural
-    // issue worth surfacing). 50ms × 2^attempt = 50ms / 100ms / 200ms backoff schedule.
-    private const int MaxDeadlockRetries = 3;
-    private const int DeadlockRetryBaseDelayMs = 50;
+    // Job id order: the order a statement writes its rows in, and how a repeated job is found (HasRepeatedJob).
+    private static readonly Comparer<PendingCompletion> ById = Comparer<PendingCompletion>.Create(static (x, y) => x.Job.Id.CompareTo(y.Job.Id));
 
     // Guards the buffer and its timestamp. One worker owns a batch and is the only caller in normal
     // running, so this is never contended there. The second caller is WarpDispatcherWorker.StopAsync,
@@ -303,6 +299,20 @@ internal sealed class CompletionBatch
             return;
         }
 
+        // One statement carries each job once. Two completions of one job in a flush are two runs of it (the job
+        // was taken back and claimed again by this group): the statement accepts only the run that holds the row,
+        // but it returns job ids and inserts log rows by job id, so both runs' log rows were written and both
+        // counted. The repeats go in a statement of their own, after this one, where a run that no longer holds
+        // the row writes nothing and counts nothing.
+        if (HasRepeatedJob(entries, start, count))
+        {
+            var (once, repeats) = SplitRepeatedJobs(entries, start, count);
+            await FlushRangeAsync(once, 0, once.Length, handedBack, cancellationToken);
+            await FlushRangeAsync(repeats, 0, repeats.Length, handedBack, cancellationToken);
+
+            return;
+        }
+
         // Retry-on-deadlock outer loop: SQL Server 1205 / PG 40P01 are transient (the deadlock
         // monitor picked us as victim; the surviving transaction commits). Retry the whole batch
         // before falling through to the split-on-failure path so we don't fragment the batch
@@ -349,8 +359,8 @@ internal sealed class CompletionBatch
                     ? await context.Database.BeginTransactionAsync(cancellationToken)
                     : null;
 
-                // In id order, so two statements that ever touch the same rows lock them the same way round.
-                Array.Sort(finished, static (x, y) => x.Job.Id.CompareTo(y.Job.Id));
+                // In id order (sorted by HasRepeatedJob), so two statements that ever touch the same rows lock them
+                // the same way round.
                 var written = await _completeJobs(context, [.. finished.Select(x => x.Job)], [.. finished.Select(x => x.Owner)], logs, cancellationToken);
                 if (transaction is not null)
                 {
@@ -415,17 +425,17 @@ internal sealed class CompletionBatch
 
                 break;
             }
-            catch (Exception ex) when (attempt < MaxDeadlockRetries && (_exceptionClassifier.IsTransientDeadlock(ex) || ex is DbException { IsTransient: true }))
+            catch (Exception ex) when (attempt < FinalizingWriteRetry.MaxRetries && FinalizingWriteRetry.IsTransient(_exceptionClassifier, ex))
             {
-                // A command timeout or a dropped connection is transient too. The completion is a raw command,
-                // so it surfaces as a DbException, not wrapped in EF's DbUpdateException as a SaveChanges was.
+                // A command timeout or a dropped connection is transient too. The single worker retries its
+                // finalizing write by the same rule (rule 8.33 lockstep).
                 _logger.LogWarning(
                     ex,
                     "Completion flush hit a transient failure (attempt {attempt}/{max}); retrying after backoff",
                     attempt + 1,
-                    MaxDeadlockRetries);
+                    FinalizingWriteRetry.MaxRetries);
 
-                await Task.Delay(TimeSpan.FromMilliseconds(DeadlockRetryBaseDelayMs * (1 << attempt)), cancellationToken);
+                await Task.Delay(FinalizingWriteRetry.Backoff(attempt), cancellationToken);
                 attempt++;
             }
             catch (Exception ex) when (ex is DbUpdateException or DbException)
@@ -455,6 +465,41 @@ internal sealed class CompletionBatch
         {
             await FlushRangeAsync(resend, 0, resend.Length, handedBack, cancellationToken);
         }
+    }
+
+    // Whether a job appears twice in the range. Sorts the range in place by job id, the order the statement takes
+    // anyway, and compares neighbours: no set and no copy for a flush that holds each job once.
+    private static bool HasRepeatedJob(PendingCompletion[] entries, int start, int count)
+    {
+        if (count < 2)
+        {
+            return false;
+        }
+
+        Array.Sort(entries, start, count, ById);
+        for (var i = start + 1; i < start + count; i++)
+        {
+            if (entries[i].Job.Id == entries[i - 1].Job.Id)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    // The range's first completion of each job, and the others.
+    private static (PendingCompletion[] Once, PendingCompletion[] Repeats) SplitRepeatedJobs(PendingCompletion[] entries, int start, int count)
+    {
+        var seen = new HashSet<Guid>();
+        var once = new List<PendingCompletion>(count);
+        var repeats = new List<PendingCompletion>();
+        for (var i = start; i < start + count; i++)
+        {
+            (seen.Add(entries[i].Job.Id) ? once : repeats).Add(entries[i]);
+        }
+
+        return ([.. once], [.. repeats]);
     }
 
     // The refused completions, written again as their requests ask (PendingCancellation). The mode is read from

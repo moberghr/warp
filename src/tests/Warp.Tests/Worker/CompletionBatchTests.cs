@@ -158,6 +158,22 @@ public abstract class CompletionBatchTestsBase : IAsyncLifetime
     // stamps on the inserted row, and a worker of its own.
     private static JobRunOwner OwnerOf(Job job) => JobRunOwner.Of(job, Guid.NewGuid());
 
+    // A copy of the claimed row as one run of it holds it: what the worker of that run finalizes.
+    private static Job RunOf(Job row, Guid runId) => new()
+    {
+        Id = row.Id,
+        Kind = row.Kind,
+        CurrentState = State.Processing,
+        Type = row.Type,
+        Message = row.Message,
+        CreateTime = row.CreateTime,
+        ScheduleTime = row.ScheduleTime,
+        Queue = row.Queue,
+        CurrentWorkerId = row.CurrentWorkerId,
+        LastKeepAlive = row.LastKeepAlive,
+        RunId = runId,
+    };
+
     // A completion for a job with no row.
     private static PendingCompletion Phantom()
     {
@@ -262,6 +278,67 @@ public abstract class CompletionBatchTestsBase : IAsyncLifetime
         counted["stats:succeeded"].ShouldBe(1);
         counted.ContainsKey("stats:deleted").ShouldBe(cancelled);
         counted.ContainsKey("stats:requeued").ShouldBe(!cancelled);
+    }
+
+    // A job taken back by StaleJobRecovery and claimed again by the same group can have both runs' completions in
+    // one flush. Only the run that holds the row is written; the other writes no log row and counts nothing. One
+    // statement carried both once, and since it returns job ids and inserts log rows by job id, the job got two
+    // Completed rows and stats:succeeded one too many. Each order, since either run may be buffered first.
+    [TimedTheory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task FlushAsync_TwoRunsOfOneJob_WritesAndCountsOnlyTheRunThatHoldsTheRow(bool staleFirst)
+    {
+        // Arrange
+        var ct = Xunit.TestContext.Current.CancellationToken;
+        var row = await InsertProcessingJob();
+        var heldBy = Guid.NewGuid();
+        await _fixture.CreateContext().Set<Job>()
+            .Where(x => x.Id == row.Id)
+            .ExecuteUpdateAsync(x => x.SetProperty(p => p.RunId, heldBy), ct);
+        var other = await InsertProcessingJob();
+
+        var statements = new List<Guid[]>();
+        Task<IReadOnlyCollection<Guid>> Record(DbContext context, IReadOnlyList<Job> jobs, IReadOnlyList<JobRunOwner> owners, IReadOnlyList<JobLog> logs, CancellationToken token)
+        {
+            statements.Add([.. jobs.Select(x => x.Id)]);
+
+            return CompleteJobs(context, jobs, owners, logs, token);
+        }
+
+        var batch = new CompletionBatch(CreateScopeFactory(), _time, NullLogger.Instance, NoDeadlocks, batchSize: 50, flushInterval: TimeSpan.FromMinutes(5), _counterBuffer, Record);
+        var stale = MakeEntry(RunOf(row, Guid.NewGuid()));
+        var fresh = MakeEntry(RunOf(row, heldBy));
+        batch.Add(staleFirst ? stale : fresh);
+        batch.Add(MakeEntry(other));
+        batch.Add(staleFirst ? fresh : stale);
+
+        // Act
+        await batch.FlushAsync();
+
+        // Assert
+        await using var context = _fixture.CreateContext();
+        var written = await context.Set<Job>()
+            .AsNoTracking()
+            .Where(x => x.Id == row.Id)
+            .SingleAsync(ct);
+        written.CurrentState.ShouldBe(State.Completed);
+        written.RunId.ShouldBeNull();
+
+        var events = await context.Set<JobLog>()
+            .AsNoTracking()
+            .Where(x => x.JobId == row.Id)
+            .Select(x => x.EventType)
+            .ToListAsync(ct);
+        events.ShouldBe(["Completed"]);
+
+        var counted = _counterBuffer.Drain().ToDictionary(x => x.Key, x => x.Value, StringComparer.Ordinal);
+        counted["stats:succeeded"].ShouldBe(2, "the run that held the row and the other job; never the stale run");
+
+        // The other job went with the first of the two runs, the second run in a statement of its own.
+        statements.Count.ShouldBe(2);
+        statements[0].ShouldBe([row.Id, other.Id], ignoreOrder: true);
+        statements[1].ShouldBe([row.Id]);
     }
 
     [TimedFact]

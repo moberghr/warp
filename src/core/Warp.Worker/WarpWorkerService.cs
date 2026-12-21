@@ -57,9 +57,9 @@ internal sealed class WarpWorkerService<TContext> : IWarpWorkerService
     private JobStatSample? _stagedStats;
 
     // The terminal log rows the current job's latest finalizing attempt added to the worker context, and
-    // whether such an attempt was made. Both exist for one rare case: a finalizing write that fails after
-    // the handler ran, where the failure arm finalizes the SAME tracked job again
-    // (see BeginFinalizingTransactionAsync).
+    // whether such an attempt was made. Both exist for two rare cases: a finalizing write retried after a transient
+    // failure (WriteFinalizationAsync), and one that failed otherwise after the handler ran, where the failure arm
+    // finalizes the SAME tracked job again (see BeginFinalizingTransactionAsync).
     private readonly List<JobLog> _finalizationLogs = [];
 
     // The diagnostic rows the current job's finalizing attempts added (the deferred "Processing" row, the
@@ -74,6 +74,7 @@ internal sealed class WarpWorkerService<TContext> : IWarpWorkerService
     private Guid? _claimedRunId;
 
     private readonly EnqueueAnnouncements? _announcements;
+    private readonly IDatabaseExceptionClassifier _exceptionClassifier;
 
     public WarpWorkerService(Guid workerId, IServiceScopeFactory serviceScopeFactory, ILogger<WarpWorkerService<TContext>> logger, IOptions<WarpServerConfiguration> configuration, WorkerGroupConfiguration groupConfiguration, TimeProvider timeProvider, IWarpSqlQueries<TContext> sqlQueries, IWarpNotificationTransport notificationTransport, ServerTaskSignals<TContext> signals, WarpCounterBuffer counterBuffer)
         : this(workerId, serviceScopeFactory, logger, configuration, groupConfiguration, timeProvider, sqlQueries, notificationTransport, signals, counterBuffer, monitor: null)
@@ -100,6 +101,10 @@ internal sealed class WarpWorkerService<TContext> : IWarpWorkerService
         // provider is disposed (#446). Not a parameter: the type is internal to Core, the constructor is public.
         using var scope = serviceScopeFactory.CreateScope();
         _announcements = scope.ServiceProvider.GetService<EnqueueAnnouncements>();
+
+        // What makes a failed finalizing write worth trying again (FinalizingWriteRetry). None registered (a worker
+        // built on its own): no deadlock is recognised, a failure the provider calls transient still is.
+        _exceptionClassifier = scope.ServiceProvider.GetService<IDatabaseExceptionClassifier>() ?? UnclassifiedDatabaseErrors.Instance;
     }
 
     public async Task<bool> GetAndProcessJob(CancellationToken cancellationToken)
@@ -242,23 +247,28 @@ internal sealed class WarpWorkerService<TContext> : IWarpWorkerService
 
             monitoring.Dispose();
 
-            await using var endTransaction = await BeginFinalizingTransactionAsync(workerContext, job);
-
             // As the attempt leaves them, before its outcome plans a next one (PendingCancellation).
             var ifCancelled = successOutcome != null && PendingCancellation.CanBeOverridden(successOutcome.State)
                 ? new PendingCancellation(job.ScheduleTime, job.HandlerType, incomingAttempts, durationMs, _workerId, _configuration.JobExpirationTimeout)
                 : null;
             JobAttempt.ApplyOutcome(job, successOutcome, State.Completed);
 
-            FinalizeJobState(workerContext, job, null, handlerStopwatch.Elapsed.TotalMilliseconds, successOutcome, totalDeadlineUtc, incomingAttempts);
-            if (_configuration.EnableHandlerLogging)
+            // A transient failure of this write is retried, and one that outlasts the retries leaves the job
+            // Processing for StaleJobRecovery: it never reaches the failure arm below, which would end a handler
+            // that returned as Failed (#547). Any other failure of the write still does.
+            var finalDurationMs = handlerStopwatch.Elapsed.TotalMilliseconds;
+            written = await WriteFinalizationAsync(workerContext, job, async () =>
             {
-                await SaveJobLogs(workerContext, logCollector);
-            }
+                FinalizeJobState(workerContext, job, null, finalDurationMs, successOutcome, totalDeadlineUtc, incomingAttempts);
+                if (_configuration.EnableHandlerLogging)
+                {
+                    await SaveJobLogs(workerContext, logCollector);
+                }
 
-            await SaveProgressRows(workerContext, progressCollector);
+                await SaveProgressRows(workerContext, progressCollector);
 
-            written = await CommitFinalizationAsync(workerContext, endTransaction, job, ifCancelled);
+                return ifCancelled;
+            });
         }
         catch (ObjectDisposedException) when (NeverRunDecision.HandsBack(handlerReturned, cancellationToken.IsCancellationRequested, execution, jobContext?.Outcome))
         {
@@ -309,16 +319,8 @@ internal sealed class WarpWorkerService<TContext> : IWarpWorkerService
             {
                 Replaces = cancelled.Log,
             };
-            await using var endTransaction = await BeginFinalizingTransactionAsync(workerContext, job);
             job.CurrentState = cancelled.State;
             job.ExpireAt = cancelled.ExpireAt;
-            ClearCancellationMode(workerContext, job);
-
-            // The monitor read the mark off the row, so this write expects it there.
-            CancellationModeOf(workerContext, job).OriginalValue = requested;
-            job.CurrentWorkerId = null;
-            job.LastKeepAlive = null;
-            job.RunId = null;
 
             // Same as the success and failure arms: the policy stamped for this attempt (§8.8) lives only
             // in the handler-scope context until a finalizing write persists it. Dropping it here would
@@ -328,25 +330,36 @@ internal sealed class WarpWorkerService<TContext> : IWarpWorkerService
                 job.Metadata = JsonSerializer.Serialize(jobContext.Metadata);
             }
 
-            // Match FinalizeJobState (and the dispatcher's cancel arm): emit the hourly bucket alongside the
-            // lifetime row, or a cancellation is invisible on the Counters chart and the lifetime total stops
-            // reconciling with the sum of its own buckets. The keys and the final log row come from
-            // CancelledFinalization, shared with the dispatcher's cancel arm (§8.33 lockstep).
-            foreach (var key in cancelled.CounterKeys)
+            written = await WriteFinalizationAsync(workerContext, job, async () =>
             {
-                EmitCounter(key, 1);
-            }
+                ClearCancellationMode(workerContext, job);
 
-            workerContext.Set<JobLog>().Add(cancelled.Log);
-            _finalizationLogs.Add(cancelled.Log);
-            if (_configuration.EnableHandlerLogging)
-            {
-                await SaveJobLogs(workerContext, logCollector);
-            }
+                // The monitor read the mark off the row, so this write expects it there.
+                CancellationModeOf(workerContext, job).OriginalValue = requested;
+                job.CurrentWorkerId = null;
+                job.LastKeepAlive = null;
+                job.RunId = null;
 
-            await SaveProgressRows(workerContext, progressCollector);
+                // Match FinalizeJobState (and the dispatcher's cancel arm): emit the hourly bucket alongside the
+                // lifetime row, or a cancellation is invisible on the Counters chart and the lifetime total stops
+                // reconciling with the sum of its own buckets. The keys and the final log row come from
+                // CancelledFinalization, shared with the dispatcher's cancel arm (§8.33 lockstep).
+                foreach (var key in cancelled.CounterKeys)
+                {
+                    EmitCounter(key, 1);
+                }
 
-            written = await CommitFinalizationAsync(workerContext, endTransaction, job, ifReplaced);
+                workerContext.Set<JobLog>().Add(cancelled.Log);
+                _finalizationLogs.Add(cancelled.Log);
+                if (_configuration.EnableHandlerLogging)
+                {
+                    await SaveJobLogs(workerContext, logCollector);
+                }
+
+                await SaveProgressRows(workerContext, progressCollector);
+
+                return ifReplaced;
+            });
         }
         catch (Exception e)
         {
@@ -378,16 +391,18 @@ internal sealed class WarpWorkerService<TContext> : IWarpWorkerService
             WorkerLog.AttemptFailed(_logger, job.Id, e.GetType().Name, e.Message);
             monitoring.Dispose();
 
-            await using var endTransaction = await BeginFinalizingTransactionAsync(workerContext, job);
-            FinalizeJobState(workerContext, job, e, errorDurationMs, outcome, totalDeadlineUtc, incomingAttempts);
-            if (_configuration.EnableHandlerLogging)
+            written = await WriteFinalizationAsync(workerContext, job, async () =>
             {
-                await SaveJobLogs(workerContext, logCollector);
-            }
+                FinalizeJobState(workerContext, job, e, errorDurationMs, outcome, totalDeadlineUtc, incomingAttempts);
+                if (_configuration.EnableHandlerLogging)
+                {
+                    await SaveJobLogs(workerContext, logCollector);
+                }
 
-            await SaveProgressRows(workerContext, progressCollector);
+                await SaveProgressRows(workerContext, progressCollector);
 
-            written = await CommitFinalizationAsync(workerContext, endTransaction, job, ifCancelled);
+                return ifCancelled;
+            });
         }
         finally
         {
@@ -429,6 +444,61 @@ internal sealed class WarpWorkerService<TContext> : IWarpWorkerService
         }
 
         return true;
+    }
+
+    /// <summary>
+    /// Writes a finalization: opens the finalizing transaction, lets <paramref name="stage"/> put the attempt's
+    /// ending on the context (it returns the attempt's <see cref="PendingCancellation"/>), saves and commits.
+    /// False when nothing was written: the row is no longer this run's, or the write failed for good.
+    /// <para>
+    /// A transient failure of the write (FinalizingWriteRetry: a deadlock, a command timeout, a dropped connection)
+    /// is retried as the dispatcher retries its completion flush (rule 8.33 lockstep), the same ending staged again
+    /// from the job as the attempt left it. A COMMIT whose reply was lost did reach the row: the retry then finds the
+    /// run id gone and is discarded (CommitFinalizationAsync), so the job ends once; that job's counters are not
+    /// counted, as in dispatcher mode. A transient failure that outlasts the retries leaves the job Processing for
+    /// StaleJobRecovery, as the dispatcher leaves a completion it could not write. Any other failure is thrown.
+    /// </para>
+    /// </summary>
+    private async Task<bool> WriteFinalizationAsync(DbContext workerContext, Job job, Func<Task<PendingCancellation?>> stage)
+    {
+        var ending = AttemptEnding.Of(job, CancellationModeOf(workerContext, job).OriginalValue);
+        var attempt = 0;
+        while (true)
+        {
+            try
+            {
+                await using var transaction = await BeginFinalizingTransactionAsync(workerContext, job);
+                var ifCancelled = await stage();
+
+                return await CommitFinalizationAsync(workerContext, transaction, job, ifCancelled);
+            }
+            catch (Exception ex) when (FinalizingWriteRetry.IsTransient(_exceptionClassifier, ex))
+            {
+                if (attempt == FinalizingWriteRetry.MaxRetries)
+                {
+                    ClearStaged();
+                    _logger.LogError(
+                        ex,
+                        "Could not write the finalization of job {jobId} after {retries} retries; it stays Processing and StaleJobRecovery takes it over",
+                        job.Id,
+                        FinalizingWriteRetry.MaxRetries);
+
+                    return false;
+                }
+
+                _logger.LogWarning(
+                    ex,
+                    "The finalizing write of job {jobId} hit a transient failure (attempt {attempt}/{max}); retrying after backoff",
+                    job.Id,
+                    attempt + 1,
+                    FinalizingWriteRetry.MaxRetries);
+
+                // Not the stopping token: the job has run, and its ending is written while the host stops too.
+                await Task.Delay(FinalizingWriteRetry.Backoff(attempt), CancellationToken.None);
+                ending.Restore(job, CancellationModeOf(workerContext, job));
+                attempt++;
+            }
+        }
     }
 
     /// <summary>
@@ -785,8 +855,8 @@ internal sealed class WarpWorkerService<TContext> : IWarpWorkerService
     /// Every finalization arm — success, graceful cancel and failure — stages its increments INSIDE
     /// this transaction, so starting one is exactly the moment the previous unit of work is known to
     /// be over. Clearing here rather than in each arm is the point: when the success arm's
-    /// SaveChanges or COMMIT throws, control lands in one of the catch arms, which finalizes the job
-    /// a second time and commits. Without this, that second commit hands the buffer BOTH sets and the
+    /// SaveChanges or COMMIT throws, the write is tried again (a transient failure, WriteFinalizationAsync) or
+    /// control lands in the failure arm, which finalizes the job a second time and commits. Without this, that second commit hands the buffer BOTH sets and the
     /// job is counted as succeeded and failed — <c>stats:succeeded</c> and <c>stats:failed</c> both
     /// move for one job, breaking the reconciliation §8.33 requires and letting the attributed reason
     /// breakdown exceed its own state total.
@@ -833,6 +903,12 @@ internal sealed class WarpWorkerService<TContext> : IWarpWorkerService
                 {
                     entry.State = EntityState.Added;
                 }
+            }
+
+            // Fourth, its error occurrence, still Added when the save threw: the ending staged now adds its own.
+            foreach (var occurrence in workerContext.ChangeTracker.Entries<ErrorOccurrence>().Where(x => x.State == EntityState.Added).ToList())
+            {
+                occurrence.State = EntityState.Detached;
             }
 
             workerContext.Entry(job).State = EntityState.Modified;
