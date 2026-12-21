@@ -191,6 +191,15 @@ internal sealed class TimeoutPipelineBehavior<TRequest, TResponse> : IPipelineBe
             taken = true;
         }
 
+        // A run-again behaviour registered inside this one ends a run at its limit as a limit failure, and one
+        // registered outside never gets that far. Past the deadline both orders end as the timeout, and nothing
+        // was counted for the limit, so the count stays as it is.
+        if (_jobContext.Outcome is { Reason: OutcomeReason.RunAgainLimitReached })
+        {
+            _jobContext.Outcome = null;
+            taken = true;
+        }
+
         if (_jobContext is JobContext { RunAgainDelay: not null } jobContext)
         {
             jobContext.RunAgainDelay = null;

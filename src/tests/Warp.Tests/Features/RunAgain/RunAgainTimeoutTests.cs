@@ -74,6 +74,35 @@ public class RunAgainTimeoutTests
     [TimedTheory]
     [InlineData(true)]
     [InlineData(false)]
+    public async Task HandleAsync_AtTheLimitPastATotalDeleteDeadline_EndsDeletedNotAsALimitFailure(bool runAgainInside)
+    {
+        var (ctx, time) = Arrange(Now.UtcDateTime.AddSeconds(-1), TimeoutMode.Delete);
+        ctx.GetMetadata<IRunAgainMetadata>().RunAgainCount = 20;
+
+        await RunAsync(ctx, time, runAgainInside, ignoreTheTokenFor: TimeSpan.Zero);
+
+        ctx.Outcome!.State.ShouldBe(State.Deleted);
+        ctx.Outcome.Reason.ShouldBe(OutcomeReason.Timeout);
+        ctx.RunAgainCount().ShouldBe(20);
+    }
+
+    [TimedTheory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task HandleAsync_AtTheLimitPastATotalFailDeadline_ThrowsTheTimeout(bool runAgainInside)
+    {
+        var (ctx, time) = Arrange(Now.UtcDateTime.AddSeconds(-1), TimeoutMode.Fail);
+        ctx.GetMetadata<IRunAgainMetadata>().RunAgainCount = 20;
+
+        await Should.ThrowAsync<TimeoutException>(RunAsync(ctx, time, runAgainInside, ignoreTheTokenFor: TimeSpan.Zero));
+
+        ctx.Outcome.ShouldBeNull();
+        ctx.RunAgainCount().ShouldBe(20);
+    }
+
+    [TimedTheory]
+    [InlineData(true)]
+    [InlineData(false)]
     public async Task HandleAsync_PerAttemptBudgetSpentButIgnored_StillRunsAgain(bool runAgainInside)
     {
         // PerAttempt is unchanged: each run has its own budget, and a run that returned is not stopped by it.

@@ -183,6 +183,35 @@ public abstract class RunAgainIntegrationTestsBase : IntegrationTestBase
         totals.GetValueOrDefault("stats:failed-run-again-limit").ShouldBe(1);
     }
 
+    [TimedTheory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task RunAgainIn_AtItsLimitPastATotalDeleteDeadline_EndsDeletedAsTimedOut(bool useDispatcher)
+    {
+        // The limit is 2 ([RunAgainLimit(2)]) and the job arrives having run again twice.
+        var parameters = TotalDeadline(TimeoutMode.Delete, -60).Configure<IRunAgainMetadata>(x => x.RunAgainCount = 2);
+
+        var (job, _, totals) = await RunAsync(useDispatcher, new RunAgainForeverRequest(), State.Deleted, parameters);
+
+        Metadata(job).RunAgainCount.ShouldBe(2);
+        totals.GetValueOrDefault("stats:deleted-timeout").ShouldBe(1);
+        totals.ShouldNotContainKey("stats:failed-run-again-limit");
+    }
+
+    [TimedTheory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task RunAgainIn_AtItsLimitPastATotalFailDeadline_EndsWithTheTimeoutFailure(bool useDispatcher)
+    {
+        var parameters = TotalDeadline(TimeoutMode.Fail, -60).Configure<IRunAgainMetadata>(x => x.RunAgainCount = 2);
+
+        var (job, _, totals) = await RunAsync(useDispatcher, new RunAgainForeverRequest(), State.Failed, parameters);
+
+        Metadata(job).RunAgainCount.ShouldBe(2);
+        totals.GetValueOrDefault("stats:failed").ShouldBe(1);
+        totals.ShouldNotContainKey("stats:failed-run-again-limit");
+    }
+
     private static JobParameters TotalDeadline(TimeoutMode mode, int secondsFromNow) =>
         new JobParameters()
             .Configure<ITimeoutMetadata>(x =>

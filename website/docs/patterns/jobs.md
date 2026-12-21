@@ -192,7 +192,7 @@ public class CheckRenderHandler : IJobHandler<CheckRender>
   one ends `Deleted`.
 - **Timeout.** A `PerAttempt` timeout gives every run a fresh budget. A `Total` timeout keeps counting across runs,
   and once its deadline has passed the job is not run again, even if the handler ignores its token and returns
-  after `RunAgainIn`: the run ends as a timed-out run does (`Delete` mode: `Deleted`; `Fail` mode: the timeout
+  after `RunAgainIn`, also at the run-again limit: the run ends as a timed-out run does (`Delete` mode: `Deleted`; `Fail` mode: the timeout
   failure, which retry sees as usual). This holds in either registration order of `AddTimeout` and `AddRunAgain`.
 - **Messages.** A routed message's handler job runs again with the same handler, and its message waits for it.
 - Without `opt.AddRunAgain()`, or outside a job run by a worker (an in-memory `Send`), `RunAgainIn` throws
