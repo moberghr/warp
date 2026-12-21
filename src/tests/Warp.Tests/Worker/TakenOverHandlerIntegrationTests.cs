@@ -1,0 +1,202 @@
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using Shouldly;
+using Warp.Core.Data.Entities;
+using Warp.Core.Entities;
+using Warp.Core.Enums;
+using Warp.Core.Services;
+using Warp.Tests.Fixtures;
+using Warp.Tests.Helpers;
+using Warp.Tests.TestData.Handlers;
+
+namespace Warp.Tests.Worker;
+
+// #576: StaleJobRecovery can take a job back while its handler still runs (its keep-alive was missed for longer
+// than InvisibilityTimeout), and another claim can take it again. The old run's writes were already refused by the
+// run id, but its handler ran on beside the new attempt. Now the group's monitor sees from its keep-alive renewal
+// that the row is no longer this run's and cancels the handler's token; the attempt ends without a write, so the
+// row, its log and the outcome counters belong to the other run only. Two jobs in one group, one taken over: the
+// other one is neither cancelled nor touched. Both worker modes.
+[GenerateDatabaseTests(SerializeInCollection = "HeavyIntegration")]
+public abstract class TakenOverHandlerIntegrationTestsBase : IntegrationTestBase
+{
+    protected TakenOverHandlerIntegrationTestsBase(IDatabaseFixture fixture)
+        : base(fixture)
+    {
+    }
+
+    private static CancellationToken Ct => Xunit.TestContext.Current.CancellationToken;
+
+    [TimedTheory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Renewal_JobTakenOverWhileItsHandlerRuns_CancelsOnlyThatHandlerAndWritesNothingForIt(bool useDispatcher)
+    {
+        // Arrange
+        var signal = new TakenOverSignal();
+        Guid takenOver;
+        Guid other;
+        TakenOverRow secondRun;
+        await using (var server = await StartAsync(signal, useDispatcher))
+        {
+            var publisher = server.CreatePublisher();
+            takenOver = await publisher.Enqueue(new TakenOverRequest { Label = "taken over" });
+            other = await publisher.Enqueue(new TakenOverRequest { Label = "other" });
+            await publisher.SaveChangesAsync(Ct);
+            try
+            {
+                await WaitForBothHandlersAsync(signal);
+
+                // Act
+                secondRun = await TakeOverAsync(server, takenOver);
+
+                // Assert: the taken-over handler is cancelled, the other is not.
+                (await signal.Cancelled.WaitAsync(TimeSpan.FromSeconds(5), Ct)).ShouldBeTrue("the taken-over handler was never cancelled");
+                signal.CancelledLabels.ShouldBe(["taken over"]);
+            }
+            finally
+            {
+                signal.CanFinish.Release(2);
+            }
+
+            await server.WaitForJobState(other, State.Completed);
+        }
+
+        // The host has stopped: the old attempt has ended and the counter buffer is flushed.
+        signal.CancelledLabels.ShouldBe(["taken over"]);
+        await AssertBelongsToTheSecondRunAsync(takenOver, secondRun);
+    }
+
+    // A handler that never looks at its token runs to its end, as before: its write is refused by the run id.
+    [TimedTheory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Renewal_JobTakenOverWhileAHandlerThatIgnoresItsTokenRuns_ItsReturnWritesNothing(bool useDispatcher)
+    {
+        // Arrange
+        var signal = new TakenOverSignal();
+        Guid takenOver;
+        Guid other;
+        TakenOverRow secondRun;
+        await using (var server = await StartAsync(signal, useDispatcher))
+        {
+            var publisher = server.CreatePublisher();
+            takenOver = await publisher.Enqueue(new TakenOverRequest { Label = "taken over", ObservesToken = false });
+            other = await publisher.Enqueue(new TakenOverRequest { Label = "other" });
+            await publisher.SaveChangesAsync(Ct);
+            try
+            {
+                await WaitForBothHandlersAsync(signal);
+
+                // Act
+                secondRun = await TakeOverAsync(server, takenOver);
+
+                // Assert: its token is cancelled all the same; it returns once released.
+                (await signal.Cancelled.WaitAsync(TimeSpan.FromSeconds(5), Ct)).ShouldBeTrue("the taken-over handler's token was never cancelled");
+            }
+            finally
+            {
+                signal.CanFinish.Release(2);
+            }
+
+            await server.WaitForJobState(other, State.Completed);
+        }
+
+        signal.CancelledLabels.ShouldBe(["taken over"]);
+        await AssertBelongsToTheSecondRunAsync(takenOver, secondRun);
+    }
+
+    private static async Task WaitForBothHandlersAsync(TakenOverSignal signal)
+    {
+        (await signal.Running.WaitAsync(TimeSpan.FromSeconds(5), Ct)).ShouldBeTrue("the first handler never started");
+        (await signal.Running.WaitAsync(TimeSpan.FromSeconds(5), Ct)).ShouldBeTrue("the second handler never started");
+    }
+
+    // What StaleJobRecovery taking the job back and another claim taking it again leave on the row: a new run id,
+    // the other worker's stamp and a fresh keep-alive, still Processing. Returns the row as the second run holds it.
+    private static async Task<TakenOverRow> TakeOverAsync(WarpTestServer server, Guid jobId)
+    {
+        var runId = Guid.NewGuid();
+        var workerId = Guid.NewGuid();
+        var now = DateTime.UtcNow;
+        await using (var context = server.CreateContext())
+        {
+            await context.Set<Job>()
+                .Where(x => x.Id == jobId)
+                .ExecuteUpdateAsync(
+                    x => x
+                        .SetProperty(p => p.RunId, runId)
+                        .SetProperty(p => p.CurrentWorkerId, workerId)
+                        .SetProperty(p => p.LastKeepAlive, now),
+                    Ct);
+        }
+
+        return new TakenOverRow(await server.GetJob(jobId), await EventsAsync(server.CreateContext(), jobId));
+    }
+
+    // The job's log events other than the "Processing" row, which the monitor writes whenever its tick comes round.
+    private static async Task<List<string>> EventsAsync(TestContext context, Guid jobId)
+    {
+        await using (context)
+        {
+            return await context.Set<JobLog>()
+                .AsNoTracking()
+                .Where(x => x.JobId == jobId)
+                .Where(x => x.EventType != "Processing")
+                .OrderBy(x => x.EventType)
+                .Select(x => x.EventType)
+                .ToListAsync(Ct);
+        }
+    }
+
+    private Task<WarpTestServer> StartAsync(TakenOverSignal signal, bool useDispatcher) =>
+        WarpTestServer.StartAsync(
+            Fixture,
+            config =>
+            {
+                // The single-worker half is the point of the false case.
+                config.UseDispatcher = useDispatcher;
+                config.WorkerCount = 2;
+                config.CancellationCheckInterval = TimeSpan.FromMilliseconds(200);
+            },
+            services => services.AddSingleton(signal));
+
+    private async Task AssertBelongsToTheSecondRunAsync(Guid jobId, TakenOverRow secondRun)
+    {
+        await using var context = Fixture.CreateContext();
+        var row = await context.Set<Job>()
+            .AsNoTracking()
+            .Where(x => x.Id == jobId)
+            .SingleAsync(Ct);
+        row.CurrentState.ShouldBe(State.Processing);
+        row.RunId.ShouldBe(secondRun.Job.RunId);
+        row.CurrentWorkerId.ShouldBe(secondRun.Job.CurrentWorkerId);
+        row.LastKeepAlive.ShouldBe(secondRun.Job.LastKeepAlive);
+        row.CancellationMode.ShouldBe(CancellationMode.None);
+
+        // No ending of the old attempt: the job's log is as the takeover left it.
+        (await EventsAsync(Fixture.CreateContext(), jobId)).ShouldBe(secondRun.Events);
+
+        (await context.Set<ErrorOccurrence>().AsNoTracking().Where(x => x.JobId == jobId).CountAsync(Ct)).ShouldBe(0);
+
+        // The other job's success is the only outcome counted.
+        var counters = await context.Set<Counter>()
+            .AsNoTracking()
+            .Where(x => x.Key.StartsWith("stats:"))
+            .Select(x => new { x.Key, Value = (long)x.Value })
+            .ToListAsync(Ct);
+        var statistics = await context.Set<Statistic>()
+            .AsNoTracking()
+            .Where(x => x.Key.StartsWith("stats:"))
+            .Select(x => new { x.Key, x.Value })
+            .ToListAsync(Ct);
+        var outcomes = counters
+            .Concat(statistics)
+            .Where(x => !x.Key.StartsWith(OutcomeStatKeys.SucceededBuckets, StringComparison.Ordinal))
+            .GroupBy(x => x.Key, StringComparer.Ordinal)
+            .ToDictionary(x => x.Key, x => x.Sum(y => y.Value), StringComparer.Ordinal);
+        outcomes.ShouldBe(new Dictionary<string, long> { [OutcomeStatKeys.Succeeded] = 1 });
+    }
+
+    private sealed record TakenOverRow(Job Job, List<string> Events);
+}

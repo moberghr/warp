@@ -48,6 +48,8 @@ In 9.1 and earlier only an `OperationCanceledException` was recognised, so a wra
 
 A host shutdown is not a cancellation: Warp does not cancel a running handler's token when the host stops. The handler runs on until `HostOptions.ShutdownTimeout`, and a job that is still running then stays `Processing` for [crash recovery](../operations/crash-recovery.md) to requeue.
 
+The token is also cancelled when the job is no longer this attempt's: [crash recovery](../operations/crash-recovery.md) requeued it after its worker missed its keep-alives, and another worker may already run it again. That attempt ends without writing anything (no state, log row, counter or issue), since the job belongs to the new attempt; it is not retried either.
+
 ### What Cancel does to a job that is not running
 
 `CancelJob` only acts on a `Processing` job. On a job in any other state (`Enqueued`, `Scheduled`, `Completed`, `Failed`, `Deleted`) it does nothing; to keep a waiting job from running, delete it. It also does nothing to a running message or batch: it has no handler of its own and ends when its children do. Stop a batch with [`CancelBatch`](#cancelling-a-batch), or cancel or delete the children of a message one by one. `DeleteJob` leaves a running message or batch alone for the same reason; one that is not running yet is deleted as before. It also does nothing when a cancel or a delete is already pending on the job. It throws `ArgumentException` when the job does not exist.

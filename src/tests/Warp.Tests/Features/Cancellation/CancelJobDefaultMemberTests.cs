@@ -38,4 +38,24 @@ public class CancelJobDefaultMemberTests
 
         cancelled.ShouldBe([new RunningJobCancellation(jobId, CancellationMode.Graceful)]);
     }
+
+    // #576: a provider without the reporting member cannot tell which rows it left alone, so it reports none and
+    // the monitor stops no handler for a takeover; the cancellations still come through.
+    [TimedFact]
+    public async Task RenewRunningJobsAndReportAsync_ProviderWithoutOverride_ReportsTheCancellationsAndNothingAsNotRenewed()
+    {
+        var ct = Xunit.TestContext.Current.CancellationToken;
+        var jobId = Guid.NewGuid();
+        var now = new DateTime(2026, 12, 21, 12, 0, 0, DateTimeKind.Utc);
+        IReadOnlyList<JobRunOwner> runs = [new(jobId, Guid.NewGuid(), null, null), new(Guid.NewGuid(), Guid.NewGuid(), null, null)];
+        var queries = new Mock<IWarpSqlQueries<TestContext>> { CallBase = true };
+        queries
+            .Setup(x => x.RenewRunningJobsWithModeAsync(It.IsAny<DbContext>(), runs, now, ct))
+            .ReturnsAsync([new RunningJobCancellation(jobId, CancellationMode.GracefulFail)]);
+
+        var renewal = await queries.Object.RenewRunningJobsAndReportAsync(null!, runs, now, ct);
+
+        renewal.Cancellations.ShouldBe([new RunningJobCancellation(jobId, CancellationMode.GracefulFail)]);
+        renewal.NotRenewed.ShouldBeNull();
+    }
 }

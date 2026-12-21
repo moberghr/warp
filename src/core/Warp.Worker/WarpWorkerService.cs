@@ -89,7 +89,7 @@ internal sealed class WarpWorkerService<TContext> : IWarpWorkerService
     // The host passes the worker group's monitor (rule 6.14); built on its own, a worker watches its jobs alone.
     internal WarpWorkerService(Guid workerId, IServiceScopeFactory serviceScopeFactory, ILogger<WarpWorkerService<TContext>> logger, IOptions<WarpServerConfiguration> configuration, WorkerGroupConfiguration groupConfiguration, TimeProvider timeProvider, IWarpSqlQueries<TContext> sqlQueries, IWarpNotificationTransport notificationTransport, ServerTaskSignals<TContext> signals, WarpCounterBuffer counterBuffer, RunningJobMonitor? monitor)
     {
-        _monitor = monitor ?? new RunningJobMonitor(serviceScopeFactory, timeProvider, configuration.Value, sqlQueries.RenewRunningJobsWithModeAsync, logger);
+        _monitor = monitor ?? new RunningJobMonitor(serviceScopeFactory, timeProvider, configuration.Value, sqlQueries.RenewRunningJobsAndReportAsync, logger);
         _workerId = workerId;
         _serviceScopeFactory = serviceScopeFactory;
         _logger = logger;
@@ -303,6 +303,21 @@ internal sealed class WarpWorkerService<TContext> : IWarpWorkerService
             handlerScope = null;
 
             handlerStopwatch?.Stop();
+            if (monitoring.TakenOver)
+            {
+                // The monitor found the row no longer this run's: StaleJobRecovery took the job back while the
+                // handler ran, and it may be running again elsewhere (#576). The job is that run's, so this attempt
+                // ends without a write, as a refused write ends: no state, no log row, no counter, no error
+                // occurrence (lockstep with WarpDispatcherWorker, rule 8.33).
+                monitoring.Dispose();
+                ClearStaged();
+                JobAttempt.RecordTakenOver(activity);
+                JobLogContext.Current = null;
+                JobExecutionContext.Current = null;
+
+                return true;
+            }
+
             JobAttempt.RecordCancelled(activity, job, jobTypeName);
             JobLogContext.Current = null;
             JobExecutionContext.Current = null;

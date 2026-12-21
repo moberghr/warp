@@ -298,6 +298,20 @@ internal sealed class WarpDispatcherWorker<TContext> : BackgroundService
             handlerScope = null;
 
             handlerStopwatch?.Stop();
+            if (monitoring.TakenOver)
+            {
+                // The monitor found the row no longer this run's: StaleJobRecovery took the job back while the
+                // handler ran, and it may be running again elsewhere (#576). The job is that run's, so this attempt
+                // ends without a write, as a refused write ends: no state, no log row, no counter, no error
+                // occurrence (lockstep with WarpWorkerService, rule 8.33).
+                monitoring.Dispose();
+                JobAttempt.RecordTakenOver(activity);
+                JobLogContext.Current = null;
+                JobExecutionContext.Current = null;
+
+                return;
+            }
+
             JobAttempt.RecordCancelled(activity, job, jobTypeName);
             JobLogContext.Current = null;
             JobExecutionContext.Current = null;

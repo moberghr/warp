@@ -61,6 +61,7 @@ public abstract partial class WorkerPathLockstepTestsBase : IntegrationTestBase
         CancelledThenDeletedBeforeTheWrite = 21,
         FailedFromARowThatHadAnExpiry = 22,
         CompletedAfterATransientWriteFailure = 23,
+        TakenOverWhileRunning = 24,
     }
 
     // The request changing a SECOND time before the completion is saved (rule 8.5: a delete over a cancel makes
@@ -99,6 +100,7 @@ public abstract partial class WorkerPathLockstepTestsBase : IntegrationTestBase
     [InlineData(Scenario.CancelledThenDeletedBeforeTheWrite)]
     [InlineData(Scenario.FailedFromARowThatHadAnExpiry)]
     [InlineData(Scenario.CompletedAfterATransientWriteFailure)]
+    [InlineData(Scenario.TakenOverWhileRunning)]
     public async Task FinalizedRow_IsTheSameInSingleWorkerAndDispatcherMode(Scenario scenario)
     {
         // On SQLite the single worker reads the mode inside its finalizing transaction, which holds the one write
@@ -217,6 +219,16 @@ public abstract partial class WorkerPathLockstepTestsBase : IntegrationTestBase
                 single[nameof(Job.CurrentState)].ShouldBe(nameof(State.Completed));
                 single["counter stats:succeeded"].ShouldBe("1");
                 counted.ShouldNotContain(x => x.StartsWith("counter stats:failed", StringComparison.Ordinal));
+                break;
+
+            case Scenario.TakenOverWhileRunning:
+                // #576: the row was taken back and claimed by another run while the handler ran. The monitor stops the
+                // handler and the attempt ends without a write: the row stays the other run's, with only its "Created"
+                // row and the "Processing" row the monitor had already written, and nothing counted for the ending.
+                single[nameof(Job.CurrentState)].ShouldBe(nameof(State.Processing));
+                single["(job log events)"].ShouldBe("Created, Processing");
+                counted.ShouldNotContain(x => x.StartsWith("counter stats:", StringComparison.Ordinal));
+                counted.ShouldNotContain(x => x.StartsWith("counter jobstat", StringComparison.Ordinal));
                 break;
 
             case Scenario.CancelIgnoredThenFailedAfterReturning:
@@ -416,6 +428,20 @@ public abstract partial class WorkerPathLockstepTestsBase : IntegrationTestBase
                 await server.WaitForJobState(jobId, State.Deleted);
                 break;
 
+            case Scenario.TakenOverWhileRunning:
+                // Once the monitor has written the "Processing" row, so both modes start from the same rows.
+                jobId = await publisher.Enqueue(new CancelledThenPinnedRequest());
+                await publisher.SaveChangesAsync(ct);
+                (await barrier.Running.WaitAsync(TimeSpan.FromSeconds(5), ct)).ShouldBeTrue("the handler never started");
+                await server.WaitForJobLog(jobId, "Processing");
+                await TakeOverAsync(server, jobId, ct);
+
+                // Released again once the handler has seen its token cancelled; the host's stop then waits for its
+                // worker to end the attempt.
+                (await barrier.Running.WaitAsync(TimeSpan.FromSeconds(5), ct)).ShouldBeTrue("the handler was never cancelled");
+                barrier.CanFinish.Release();
+                break;
+
             case Scenario.CancelIgnoredThenFailedAfterReturning:
                 jobId = await publisher.Enqueue(new FailsAfterReturningRequest());
                 await publisher.SaveChangesAsync(ct);
@@ -549,6 +575,24 @@ public abstract partial class WorkerPathLockstepTestsBase : IntegrationTestBase
     // The count beside each duration is compared. The errorgroup trend counter is written by the
     // error-grouping server task on its own timer, not by a worker, so whether it exists yet depends on
     // whether that task happened to tick before the host stopped.
+    // What StaleJobRecovery taking the job back and another claim taking it again leave on the row: a new run id, the
+    // other worker's stamp and a fresh keep-alive, still Processing.
+    private static async Task TakeOverAsync(WarpTestServer server, Guid jobId, CancellationToken ct)
+    {
+        var runId = Guid.NewGuid();
+        var workerId = Guid.NewGuid();
+        var now = DateTime.UtcNow;
+        await using var context = server.CreateContext();
+        await context.Set<Job>()
+            .Where(x => x.Id == jobId)
+            .ExecuteUpdateAsync(
+                x => x
+                    .SetProperty(p => p.RunId, runId)
+                    .SetProperty(p => p.CurrentWorkerId, workerId)
+                    .SetProperty(p => p.LastKeepAlive, now),
+                ct);
+    }
+
     private static bool IsComparableCounter(string key) =>
         !key.Contains(":pct:", StringComparison.Ordinal)
         && !key.StartsWith("errorgroup", StringComparison.Ordinal)

@@ -44,7 +44,7 @@ public abstract class RunningJobMonitorFailureTestsBase : IAsyncLifetime
                 renewals.Release();
                 IReadOnlyCollection<RunningJobCancellation> cancel = Interlocked.Increment(ref calls) == 1 ? [new(jobA, CancellationMode.Graceful)] : [];
 
-                return Task.FromResult(cancel);
+                return Task.FromResult(Renewal(cancel));
             },
             new RecordingLogger());
         using var ctsA = new CancellationTokenSource();
@@ -104,7 +104,7 @@ public abstract class RunningJobMonitorFailureTestsBase : IAsyncLifetime
             {
                 IReadOnlyCollection<RunningJobCancellation> cancel = Interlocked.Increment(ref calls) == 1 ? [new(jobId, CancellationMode.Graceful)] : [];
 
-                return Task.FromResult(cancel);
+                return Task.FromResult(Renewal(cancel));
             },
             new RecordingLogger());
         var processing = new DeferredJobLog();
@@ -163,7 +163,7 @@ public abstract class RunningJobMonitorFailureTestsBase : IAsyncLifetime
         var ct = Xunit.TestContext.Current.CancellationToken;
         var jobId = await InsertProcessingJobAsync();
         var monitor = CreateMonitor(
-            (_, _, _, _) => Task.FromResult<IReadOnlyCollection<RunningJobCancellation>>([new(jobId, requested)]),
+            (_, _, _, _) => Task.FromResult(Renewal([new(jobId, requested)])),
             new RecordingLogger());
         using var cts = new CancellationTokenSource();
         var watch = new TaskCompletionSource<RunningJobMonitor.IWatchedJob>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -198,6 +198,108 @@ public abstract class RunningJobMonitorFailureTestsBase : IAsyncLifetime
         cts.IsCancellationRequested.ShouldBeFalse();
     }
 
+    // #576: a row the renewal left alone is no longer the run's (StaleJobRecovery took the job back), so the
+    // handler is stopped, its watch saying why before the token is cancelled, with no cancel or delete asked.
+    [TimedFact]
+    public async Task Tick_TheRenewalNamesAJobAsNotRenewed_ItsTokenIsCancelledAndItsWatchSaysTakenOver()
+    {
+        // Arrange
+        var ct = Xunit.TestContext.Current.CancellationToken;
+        var jobId = await InsertProcessingJobAsync();
+        var monitor = CreateMonitor((_, _, _, _) => Task.FromResult(Renewal([], [jobId])), new RecordingLogger());
+        using var cts = new CancellationTokenSource();
+        var watch = new TaskCompletionSource<RunningJobMonitor.IWatchedJob>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var seen = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var registration = cts.Token.Register(() => seen.TrySetResult(watch.Task.Result.TakenOver));
+
+        // Act
+        using var entry = monitor.Register(Run(jobId), new JobLogCollector { JobId = jobId }, new JobProgressCollector { JobId = jobId }, new DeferredJobLog(), cts, CancellationToken.None);
+        watch.SetResult(entry);
+
+        // Assert
+        (await seen.Task.WaitAsync(TimeSpan.FromSeconds(5), ct)).ShouldBeTrue();
+        entry.RequestedCancellation.ShouldBe(CancellationMode.None);
+    }
+
+    // A provider that cannot tell which rows it left alone (NotRenewed null) stops no handler, as before #576.
+    [TimedFact]
+    public async Task Tick_TheProviderCannotTellWhichRowsItLeftAlone_NoHandlerIsCancelled()
+    {
+        // Arrange
+        var ct = Xunit.TestContext.Current.CancellationToken;
+        var jobId = await InsertProcessingJobAsync();
+        using var ticks = new TickCounter();
+        var monitor = CreateMonitor(ticks.Renew((_, _, _, _) => Task.FromResult(new RunningJobRenewal([], null))), new RecordingLogger());
+        using var cts = new CancellationTokenSource();
+
+        // Act
+        using var entry = Register(monitor, jobId, cts, new DeferredJobLog());
+        await ticks.WaitForTickAfterNowAsync(ct);
+
+        // Assert
+        cts.IsCancellationRequested.ShouldBeFalse();
+    }
+
+    // A renewal that failed reports nothing: a job it was sent for is never read as not renewed.
+    [TimedFact]
+    public async Task Tick_TheRenewalFails_NoHandlerIsCancelled()
+    {
+        // Arrange
+        var ct = Xunit.TestContext.Current.CancellationToken;
+        var jobId = await InsertProcessingJobAsync();
+        using var ticks = new TickCounter();
+        var monitor = CreateMonitor(
+            ticks.Renew((_, _, _, _) => throw new TimeoutException("Injected failure: the renewal timed out")),
+            new RecordingLogger());
+        using var cts = new CancellationTokenSource();
+
+        // Act
+        using var entry = Register(monitor, jobId, cts, new DeferredJobLog());
+        await ticks.WaitForTickAfterNowAsync(ct);
+
+        // Assert
+        cts.IsCancellationRequested.ShouldBeFalse();
+    }
+
+    // In single-worker mode a job whose worker let go while the renewal was in flight has already written its
+    // ending, so the renewal finds its row finished and names it: its token must not be cancelled.
+    [TimedFact]
+    public async Task Tick_TheJobLetGoWhileItsRenewalWasInFlight_ItIsNotCancelled()
+    {
+        // Arrange: job B keeps the loop running; the first renewal lets go of A, then names it not renewed.
+        var ct = Xunit.TestContext.Current.CancellationToken;
+        var jobA = await InsertProcessingJobAsync();
+        var jobB = await InsertProcessingJobAsync();
+        var registeredA = new TaskCompletionSource<IDisposable>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var calls = 0;
+        using var ticks = new TickCounter();
+        var monitor = CreateMonitor(
+            ticks.Renew(async (_, runs, _, _) =>
+            {
+                // The first renewal sent for A: only then is A one of the entries the tick reads the result for.
+                if (!runs.Any(x => x.JobId == jobA) || Interlocked.Increment(ref calls) > 1)
+                {
+                    return Renewal([]);
+                }
+
+                (await registeredA.Task).Dispose();
+
+                return Renewal([], [jobA]);
+            }),
+            new RecordingLogger());
+        using var ctsA = new CancellationTokenSource();
+        using var ctsB = new CancellationTokenSource();
+        using var entryB = Register(monitor, jobB, ctsB, new DeferredJobLog());
+
+        // Act
+        registeredA.SetResult(Register(monitor, jobA, ctsA, new DeferredJobLog()));
+        await ticks.WaitForTickAfterNowAsync(ct);
+
+        // Assert
+        ctsA.IsCancellationRequested.ShouldBeFalse();
+        ctsB.IsCancellationRequested.ShouldBeFalse();
+    }
+
     // A tick takes a job's rows before it writes them, so from then on the job's completion does not carry
     // them: a host that stopped without waiting for the tick lost them with the process.
     [TimedFact]
@@ -214,7 +316,7 @@ public abstract class RunningJobMonitorFailureTestsBase : IAsyncLifetime
                 held.TrySetResult();
                 await release.Task;
 
-                return [];
+                return Renewal([]);
             },
             new RecordingLogger());
         using var cts = new CancellationTokenSource();
@@ -248,7 +350,7 @@ public abstract class RunningJobMonitorFailureTestsBase : IAsyncLifetime
                 (await registered.Task).Dispose();
                 await context.DisposeAsync();
 
-                return [];
+                return Renewal([]);
             },
             logger);
         using var cts = new CancellationTokenSource();
@@ -290,7 +392,7 @@ public abstract class RunningJobMonitorFailureTestsBase : IAsyncLifetime
             {
                 (await registered.Task).Dispose();
 
-                return [];
+                return Renewal([]);
             },
             logger,
             onContext: x => x.SavingChanges += (_, _) => RefuseRowsOf(x, jobA));
@@ -364,8 +466,11 @@ public abstract class RunningJobMonitorFailureTestsBase : IAsyncLifetime
         return logs;
     }
 
-    private static Task<IReadOnlyCollection<RunningJobCancellation>> NoCancellations(DbContext context, IReadOnlyList<JobRunOwner> runs, DateTime now, CancellationToken ct) =>
-        Task.FromResult<IReadOnlyCollection<RunningJobCancellation>>([]);
+    private static Task<RunningJobRenewal> NoCancellations(DbContext context, IReadOnlyList<JobRunOwner> runs, DateTime now, CancellationToken ct) =>
+        Task.FromResult(Renewal([]));
+
+    private static RunningJobRenewal Renewal(IReadOnlyCollection<RunningJobCancellation> cancellations, IReadOnlyCollection<Guid>? notRenewed = null) =>
+        new(cancellations, notRenewed ?? []);
 
     private static JobLog ProcessingRow(Guid jobId) => new()
     {
