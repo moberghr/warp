@@ -202,8 +202,12 @@ public abstract class LedgerCheckTestsBase : IAsyncLifetime
     [TimedFact]
     public async Task CheckAsync_HandBackInATrialThatAllowsThem_Passes()
     {
+        // A worker that had received the job before its host stopped writes its Processing row with the hand-back.
+        // The job is then claimed again and runs once.
         var stage = GoodStage();
-        stage.Logs.Add(Log(_untouched, LedgerEventTypes.Enqueued, 0, Guid.NewGuid()));
+        var stopping = Guid.NewGuid();
+        stage.Logs.Add(Log(_untouched, LedgerEventTypes.Processing, 0, stopping));
+        stage.Logs.Add(Log(_untouched, LedgerEventTypes.Enqueued, 0, stopping));
         await StageAsync(stage);
         var input = GoodInput() with { Rules = GoodInput().Rules with { HandBacksAllowed = true } };
 
@@ -244,6 +248,25 @@ public abstract class LedgerCheckTestsBase : IAsyncLifetime
 
         result.Violations.ShouldBeEmpty();
         result.Numbers.ExplainedOverlaps.ShouldBe(1);
+    }
+
+    [TimedFact]
+    public async Task CheckAsync_OverlapWhoseRecoveryRowCameAfterTheLaterStart_FailsL7()
+    {
+        await StageAsync(GoodStage());
+
+        // The second attempt started at second 21, before the recovery row at 22: that row cannot have made its
+        // claim possible, so it explains nothing.
+        var attempts = GoodInput().Attempts
+            .Where(x => x.JobId != _faulted)
+            .Append(Attempt(_faulted, DeadPid, 1, 30))
+            .Append(Attempt(_faulted, LivePid, 21, 24))
+            .ToList();
+        var input = GoodInput() with { Attempts = attempts, Deaths = [], Rules = GoodInput().Rules with { ExplainedOverlapAllowed = true } };
+
+        var result = await LedgerCheck.CheckAsync(_fixture.CreateContext(), input);
+
+        Codes(result).ShouldBe(["L7"]);
     }
 
     [TimedFact]

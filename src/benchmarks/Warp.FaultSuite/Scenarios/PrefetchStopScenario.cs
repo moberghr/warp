@@ -21,6 +21,8 @@ public sealed class PrefetchStopScenario(int prefetch) : IScenario
 
     public string Name => $"prefetch-stop-{prefetch}";
 
+    private int Capacity => PrefetchMeasures.Workers + prefetch;
+
     public bool ExpectedToFail => false;
 
     public string Question => $"At prefetch {prefetch}, when a busy process is stopped gracefully, what happens to the jobs it claimed but had not started, and how long until they run?";
@@ -35,24 +37,25 @@ public sealed class PrefetchStopScenario(int prefetch) : IScenario
             TimeSpan.FromSeconds(60),
             async () => await trial.CountAsync(backlog, State.Completed) >= CompletedBeforeStop);
 
-        var full = true;
+        // Waits for the target to look full; whether it was is decided below, from what it held at the signal.
         try
         {
             await trial.WaitUntilAsync(
-                $"w1 holds {PrefetchMeasures.Workers + prefetch} jobs",
+                $"w1 holds {Capacity} jobs",
                 TimeSpan.FromSeconds(30),
-                async () => (await trial.HeldByAsync(w1)).Count >= PrefetchMeasures.Workers + prefetch);
+                async () => (await trial.HeldByAsync(w1)).Count >= Capacity);
         }
         catch (TimeoutException)
         {
-            full = false;
             trial.Note("w1 never held a full set of jobs before the stop");
         }
 
-        // Read just before the signal: a job that starts on w1 in between is sorted by its attempt below.
-        var heldIds = await trial.HeldByAsync(w1);
-        var waitingAtStop = PrefetchMeasures.Sort(heldIds, await trial.Effects.ReadAttemptsAsync(), w1.Pid).Waiting;
+        // The held set is read just before the signal and sorted afterwards from the final attempt record: fullness as
+        // of the read (a job claimed after it is not in the set), and what happened to each job as of the signal, so a
+        // job that started in between counts as started before the stop, not as one the stop left waiting.
         var stopDbAt = await trial.DatabaseNowAsync();
+        var readAt = DateTime.UtcNow;
+        var heldIds = await trial.HeldByAsync(w1);
         var stopAt = DateTime.UtcNow;
         var clean = await trial.StopAsync(w1);
         trial.Measure("stop took", DateTime.UtcNow - stopAt);
@@ -60,6 +63,23 @@ public sealed class PrefetchStopScenario(int prefetch) : IScenario
 
         var stuck = await trial.QuiesceAsync(SuiteTimings.RecoveryBound + TimeSpan.FromSeconds(60));
         var attempts = await trial.Effects.ReadAttemptsAsync();
+        var atRead = PrefetchMeasures.SortAt(heldIds, attempts, w1.Pid, readAt);
+        var waitingAtStop = PrefetchMeasures.SortAt(heldIds, attempts, w1.Pid, stopAt).Waiting;
+
+        // Full: every worker running and the prefetch taken when the held set was read. A finished job whose
+        // completion was not written does not count: its worker was free. A stop that had to be killed is not a
+        // graceful stop.
+        var full = atRead.Running.Count + atRead.Waiting.Count >= Capacity;
+        if (!full)
+        {
+            trial.Note($"w1 was not full before the stop ({atRead.Running.Count} running, {atRead.Waiting.Count} not started): the fault missed");
+        }
+
+        if (!clean)
+        {
+            trial.Note("w1 did not stop gracefully: the fault missed");
+        }
+
         var logs = await trial.QueryAsync(context => context.Set<JobLog>()
             .AsNoTracking()
             .Where(x => waitingAtStop.Contains(x.JobId))
@@ -74,6 +94,9 @@ public sealed class PrefetchStopScenario(int prefetch) : IScenario
         var elsewhere = PrefetchMeasures.StartedElsewhere(waitingAtStop, attempts, w1.Pid, stopAt);
 
         trial.Measure("held", heldIds.Count);
+        trial.Measure("running before stop", atRead.Running.Count);
+        trial.Measure("not started before stop", atRead.Waiting.Count);
+        trial.Measure("started before the signal", atRead.Waiting.Count - waitingAtStop.Count);
         trial.Measure("not started at stop", waitingAtStop.Count);
         trial.Measure("ran on w1 while stopping", ranOnW1);
         trial.Measure("handed back", handedBack);
@@ -92,6 +115,6 @@ public sealed class PrefetchStopScenario(int prefetch) : IScenario
             new TrialRules(Control: false, RecoveryExpected: true, ExplainedOverlapAllowed: false, HandBacksAllowed: true),
             stuck,
             null,
-            full);
+            full && clean);
     }
 }

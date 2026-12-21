@@ -222,9 +222,26 @@ public sealed class Trial : IAsyncDisposable
         Note($"SIGCONT {worker.Options.Name} (pid {worker.Pid})");
     }
 
-    /// <summary>SIGTERM and wait. True when it stopped by itself; one that had to be killed counts as a death.</summary>
+    /// <summary>
+    /// SIGTERM and wait. True when it stopped by itself; one that had to be killed, or had already exited before the
+    /// signal, counts as a death.
+    /// </summary>
     public async Task<bool> StopAsync(WorkerProcess worker)
     {
+        // Gone before it was told to stop: an unexpected death, whose unfinished attempts died with it.
+        if (worker.HasExited)
+        {
+            if (_deaths.TrueForAll(x => x.ProcessId != worker.Pid))
+            {
+                _deaths.Add(new ProcessDeath(worker.Pid, worker.ExitedAt));
+            }
+
+            Note($"{worker.Options.Name} (pid {worker.Pid}) had exited by itself before SIGTERM");
+            Measure("exited by itself", worker.Options.Name);
+
+            return false;
+        }
+
         var clean = await worker.StopAsync(StopDeadline);
         _stopped.Add(worker.Pid);
         if (!clean)
@@ -264,15 +281,15 @@ public sealed class Trial : IAsyncDisposable
             .Where(x => x.Timestamp >= since)
             .MinAsync(x => (DateTime?)x.Timestamp));
 
-    /// <summary>Lines of a worker's log that contain <paramref name="text"/>.</summary>
-    public int CountLogLines(WorkerProcess worker, string text)
+    /// <summary>Lines of a worker's log that contain <paramref name="text"/>, and <paramref name="also"/> when given.</summary>
+    public int CountLogLines(WorkerProcess worker, string text, string? also = null)
     {
         using var stream = new FileStream(Path.Combine(Folder, $"{worker.Options.Name}.log"), FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
         using var reader = new StreamReader(stream);
         var count = 0;
         while (reader.ReadLine() is { } line)
         {
-            if (line.Contains(text, StringComparison.Ordinal))
+            if (line.Contains(text, StringComparison.Ordinal) && (also is null || line.Contains(also, StringComparison.Ordinal)))
             {
                 count++;
             }

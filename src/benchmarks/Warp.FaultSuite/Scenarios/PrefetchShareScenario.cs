@@ -34,16 +34,23 @@ public sealed class PrefetchShareScenario(int prefetch) : IScenario
         using var sampling = new CancellationTokenSource();
         var claims = new Dictionary<Guid, (DateTime At, string Server)>();
         var sampler = SampleAsync(trial, claims, sampling.Token);
-
-        await trial.PublishAsync<SlowJob>(Burst, AttemptKinds.Load);
-        using (var trickling = new CancellationTokenSource(TimeSpan.FromSeconds(Trickle) - (SampleInterval / 2)))
+        IReadOnlyList<Guid> stuck;
+        try
         {
-            await trial.StreamAsync<SlowJob>(1, TimeSpan.FromSeconds(1), AttemptKinds.Load, trickling.Token);
-        }
+            await trial.PublishAsync<SlowJob>(Burst, AttemptKinds.Load);
+            using (var trickling = new CancellationTokenSource(TimeSpan.FromSeconds(Trickle) - (SampleInterval / 2)))
+            {
+                await trial.StreamAsync<SlowJob>(1, TimeSpan.FromSeconds(1), AttemptKinds.Load, trickling.Token);
+            }
 
-        var stuck = await trial.QuiesceAsync(TimeSpan.FromSeconds(90));
-        await sampling.CancelAsync();
-        await sampler;
+            stuck = await trial.QuiesceAsync(TimeSpan.FromSeconds(90));
+        }
+        finally
+        {
+            // Also when the load or the quiesce fails: the sampler must not outlive the trial it reads.
+            await sampling.CancelAsync();
+            await sampler;
+        }
 
         var attempts = await trial.Effects.ReadAttemptsAsync();
         var pids = new Dictionary<string, int>(StringComparer.Ordinal) { ["w1"] = w1.Pid, ["w2"] = w2.Pid };

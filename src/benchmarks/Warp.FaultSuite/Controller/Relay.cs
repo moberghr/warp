@@ -100,17 +100,26 @@ public sealed class Relay : IAsyncDisposable
         _stop.Dispose();
     }
 
+    // A pair can be reset from two places at once (ResetAll, and its own pump ending), and a closed TcpClient has no
+    // socket any more, so the socket is read once and a pair that is already closed is left alone.
     private static void Reset(TcpClient client)
     {
+        var socket = client.Client;
+        if (socket is null)
+        {
+            return;
+        }
+
         try
         {
-            client.LingerState = new LingerOption(true, 0);
-            client.Close();
+            socket.LingerState = new LingerOption(true, 0);
         }
         catch (Exception ex) when (ex is SocketException or ObjectDisposedException)
         {
             // Already closed.
         }
+
+        client.Close();
     }
 
     private async Task AcceptAsync()

@@ -35,6 +35,26 @@ public static class PrefetchMeasures
         return new HeldJobs(running, finished, waiting);
     }
 
+    /// <summary>
+    /// The same sort as of one instant, for a process that went on running after it: from the final attempt record,
+    /// an attempt counts only if it had started by <paramref name="at"/>, and as running only if it had not finished
+    /// by then.
+    /// </summary>
+    public static HeldJobs SortAt(IReadOnlyCollection<Guid> held, IReadOnlyList<HandlerAttempt> attempts, int pid, DateTime at)
+    {
+        var before = attempts
+            .Where(x => x.ProcessId == pid)
+            .Where(x => x.StartedAt < at)
+            .Where(x => held.Contains(x.JobId))
+            .ToLookup(x => x.JobId);
+
+        var running = held.Where(x => before[x].Any(y => y.FinishedAt is not { } finished || finished > at)).ToList();
+        var finished = held.Where(x => before[x].Any() && before[x].All(y => y.FinishedAt is { } end && end <= at)).ToList();
+        var waiting = held.Where(x => !before[x].Any()).ToList();
+
+        return new HeldJobs(running, finished, waiting);
+    }
+
     /// <summary>For each job, how long after <paramref name="since"/> its first attempt on another process started.</summary>
     public static IReadOnlyList<TimeSpan> StartedElsewhere(
         IEnumerable<Guid> jobs,

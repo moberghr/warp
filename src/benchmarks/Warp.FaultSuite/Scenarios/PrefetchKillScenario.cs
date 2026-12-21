@@ -21,6 +21,8 @@ public sealed class PrefetchKillScenario(int prefetch) : IScenario
 
     public string Name => $"prefetch-kill-{prefetch}";
 
+    private int Capacity => PrefetchMeasures.Workers + prefetch;
+
     public bool ExpectedToFail => false;
 
     public string Question => $"At prefetch {prefetch}, when a busy process is killed, how many jobs had it claimed without starting them, how long do they wait, and does every job still end exactly once?";
@@ -33,46 +35,57 @@ public sealed class PrefetchKillScenario(int prefetch) : IScenario
 
         using var streaming = new CancellationTokenSource();
         var stream = trial.StreamAsync<WorkJob>(StreamPerTick, PrefetchMeasures.StreamTick, AttemptKinds.Load, streaming.Token);
-
-        await trial.WaitUntilAsync(
-            $"{CompletedBeforeKill} backlog jobs completed",
-            TimeSpan.FromSeconds(60),
-            async () => await trial.CountAsync(backlog, State.Completed) >= CompletedBeforeKill);
-
-        // Full: every worker busy and the prefetch taken. A trial whose target never fills is inconclusive.
-        var full = true;
+        IReadOnlyList<Guid> heldIds;
+        DateTime faultAt;
+        DateTime killedAt;
         try
         {
             await trial.WaitUntilAsync(
-                $"w1 holds {PrefetchMeasures.Workers + prefetch} jobs",
-                TimeSpan.FromSeconds(30),
-                async () => (await trial.HeldByAsync(w1)).Count >= PrefetchMeasures.Workers + prefetch);
+                $"{CompletedBeforeKill} backlog jobs completed",
+                TimeSpan.FromSeconds(60),
+                async () => await trial.CountAsync(backlog, State.Completed) >= CompletedBeforeKill);
+
+            // Waits for the target to look full; whether it was is decided below, from what it held at the kill.
+            try
+            {
+                await trial.WaitUntilAsync(
+                    $"w1 holds {Capacity} jobs",
+                    TimeSpan.FromSeconds(30),
+                    async () => (await trial.HeldByAsync(w1)).Count >= Capacity);
+            }
+            catch (TimeoutException)
+            {
+                trial.Note("w1 never held a full set of jobs before the kill");
+            }
+
+            faultAt = await trial.DatabaseNowAsync();
+            await trial.KillAsync(w1);
+            killedAt = DateTime.UtcNow;
+
+            // Nothing changes these rows until recovery, a whole InvisibilityTimeout later, so reading them after
+            // the kill sees exactly what the dead process held.
+            heldIds = await trial.HeldByAsync(w1);
+            await trial.WaitUntilAsync(
+                "every job w1 held ended",
+                SuiteTimings.RecoveryBound + TimeSpan.FromSeconds(30),
+                async () => await trial.CountActiveAsync(heldIds) == 0);
         }
-        catch (TimeoutException)
+        finally
         {
-            full = false;
-            trial.Note("w1 never held a full set of jobs before the kill");
+            // Also when a wait fails: the stream must not go on publishing while the trial is torn down.
+            await streaming.CancelAsync();
+            await stream;
         }
-
-        var faultAt = await trial.DatabaseNowAsync();
-        await trial.KillAsync(w1);
-        var killedAt = DateTime.UtcNow;
-
-        // Nothing changes these rows until recovery, a whole InvisibilityTimeout later, so reading them after the
-        // kill sees exactly what the dead process held.
-        var heldIds = await trial.HeldByAsync(w1);
-        var held = PrefetchMeasures.Sort(heldIds, await trial.Effects.ReadAttemptsAsync(), w1.Pid);
-        trial.Note($"w1 held {heldIds.Count}: {held.Running.Count} running, {held.Finished.Count} finished but not written, {held.Waiting.Count} never started");
-
-        await trial.WaitUntilAsync(
-            "every job w1 held ended",
-            SuiteTimings.RecoveryBound + TimeSpan.FromSeconds(30),
-            async () => await trial.CountActiveAsync(heldIds) == 0);
-        await streaming.CancelAsync();
-        await stream;
 
         var stuck = await trial.QuiesceAsync(TimeSpan.FromSeconds(90));
+
+        // Sorted by the final attempt record: the dead process wrote nothing after the kill, so its attempts are
+        // exactly what had started there. A finished job whose completion was not written does not count toward
+        // full: its worker was free.
         var attempts = await trial.Effects.ReadAttemptsAsync();
+        var held = PrefetchMeasures.Sort(heldIds, attempts, w1.Pid);
+        var full = held.Running.Count + held.Waiting.Count >= Capacity;
+        trial.Note($"w1 held {heldIds.Count}: {held.Running.Count} running, {held.Finished.Count} finished but not written, {held.Waiting.Count} never started{(full ? string.Empty : "; not full, so the fault missed")}");
         var waitedToStart = PrefetchMeasures.StartedElsewhere(held.Waiting, attempts, w1.Pid, killedAt);
         var lastEnded = attempts
             .Where(x => heldIds.Contains(x.JobId))

@@ -84,13 +84,13 @@ against staged ledgers on every provider. Hard invariants (any one fails the tri
 - **L4** the row is clean: no run id, worker, keep-alive or pending cancellation left
 - **L5** handler attempts (from the effect store) never exceed claims (one, plus one per recovery requeue or hand-back)
 - **L6** a completed job has a finished attempt; an unfinished attempt was on a process that died
-- **L7** two attempts of one job never ran at the same time, unless a recovery row explains it in a scenario
-  that allows that (a paused worker's late attempt)
+- **L7** two attempts of one job never ran at the same time, unless a recovery row written before the later
+  attempt started explains it, in a scenario that allows that (a paused worker's late attempt)
 - **L8** `Processing` log rows never exceed claims
 - **L9** recovery requeues only on jobs the fault could reach, hand-backs only there or where the scenario
   allows them (a graceful stop), and no cancellation rows
-- **L10** a job the fault could not reach ran exactly once; an exact requeue or attempt count holds where the
-  scenario sets one
+- **L10** a job the fault could not reach ran exactly once, with one `Processing` row (one more per hand-back
+  where the scenario allows them); an exact requeue or attempt count holds where the scenario sets one
 - **L13** `stats:requeued` and `stats:requeued-recovery` equal the recovery log rows
 - **L14** outcome stats never count more jobs than ended that way
 - **L15** the control trial is perfect, its success count included

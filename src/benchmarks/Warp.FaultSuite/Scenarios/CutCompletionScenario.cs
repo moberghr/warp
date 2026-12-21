@@ -12,6 +12,12 @@ namespace Warp.FaultSuite.Scenarios;
 /// finish and the target sends their completions into the void. Then the target's database goes away (every
 /// connection reset, new ones refused) until recovery has requeued both jobs, and comes back. The completions
 /// never committed, so each job must run once more and end Completed once.
+/// <para>
+/// The relay counts bytes, not statements, so what the target sent after its handlers finished may have been a
+/// heartbeat. That only triggers the cut. The fault counts as landed when the target's own log shows a completion
+/// write that failed: a completion flush that hit a failure (dispatcher), or the job's finalizing update that
+/// failed (single worker). Without one the trial says nothing (MISSED).
+/// </para>
 /// </summary>
 public sealed class CutCompletionScenario(bool dispatcher = true) : IScenario
 {
@@ -40,11 +46,11 @@ public sealed class CutCompletionScenario(bool dispatcher = true) : IScenario
             "both handlers on w1 finished",
             TimeSpan.FromSeconds(15),
             async () => await trial.Effects.CountRunningAsync(AttemptKinds.Pinned, w1.Pid) == 0);
-        var dropped = relay.DroppedToDatabase;
+        var sentBefore = relay.DroppedToDatabase;
         await trial.WaitUntilAsync(
-            "w1 sent more after its handlers finished",
+            "w1 sent something after its handlers finished (a completion, or perhaps a heartbeat)",
             TimeSpan.FromSeconds(15),
-            () => Task.FromResult(relay.DroppedToDatabase > dropped));
+            () => Task.FromResult(relay.DroppedToDatabase > sentBefore));
 
         var cutAt = await trial.DatabaseNowAsync();
         trial.SetRelay(w1, RelayMode.Down);
@@ -55,7 +61,17 @@ public sealed class CutCompletionScenario(bool dispatcher = true) : IScenario
         trial.SetRelay(w1, RelayMode.Pass);
 
         var stuck = await trial.QuiesceAsync(TimeSpan.FromSeconds(60));
-        trial.Measure("completions dropped", trial.CountLogLines(w1, "Dropping poison completion"));
+        var dropped = trial.CountLogLines(w1, "Dropping poison completion");
+        var failedWrites = dispatcher
+            ? trial.CountLogLines(w1, "Completion flush hit a transient failure") + dropped
+            : trial.CountLogLines(w1, "Failed executing DbCommand", "UPDATE warp.job SET");
+        trial.Measure("completions dropped", dropped);
+        trial.Measure("completion writes failed", failedWrites);
+        if (failedWrites == 0)
+        {
+            trial.Note("w1 logged no failed completion write: the fault missed");
+        }
+
         var expected = pinned
             .Select(x => new ExpectedJob(x, State.Completed, JobExposure.Faulted, ExactRequeues: 1, ExactAttempts: 2))
             .ToList();
@@ -64,6 +80,7 @@ public sealed class CutCompletionScenario(bool dispatcher = true) : IScenario
             expected,
             new TrialRules(Control: false, RecoveryExpected: true, ExplainedOverlapAllowed: false),
             stuck,
-            await trial.LastTerminalAsync(pinned) - cutAt);
+            await trial.LastTerminalAsync(pinned) - cutAt,
+            failedWrites > 0);
     }
 }

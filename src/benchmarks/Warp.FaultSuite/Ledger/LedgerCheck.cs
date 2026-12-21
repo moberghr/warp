@@ -13,12 +13,13 @@ namespace Warp.FaultSuite.Ledger;
 /// L4 the row is clean: no run id, worker, keep-alive or pending cancellation left behind;
 /// L5 handler attempts never exceed claims (one, plus one per recovery requeue or hand-back);
 /// L6 a completed job has a finished attempt, and an attempt left unfinished was on a process that died;
-/// L7 two attempts of one job never ran at once, unless the trial allows it and a recovery row explains it;
+/// L7 two attempts of one job never ran at once, unless the trial allows it and a recovery row written before the
+/// later attempt started explains it;
 /// L8 "Processing" log rows never exceed claims;
 /// L9 recovery requeues appear only on jobs the fault could reach, in trials that expect recovery; hand-backs
 /// likewise, unless the trial allows them everywhere; no cancellation rows appear at all;
-/// L10 a job the fault could not reach ran exactly once and was never requeued, and a job with an exact
-/// requeue or attempt count has exactly that many;
+/// L10 a job the fault could not reach ran exactly once, with one "Processing" row (one more per hand-back where the
+/// trial allows them), and a job with an exact requeue or attempt count has exactly that many;
 /// L13 the recovery stat keys equal the recovery log rows, which recovery writes in the same transaction;
 /// L14 outcome stats never count more jobs than ended that way;
 /// L15 the control trial is perfect, its success count included.
@@ -193,9 +194,10 @@ public static class LedgerCheck
                 continue;
             }
 
+            // Only a recovery row that came before the later attempt started could have made its claim possible.
             var explained = logs
                 .Where(IsRecoveryRequeue)
-                .Any(x => x.Timestamp >= earlier.StartedAt && x.Timestamp <= end);
+                .Any(x => x.Timestamp >= earlier.StartedAt && x.Timestamp <= later.StartedAt);
             if (rules.ExplainedOverlapAllowed && explained)
             {
                 overlaps++;
@@ -241,9 +243,12 @@ public static class LedgerCheck
             violations.Add(new LedgerViolation("L9", id, $"{cancellations} cancellation log rows, but nothing cancelled it"));
         }
 
-        if (expected.Exposure == JobExposure.Untouched && (attempts.Count != 1 || processing > 1))
+        // A worker that had already received a job writes its Processing row with the hand-back, so a trial that allows
+        // hand-backs allows one more such row per hand-back; the handler still runs exactly once.
+        var processingAllowed = 1 + (rules.HandBacksAllowed ? handBacks : 0);
+        if (expected.Exposure == JobExposure.Untouched && (attempts.Count != 1 || processing > processingAllowed))
         {
-            violations.Add(new LedgerViolation("L10", id, $"the fault could not reach it, yet it has {attempts.Count} attempts and {processing} Processing rows (expected 1 and at most 1)"));
+            violations.Add(new LedgerViolation("L10", id, $"the fault could not reach it, yet it has {attempts.Count} attempts and {processing} Processing rows (expected 1 and at most {processingAllowed})"));
         }
 
         if (expected.ExactRequeues is { } exact && requeues != exact)

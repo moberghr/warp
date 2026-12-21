@@ -49,6 +49,8 @@ public sealed class RollingStopScenario : IScenario
         }
 
         trial.Measure("unclean stops", unclean);
+
+        // A stop that had to be killed measured a crash, not a graceful stop: such a trial says nothing (MISSED).
         var stuck = await trial.QuiesceAsync(TimeSpan.FromSeconds(120));
         var expected = load
             .Select(x => new ExpectedJob(x, State.Completed, JobExposure.Untouched))
@@ -58,6 +60,7 @@ public sealed class RollingStopScenario : IScenario
             expected,
             new TrialRules(Control: false, RecoveryExpected: false, ExplainedOverlapAllowed: false, HandBacksAllowed: true),
             stuck,
-            null);
+            null,
+            unclean == 0);
     }
 }
