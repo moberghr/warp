@@ -3,6 +3,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
+using Npgsql;
 using Warp.Core;
 using Warp.Core.Data.Entities;
 using Warp.Core.Entities;
@@ -30,7 +31,11 @@ public sealed class Trial : IAsyncDisposable
     private readonly List<WorkerProcess> _workers = [];
     private readonly List<ProcessDeath> _deaths = [];
     private readonly List<(Guid Id, string Kind)> _accepted = [];
+    private readonly Lock _acceptedLock = new();
     private readonly List<string> _journal = [];
+    private readonly List<(string Name, string Value)> _measurements = [];
+    private readonly Dictionary<WorkerProcess, Relay> _relays = [];
+    private readonly HashSet<int> _stopped = [];
     private readonly Stopwatch _clock = Stopwatch.StartNew();
 
     internal Trial(string folder, string connectionString, IHost host)
@@ -55,6 +60,8 @@ public sealed class Trial : IAsyncDisposable
     public IReadOnlyList<string> Journal => _journal;
 
     public IReadOnlyList<(Guid Id, string Kind)> Accepted => _accepted;
+
+    public IReadOnlyList<(string Name, string Value)> Measurements => _measurements;
 
     public static async Task<Trial> CreateAsync(string folder, string connectionString)
     {
@@ -84,13 +91,37 @@ public sealed class Trial : IAsyncDisposable
 
     public void Note(string line) => _journal.Add($"{_clock.Elapsed.TotalSeconds,7:F2}s  {line}");
 
-    /// <summary>Starts a worker process and returns once its server row has beaten since the launch.</summary>
-    public async Task<WorkerProcess> StartWorkerAsync(string name, int workers)
+    /// <summary>A number the report shows for this trial; never decides it.</summary>
+    public void Measure(string name, TimeSpan? value) =>
+        _measurements.Add((name, value is { } time ? $"{time.TotalSeconds:F1} s" : "-"));
+
+    public void Measure(string name, string value) => _measurements.Add((name, value));
+
+    public void Measure(string name, long value) => _measurements.Add((name, value.ToString(System.Globalization.CultureInfo.InvariantCulture)));
+
+    /// <summary>
+    /// Starts a worker process and returns once its server row has beaten since the launch. A relayed worker
+    /// reaches the database only through its own <see cref="Relay"/>, which the trial can then cut.
+    /// </summary>
+    public async Task<WorkerProcess> StartWorkerAsync(string name, int workers, bool dispatcher = true, bool relayed = false, int prefetch = 0)
     {
         var launchedAt = await DatabaseNowAsync();
-        var options = new WorkerOptions(name, ConnectionString, workers, Path.Combine(Folder, "effects.db"), Path.Combine(Folder, "gate-open"));
+        Relay? relay = null;
+        var connectionString = ConnectionString;
+        if (relayed)
+        {
+            var target = new NpgsqlConnectionStringBuilder(ConnectionString);
+            relay = new Relay(target.Host!, target.Port);
+            connectionString = new NpgsqlConnectionStringBuilder(ConnectionString) { Host = "127.0.0.1", Port = relay.Port }.ConnectionString;
+        }
+
+        var options = new WorkerOptions(name, connectionString, workers, Path.Combine(Folder, "effects.db"), Path.Combine(Folder, "gate-open"), dispatcher, prefetch);
         var worker = WorkerProcess.Start(options, Path.Combine(Folder, $"{name}.log"));
         _workers.Add(worker);
+        if (relay is not null)
+        {
+            _relays[worker] = relay;
+        }
 
         await WaitUntilAsync(
             $"worker {name} registered",
@@ -107,13 +138,13 @@ public sealed class Trial : IAsyncDisposable
                     .Where(x => x.LastHeartbeatTime >= launchedAt)
                     .AnyAsync());
             });
-        Note($"started {name} (pid {worker.Pid}, {workers} workers)");
+        Note($"started {name} (pid {worker.Pid}, {workers} workers, {(dispatcher ? "dispatcher" : "single-worker")} mode{(prefetch > 0 ? $", prefetch {prefetch}" : string.Empty)}{(relayed ? ", through a relay" : string.Empty)})");
 
         return worker;
     }
 
     /// <summary>Enqueues jobs in one committed save; only then are their ids accepted.</summary>
-    public async Task<IReadOnlyList<Guid>> PublishAsync<T>(int count, string kind)
+    public async Task<IReadOnlyList<Guid>> PublishAsync<T>(int count, string kind, bool note = true)
         where T : class, Warp.Core.Handlers.IJob, new()
     {
         await using var scope = _host.Services.CreateAsyncScope();
@@ -125,10 +156,204 @@ public sealed class Trial : IAsyncDisposable
         }
 
         await publisher.SaveChangesAsync();
-        _accepted.AddRange(ids.Select(x => (x, kind)));
-        Note($"published {count} {kind} jobs");
+        lock (_acceptedLock)
+        {
+            _accepted.AddRange(ids.Select(x => (x, kind)));
+        }
+
+        if (note)
+        {
+            Note($"published {count} {kind} jobs");
+        }
 
         return ids;
+    }
+
+    /// <summary>
+    /// Who holds the stale-job recovery task's lease now, and which server ran it last, by server name, read from
+    /// its <see cref="ClusterTask"/> row on the database clock.
+    /// </summary>
+    public async Task<string> RecoveryLeaseAsync()
+    {
+        var now = await DatabaseNowAsync();
+        var lease = await QueryAsync(context => context.Set<ClusterTask>()
+            .Where(x => x.Name == "StaleJobRecovery")
+            .Select(x => new { x.ClaimedBy, x.LeaseUntil, x.LastServerId })
+            .SingleOrDefaultAsync());
+        if (lease is null)
+        {
+            return "no lease row";
+        }
+
+        var servers = await QueryAsync(context => context.Set<Server>()
+            .Select(x => new { x.Id, x.ServerName })
+            .ToDictionaryAsync(x => x.Id, x => x.ServerName));
+        string NameOf(Guid? id) => id is { } value ? servers.GetValueOrDefault(value, value.ToString()[..8]) : "-";
+        var held = lease.LeaseUntil is { } until && until > now
+            ? $"{NameOf(lease.ClaimedBy)} for {(until - now).TotalSeconds:F1} s more"
+            : "nobody";
+
+        return $"held by {held}, last run by {NameOf(lease.LastServerId)}";
+    }
+
+    public Relay RelayOf(WorkerProcess worker) => _relays[worker];
+
+    public void SetRelay(WorkerProcess worker, RelayMode mode)
+    {
+        _relays[worker].Set(mode);
+        Note($"relay of {worker.Options.Name}: {mode}");
+    }
+
+    public void ResetRelay(WorkerProcess worker)
+    {
+        _relays[worker].ResetAll();
+        Note($"relay of {worker.Options.Name}: every connection reset");
+    }
+
+    public async Task PauseAsync(WorkerProcess worker)
+    {
+        await worker.PauseAsync();
+        Note($"SIGSTOP {worker.Options.Name} (pid {worker.Pid})");
+    }
+
+    public async Task ResumeAsync(WorkerProcess worker)
+    {
+        await worker.ResumeAsync();
+        Note($"SIGCONT {worker.Options.Name} (pid {worker.Pid})");
+    }
+
+    /// <summary>SIGTERM and wait. True when it stopped by itself; one that had to be killed counts as a death.</summary>
+    public async Task<bool> StopAsync(WorkerProcess worker)
+    {
+        var clean = await worker.StopAsync(StopDeadline);
+        _stopped.Add(worker.Pid);
+        if (!clean)
+        {
+            _deaths.Add(new ProcessDeath(worker.Pid, DateTime.UtcNow));
+        }
+
+        Note(clean ? $"SIGTERM {worker.Options.Name}: stopped" : $"SIGTERM {worker.Options.Name}: did not stop within {StopDeadline.TotalSeconds:F0}s and was killed");
+
+        return clean;
+    }
+
+    /// <summary>Whether each named server has beaten at or after <paramref name="since"/> (database clock).</summary>
+    public Task<bool> AllBeatSinceAsync(IReadOnlyCollection<string> names, DateTime since) =>
+        QueryAsync(async context => await context.Set<Server>()
+            .Where(x => names.Contains(x.ServerName))
+            .Where(x => x.LastHeartbeatTime >= since)
+            .Select(x => x.ServerName)
+            .Distinct()
+            .CountAsync() == names.Count);
+
+    /// <summary>Log rows of one event type on the given jobs; recovery requeues are the ones with no worker.</summary>
+    public Task<int> CountLogsAsync(IReadOnlyCollection<Guid> ids, string eventType, DateTime? since = null) =>
+        QueryAsync(context => context.Set<JobLog>()
+            .Where(x => ids.Contains(x.JobId))
+            .Where(x => x.EventType == eventType)
+            .Where(x => since == null || x.Timestamp >= since)
+            .CountAsync());
+
+    /// <summary>The first terminal log time among the given jobs at or after <paramref name="since"/>.</summary>
+    public Task<DateTime?> FirstTerminalSinceAsync(IReadOnlyCollection<Guid> ids, DateTime since) =>
+        QueryAsync(context => context.Set<JobLog>()
+            .Where(x => ids.Contains(x.JobId))
+            .Where(x => x.EventType == LedgerEventTypes.Completed
+                || x.EventType == LedgerEventTypes.Failed
+                || x.EventType == LedgerEventTypes.Deleted)
+            .Where(x => x.Timestamp >= since)
+            .MinAsync(x => (DateTime?)x.Timestamp));
+
+    /// <summary>Lines of a worker's log that contain <paramref name="text"/>.</summary>
+    public int CountLogLines(WorkerProcess worker, string text)
+    {
+        using var stream = new FileStream(Path.Combine(Folder, $"{worker.Options.Name}.log"), FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+        using var reader = new StreamReader(stream);
+        var count = 0;
+        while (reader.ReadLine() is { } line)
+        {
+            if (line.Contains(text, StringComparison.Ordinal))
+            {
+                count++;
+            }
+        }
+
+        return count;
+    }
+
+    /// <summary>
+    /// Every worker and worker-group id of each server, mapped to its server name: a claim stamps a job with one of
+    /// them (the group's for a dispatcher's claim, a worker's once its handler has the job).
+    /// </summary>
+    public Task<Dictionary<Guid, string>> OwnersAsync() =>
+        QueryAsync(async context =>
+        {
+            var servers = await context.Set<Server>()
+                .AsNoTracking()
+                .Select(x => new { x.Id, x.ServerName })
+                .ToDictionaryAsync(x => x.Id, x => x.ServerName);
+            var workers = await context.Set<Warp.Core.Data.Entities.Worker>()
+                .AsNoTracking()
+                .Select(x => new { x.Id, x.ServerId })
+                .ToListAsync();
+            var groups = await context.Set<WorkerGroup>()
+                .AsNoTracking()
+                .Select(x => new { x.Id, x.ServerId })
+                .ToListAsync();
+
+            return workers
+                .Concat(groups)
+                .Where(x => servers.ContainsKey(x.ServerId))
+                .ToDictionary(x => x.Id, x => servers[x.ServerId]);
+        });
+
+    /// <summary>Every Processing job and the id it is stamped with.</summary>
+    public Task<List<(Guid Id, Guid? Owner)>> ProcessingAsync() =>
+        QueryAsync(async context => (await context.Set<Job>()
+                .AsNoTracking()
+                .Where(x => x.CurrentState == State.Processing)
+                .Select(x => new { x.Id, x.CurrentWorkerId })
+                .ToListAsync())
+            .ConvertAll(x => (x.Id, x.CurrentWorkerId)));
+
+    /// <summary>The Processing jobs claimed by the given worker's server: running there or waiting there to start.</summary>
+    public async Task<IReadOnlyList<Guid>> HeldByAsync(WorkerProcess worker)
+    {
+        var owners = await OwnersAsync();
+        var processing = await ProcessingAsync();
+
+        return
+        [
+            .. processing
+                .Where(x => x.Owner is { } owner && owners.TryGetValue(owner, out var name) && string.Equals(name, worker.Options.Name, StringComparison.Ordinal))
+                .Select(x => x.Id),
+        ];
+    }
+
+    /// <summary>
+    /// Publishes <paramref name="perTick"/> jobs every <paramref name="tick"/> until cancelled: a steady stream of
+    /// load beside a backlog. Each tick is one committed save, accepted as it commits; the journal gets one line for
+    /// the whole stream, written here when it ends.
+    /// </summary>
+    public async Task StreamAsync<T>(int perTick, TimeSpan tick, string kind, CancellationToken cancellationToken)
+        where T : class, Warp.Core.Handlers.IJob, new()
+    {
+        using var timer = new PeriodicTimer(tick);
+        var published = 0;
+        try
+        {
+            while (await timer.WaitForNextTickAsync(cancellationToken))
+            {
+                await PublishAsync<T>(perTick, kind, note: false);
+                published += perTick;
+            }
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            // The stream ends when the scenario says so.
+        }
+
+        Note($"streamed {published} {kind} jobs, {perTick} every {tick.TotalMilliseconds:F0} ms");
     }
 
     public async Task KillAsync(WorkerProcess worker)
@@ -148,6 +373,16 @@ public sealed class Trial : IAsyncDisposable
         QueryAsync(context => context.Set<Job>()
             .Where(x => ids.Contains(x.Id))
             .Where(x => x.CurrentState == state)
+            .CountAsync());
+
+    /// <summary>How many of the given jobs are not terminal yet.</summary>
+    public Task<int> CountActiveAsync(IReadOnlyCollection<Guid> ids) =>
+        QueryAsync(context => context.Set<Job>()
+            .Where(x => ids.Contains(x.Id))
+            .Where(x => x.CurrentState == State.Enqueued
+                || x.CurrentState == State.Processing
+                || x.CurrentState == State.Scheduled
+                || x.CurrentState == State.Awaiting)
             .CountAsync());
 
     /// <summary>The latest terminal log time among the given jobs, on the database clock.</summary>
@@ -188,7 +423,12 @@ public sealed class Trial : IAsyncDisposable
     /// </summary>
     public async Task<IReadOnlyList<Guid>> QuiesceAsync(TimeSpan deadline)
     {
-        var ids = _accepted.ConvertAll(x => x.Id);
+        List<Guid> ids;
+        lock (_acceptedLock)
+        {
+            ids = _accepted.ConvertAll(x => x.Id);
+        }
+
         try
         {
             await WaitUntilAsync("every accepted job terminal", deadline, async () => (await ActiveAsync(ids)).Count == 0);
@@ -204,8 +444,24 @@ public sealed class Trial : IAsyncDisposable
     /// <summary>Stops every live worker with SIGTERM, so counter buffers flush and late writes finish.</summary>
     public async Task StopAllAsync()
     {
+        // A process that ended without being told to is a fact of the trial, and its unfinished attempts died with it.
+        foreach (var worker in _workers.Where(x => x.HasExited && !_stopped.Contains(x.Pid) && _deaths.TrueForAll(y => y.ProcessId != x.Pid)))
+        {
+            _deaths.Add(new ProcessDeath(worker.Pid, worker.ExitedAt));
+            Note($"{worker.Options.Name} (pid {worker.Pid}) had exited by itself");
+            Measure("exited by itself", worker.Options.Name);
+        }
+
+        // A worker's final flush needs its database: every relay passes again first.
+        foreach (var relay in _relays.Values.Where(x => x.Mode != RelayMode.Pass))
+        {
+            relay.Set(RelayMode.Pass);
+        }
+
         foreach (var worker in _workers.Where(x => !x.HasExited))
         {
+            // A paused process would not see SIGTERM until it runs again.
+            await worker.ResumeAsync();
             var clean = await worker.StopAsync(StopDeadline);
             Note(clean ? $"stopped {worker.Options.Name}" : $"{worker.Options.Name} did not stop within {StopDeadline.TotalSeconds:F0}s and was killed");
         }
@@ -224,6 +480,11 @@ public sealed class Trial : IAsyncDisposable
         foreach (var worker in _workers)
         {
             worker.Dispose();
+        }
+
+        foreach (var relay in _relays.Values)
+        {
+            await relay.DisposeAsync();
         }
 
         await _host.StopAsync();

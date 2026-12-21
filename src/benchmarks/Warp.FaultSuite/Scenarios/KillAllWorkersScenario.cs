@@ -18,6 +18,8 @@ public sealed class KillAllWorkersScenario : IScenario
 
     public string Name => "kill-all";
 
+    public bool ExpectedToFail => false;
+
     public string Question => "When every worker process is killed and fresh ones start, does every held and waiting job end exactly once?";
 
     public async Task<ScenarioRun> RunAsync(Trial trial)

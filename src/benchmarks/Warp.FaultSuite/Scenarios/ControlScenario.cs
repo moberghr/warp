@@ -16,6 +16,8 @@ public sealed class ControlScenario : IScenario
 
     public string Name => "control";
 
+    public bool ExpectedToFail => false;
+
     public string Question => "With no fault, does every job run exactly once and is it counted exactly once?";
 
     public async Task<ScenarioRun> RunAsync(Trial trial)

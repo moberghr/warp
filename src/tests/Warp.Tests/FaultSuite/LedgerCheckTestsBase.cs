@@ -200,6 +200,53 @@ public abstract class LedgerCheckTestsBase : IAsyncLifetime
     }
 
     [TimedFact]
+    public async Task CheckAsync_HandBackInATrialThatAllowsThem_Passes()
+    {
+        var stage = GoodStage();
+        stage.Logs.Add(Log(_untouched, LedgerEventTypes.Enqueued, 0, Guid.NewGuid()));
+        await StageAsync(stage);
+        var input = GoodInput() with { Rules = GoodInput().Rules with { HandBacksAllowed = true } };
+
+        var result = await LedgerCheck.CheckAsync(_fixture.CreateContext(), input);
+
+        result.Violations.ShouldBeEmpty();
+        result.Numbers.HandBacks.ShouldBe(1);
+    }
+
+    [TimedFact]
+    public async Task CheckAsync_AttemptCountOtherThanTheScenarioExpects_FailsL10()
+    {
+        await StageAsync(GoodStage());
+        var jobs = GoodInput().Jobs
+            .Select(x => x.Id == _faulted ? x with { ExactAttempts = 1 } : x)
+            .ToList();
+        var input = GoodInput() with { Jobs = jobs };
+
+        var result = await LedgerCheck.CheckAsync(_fixture.CreateContext(), input);
+
+        Codes(result).ShouldBe(["L10"]);
+    }
+
+    [TimedFact]
+    public async Task CheckAsync_OverlapExplainedByARecoveryRowWhereAllowed_PassesAndCountsIt()
+    {
+        await StageAsync(GoodStage());
+
+        // The first attempt ran on past the recovery row (second 22) and the second attempt's start (23): a paused
+        // process that came back, not a dead one.
+        var attempts = GoodInput().Attempts
+            .Where(x => x.ProcessId != DeadPid)
+            .Append(Attempt(_faulted, DeadPid, 1, 30))
+            .ToList();
+        var input = GoodInput() with { Attempts = attempts, Deaths = [], Rules = GoodInput().Rules with { ExplainedOverlapAllowed = true } };
+
+        var result = await LedgerCheck.CheckAsync(_fixture.CreateContext(), input);
+
+        result.Violations.ShouldBeEmpty();
+        result.Numbers.ExplainedOverlaps.ShouldBe(1);
+    }
+
+    [TimedFact]
     public async Task CheckAsync_RecoveryStatDisagreesWithTheRecoveryRows_FailsL13()
     {
         var stage = GoodStage();
