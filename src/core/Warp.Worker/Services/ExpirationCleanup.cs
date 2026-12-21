@@ -42,6 +42,12 @@ internal sealed class ExpirationCleanup<TContext> : IServerTask
         _backgroundServices = backgroundServices ?? [];
     }
 
+    // Job batches one run of the age pass, and of the count trim, may delete (#578). The run is one transaction
+    // (rule 6.2.1): job rows and their logs held that long pin the vacuum horizon, so the job passes stop at 20 like
+    // the aggregators' MaxBatchesPerTick, not at the log sweeps' 100, and the host reruns the task while a run
+    // deleted anything, so a backlog drains run after run.
+    internal const int MaxJobBatchesPerRun = 20;
+
     public string Name => "ExpirationCleanup";
 
     public string? LockKey => "warp:expiration-cleanup";
@@ -112,13 +118,13 @@ internal sealed class ExpirationCleanup<TContext> : IServerTask
         // wait until their (already-expired) children are cleaned in an earlier tick — this
         // prevents the self-FK fk_job_job_parent_job_id from firing when Take(batchSize)
         // would otherwise return a parent without all of its children. Trees drain one level
-        // per tick. Batches are capped per run like the other sweeps, and each starts at the expiry the
+        // per tick. Batches are capped per run (MaxJobBatchesPerRun), and each starts at the expiry the
         // last one ended on, so children a running parent holds (#578) are walked past once per run, not
         // once per batch (a parent that became a leaf behind the cursor waits for the next run).
         var deleted = 0;
         var batches = 0;
         DateTime? after = null;
-        while (!ct.IsCancellationRequested && batches < MaxSweepBatchesPerTick)
+        while (!ct.IsCancellationRequested && batches < MaxJobBatchesPerRun)
         {
             batches++;
             var batch = await ExpiredJobsQuery(_context, now, batchSize, after)
@@ -188,10 +194,14 @@ internal sealed class ExpirationCleanup<TContext> : IServerTask
         var excess = await ExpirableQuery(_context)
             .CountAsync(ct) - maxCount;
         var totalDeleted = 0;
+        var batches = 0;
         DateTime? after = null;
 
-        while (totalDeleted < excess)
+        // Capped per run like the age pass (MaxJobBatchesPerRun); the host reruns the task while the excess remains.
+        while (totalDeleted < excess && batches < MaxJobBatchesPerRun)
         {
+            batches++;
+
             // Same FK-safety constraint as RunCleanupAsync: only delete leaves so the
             // self-FK fk_job_job_parent_job_id can't fire on a parent whose children
             // happen to land in a different batch. Each batch starts at the expiry the last one ended on, so

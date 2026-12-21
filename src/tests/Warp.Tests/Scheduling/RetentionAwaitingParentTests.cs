@@ -156,6 +156,25 @@ public abstract class RetentionAwaitingParentTestsBase : IAsyncLifetime
     }
 
     [TimedFact]
+    public async Task RunCleanup_MoreBatchesThanARunMayTake_StopsAtTheCapAndTheNextRunTakesTheRest()
+    {
+        var ct = Xunit.TestContext.Current.CancellationToken;
+        var ctx = _fixture.CreateContext();
+        var rows = Warp.Worker.Services.ExpirationCleanup<TestContext>.MaxJobBatchesPerRun + 1;
+        ctx.Set<Job>().AddRange(Enumerable.Range(1, rows).Select(x => Standalone(-x)));
+        await ctx.SaveChangesAsync(ct);
+
+        // One row a batch: one run is one transaction, so it stops at the cap and the host's rerun takes the rest.
+        var first = await Warp.Tests.Helpers.TestTasks.CreateExpirationCleanup(_fixture.CreateContext(), TimeProvider.System, batchSize: 1)
+            .RunCleanupAsync(CancellationToken.None);
+        var second = await Warp.Tests.Helpers.TestTasks.CreateExpirationCleanup(_fixture.CreateContext(), TimeProvider.System, batchSize: 1)
+            .RunCleanupAsync(CancellationToken.None);
+
+        first.ShouldBe(Warp.Worker.Services.ExpirationCleanup<TestContext>.MaxJobBatchesPerRun);
+        second.ShouldBe(1);
+    }
+
+    [TimedFact]
     public async Task RunOrchestration_CountTrimRanBeforeThePass_EndsTheBatchAndReleasesItsContinuation()
     {
         var ct = Xunit.TestContext.Current.CancellationToken;
