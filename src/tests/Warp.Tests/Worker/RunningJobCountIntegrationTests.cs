@@ -36,21 +36,31 @@ public abstract class RunningJobCountIntegrationTestsBase : IntegrationTestBase
         var publisher = server.CreatePublisher();
         await publisher.Enqueue(new BarrierRequest());
         await publisher.SaveChangesAsync(Ct);
-        (await barrier.Running.WaitAsync(TimeSpan.FromSeconds(5), Ct)).ShouldBeTrue();
+        DashboardStatistics status;
 
-        // Claimed into the channel behind the pinned worker: Processing, and not started.
-        var prefetched = await publisher.Enqueue(new BarrierRequest());
-        await publisher.SaveChangesAsync(Ct);
-        await server.WaitForJobState(prefetched, State.Processing);
-        await server.RunHeartbeatOnceAsync(Ct);
+        // The handlers are released whatever happens: the host's stop never cancels a job's token, so a handler
+        // left pinned by a failed step holds the server's dispose past the test's budget, and the failure
+        // would surface only as a timeout.
+        try
+        {
+            (await barrier.Running.WaitAsync(TimeSpan.FromSeconds(5), Ct)).ShouldBeTrue("the handler never started");
 
-        var status = await new DashboardStatsService<TestContext>(server.CreateContext(), TimeProvider.System).GetWarpStatus();
+            // Claimed into the channel behind the pinned worker: Processing, and not started.
+            var prefetched = await publisher.Enqueue(new BarrierRequest());
+            await publisher.SaveChangesAsync(Ct);
+            await server.WaitForJobState(prefetched, State.Processing);
+            await server.RunHeartbeatOnceAsync(Ct);
+
+            status = await new DashboardStatsService<TestContext>(server.CreateContext(), TimeProvider.System).GetWarpStatus();
+        }
+        finally
+        {
+            barrier.CanFinish.Release(2);
+        }
 
         // One worker: the job table says two, the handlers running say one.
         status.Processing.ShouldBe(2);
         status.RunningJobs.ShouldBe(1);
-
-        barrier.CanFinish.Release(2);
         await server.WaitForCompletion();
     }
 
@@ -62,9 +72,16 @@ public abstract class RunningJobCountIntegrationTestsBase : IntegrationTestBase
         var publisher = server.CreatePublisher();
         await publisher.Enqueue(new BarrierRequest());
         await publisher.SaveChangesAsync(Ct);
-        (await barrier.Running.WaitAsync(TimeSpan.FromSeconds(5), Ct)).ShouldBeTrue();
-        await server.RunHeartbeatOnceAsync(Ct);
-        barrier.CanFinish.Release();
+        try
+        {
+            (await barrier.Running.WaitAsync(TimeSpan.FromSeconds(5), Ct)).ShouldBeTrue("the handler never started");
+            await server.RunHeartbeatOnceAsync(Ct);
+        }
+        finally
+        {
+            barrier.CanFinish.Release();
+        }
+
         await server.WaitForCompletion();
         await server.RunHeartbeatOnceAsync(Ct);
 
