@@ -37,6 +37,7 @@ const builtInColors: Record<string, string> = {
   'stats:failed-non-retryable': '#dc2626',
   'stats:failed-cancelled': '#fecaca',
   'stats:failed-run-again-limit': '#991b1b',
+  'stats:failed-recovery-limit': '#7f1d1d',
   'stats:deleted': '#9ca3af',
   'stats:deleted-concurrency': '#b3bac4',
   'stats:deleted-ratelimit': '#c3c9d2',
@@ -242,7 +243,13 @@ function FamilyBody({
                       className={`px-4 py-2 font-mono ${r.depth === 0 ? 'font-semibold' : ''} ${r.muted ? 'text-muted-foreground italic' : ''} ${r.warn ? 'text-destructive' : ''}`}
                       style={{ paddingLeft: `${1 + r.depth * 1.25}rem` }}
                     >
-                      {r.label}
+                      {r.description ? (
+                        <Hint text={r.description}>
+                          <span>{r.label}</span>
+                        </Hint>
+                      ) : (
+                        r.label
+                      )}
                     </td>
                     <td
                       className={`px-4 py-2 text-right font-mono tabular-nums ${r.muted ? 'text-muted-foreground' : ''} ${r.warn ? 'text-destructive' : ''}`}

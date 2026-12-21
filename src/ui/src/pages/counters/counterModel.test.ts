@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import keyCases from '../../../../tests/Warp.Tests/Observability/counter-key-cases.json';
 import {
   FAMILIES,
+  OUTCOME_REASON_DESCRIPTIONS,
   familyBySlug,
   OVERFLOW_BUCKET,
   buildFamilySeries,
@@ -241,6 +242,41 @@ describe('percentileFromBuckets', () => {
 });
 
 describe('buildOutcomeRows', () => {
+  it('describes the recovery-limit reason under failed', () => {
+    const rows = buildOutcomeRows([
+      { key: 'stats:failed', value: 2 },
+      { key: 'stats:failed-recovery-limit', value: 2 },
+    ]);
+
+    const row = rows.find((r) => r.key === 'stats:failed-recovery-limit');
+    expect(row?.depth).toBe(2);
+    expect(row?.description).toBe(
+      'Its worker stopped responding again after crash recovery had already requeued it MaxJobRecoveries times; a manual requeue starts the count again.',
+    );
+  });
+
+  it('describes a reason by its token under every state, and leaves an unknown one without a description', () => {
+    const rows = buildOutcomeRows([
+      { key: 'stats:requeued', value: 3 },
+      { key: 'stats:requeued-recovery', value: 2 },
+      { key: 'stats:requeued-something-new', value: 1 },
+    ]);
+
+    expect(rows.find((r) => r.key === 'stats:requeued-recovery')?.description).toBe(OUTCOME_REASON_DESCRIPTIONS.recovery);
+    expect(rows.find((r) => r.key === 'stats:requeued-something-new')?.description).toBeUndefined();
+  });
+
+  it('gives no description to a token named like an Object property', () => {
+    const rows = buildOutcomeRows([
+      { key: 'stats:failed', value: 2 },
+      { key: 'stats:failed-__proto__', value: 1 },
+      { key: 'stats:failed-constructor', value: 1 },
+    ]);
+
+    expect(rows.find((r) => r.key === 'stats:failed-__proto__')?.description).toBeUndefined();
+    expect(rows.find((r) => r.key === 'stats:failed-constructor')?.description).toBeUndefined();
+  });
+
   it('derives the unsuccessful umbrella from failed + deleted', () => {
     const rows = buildOutcomeRows([
       { key: 'stats:failed', value: 3 },
@@ -282,6 +318,7 @@ describe('buildOutcomeRows', () => {
       label: 'stats:failed-cancelled',
       value: 3,
       depth: 2,
+      description: 'An operator cancelled the running job.',
     });
     expect(rows.find((r) => r.key === 'stats:failed')?.depth).toBe(1);
     expect(rows.find((r) => r.key === 'stats:unsuccessful')?.value).toBe(5);
