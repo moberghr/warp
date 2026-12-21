@@ -49,10 +49,11 @@ public abstract class GracefulShutdownOrderingTestsBase : IntegrationTestBase
         }
         finally
         {
+            // Awaited here too when the wait or an assertion failed, so the test never returns with the host still stopping.
             barrier.CanFinish.Release();
+            await stopTask;
         }
 
-        await stopTask;
         barrier.Exited.Task.IsCompleted.ShouldBeTrue();
     }
 }
