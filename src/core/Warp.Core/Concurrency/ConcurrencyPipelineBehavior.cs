@@ -8,6 +8,9 @@ namespace Warp.Core.Concurrency;
 internal class ConcurrencyPipelineBehavior<TRequest, TResponse> : IPipelineBehavior<TRequest, TResponse>
     where TRequest : IRequest<TResponse>
 {
+    // How long a recovered Skip-mode attempt refused by its key waits before it tries again.
+    internal static readonly TimeSpan RecoveredRetryDelay = TimeSpan.FromSeconds(30);
+
     private readonly IJobContext _jobContext;
     private readonly IWarpSemaphoreProvider _semaphoreProvider;
     private readonly ConcurrencyLimitResolver _limitResolver;
@@ -95,10 +98,13 @@ internal class ConcurrencyPipelineBehavior<TRequest, TResponse> : IPipelineBehav
             var now = _timeProvider.GetUtcNow().UtcDateTime;
             _jobContext.Outcome = mode == ConcurrencyMode.Wait
                 ? BuildRequeueOutcome(meta.ConcurrencyKey, effectiveLimit, now, clearHandlerType: request is not IMessage)
-                : BuildSkipOutcome(meta.ConcurrencyKey, effectiveLimit);
+                : BuildSkipOutcome(meta.ConcurrencyKey, effectiveLimit, now, clearHandlerType: request is not IMessage);
 
             return default!;
         }
+
+        // The slot is this attempt's, so whatever an earlier run held is gone: a later Skip refusal deletes again.
+        RecoveryStamp.Clear(_jobContext.Metadata);
 
         try
         {
@@ -126,13 +132,44 @@ internal class ConcurrencyPipelineBehavior<TRequest, TResponse> : IPipelineBehav
             LogMessage = $"Requeued — '{key}' full ({effectiveLimit} slots)",
         };
 
-    private static JobOutcome BuildSkipOutcome(string key, int effectiveLimit) =>
-        new()
+    private JobOutcome BuildSkipOutcome(string key, int effectiveLimit, DateTime now, bool clearHandlerType)
+    {
+        if (!RecoveryStamp.IsStamped(_jobContext.Metadata, out var waitUntil))
         {
-            State = State.Deleted,
+            return new JobOutcome
+            {
+                State = State.Deleted,
+                Reason = OutcomeReason.Concurrency,
+                LogMessage = $"Cancelled — '{key}' full ({effectiveLimit} slots)",
+            };
+        }
+
+        // Crash recovery requeued this job (#585): the slot may be held by the job's own earlier run, through a session
+        // the database has not closed yet, so this is no duplicate to drop. Try again later, until the recovery limit's
+        // time is up; Scheduled, so it waits for ScheduledJobActivation and cannot spin.
+        if (waitUntil is { } deadline && now >= deadline)
+        {
+            return new JobOutcome
+            {
+                State = State.Failed,
+                Reason = OutcomeReason.RecoveryLimitReached,
+                LogMessage = $"Failed — '{key}' still full ({effectiveLimit} slots) at the end of the wait after crash recovery; an earlier run's session may still hold it",
+            };
+        }
+
+        var retryAt = now + RecoveredRetryDelay;
+
+        return new JobOutcome
+        {
+            State = JobOutcome.RescheduledState(retryAt, now),
+            ScheduleTime = retryAt,
+
+            // Routed message children keep HandlerType (§8.14), as in Wait mode.
+            ClearHandlerType = clearHandlerType,
             Reason = OutcomeReason.Concurrency,
-            LogMessage = $"Cancelled — '{key}' full ({effectiveLimit} slots)",
+            LogMessage = $"Rescheduled — '{key}' full ({effectiveLimit} slots) after crash recovery; an earlier run may still hold it",
         };
+    }
 }
 
 /// <summary>

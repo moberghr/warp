@@ -22,6 +22,7 @@ Warp uses a **sliding invisibility timeout** to detect and recover from worker/s
 - **A pending cancel or delete is settled, not requeued**: a stale job that an operator had asked to stop ends `Failed` (a cancel, counted under `stats:failed-cancelled`) or `Deleted` (a delete). See [Job Cancellation](/docs/features/cancellation).
 - **A job that never started is not left for recovery**: when a server stops after a worker took a job but before its handler started, the worker puts it back to `Enqueued` at once, counted nowhere, so a [NoRestart](../features/no-restart.md#a-job-that-never-started) job is not failed for a run that never happened. Recovery takes it only if that write fails.
 - **A job is recovered a bounded number of times**: after `MaxJobRecoveries` requeues (default 3) the next lost run ends the job `Failed`. See [Recovery limit](#recovery-limit).
+- **A recovered Skip-mode mutex job waits for its key**: the lost run's database session may still hold its `[Mutex]` or `[Semaphore]` key, so the recovered attempt is rescheduled every 30 seconds instead of being deleted, for up to `InvisibilityTimeout × MaxJobRecoveries`, then ends `Failed` (`RecoveryLimitReached`). See [After crash recovery](../features/mutex.md#after-crash-recovery).
 - **Recovered jobs are picked up immediately**: a requeue announces itself like any other enqueue, so a worker is woken as soon as the recovery transaction commits rather than waiting out its polling backoff (up to `MaxPollingInterval`, which `UseDatabasePush()` raises to 5 minutes).
 
 ## Configuration

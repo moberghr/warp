@@ -1,6 +1,7 @@
 using System.Runtime.CompilerServices;
 using Microsoft.EntityFrameworkCore;
 using Shouldly;
+using Warp.Core.Concurrency;
 using Warp.Core.Data.Entities;
 using Warp.Core.Entities;
 using Warp.Core.Enums;
@@ -110,6 +111,62 @@ public abstract class StaleJobRecoveryLimitTestsBase : IAsyncLifetime
 
         result.LimitReached.ShouldBe(1);
         (await StateOfAsync(jobId)).ShouldBe(State.Failed);
+    }
+
+    [TimedFact]
+    public async Task RecoverStaleJobs_Requeued_StampsTheWaitTheLimitAllows()
+    {
+        var jobId = await SeedStaleJobAsync(recoveries: 0, metadata: "{\"ConcurrencyKey\":\"k\"}");
+        var before = DateTime.UtcNow;
+
+        await Recovery(maxJobRecoveries: 3).RecoverStaleJobsAsync(CancellationToken.None);
+
+        var job = await _fixture.CreateContext().Set<Job>().FindAsync([jobId], Xunit.TestContext.Current.CancellationToken);
+        job.ShouldNotBeNull();
+        var metadata = MetadataSerializer.Deserialize(job.Metadata);
+        metadata["ConcurrencyKey"].ShouldBe("k");
+        RecoveryStamp.IsStamped(metadata, out var waitUntil).ShouldBeTrue();
+        waitUntil.ShouldNotBeNull();
+        waitUntil.Value.ShouldBeInRange(before.AddMinutes(15).AddSeconds(-5), DateTime.UtcNow.AddMinutes(15).AddSeconds(5));
+    }
+
+    [TimedFact]
+    public async Task RecoverStaleJobs_NoLimit_StampsAWaitWithNoEnd()
+    {
+        var jobId = await SeedStaleJobAsync(recoveries: 0);
+
+        await Recovery(maxJobRecoveries: null).RecoverStaleJobsAsync(CancellationToken.None);
+
+        var job = await _fixture.CreateContext().Set<Job>().FindAsync([jobId], Xunit.TestContext.Current.CancellationToken);
+        job.ShouldNotBeNull();
+        RecoveryStamp.IsStamped(MetadataSerializer.Deserialize(job.Metadata), out var waitUntil).ShouldBeTrue();
+        waitUntil.ShouldBeNull();
+    }
+
+    [TimedFact]
+    public async Task RecoverStaleJobs_AttemptsRescheduledByTheirKeyAfterARecovery_NotCounted()
+    {
+        // #585: a recovered attempt refused by its key is rescheduled with a Scheduled row, never a Requeued one, so it
+        // neither counts toward the limit nor restarts the count.
+        var jobId = await SeedStaleJobAsync(recoveries: 1);
+        var ctx = _fixture.CreateContext();
+        for (var i = 1; i <= 3; i++)
+        {
+            ctx.Set<JobLog>().Add(new JobLog
+            {
+                JobId = jobId,
+                EventType = "Scheduled",
+                Level = "Information",
+                Timestamp = DateTime.UtcNow.AddMinutes(-30 + i),
+                Message = "Rescheduled — 'k' full (1 slots) after crash recovery; an earlier run may still hold it",
+            });
+        }
+
+        await ctx.SaveChangesAsync(Xunit.TestContext.Current.CancellationToken);
+
+        var atTwo = await Recovery(maxJobRecoveries: 2).RecoverStaleJobsAsync(CancellationToken.None);
+
+        atTwo.Requeued.ShouldBe(1, "one recovery so far, under a limit of two");
     }
 
     [TimedFact]
