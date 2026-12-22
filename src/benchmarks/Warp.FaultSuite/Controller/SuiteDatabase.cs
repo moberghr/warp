@@ -84,6 +84,14 @@ public sealed class SuiteDatabase : IAsyncDisposable
         }
     }
 
+    /// <summary>Runs a command inside the database container (as root) and returns its exit code and standard output.</summary>
+    public async Task<(long ExitCode, string Output)> ExecAsync(params string[] command)
+    {
+        var result = await _container.ExecAsync(command);
+
+        return (result.ExitCode ?? -1, result.Stdout);
+    }
+
     /// <summary>Starts the killed container again and returns once it accepts connections.</summary>
     public async Task StartAgainAsync() => await _container.StartAsync();
 

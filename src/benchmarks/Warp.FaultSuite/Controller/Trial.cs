@@ -503,6 +503,7 @@ public sealed partial class Trial : IAsyncDisposable
             await relay.DisposeAsync();
         }
 
+        await DisposePushHostAsync();
         await _host.StopAsync();
         _host.Dispose();
     }

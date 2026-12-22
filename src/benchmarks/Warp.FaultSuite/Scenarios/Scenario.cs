@@ -71,5 +71,7 @@ public static class ScenarioCatalog
         new DatabaseRestartScenario(longer: true),
         new SingletonScenario(pause: false),
         new SingletonScenario(pause: true),
+        new PushListenerScenario(silent: false),
+        new PushListenerScenario(silent: true),
     ];
 }

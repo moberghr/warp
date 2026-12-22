@@ -34,6 +34,9 @@ public sealed record WorkerExtras
     /// <summary><c>BackgroundServiceAcquirePollInterval</c>.</summary>
     public int? AcquirePollMs { get; init; }
 
+    /// <summary>Turns on database push (<c>UseDatabasePush</c>, shipped settings).</summary>
+    public bool Push { get; init; }
+
     /// <summary>Turns on the concurrency (mutex, semaphore) and rate-limit addons, in their documented order.</summary>
     public bool Limits { get; init; }
 
@@ -48,6 +51,11 @@ public sealed record WorkerExtras
         if (Singleton)
         {
             configuration.AddBackgroundService<SingletonProbeService>();
+        }
+
+        if (Push)
+        {
+            configuration.UseDatabasePush();
         }
 
         if (Limits)
