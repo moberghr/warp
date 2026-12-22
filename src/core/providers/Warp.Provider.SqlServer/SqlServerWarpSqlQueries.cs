@@ -680,17 +680,6 @@ internal sealed class SqlServerWarpSqlQueries<TContext> : IWarpSqlQueries<TConte
         }
     }
 
-    public async Task<IReadOnlyCollection<Guid>> RenewRunningJobsAsync(
-        DbContext context,
-        IReadOnlyList<JobRunOwner> runs,
-        DateTime now,
-        CancellationToken ct)
-    {
-        var cancelled = await RenewRunningJobsWithModeAsync(context, runs, now, ct);
-
-        return [.. cancelled.Select(x => x.JobId)];
-    }
-
     public async Task<IReadOnlyCollection<RunningJobCancellation>> RenewRunningJobsWithModeAsync(
         DbContext context,
         IReadOnlyList<JobRunOwner> runs,
@@ -709,7 +698,7 @@ internal sealed class SqlServerWarpSqlQueries<TContext> : IWarpSqlQueries<TConte
     {
         if (runs.Count == 0)
         {
-            return new RunningJobRenewal([], []);
+            return new RunningJobRenewal([], []) { NotRenewedRuns = [] };
         }
 
         var json = WriteJson(runs, static (writer, run) =>

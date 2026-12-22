@@ -26,11 +26,7 @@ public interface IJobCommandService
     /// its token and finishes ends <c>Completed</c>. Throws <see cref="ArgumentException"/> when the job does
     /// not exist. Use <see cref="DeleteJob"/> to stop a running job and delete it.
     /// </summary>
-    /// <remarks>
-    /// Has a default implementation so that an implementation written before this member existed keeps
-    /// compiling; it throws <see cref="NotSupportedException"/>. In 11.0 the default is removed and the member must be implemented.
-    /// </remarks>
-    Task CancelJob(Guid jobId) => throw new NotSupportedException("This IJobCommandService does not support cancelling a job.");
+    Task CancelJob(Guid jobId);
 
     Task DeleteJob(Guid jobId);
 

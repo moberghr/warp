@@ -120,30 +120,4 @@ public sealed class RecurringJobPublisherTests
                 .UseInMemoryDatabase($"warp-recurring-{Guid.NewGuid():N}")
                 .Options);
     }
-
-    [TimedFact]
-    public async Task AddOrUpdateRecurringJob_ImplementationWithoutTheOptionsOverload_ForwardsNullOptions()
-    {
-        // An implementation written before the options overload existed still compiles and still answers it.
-        var older = new ThreeArgumentPublisher();
-        IRecurringJobPublisher publisher = older;
-
-        await publisher.AddOrUpdateRecurringJob(new UnitRequest(), "older", "0 * * * *", options: null);
-
-        older.Calls.ShouldBe(1);
-        await Should.ThrowAsync<NotSupportedException>(() => publisher.AddOrUpdateRecurringJob(new UnitRequest(), "older", "0 * * * *", new RecurringJobOptions { MaxRuns = 1 }));
-    }
-
-    private sealed class ThreeArgumentPublisher : IRecurringJobPublisher
-    {
-        public int Calls { get; private set; }
-
-        public Task AddOrUpdateRecurringJob<T>(T message, string name, string cron)
-            where T : class, IJob
-        {
-            Calls++;
-
-            return Task.CompletedTask;
-        }
-    }
 }
