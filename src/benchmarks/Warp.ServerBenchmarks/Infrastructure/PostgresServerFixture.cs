@@ -580,12 +580,17 @@ public class PostgresServerFixture : IAsyncDisposable
         // failed in IterationCleanup - where BenchmarkDotNet reports the fallout as NA rather than as
         // an error, so every SQL Server arm looked like a benchmark that would not run.
         //
-        // Order matters: job_log and counter reference nothing, but job is the parent of job_log.
+        // Order matters: job_log, counter and error_occurrence reference nothing, but job is the parent of job_log.
         //
         // Harness work: it runs inside the measured window (IterationCleanup) and is not Warp's (Harness).
         await ctx.Set<JobLog>().TagWith(Harness.Tag).ExecuteDeleteAsync();
         await ctx.Set<Counter>().TagWith(Harness.Tag).ExecuteDeleteAsync();
 
+        // The error-grouping inbox: a failed attempt writes one row, and the aggregator folds what has gathered
+        // once a minute, on the minute (cluster-task grid). Left behind, a fold that fell inside a window folded every
+        // earlier iteration's rows too, so a failure scenario's count depended on where the minute fell. Cleared, a
+        // fold sees at most the current iteration's rows.
+        await ctx.Set<ErrorOccurrence>().TagWith(Harness.Tag).ExecuteDeleteAsync();
         if (createdAfter is { } since)
         {
             await ctx.Set<Job>().TagWith(Harness.Tag).Where(x => x.CreateTime > since).ExecuteDeleteAsync();
