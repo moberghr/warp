@@ -43,6 +43,14 @@ public sealed class CiScenarioAttribute : Attribute
     public double StatementTolerancePct { get; set; }
 
     /// <summary>
+    /// For a scenario whose commands per job move by a fixed NUMBER between identical builds rather than by a
+    /// share: the commands per job the head may add before the commands line counts as crossed, on top of
+    /// <c>PerfGates.CommandTolerancePct</c> (both must be crossed to fail). 0 (the default) means the percentage
+    /// alone. Declared only after no-op runs show the count moving by an amount that does not scale with it.
+    /// </summary>
+    public double CommandAllowancePerJob { get; set; }
+
+    /// <summary>
     /// True when a clock sets the scenario's duration (a rate-limit window, a scheduler tick, a job that waits
     /// a second), so its jobs per second say how long the clock ran and are not gated on a collapse.
     /// </summary>
