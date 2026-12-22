@@ -66,10 +66,7 @@ internal sealed class ServerTaskRunner<TContext>
     public async Task<string?> RunAsync(ServerTaskInfo info, CancellationToken ct, bool scheduledRun = false) =>
         (await RunForOutcomeAsync(info, ct, scheduledRun)).Message;
 
-    /// <summary>
-    /// Runs the task once, as <see cref="RunAsync"/>, and also says whether more is known to wait
-    /// (<see cref="IReportsBacklog"/>; true for a task that does not say, so it reruns after work as before).
-    /// </summary>
+    // The backlog answer travels beside the message, not in IServerTask (public), so the contract stays as it is.
     public async Task<ServerTaskOutcome> RunForOutcomeAsync(ServerTaskInfo info, CancellationToken ct, bool scheduledRun = false)
     {
         await using var scope = _scopes.CreateAsyncScope();
@@ -103,8 +100,8 @@ internal sealed class ServerTaskRunner<TContext>
         return new ServerTaskOutcome(result, BacklogRemains(task));
     }
 
+    // A task that does not say keeps the old rule: rerun after any run that returned a message.
     private static bool BacklogRemains(IServerTask task) => task is not IReportsBacklog backlog || backlog.BacklogRemains;
 }
 
-/// <summary>What one run of a server task returned: its message, and whether more is known to wait.</summary>
 internal sealed record ServerTaskOutcome(string? Message, bool BacklogRemains);
