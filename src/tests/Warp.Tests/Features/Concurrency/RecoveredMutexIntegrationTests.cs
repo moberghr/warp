@@ -44,7 +44,10 @@ public abstract class RecoveredMutexIntegrationTestsBase : IntegrationTestBase
     {
         var key = Key("lost-run");
         await using var lostRun = BuildLockProvider("lost-run");
-        var held = await HoldAsync(lostRun, key);
+
+        // Released early below, as the lost run's session ends; disposed again on any failure before that (a second
+        // release does nothing, rule 2.17), so a failed test never leaves the lock held for the next.
+        await using var held = await HoldAsync(lostRun, key);
 
         await using var server = await StartAsync(useDispatcher);
         var jobId = await PublishParkedAsync(server, key);
@@ -149,6 +152,43 @@ public abstract class RecoveredMutexIntegrationTestsBase : IntegrationTestBase
 
         await server.WaitForJobState(jobId, State.Deleted);
         RecoveryStamp.IsStamped(MetadataSerializer.Deserialize((await server.GetJob(jobId)).Metadata), out _).ShouldBeFalse();
+    }
+
+    [TimedFact]
+    public async Task BulkRequeueJobs_SeveralRecoveredJobs_ClearsEveryStampInOneSave()
+    {
+        // Recovery stamps every job it requeues, keyless ones included, so one chunk can hold many stamped rows.
+        await using var server = await StartAsync(useDispatcher: true);
+        var ids = new List<Guid>();
+        for (var i = 0; i < 3; i++)
+        {
+            var jobId = await PublishParkedAsync(server, Key($"many-{i}"));
+            await MoveAsync(jobId, State.Failed, stamp: DateTime.UtcNow.AddMinutes(15), queue: ParkedQueue);
+            ids.Add(jobId);
+        }
+
+        var result = await server.CreateCommandService().BulkRequeueJobs([.. ids]);
+
+        result.Succeeded.ShouldBe(3);
+        await using var ctx = Fixture.CreateContext();
+        var rows = await ctx.Set<Job>()
+            .Where(x => ids.Contains(x.Id))
+            .Select(x =>
+                new
+                {
+                    x.CurrentState,
+                    x.Metadata,
+                })
+            .ToListAsync(Ct);
+        rows.Count.ShouldBe(3);
+        rows.ShouldAllBe(x => x.CurrentState == State.Enqueued);
+        foreach (var row in rows)
+        {
+            var metadata = MetadataSerializer.Deserialize(row.Metadata);
+            RecoveryStamp.IsStamped(metadata, out _).ShouldBeFalse();
+            metadata.Keys.ShouldNotContain(RecoveryStamp.WaitUntilKey);
+            metadata.Keys.ShouldContain("ConcurrencyKey");
+        }
     }
 
     [TimedFact]

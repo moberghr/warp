@@ -51,6 +51,20 @@ public class RecoveredSkipRefusalTests
     }
 
     [TimedFact]
+    public async Task HandleAsync_RecoveredAttemptFiveSecondsBeforeItsWaitEnds_NextAttemptAtTheEndOfTheWait()
+    {
+        var semaphore = new FakeSemaphoreProvider();
+        await using var held = await HoldAsync(semaphore, "closing", 1);
+        var ctx = StampedContext("closing", waitUntil: Now.AddSeconds(5));
+
+        await RunAsync<UnitRequest>(ctx, semaphore);
+
+        ctx.Outcome.ShouldNotBeNull();
+        ctx.Outcome.State.ShouldBe(State.Scheduled);
+        ctx.Outcome.ScheduleTime.ShouldBe(Now.AddSeconds(5));
+    }
+
+    [TimedFact]
     public async Task HandleAsync_RecoveredAttemptPastItsWait_FailsWithTheRecoveryLimitReason()
     {
         var semaphore = new FakeSemaphoreProvider();

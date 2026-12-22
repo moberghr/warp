@@ -157,7 +157,8 @@ internal class ConcurrencyPipelineBehavior<TRequest, TResponse> : IPipelineBehav
             };
         }
 
-        var retryAt = now + RecoveredRetryDelay;
+        // Never past the end of the wait: the last attempt comes at the deadline, and fails there if the key is still held.
+        var retryAt = waitUntil is { } end && end - now < RecoveredRetryDelay ? end : now + RecoveredRetryDelay;
 
         return new JobOutcome
         {
@@ -183,9 +184,9 @@ internal sealed class ConcurrencyJobPipelineBehavior<TRequest, TResponse> : Conc
         IJobContext jobContext,
         IWarpSemaphoreProvider semaphoreProvider,
         ConcurrencyLimitResolver limitResolver,
-        TimeProvider timeProvider,
+        DatabaseClock clock,
         ConcurrencyLocalHolds localHolds)
-        : base(jobContext, semaphoreProvider, limitResolver, timeProvider, localHolds)
+        : base(jobContext, semaphoreProvider, limitResolver, clock, localHolds)
     {
     }
 }
@@ -198,9 +199,9 @@ internal sealed class ConcurrencyMessagePipelineBehavior<TRequest, TResponse> : 
         IJobContext jobContext,
         IWarpSemaphoreProvider semaphoreProvider,
         ConcurrencyLimitResolver limitResolver,
-        TimeProvider timeProvider,
+        DatabaseClock clock,
         ConcurrencyLocalHolds localHolds)
-        : base(jobContext, semaphoreProvider, limitResolver, timeProvider, localHolds)
+        : base(jobContext, semaphoreProvider, limitResolver, clock, localHolds)
     {
     }
 }

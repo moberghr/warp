@@ -954,8 +954,11 @@ internal sealed class JobCommandService<TContext> : IJobCommandService
     }
 
     // An operator's requeue starts the job afresh, so a crash recovery's wait for an earlier run's slot is dropped (#585).
-    // Only the rows this chunk flipped that carry the stamp are read (rare: a recovered job requeued by hand), each
-    // written by itself under the chunk's locks.
+    // Recovery stamps every job it requeues, and a job with no concurrency key keeps the stamp, so a chunk can hold many:
+    // one read of the flipped rows that carry it, then each row's cleared metadata rides the chunk's one save, which EF
+    // batches. The rows are under the chunk's locks, and each stub carries the RunId and CancellationMode read under
+    // them, the concurrency tokens of a tracked job update on Warp's own context (§2.14). The chunk's retry starts from
+    // an empty change tracker (StartCommand), so a retried chunk attaches them again.
     private async Task ClearRecoveryStampsAsync(Guid[] ids, DateTime now)
     {
         var stamped = await _context.Set<Job>()
@@ -970,6 +973,8 @@ internal sealed class JobCommandService<TContext> : IJobCommandService
                 {
                     x.Id,
                     x.Metadata,
+                    x.RunId,
+                    x.CancellationMode,
                 })
             .ToListAsync();
 
@@ -981,9 +986,15 @@ internal sealed class JobCommandService<TContext> : IJobCommandService
                 continue;
             }
 
-            await _context.Set<Job>()
-                .Where(x => x.Id == row.Id)
-                .ExecuteUpdateAsync(s => s.SetProperty(j => j.Metadata, cleared));
+            var stub = new Job
+            {
+                Id = row.Id,
+                Metadata = row.Metadata,
+                RunId = row.RunId,
+                CancellationMode = row.CancellationMode,
+            };
+            _context.Set<Job>().Attach(stub);
+            stub.Metadata = cleared;
         }
     }
 

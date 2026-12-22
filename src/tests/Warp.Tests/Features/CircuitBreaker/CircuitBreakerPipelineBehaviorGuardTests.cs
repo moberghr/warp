@@ -315,6 +315,46 @@ public class CircuitBreakerPipelineBehaviorGuardTests
         store.Verify(x => x.ReleaseProbeAsync(nameof(PlainHandler), It.IsAny<DateTime>(), It.IsAny<DateTime>(), It.IsAny<CancellationToken>()), probe ? Times.Once : Times.Never);
     }
 
+    // A half-open probe whose attempt an inner behaviour ended Failed before the handler was entered (a recovered job's
+    // wait for its key ran out, #585) is no answer about the dependency: the probe is released, as for a throw there.
+    // The same returned outcome with the handler entered is the dependency's answer and still counts.
+    [TimedTheory]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    public async Task HandleAsync_ProbeEndedFailedByAnInnerBehaviour_ReleasedOnlyWhenTheHandlerWasNeverEntered(bool handlerEntered, bool counted)
+    {
+        var ctx = new JobContext { JobId = Guid.NewGuid(), HandlerType = typeof(PlainHandler) };
+        var store = new Mock<ICircuitBreakerStore>();
+        store
+            .Setup(x => x.GetAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new CircuitBreakerState { State = CircuitState.Open, OpenUntil = DateTime.UtcNow.AddMinutes(-5), FailureCount = 3 });
+        store
+            .Setup(x => x.TryBeginProbeAsync(It.IsAny<string>(), It.IsAny<DateTime>(), It.IsAny<DateTime>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(true);
+        var behavior = Build<ExemptShapedMessage, Unit>(ctx, store.Object);
+
+        JobExecutionContext.Current = new JobExecutionInfo { JobId = ctx.JobId, DispatchStarted = true, ReportsHandlerEntry = true, HandlerEntered = handlerEntered };
+        try
+        {
+            await behavior.HandleAsync(
+                new ExemptShapedMessage(),
+                (_, _) =>
+                {
+                    ctx.Outcome = new JobOutcome { State = State.Failed, Reason = OutcomeReason.RecoveryLimitReached };
+
+                    return Task.FromResult(Unit.Value);
+                },
+                CancellationToken.None);
+        }
+        finally
+        {
+            JobExecutionContext.Current = null;
+        }
+
+        store.Verify(x => x.RecordFailureAsync(nameof(PlainHandler), It.IsAny<int>(), It.IsAny<TimeSpan>(), It.IsAny<DateTime>(), It.IsAny<CancellationToken>()), counted ? Times.Once : Times.Never);
+        store.Verify(x => x.ReleaseProbeAsync(nameof(PlainHandler), It.IsAny<DateTime>(), It.IsAny<DateTime>(), It.IsAny<CancellationToken>()), counted ? Times.Never : Times.Once);
+    }
+
     private static CircuitBreakerPipelineBehavior<TRequest, TResponse> Build<TRequest, TResponse>(JobContext ctx, ICircuitBreakerStore store)
         where TRequest : IRequest<TResponse>
     {

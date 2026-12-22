@@ -19,6 +19,8 @@ public sealed class BridgeMetadataCarryTests
     [InlineData("ConcurrencyKey")]
     [InlineData("RateLimitKey")]
     [InlineData("CanBeRestarted")]
+    [InlineData(Warp.Core.Concurrency.RecoveryStamp.RecoveredAtKey)]
+    [InlineData(Warp.Core.Concurrency.RecoveryStamp.WaitUntilKey)]
     public void IsWarpKey_WarpsOwnKeys_AreLeftOut(string key)
     {
         BridgeMetadataCarry.IsWarpKey(key).ShouldBeTrue();

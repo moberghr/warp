@@ -9,10 +9,12 @@ namespace Warp.Core.Concurrency;
 // Removed when an attempt acquires its slot and by a manual requeue; then a Skip refusal deletes the job as before.
 internal static class RecoveryStamp
 {
-    public const string RecoveredAtKey = "RecoveryRequeuedAt";
+    // Warp-prefixed: a bridge send never carries Warp's keys and a received message cannot set them
+    // (BridgeMetadataCarry), and an application's own metadata keys cannot collide with them.
+    public const string RecoveredAtKey = "WarpRecoveredAt";
 
     // Absent when MaxJobRecoveries is null: the attempt waits for as long as the earlier session lives.
-    public const string WaitUntilKey = "RecoveryWaitUntil";
+    public const string WaitUntilKey = "WarpRecoveryWaitUntil";
 
     public static string? Stamp(string? metadataJson, DateTime now, DateTime? waitUntil)
     {
