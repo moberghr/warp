@@ -8,6 +8,8 @@ public sealed record RunningJobRenewal(IReadOnlyCollection<RunningJobCancellatio
     /// <summary>
     /// The runs it was given and did not renew, told apart by their run id, so that of two runs of one job only the one
     /// no longer holding the row is named; null when the provider cannot tell, and then <see cref="NotRenewed"/> is read.
+    /// Only <see cref="JobRunOwner.JobId"/> and <see cref="JobRunOwner.RunId"/> of a run named here are read: a run is
+    /// matched to the runs sent by that pair.
     /// </summary>
     public IReadOnlyCollection<JobRunOwner>? NotRenewedRuns { get; init; }
 }

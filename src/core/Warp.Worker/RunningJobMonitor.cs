@@ -369,9 +369,18 @@ internal sealed class RunningJobMonitor
     // watch, and a later renewal names an older run of it on its own.
     private static List<Entry> NotRenewed(RunningJobRenewal? renewal, List<Entry> watched)
     {
+        // A reported run is matched by its job and run id, the key the watches are kept by: a provider need not echo the
+        // worker or the claim's stamp back.
         if (renewal?.NotRenewedRuns is { } runs)
         {
-            return runs.Count == 0 ? [] : watched.FindAll(x => runs.Contains(x.Run));
+            if (runs.Count == 0)
+            {
+                return [];
+            }
+
+            var keys = runs.Select(x => (x.JobId, x.RunId)).ToHashSet();
+
+            return watched.FindAll(x => keys.Contains(x.Key));
         }
 
         if (renewal?.NotRenewed is not { Count: > 0 } ids)

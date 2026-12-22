@@ -463,6 +463,40 @@ public abstract class RunningJobMonitorFailureTestsBase : IAsyncLifetime
         olderCts.IsCancellationRequested.ShouldBe(runLevel);
     }
 
+    // A provider may name a lost run by its ids alone (worker and claim stamp not echoed back): only JobId and RunId of a
+    // reported run are read, so it is still found taken over, its rows are dropped and it takes no keep-alive. The
+    // group's other job is renewed and its rows written.
+    [TimedFact]
+    public async Task Tick_AProviderNamesALostRunByItsIdsAlone_ItIsTakenOverAndItsRowsAreDropped()
+    {
+        // Arrange
+        var ct = Xunit.TestContext.Current.CancellationToken;
+        var lostId = await InsertProcessingJobAsync();
+        var otherId = await InsertProcessingJobAsync();
+        var lostRun = Run(lostId) with { RunId = Guid.NewGuid() };
+        RunningJobRenewal Report(IReadOnlyList<JobRunOwner> runs) => runs.Contains(lostRun)
+            ? RenewalOfRuns([new JobRunOwner(lostRun.JobId, Guid.Empty, null, null, lostRun.RunId)])
+            : RenewalOfRuns([]);
+        using var ticks = new TickCounter();
+        var monitor = CreateMonitor(ticks.Renew((_, runs, _, _) => Task.FromResult(Report(runs))), new RecordingLogger());
+        using var lostCts = new CancellationTokenSource();
+        using var otherCts = new CancellationTokenSource();
+        var cancelled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var registration = lostCts.Token.Register(() => cancelled.TrySetResult());
+
+        // Act
+        using var lost = monitor.Register(lostRun, OneLine(lostId), new JobProgressCollector { JobId = lostId }, new DeferredJobLog(), lostCts, CancellationToken.None);
+        using var other = Register(monitor, otherId, otherCts, new DeferredJobLog(), OneLine(otherId));
+        await cancelled.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+        await ticks.WaitForTickAfterNowAsync(ct);
+
+        // Assert
+        lost.TakenOver.ShouldBeTrue();
+        lost.LastKeepAlive.ShouldBeNull();
+        (await CountLogsAsync(lostId)).ShouldBe(0);
+        (await CountLogsAsync(otherId)).ShouldBe(1);
+    }
+
     // A claim that stamps no run id (an outside provider) gives two runs of one job the same key, (JobId, null): the
     // monitor then holds one watch per job, as main did by job id. The later registration replaces the earlier, and
     // the earlier one's dispose leaves it watched.
