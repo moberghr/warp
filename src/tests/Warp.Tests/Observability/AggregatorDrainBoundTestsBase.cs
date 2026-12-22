@@ -98,6 +98,26 @@ public abstract class AggregatorDrainBoundTestsBase : IAsyncLifetime
         (await _fixture.CreateContext().Set<Counter>().CountAsync(Ct)).ShouldBe(0);
     }
 
+    [TimedFact]
+    public async Task AggregateCounters_BatchDrainedByAnotherPassBeforeItsDelete_FailsAndFoldsNothing()
+    {
+        await SeedCountersAsync(3);
+        var options = (DbContextOptions<TestContext>)_fixture.CreateContext().GetService<IDbContextOptions>();
+        var drained = TableDrainedBeforeTheDelete.For<Counter>(_fixture.CreateContext());
+        await using var racing = new TestContext(new DbContextOptionsBuilder<TestContext>(options).AddInterceptors(drained).Options);
+
+        // In one transaction, as the task runner runs a pass. Two passes overlapping after a lease takeover: the other
+        // one deleted the batch after this one read it. A tracked delete failed the save; this must fail the pass too.
+        await using (await racing.Database.BeginTransactionAsync(Ct))
+        {
+            await Should.ThrowAsync<DbUpdateConcurrencyException>(() => TestTasks.CreateCounterAggregator(racing).AggregateCountersAsync(Ct));
+        }
+
+        // Rolled back: nothing folded, and the counters are still there for the next pass.
+        (await _fixture.CreateContext().Set<Statistic>().AnyAsync(Ct)).ShouldBeFalse();
+        (await _fixture.CreateContext().Set<Counter>().CountAsync(Ct)).ShouldBe(3);
+    }
+
     [Fact]
     public void CounterAggregator_AsksToBeRerunImmediately()
     {

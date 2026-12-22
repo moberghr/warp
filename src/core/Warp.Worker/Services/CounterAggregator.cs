@@ -162,9 +162,17 @@ internal sealed class CounterAggregator<TContext> : IServerTask
             // one statement with the ids as one parameter: removed through the change tracker, each was a DELETE of
             // its own.
             var ids = batch.ConvertAll(x => x.Id);
-            await _context.Set<Counter>()
+            var deleted = await _context.Set<Counter>()
                 .Where(x => EF.Parameter(ids).Contains(x.Id))
                 .ExecuteDeleteAsync(ct);
+
+            // Fewer rows than were read: another pass (two overlapping after a lease takeover) drained some of them
+            // and folded them too. The tracked delete failed the save there; this fails the pass the same way, so its
+            // transaction rolls back and nothing is counted twice. Ids are the rows read, refold or not.
+            if (deleted != batch.Count)
+            {
+                throw new DbUpdateConcurrencyException($"Counter aggregation read {batch.Count} counter row(s) but deleted {deleted}: another pass drained them.");
+            }
 
             total += batch.Count;
 

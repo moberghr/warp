@@ -208,6 +208,32 @@ public abstract class ErrorGroupAggregatorTestsBase : IAsyncLifetime
     }
 
     [TimedFact]
+    public async Task Aggregator_BatchDrainedByAnotherPassBeforeItsDelete_FailsAndFoldsNothing()
+    {
+        var basis = new DateTime(2026, 7, 28, 10, 0, 0, DateTimeKind.Utc);
+        var ctx = _fixture.CreateContext();
+        ctx.Set<ErrorOccurrence>().AddRange(JobNre("one", basis), JobNre("two", basis.AddSeconds(1)));
+        await ctx.SaveChangesAsync(Ct);
+
+        var options = (DbContextOptions<TestContext>)_fixture.CreateContext().GetService<IDbContextOptions>();
+        var drained = TableDrainedBeforeTheDelete.For<ErrorOccurrence>(_fixture.CreateContext());
+        await using var racing = new TestContext(new DbContextOptionsBuilder<TestContext>(options).AddInterceptors(drained).Options);
+
+        // In one transaction, as the task runner runs a pass.
+        await using (await racing.Database.BeginTransactionAsync(Ct))
+        {
+            // Two passes overlapping after a lease takeover: the other one deleted the batch after this one read it.
+            // A tracked delete failed the save; the one-statement delete must fail the pass as well.
+            await Should.ThrowAsync<DbUpdateConcurrencyException>(() => Aggregator(context: racing).ExecuteAsync(Ct));
+        }
+
+        // Rolled back: no group, no trend counter, and the occurrences are still there for the next pass.
+        (await _fixture.CreateContext().Set<ErrorGroup>().AnyAsync(Ct)).ShouldBeFalse();
+        (await _fixture.CreateContext().Set<Counter>().AnyAsync(Ct)).ShouldBeFalse();
+        (await _fixture.CreateContext().Set<ErrorOccurrence>().CountAsync(Ct)).ShouldBe(2);
+    }
+
+    [TimedFact]
     public async Task Aggregator_ResolvedGroup_ReopensOnLaterOccurrence()
     {
         var basis = new DateTime(2026, 7, 28, 10, 0, 0, DateTimeKind.Utc);
