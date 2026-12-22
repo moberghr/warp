@@ -88,21 +88,30 @@ public abstract class DispatcherPrefetchTestsBase : IntegrationTestBase
                 services.AddSingleton(counter);
             });
 
-        // Pin the only worker first, so the counter job is unambiguously the prefetched one.
-        var publisher = server.CreatePublisher();
-        await publisher.Enqueue(new BarrierRequest());
-        await publisher.SaveChangesAsync();
-        (await barrier.Running.WaitAsync(TimeSpan.FromSeconds(5))).ShouldBeTrue();
+        // Released in a finally: a failed wait still frees the pinned handler, or disposing the server waits on it
+        // (the host stopping never cancels a job's token) and the class's next tests fail on the leftover server.
+        Guid prefetchedId;
+        try
+        {
+            // Pin the only worker first, so the counter job is unambiguously the prefetched one.
+            var publisher = server.CreatePublisher();
+            await publisher.Enqueue(new BarrierRequest());
+            await publisher.SaveChangesAsync();
+            (await barrier.Running.WaitAsync(TimeSpan.FromSeconds(5))).ShouldBeTrue();
 
-        var prefetchedId = await publisher.Enqueue(new CounterRequest());
-        await publisher.SaveChangesAsync();
+            prefetchedId = await publisher.Enqueue(new CounterRequest());
+            await publisher.SaveChangesAsync();
 
-        // It gets claimed into the channel (Processing), then goes stale and is recovered back to
-        // Enqueued while the worker is still holding its copy.
-        await server.WaitForJobState(prefetchedId, State.Processing);
-        await server.WaitForJobState(prefetchedId, State.Enqueued);
+            // It gets claimed into the channel (Processing), then goes stale and is recovered back to
+            // Enqueued while the worker is still holding its copy.
+            await server.WaitForJobState(prefetchedId, State.Processing);
+            await server.WaitForJobState(prefetchedId, State.Enqueued);
+        }
+        finally
+        {
+            barrier.CanFinish.Release(10);
+        }
 
-        barrier.CanFinish.Release(10);
         await server.WaitForCompletion();
 
         // Absence check: the bug is a SECOND execution landing shortly after the first completes, so
