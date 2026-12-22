@@ -278,22 +278,30 @@ public sealed partial class Trial : IAsyncDisposable
             .CountAsync() == names.Count);
 
     /// <summary>Log rows of one event type on the given jobs; recovery requeues are the ones with no worker.</summary>
-    public Task<int> CountLogsAsync(IReadOnlyCollection<Guid> ids, string eventType, DateTime? since = null) =>
-        QueryAsync(context => context.Set<JobLog>()
-            .Where(x => ids.Contains(x.JobId))
+    public Task<int> CountLogsAsync(IReadOnlyCollection<Guid> ids, string eventType, DateTime? since = null)
+    {
+        var idList = ids.ToArray();
+
+        return QueryAsync(context => context.Set<JobLog>()
+            .Where(x => EF.Parameter(idList).Contains(x.JobId))
             .Where(x => x.EventType == eventType)
             .Where(x => since == null || x.Timestamp >= since)
             .CountAsync());
+    }
 
     /// <summary>The first terminal log time among the given jobs at or after <paramref name="since"/>.</summary>
-    public Task<DateTime?> FirstTerminalSinceAsync(IReadOnlyCollection<Guid> ids, DateTime since) =>
-        QueryAsync(context => context.Set<JobLog>()
-            .Where(x => ids.Contains(x.JobId))
+    public Task<DateTime?> FirstTerminalSinceAsync(IReadOnlyCollection<Guid> ids, DateTime since)
+    {
+        var idList = ids.ToArray();
+
+        return QueryAsync(context => context.Set<JobLog>()
+            .Where(x => EF.Parameter(idList).Contains(x.JobId))
             .Where(x => x.EventType == LedgerEventTypes.Completed
                 || x.EventType == LedgerEventTypes.Failed
                 || x.EventType == LedgerEventTypes.Deleted)
             .Where(x => x.Timestamp >= since)
             .MinAsync(x => (DateTime?)x.Timestamp));
+    }
 
     /// <summary>Lines of a worker's log that contain <paramref name="text"/>, and <paramref name="also"/> when given.</summary>
     public int CountLogLines(WorkerProcess worker, string text, string? also = null)
@@ -422,30 +430,42 @@ public sealed partial class Trial : IAsyncDisposable
                 .SingleAsync()),
             DateTimeKind.Utc);
 
-    public Task<int> CountAsync(IReadOnlyCollection<Guid> ids, State state) =>
-        QueryAsync(context => context.Set<Job>()
-            .Where(x => ids.Contains(x.Id))
+    public Task<int> CountAsync(IReadOnlyCollection<Guid> ids, State state)
+    {
+        var idList = ids.ToArray();
+
+        return QueryAsync(context => context.Set<Job>()
+            .Where(x => EF.Parameter(idList).Contains(x.Id))
             .Where(x => x.CurrentState == state)
             .CountAsync());
+    }
 
     /// <summary>How many of the given jobs are not terminal yet.</summary>
-    public Task<int> CountActiveAsync(IReadOnlyCollection<Guid> ids) =>
-        QueryAsync(context => context.Set<Job>()
-            .Where(x => ids.Contains(x.Id))
+    public Task<int> CountActiveAsync(IReadOnlyCollection<Guid> ids)
+    {
+        var idList = ids.ToArray();
+
+        return QueryAsync(context => context.Set<Job>()
+            .Where(x => EF.Parameter(idList).Contains(x.Id))
             .Where(x => x.CurrentState == State.Enqueued
                 || x.CurrentState == State.Processing
                 || x.CurrentState == State.Scheduled
                 || x.CurrentState == State.Awaiting)
             .CountAsync());
+    }
 
     /// <summary>The latest terminal log time among the given jobs, on the database clock.</summary>
-    public Task<DateTime?> LastTerminalAsync(IReadOnlyCollection<Guid> ids) =>
-        QueryAsync(context => context.Set<JobLog>()
-            .Where(x => ids.Contains(x.JobId))
+    public Task<DateTime?> LastTerminalAsync(IReadOnlyCollection<Guid> ids)
+    {
+        var idList = ids.ToArray();
+
+        return QueryAsync(context => context.Set<JobLog>()
+            .Where(x => EF.Parameter(idList).Contains(x.JobId))
             .Where(x => x.EventType == LedgerEventTypes.Completed
                 || x.EventType == LedgerEventTypes.Failed
                 || x.EventType == LedgerEventTypes.Deleted)
             .MaxAsync(x => (DateTime?)x.Timestamp));
+    }
 
     public async Task<T> QueryAsync<T>(Func<FaultContext, Task<T>> query)
     {
@@ -556,13 +576,17 @@ public sealed partial class Trial : IAsyncDisposable
         _host.Dispose();
     }
 
-    private Task<List<Guid>> ActiveAsync(List<Guid> ids) =>
-        QueryAsync(context => context.Set<Job>()
-            .Where(x => ids.Contains(x.Id))
+    private Task<List<Guid>> ActiveAsync(List<Guid> ids)
+    {
+        var idList = ids.ToArray();
+
+        return QueryAsync(context => context.Set<Job>()
+            .Where(x => EF.Parameter(idList).Contains(x.Id))
             .Where(x => x.CurrentState == State.Enqueued
                 || x.CurrentState == State.Processing
                 || x.CurrentState == State.Scheduled
                 || x.CurrentState == State.Awaiting)
             .Select(x => x.Id)
             .ToListAsync());
+    }
 }

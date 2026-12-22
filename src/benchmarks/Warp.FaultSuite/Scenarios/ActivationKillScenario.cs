@@ -74,9 +74,10 @@ public sealed class ActivationKillScenario : IScenario
     // An activation writes one "Enqueued" row with no worker (a hand-back has one); two would mean two activations.
     private static async Task<IReadOnlyList<LedgerViolation>> ActivatedOnceAsync(Trial trial, IReadOnlyList<Guid> jobs)
     {
+        var jobIds = jobs.ToArray();
         var counts = await trial.QueryAsync(context => context.Set<JobLog>()
             .AsNoTracking()
-            .Where(x => jobs.Contains(x.JobId))
+            .Where(x => EF.Parameter(jobIds).Contains(x.JobId))
             .Where(x => x.EventType == LedgerEventTypes.Enqueued)
             .Where(x => x.WorkerId == null)
             .GroupBy(x => x.JobId)
@@ -100,10 +101,10 @@ public sealed class ActivationKillScenario : IScenario
     // the kill was committed before it.
     private static async Task<(bool Landed, TimeSpan? Takeover)> JudgeAsync(Trial trial, TaskKill kill)
     {
-        var writing = kill.Writing;
+        var writing = kill.Writing.ToArray();
         var written = await trial.QueryAsync(context => context.Set<JobLog>()
             .AsNoTracking()
-            .Where(x => writing.Contains(x.JobId))
+            .Where(x => EF.Parameter(writing).Contains(x.JobId))
             .Where(x => x.EventType == LedgerEventTypes.Enqueued)
             .Where(x => x.WorkerId == null)
             .Select(x => x.Timestamp)
@@ -118,7 +119,7 @@ public sealed class ActivationKillScenario : IScenario
         var after = written.Count(x => x > kill.KilledAt);
         trial.Measure("rewritten after kill", after);
         trial.Measure("committed before kill", before);
-        trial.Note($"of the {writing.Count} rows taken at the kill: {after} activated again after it, {before} committed before it");
+        trial.Note($"of the {writing.Length} rows taken at the kill: {after} activated again after it, {before} committed before it");
         var takeover = firstAfter - kill.KilledAt;
         trial.Measure("takeover", takeover);
 

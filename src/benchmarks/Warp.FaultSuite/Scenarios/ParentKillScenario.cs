@@ -123,14 +123,14 @@ public sealed class ParentKillScenario(ParentFault fault) : IScenario
     // another server. A row whose write is stamped before the kill was committed before it, and the kill missed.
     private async Task<(bool Landed, TimeSpan? Takeover)> JudgeAsync(Trial trial, TaskKill kill)
     {
-        var writing = kill.Writing;
+        var writing = kill.Writing.ToArray();
         List<DateTime> written;
         DateTime? firstAfter;
         if (fault == ParentFault.FanOut)
         {
             written = await trial.QueryAsync(context => context.Set<JobLog>()
                 .AsNoTracking()
-                .Where(x => writing.Contains(x.JobId))
+                .Where(x => EF.Parameter(writing).Contains(x.JobId))
                 .Where(x => x.EventType == ParentLedger.Routed)
                 .Select(x => x.Timestamp)
                 .ToListAsync());
@@ -146,7 +146,7 @@ public sealed class ParentKillScenario(ParentFault fault) : IScenario
             var expiry = new WarpConfiguration().JobExpirationTimeout;
             written = (await trial.QueryAsync(context => context.Set<Job>()
                     .AsNoTracking()
-                    .Where(x => writing.Contains(x.Id))
+                    .Where(x => EF.Parameter(writing).Contains(x.Id))
                     .Where(x => x.ExpireAt != null)
                     .Select(x => x.ExpireAt!.Value)
                     .ToListAsync()))
@@ -163,7 +163,7 @@ public sealed class ParentKillScenario(ParentFault fault) : IScenario
         var after = written.Count(x => x > kill.KilledAt);
         trial.Measure("rewritten after kill", after);
         trial.Measure("committed before kill", before);
-        trial.Note($"of the {writing.Count} rows written at the kill: {after} written again after it, {before} committed before it");
+        trial.Note($"of the {writing.Length} rows written at the kill: {after} written again after it, {before} committed before it");
         var takeover = firstAfter - kill.KilledAt;
         trial.Measure("takeover", takeover);
 
