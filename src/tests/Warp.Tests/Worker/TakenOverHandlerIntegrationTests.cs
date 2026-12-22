@@ -1,10 +1,13 @@
 using System.Diagnostics;
 using System.Diagnostics.Metrics;
+using System.Reflection;
+using System.Runtime.ExceptionServices;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Shouldly;
 using Warp.Core.Data.Entities;
+using Warp.Core.Data.Queries;
 using Warp.Core.Entities;
 using Warp.Core.Enums;
 using Warp.Core.Logging;
@@ -69,6 +72,63 @@ public abstract class TakenOverHandlerIntegrationTestsBase : IntegrationTestBase
         // The host has stopped: the old attempt has ended and the counter buffer is flushed.
         signal.CancelledLabels.ShouldBe(["taken over"]);
         await AssertBelongsToTheSecondRunAsync(takenOver, secondRun);
+    }
+
+    // StaleJobRecovery takes the job back and the SAME group claims it again while the first run's handler still runs:
+    // two runs of one job in one group's monitor. The first run's watch is not replaced by the second's: its handler is
+    // cancelled as taken over, and the second run is renewed and completes the job, counted once.
+    [TimedTheory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Renewal_TheGroupClaimsTheJobAgainWhileItsLostRunStillRuns_CancelsTheLostRunAndTheNewOneCompletes(bool useDispatcher)
+    {
+        // Arrange — from the take-back until the second run is registered, the job's renewals fail (reporting nothing),
+        // those already sent included (their results are held too), so the first run is found lost only by a renewal
+        // sent for both runs, never by one still holding it alone.
+        var signal = new TakenOverSignal();
+        var gate = new RenewalGate();
+        Guid jobId;
+        await using (var server = await StartAsync(signal, useDispatcher, gate.Install))
+        {
+            try
+            {
+                var publisher = server.CreatePublisher();
+                jobId = await publisher.Enqueue(new TakenOverRequest { Label = "reclaimed" });
+                await publisher.SaveChangesAsync(Ct);
+                (await signal.Running.WaitAsync(TimeSpan.FromSeconds(5), Ct)).ShouldBeTrue("the first run never started");
+
+                // Act
+                gate.Close(jobId);
+                await TakeBackAsync(server, jobId);
+                (await signal.Running.WaitAsync(TimeSpan.FromSeconds(5), Ct)).ShouldBeTrue("the group never claimed the job again");
+                gate.OpenFor((await server.GetJob(jobId)).RunId.ShouldNotBeNull());
+
+                // Assert: the lost run is cancelled while the second one still runs.
+                (await signal.Cancelled.WaitAsync(TimeSpan.FromSeconds(5), Ct)).ShouldBeTrue("the lost run's handler was never cancelled");
+            }
+            finally
+            {
+                // Two: when the lost run was not cancelled both handlers still wait, and the host must still stop.
+                signal.CanFinish.Release(2);
+            }
+
+            await server.WaitForJobState(jobId, State.Completed);
+        }
+
+        // The host has stopped: both attempts have ended and the counter buffer is flushed.
+        signal.CancelledLabels.ShouldBe(["reclaimed"]);
+        await using var context = Fixture.CreateContext();
+        (await context.Set<Job>().AsNoTracking().Where(x => x.Id == jobId).Select(x => x.CurrentState).SingleAsync(Ct)).ShouldBe(State.Completed);
+        (await context.Set<ErrorOccurrence>().AsNoTracking().Where(x => x.JobId == jobId).CountAsync(Ct)).ShouldBe(0);
+        var succeeded = await context.Set<Counter>()
+            .AsNoTracking()
+            .Where(x => x.Key == OutcomeStatKeys.Succeeded)
+            .SumAsync(x => (long)x.Value, Ct);
+        succeeded += await context.Set<Statistic>()
+            .AsNoTracking()
+            .Where(x => x.Key == OutcomeStatKeys.Succeeded)
+            .SumAsync(x => x.Value, Ct);
+        succeeded.ShouldBe(1);
     }
 
     // A handler that never looks at its token runs to its end; its return then sends nothing for the job, not even a
@@ -392,6 +452,22 @@ public abstract class TakenOverHandlerIntegrationTestsBase : IntegrationTestBase
         return new TakenOverRow(await server.GetJob(jobId), await EventsAsync(server.CreateContext(), jobId));
     }
 
+    // What StaleJobRecovery leaves on a job it takes back: Enqueued, run id, worker and keep-alive cleared, so a claim
+    // (here the same group's) can take it again.
+    private static async Task TakeBackAsync(WarpTestServer server, Guid jobId)
+    {
+        await using var context = server.CreateContext();
+        await context.Set<Job>()
+            .Where(x => x.Id == jobId)
+            .ExecuteUpdateAsync(
+                x => x
+                    .SetProperty(p => p.CurrentState, State.Enqueued)
+                    .SetProperty(p => p.RunId, (Guid?)null)
+                    .SetProperty(p => p.CurrentWorkerId, (Guid?)null)
+                    .SetProperty(p => p.LastKeepAlive, (DateTime?)null),
+                Ct);
+    }
+
     // The job's log events other than the "Processing" row, which the monitor writes whenever its tick comes round.
     private static async Task<List<string>> EventsAsync(TestContext context, Guid jobId)
     {
@@ -407,8 +483,8 @@ public abstract class TakenOverHandlerIntegrationTestsBase : IntegrationTestBase
         }
     }
 
-    // The monitor's save of log rows it had taken before it found the takeover: the tick that cancels the handler still
-    // saves them after the cancel (a lost run's taken rows are saved, rule 6.14), so it can follow the mark. It inserts
+    // The monitor's save of log rows it had taken from the group's other job, or from this one before a tick it was
+    // found taken over in (that tick drops this run's rows, rule 6.14): it can follow the mark. It inserts
     // log rows and nothing else; any write of the attempt's end touches the job row in the same command (the single
     // worker's finalizing save) or reads it (dispatcher mode, after a refused completion), and is still caught.
     private static bool IsMonitorLogSave(RecordedStatement statement) =>
@@ -492,4 +568,114 @@ public abstract class TakenOverHandlerIntegrationTestsBase : IntegrationTestBase
     }
 
     private sealed record TakenOverRow(Job Job, List<string> Events);
+
+    // Once closed for a job, fails every keep-alive renewal that sends it, until one also sends the run it was opened for.
+    // Installed on the provider's queries (forwarding everything else), not as an EF interceptor: an interceptor is part
+    // of the context's options, so each host would add an EF internal service provider to the process's cached count.
+    internal sealed class RenewalGate
+    {
+        private readonly Lock _lock = new();
+        private Guid? _jobId;
+        private Guid? _openFor;
+
+        public void Close(Guid jobId)
+        {
+            lock (_lock)
+            {
+                _jobId = jobId;
+            }
+        }
+
+        public void OpenFor(Guid runId)
+        {
+            lock (_lock)
+            {
+                _openFor = runId;
+            }
+        }
+
+        public void Install(IServiceCollection services)
+        {
+            var queries = services.Last(x => x.ServiceType == typeof(IWarpSqlQueries<TestContext>));
+            services.Remove(queries);
+            services.Add(new ServiceDescriptor(
+                typeof(IWarpSqlQueries<TestContext>),
+                x => RenewalGateProxy.Wrap((IWarpSqlQueries<TestContext>)Resolve(queries, x), this),
+                queries.Lifetime));
+        }
+
+        public bool Refuses(IReadOnlyList<JobRunOwner> runs)
+        {
+            lock (_lock)
+            {
+                return _jobId is { } jobId
+                    && runs.Any(x => x.JobId == jobId)
+                    && !(_openFor is { } runId && runs.Any(x => x.RunId == runId));
+            }
+        }
+
+        private static object Resolve(ServiceDescriptor descriptor, IServiceProvider services) =>
+            descriptor.ImplementationInstance
+                ?? descriptor.ImplementationFactory?.Invoke(services)
+                ?? ActivatorUtilities.CreateInstance(services, descriptor.ImplementationType!);
+    }
+
+    // Forwards every query to the provider's, failing the renewals the gate refuses. Not sealed: DispatchProxy.Create
+    // derives from it.
+    internal class RenewalGateProxy : DispatchProxy
+    {
+        private IWarpSqlQueries<TestContext> _target = null!;
+        private RenewalGate _gate = null!;
+
+        public static IWarpSqlQueries<TestContext> Wrap(IWarpSqlQueries<TestContext> target, RenewalGate gate)
+        {
+            var proxy = Create<IWarpSqlQueries<TestContext>, RenewalGateProxy>();
+            var self = (RenewalGateProxy)(object)proxy;
+            self._target = target;
+            self._gate = gate;
+
+            return proxy;
+        }
+
+        protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
+        {
+            ArgumentNullException.ThrowIfNull(targetMethod);
+            if (string.Equals(targetMethod.Name, nameof(IWarpSqlQueries<TestContext>.RenewRunningJobsAndReportAsync), StringComparison.Ordinal)
+                && args?[1] is IReadOnlyList<JobRunOwner> runs)
+            {
+                return _gate.Refuses(runs) ? Task.FromException<RunningJobRenewal>(Held()) : GatedAsync((Task<RunningJobRenewal>)Forward(targetMethod, args)!, runs);
+            }
+
+            return Forward(targetMethod, args);
+        }
+
+        private static InvalidOperationException Held() => new("Injected failure: the job's renewal is held until its second run is registered");
+
+        // A renewal let through before the gate closed can still run its statement after the take-back (on a server
+        // database it may wait behind the take-back's row lock) and find the first run lost while it is the job's only
+        // watch. Its result is held too, so only a renewal sent for the second run reports anything about the job.
+        private async Task<RunningJobRenewal> GatedAsync(Task<RunningJobRenewal> renewal, IReadOnlyList<JobRunOwner> runs)
+        {
+            var result = await renewal;
+            if (_gate.Refuses(runs))
+            {
+                throw Held();
+            }
+
+            return result;
+        }
+
+        private object? Forward(MethodInfo targetMethod, object?[]? args)
+        {
+            try
+            {
+                return targetMethod.Invoke(_target, args);
+            }
+            catch (TargetInvocationException ex) when (ex.InnerException != null)
+            {
+                ExceptionDispatchInfo.Capture(ex.InnerException).Throw();
+                throw;
+            }
+        }
+    }
 }

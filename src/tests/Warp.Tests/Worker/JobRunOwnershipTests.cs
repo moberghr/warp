@@ -247,8 +247,42 @@ public abstract class JobRunOwnershipTestsBase : IAsyncLifetime
         // Assert — the taken-over row keeps the new claim's stamps.
         renewal.Cancellations.ShouldBe([new RunningJobCancellation(stillOurs.JobId, CancellationMode.GracefulFail)]);
         renewal.NotRenewed.ShouldNotBeNull().ShouldBe([takenOver.JobId, finished.JobId], ignoreOrder: true);
+        renewal.NotRenewedRuns.ShouldNotBeNull().ShouldBe([takenOver, finished], ignoreOrder: true);
         (await ReadAsync(stillOurs.JobId)).LastKeepAlive.ShouldBe(now);
         (await ReadAsync(takenOver.JobId)).LastKeepAlive.ShouldBe(ClaimedAgainAt);
+    }
+
+    // The same group claimed the job again after StaleJobRecovery took it back, while the earlier run's handler still
+    // ran: both runs are in one renewal, under one job id. Only the run that no longer holds the row is named, and the
+    // newer run is renewed (and asked to cancel, as its row says).
+    [TimedFact]
+    public async Task RenewRunningJobsAndReportAsync_TwoRunsOfOneJob_NamesOnlyTheRunThatNoLongerHoldsTheRow()
+    {
+        // Arrange
+        var ct = Xunit.TestContext.Current.CancellationToken;
+        var older = await ClaimAsync();
+        var newerRunId = await NewRunAsync(older.JobId);
+        await StampAsync(older.JobId, older.WorkerId, ClaimedAgainAt);
+        await RequestCancellationAsync(older.JobId, CancellationMode.Graceful);
+        var newer = older with { RunId = newerRunId, ClaimedBy = older.WorkerId, ClaimedKeepAlive = ClaimedAgainAt };
+        var now = ClaimedAgainAt.AddMinutes(1);
+
+        // Act
+        RunningJobRenewal renewal;
+        await using (var context = _fixture.CreateContext())
+        {
+            renewal = await TestTasks.QueriesFor(context).RenewRunningJobsAndReportAsync(context, [older, newer], now, ct);
+        }
+
+        // Assert
+        renewal.NotRenewedRuns.ShouldNotBeNull().ShouldBe([older]);
+
+        // Job level: a job one of whose runs was renewed is not named.
+        renewal.NotRenewed.ShouldNotBeNull().ShouldBeEmpty();
+        renewal.Cancellations.ShouldBe([new RunningJobCancellation(older.JobId, CancellationMode.Graceful)]);
+        var row = await ReadAsync(older.JobId);
+        row.LastKeepAlive.ShouldBe(now);
+        row.RunId.ShouldBe(newerRunId);
     }
 
     [TimedFact]
@@ -270,6 +304,7 @@ public abstract class JobRunOwnershipTestsBase : IAsyncLifetime
         // Assert
         renewal.Cancellations.ShouldBeEmpty();
         renewal.NotRenewed.ShouldNotBeNull().ShouldBeEmpty();
+        renewal.NotRenewedRuns.ShouldNotBeNull().ShouldBeEmpty();
     }
 
     [TimedFact]

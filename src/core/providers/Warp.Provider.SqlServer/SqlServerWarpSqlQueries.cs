@@ -210,7 +210,7 @@ internal sealed class SqlServerWarpSqlQueries<TContext> : IWarpSqlQueries<TConte
             UPDATE t
             SET [{_n.LastKeepAlive}] = @now,
                 [{_n.CurrentWorkerId}] = beat.w
-            OUTPUT INSERTED.[{_n.Id}] AS [Id], INSERTED.[{_n.CancellationMode}] AS [Mode]
+            OUTPUT INSERTED.[{_n.Id}] AS [Id], INSERTED.[{_n.CancellationMode}] AS [Mode], INSERTED.[{_n.RunId}] AS [Run]
             FROM OPENJSON(@beats) WITH (i uniqueidentifier, w uniqueidentifier, b uniqueidentifier, a datetime2, r uniqueidentifier) AS beat
             INNER LOOP JOIN {table} AS t WITH (ROWLOCK) ON t.[{_n.Id}] = beat.i
             WHERE t.[{_n.CurrentState}] = {(int)State.Processing}
@@ -728,8 +728,10 @@ internal sealed class SqlServerWarpSqlQueries<TContext> : IWarpSqlQueries<TConte
                 new SqlParameter("@now", SqlDbType.DateTime2) { Value = now })
             .ToListAsync(ct);
 
-        // The statement returns every row it renewed, whatever its mode: the jobs it did not return are no longer
-        // the run's (rule 6.14), read from the same statement.
+        // The statement returns every row it renewed, with its run id, whatever its mode: the runs it did not return
+        // no longer hold their row (rule 6.14), read from the same statement. By run, as two runs of one job can be sent.
+        // NotRenewed keeps its job-level meaning: a job none of whose runs was renewed.
+        var renewedRuns = renewed.Select(x => (x.Id, x.Run)).ToHashSet();
         var renewedIds = renewed.Select(x => x.Id).ToHashSet();
 
         return new RunningJobRenewal(
@@ -738,7 +740,10 @@ internal sealed class SqlServerWarpSqlQueries<TContext> : IWarpSqlQueries<TConte
                     .Where(x => x.Mode != (int)CancellationMode.None)
                     .Select(x => new RunningJobCancellation(x.Id, (CancellationMode)x.Mode)),
             ],
-            [.. runs.Where(x => !renewedIds.Contains(x.JobId)).Select(x => x.JobId)]);
+            [.. runs.Where(x => !renewedIds.Contains(x.JobId)).Select(x => x.JobId)])
+        {
+            NotRenewedRuns = [.. runs.Where(x => !renewedRuns.Contains((x.JobId, x.RunId)))],
+        };
     }
 
     // One row of the keep-alive statement's result.
@@ -747,6 +752,8 @@ internal sealed class SqlServerWarpSqlQueries<TContext> : IWarpSqlQueries<TConte
         public Guid Id { get; set; }
 
         public int Mode { get; set; }
+
+        public Guid? Run { get; set; }
     }
 
     private static void AddJson(System.Data.Common.DbCommand cmd, string name, string json)
