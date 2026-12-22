@@ -105,6 +105,8 @@ On PostgreSQL with a connection string, Warp's own work opens on a pool of its o
 
 `SELECT application_name, count(*) FROM pg_stat_activity WHERE datname = current_database() GROUP BY 1` shows Warp's own traffic under the `:warp-server` suffix.
 
+On SQL Server, Warp's own contexts open on your DbContext's connection string with `Pool Blocking Period=NeverBlock` added, unless your string sets that keyword itself: with SqlClient's default, a failed open makes every open fail at once for at least five seconds, also after the database is back, and Warp's retried writes (a job's completion among them) would fail with it. The changed string is a pool of its own beside your DbContext's.
+
 ### The lock sessions use a separate Npgsql pool
 
 On PostgreSQL, Warp gives the advisory-lock providers your DbContext's connection string with `Application Name` suffixed `:warp-locks`. That value is part of Npgsql's pool key, so the lock sessions live in their own client-side pool. Nothing about locking changes — advisory locks are database-scoped, so mutual exclusion is unaffected — but two things follow that matter operationally.

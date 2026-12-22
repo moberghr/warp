@@ -1,3 +1,5 @@
+using System.Data.Common;
+using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.Extensions.DependencyInjection;
@@ -19,6 +21,9 @@ namespace Warp.Provider.SqlServer;
 /// </summary>
 public static class SqlServerServiceConfiguration
 {
+    private const string PoolBlockingPeriodKeyword = "Pool Blocking Period";
+    private const string PoolBlockingPeriodSynonym = "PoolBlockingPeriod";
+
     public static IWarpBuilder<TContext> UseSqlServer<TContext>(this IWarpBuilder<TContext> builder)
         where TContext : DbContext
     {
@@ -58,6 +63,30 @@ public static class SqlServerServiceConfiguration
         return builder;
     }
 
+    /// <summary>
+    /// The connection string Warp's own contexts open on: the DbContext's, with <c>Pool Blocking Period</c> set to
+    /// <c>NeverBlock</c> unless the application's string sets that keyword itself. With SqlClient's default (outside
+    /// Azure SQL), an open that failed puts the pool in a blocking period (five seconds, doubling on each further
+    /// failure up to a minute) in which every open fails from cache with the same error, the database back or not; a job's finalizing write retried in that window fails each time,
+    /// and the job is left <c>Processing</c> for stale recovery and runs again. Warp's writes retry a transient
+    /// failure themselves (<c>FinalizingWriteRetry</c>), so each attempt should reach the database. Like the
+    /// PostgreSQL server pool (rule 6.22), a different string is a pool of its own, apart from the application's.
+    /// </summary>
+    internal static string BuildServerConnectionString(string connectionString)
+    {
+        // SqlConnectionStringBuilder reports every keyword it knows as present, so read what the string itself says.
+        var given = new DbConnectionStringBuilder { ConnectionString = connectionString };
+        if (given.ContainsKey(PoolBlockingPeriodKeyword) || given.ContainsKey(PoolBlockingPeriodSynonym))
+        {
+            return connectionString;
+        }
+
+        return new SqlConnectionStringBuilder(connectionString)
+        {
+            PoolBlockingPeriod = PoolBlockingPeriod.NeverBlock,
+        }.ConnectionString;
+    }
+
     // Read from the connection AddWarp stores, never by rebuilding TContext's options (#322).
     internal static string ResolveConnectionString<TContext>(IServiceProvider sp)
         where TContext : DbContext
@@ -86,7 +115,8 @@ internal sealed class SqlServerServerContextConfigurator<TContext> : IWarpServer
     {
         lock (_resolveLock)
         {
-            _connectionString ??= SqlServerServiceConfiguration.ResolveConnectionString<TContext>(applicationServices);
+            _connectionString ??= SqlServerServiceConfiguration.BuildServerConnectionString(
+                SqlServerServiceConfiguration.ResolveConnectionString<TContext>(applicationServices));
         }
 
 #if NET11_0_OR_GREATER
