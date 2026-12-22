@@ -508,4 +508,12 @@ describe('recurring detail', () => {
 
     expect(await screen.findByText('Unable to load recurring job')).toBeTruthy();
   });
+
+  // atob skips whitespace, so a whitespace-only segment decodes to an empty name: the page fetched nothing and
+  // stayed on its loading state for good.
+  it('a whitespace-only segment shows the not-found state', async () => {
+    renderAt('/recurring/%20%20%20%20');
+
+    expect(await screen.findByText('Unable to load recurring job')).toBeTruthy();
+  });
 });

@@ -1,5 +1,5 @@
 import { describe, it, expect, afterEach } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { render, screen, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter, Routes, Route } from 'react-router-dom';
 import type { AxiosAdapter, AxiosResponse } from 'axios';
@@ -48,6 +48,16 @@ describe('job detail progress', () => {
     const bar = label.parentElement!.querySelector('div')!;
     expect(bar.querySelector('[data-segment="completed"]')).not.toBeNull();
     expect(bar.querySelector('[data-segment="deleted"]')).not.toBeNull();
+  });
+
+  // An empty answer is the endpoint's "no child jobs" (cleanup removed the last ones after the detail was read): the
+  // card must follow it, not fall back to the detail's older counts while the table below shows none.
+  it('drops the progress card when the counts answer that no children are left', async () => {
+    const id = data.IDS.batch1;
+    renderWithChildCounts(`/batches/detail/${id}`, id, {});
+
+    await screen.findByText('History');
+    await waitFor(() => expect(screen.queryByText('Progress')).toBeNull(), { timeout: 4000 });
   });
 
   it('counts a deleted message child as done beside a running one', async () => {

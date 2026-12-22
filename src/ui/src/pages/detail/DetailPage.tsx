@@ -311,7 +311,8 @@ export default function DetailPage() {
   const { id } = useParams<{ id: string }>();
   const [job, setJob] = useState<UnifiedJobDetailModel | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [jobCounts, setJobCounts] = useState<Record<string, number>>({});
+  // Null until the child counts' first answer: an empty answer ({} — no children left) is zero children, not "not loaded".
+  const [jobCounts, setJobCounts] = useState<Record<string, number> | null>(null);
   const [pending, setPending] = useState<DetailPendingAction | null>(null);
 
   useEffect(() => {
@@ -345,11 +346,10 @@ export default function DetailPage() {
   // Batch/message progress. Once the child counts have loaded they are the only source: the endpoint lists only the
   // states that have children, so a missing state is 0, not the detail's own (separately read) count, which mixed
   // two reads into a done count above the total.
-  const fromCounts = Object.keys(jobCounts).length > 0;
-  const totalJobs = fromCounts ? Object.values(jobCounts).reduce((a, b) => a + b, 0) : job.totalJobs;
-  const completedJobs = fromCounts ? (jobCounts['completed'] ?? 0) : job.completedJobs;
-  const failedJobs = fromCounts ? (jobCounts['failed'] ?? 0) : job.failedJobs;
-  const deletedJobs = fromCounts ? (jobCounts['deleted'] ?? 0) : job.deletedJobs;
+  const totalJobs = jobCounts ? Object.values(jobCounts).reduce((a, b) => a + b, 0) : job.totalJobs;
+  const completedJobs = jobCounts ? (jobCounts['completed'] ?? 0) : job.completedJobs;
+  const failedJobs = jobCounts ? (jobCounts['failed'] ?? 0) : job.failedJobs;
+  const deletedJobs = jobCounts ? (jobCounts['deleted'] ?? 0) : job.deletedJobs;
   const { done, pct, completedPct, failedPct, deletedPct } = childProgress(totalJobs, completedJobs, failedJobs, deletedJobs);
 
   // Is this a container (batch/message) with child jobs?
