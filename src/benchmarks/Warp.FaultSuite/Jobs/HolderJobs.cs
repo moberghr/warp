@@ -63,7 +63,14 @@ internal static class Holding
     {
         var attemptId = Guid.NewGuid();
         await effects.RecordStartAsync(context.JobId, attemptId, kind);
-        await gate.WaitAsync(cancellationToken);
-        await effects.RecordFinishAsync(attemptId);
+        try
+        {
+            await gate.WaitAsync(cancellationToken);
+        }
+        finally
+        {
+            // The attempt ends however the handler does: a run taken over is cancelled through its token.
+            await effects.RecordFinishAsync(attemptId);
+        }
     }
 }
