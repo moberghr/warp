@@ -51,10 +51,26 @@ public sealed class BridgeKillScenario : IScenario
         await using (var lockTable = lockConnection.CreateCommand())
         {
             lockTable.Transaction = lockTransaction;
+            // On SQL Server a statement that reads the table, empty or not, takes the hinted lock; TOP 0 would not.
             lockTable.CommandText = sqlServer
-                ? $"SELECT TOP 0 1 FROM {inbox} WITH (TABLOCKX, HOLDLOCK)"
+                ? $"SELECT count(*) FROM {inbox} WITH (TABLOCKX, HOLDLOCK)"
                 : $"LOCK TABLE {inbox} IN EXCLUSIVE MODE";
             await lockTable.ExecuteNonQueryAsync();
+        }
+
+        if (sqlServer)
+        {
+            await using var lockCheck = lockConnection.CreateCommand();
+            lockCheck.Transaction = lockTransaction;
+            lockCheck.CommandText = $"""
+                SELECT count(*) FROM sys.dm_tran_locks
+                WHERE request_session_id = @@SPID AND resource_type = 'OBJECT' AND request_mode = 'X'
+                  AND request_status = 'GRANT' AND resource_associated_entity_id = OBJECT_ID('{inbox}')
+                """;
+            if (Convert.ToInt32(await lockCheck.ExecuteScalarAsync(), System.Globalization.CultureInfo.InvariantCulture) != 1)
+            {
+                throw new InvalidOperationException($"The exclusive lock on {inbox} was not granted.");
+            }
         }
 
         trial.Note("inbox table locked");
@@ -133,12 +149,12 @@ public sealed class BridgeKillScenario : IScenario
             AfterStop: () => OneJobPerMessageAsync(trial, sent, drained, leftInFlight + leftVisible, deadAt));
     }
 
-    // On SQL Server any lock request waiting in this database: nothing else waits while the inbox is held.
+    // A lock request waiting on the inbox table itself.
     private static Task<bool> WaitingOnAsync(Trial trial, string table) =>
         trial.QueryAsync(async context => await context.Database
             .SqlQueryRaw<int>(
                 SuiteProvider.Of(trial.ConnectionString) == SuiteProviderKind.SqlServer
-                    ? "SELECT count(*) AS [Value] FROM sys.dm_tran_locks WHERE request_status = 'WAIT' AND resource_database_id = DB_ID() AND {0} IS NOT NULL"
+                    ? "SELECT count(*) AS [Value] FROM sys.dm_tran_locks WHERE request_status = 'WAIT' AND resource_database_id = DB_ID() AND resource_type = 'OBJECT' AND resource_associated_entity_id = OBJECT_ID({0})"
                     : "SELECT count(*)::int AS \"Value\" FROM pg_locks WHERE NOT granted AND relation = to_regclass({0})",
                 table)
             .SingleAsync() > 0);
