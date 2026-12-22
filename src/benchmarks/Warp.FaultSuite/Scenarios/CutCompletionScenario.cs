@@ -61,7 +61,8 @@ public sealed class CutCompletionScenario(bool dispatcher = true) : IScenario
         trial.SetRelay(w1, RelayMode.Pass);
 
         var stuck = await trial.QuiesceAsync(TimeSpan.FromSeconds(60));
-        var dropped = trial.CountLogLines(w1, "Dropping poison completion");
+        // A range whose retries ran out is left to recovery with one line; an entry dropped after a split, with another.
+        var dropped = trial.CountLogLines(w1, "Dropping poison completion") + trial.CountLogLines(w1, "Could not write the completions");
         var failedWrites = dispatcher
             ? trial.CountLogLines(w1, "Completion flush hit a transient failure") + dropped
             : trial.CountLogLines(w1, "Failed executing DbCommand", "UPDATE warp.job SET");

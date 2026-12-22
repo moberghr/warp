@@ -103,6 +103,13 @@ internal sealed class RunningJobMonitor
         /// <see cref="RequestedCancellation"/> is, which stays <c>None</c>.
         /// </summary>
         bool TakenOver { get; }
+
+        /// <summary>
+        /// The newest keep-alive this run knows the job's row holds: the claim's, then each renewal of it this monitor
+        /// sent and the database accepted. A renewal that failed leaves it as it was. The worker reads it when it lets go
+        /// of the job, to know how long its finalizing write may still be retried (<c>FinalizingWriteRetry.RetryUntil</c>).
+        /// </summary>
+        DateTime? LastKeepAlive { get; }
     }
 
     /// <summary>How often the loop of a monitor built with <paramref name="configuration"/> ticks while it runs.</summary>
@@ -138,9 +145,23 @@ internal sealed class RunningJobMonitor
         JobProgressCollector progress,
         DeferredJobLog processingLog,
         CancellationTokenSource jobCts,
+        CancellationToken stoppingToken) =>
+        Register(run, logs, progress, processingLog, jobCts, null, stoppingToken);
+
+    /// <summary>
+    /// Starts watching a job whose row holds <paramref name="keepAlive"/> when its run starts: a newer keep-alive than
+    /// its claim wrote (<see cref="JobRunOwner.ClaimedKeepAlive"/>, used when it is null).
+    /// </summary>
+    public IWatchedJob Register(
+        JobRunOwner run,
+        JobLogCollector logs,
+        JobProgressCollector progress,
+        DeferredJobLog processingLog,
+        CancellationTokenSource jobCts,
+        DateTime? keepAlive,
         CancellationToken stoppingToken)
     {
-        var entry = new Entry(this, run, logs, progress, processingLog, jobCts, _timeProvider.GetTimestamp(), stoppingToken);
+        var entry = new Entry(this, run, logs, progress, processingLog, jobCts, _timeProvider.GetTimestamp(), keepAlive ?? run.ClaimedKeepAlive, stoppingToken);
         Interlocked.Increment(ref _running);
         lock (_gate)
         {
@@ -278,7 +299,9 @@ internal sealed class RunningJobMonitor
             var context = scope.ServiceProvider.GetRequiredService<IWarpServerContext>().Context;
             if (renew)
             {
-                renewal = await RenewAsync(context, watched).ConfigureAwait(false);
+                var renewedAt = _timeProvider.GetUtcNow().UtcDateTime;
+                renewal = await RenewAsync(context, watched, renewedAt).ConfigureAwait(false);
+                Renewed(renewal, watched, renewedAt);
                 if (renewal?.NotRenewed is { Count: > 0 } notRenewed)
                 {
                     CancelTakenOver(watched.FindAll(x => notRenewed.Contains(x.JobId)));
@@ -337,12 +360,30 @@ internal sealed class RunningJobMonitor
         }
     }
 
+    // The keep-alive each entry the renewal renewed now holds. A provider that does not name the jobs it left alone
+    // (NotRenewed null) is read as having renewed every one: a job taken over meanwhile has its later writes refused by
+    // the run id, so this only lets its worker retry a little longer.
+    private static void Renewed(RunningJobRenewal? renewal, List<Entry> watched, DateTime renewedAt)
+    {
+        if (renewal is null)
+        {
+            return;
+        }
+
+        foreach (var entry in watched)
+        {
+            if (renewal.NotRenewed?.Contains(entry.JobId) != true)
+            {
+                entry.KeepAliveRenewed(renewedAt);
+            }
+        }
+    }
+
     // Null when the renewal failed: a renewal that did not run reports nothing, never a job as not renewed.
-    private async Task<RunningJobRenewal?> RenewAsync(DbContext context, List<Entry> watched)
+    private async Task<RunningJobRenewal?> RenewAsync(DbContext context, List<Entry> watched, DateTime now)
     {
         // In id order, as the completion writes them, so the two never lock rows the opposite way round.
         var ordered = watched.OrderBy(x => x.JobId).ToArray();
-        var now = _timeProvider.GetUtcNow().UtcDateTime;
         try
         {
             return await _renew(context, [.. ordered.Select(x => x.Run)], now, CancellationToken.None).ConfigureAwait(false);
@@ -459,6 +500,7 @@ internal sealed class RunningJobMonitor
         private bool _disposed;
         private int _requestedCancellation;
         private bool _takenOver;
+        private long _lastKeepAlive;
 
         public Entry(
             RunningJobMonitor owner,
@@ -468,9 +510,11 @@ internal sealed class RunningJobMonitor
             DeferredJobLog processingLog,
             CancellationTokenSource jobCts,
             long startedAt,
+            DateTime? keepAlive,
             CancellationToken stoppingToken)
         {
             _owner = owner;
+            _lastKeepAlive = keepAlive?.Ticks ?? 0;
             Run = run;
             Logs = logs;
             Progress = progress;
@@ -497,6 +541,15 @@ internal sealed class RunningJobMonitor
         public CancellationMode RequestedCancellation => (CancellationMode)Volatile.Read(ref _requestedCancellation);
 
         public bool TakenOver => Volatile.Read(ref _takenOver);
+
+        public DateTime? LastKeepAlive => Interlocked.Read(ref _lastKeepAlive) is var ticks and > 0
+            ? new DateTime(ticks, DateTimeKind.Utc)
+            : null;
+
+        // Written by the monitor's loop, one renewal after another, and read by the worker when it lets go: the latest
+        // renewal the database accepted, which is what the row holds, also when a correction of the database clock made it
+        // earlier than the one before. Never the largest: that one could outlast the row's lease.
+        public void KeepAliveRenewed(DateTime renewedAt) => Interlocked.Exchange(ref _lastKeepAlive, renewedAt.Ticks);
 
         public bool IsReleased
         {

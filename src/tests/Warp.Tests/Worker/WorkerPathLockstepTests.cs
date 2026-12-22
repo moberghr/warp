@@ -1,5 +1,6 @@
 using System.Data.Common;
 using System.Globalization;
+using System.Reflection;
 using System.Text.RegularExpressions;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
@@ -7,6 +8,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Shouldly;
 using Warp.Core.Data.Entities;
+using Warp.Core.Data.Queries;
 using Warp.Core.Entities;
 using Warp.Core.Enums;
 using Warp.Core.Handlers;
@@ -66,6 +68,7 @@ public abstract partial class WorkerPathLockstepTestsBase : IntegrationTestBase
         TakenOverThenHostStopped = 25,
         TakenOverThenCompleted = 26,
         TakenOverThenThrew = 27,
+        CompletedAfterAnOutageLongerThanThreeRetries = 28,
     }
 
     // The request changing a SECOND time before the completion is saved (rule 8.5: a delete over a cancel makes
@@ -108,6 +111,7 @@ public abstract partial class WorkerPathLockstepTestsBase : IntegrationTestBase
     [InlineData(Scenario.TakenOverThenHostStopped)]
     [InlineData(Scenario.TakenOverThenCompleted)]
     [InlineData(Scenario.TakenOverThenThrew)]
+    [InlineData(Scenario.CompletedAfterAnOutageLongerThanThreeRetries)]
     public async Task FinalizedRow_IsTheSameInSingleWorkerAndDispatcherMode(Scenario scenario)
     {
         // On SQLite the single worker reads the mode inside its finalizing transaction, which holds the one write
@@ -228,6 +232,14 @@ public abstract partial class WorkerPathLockstepTestsBase : IntegrationTestBase
                 counted.ShouldNotContain(x => x.StartsWith("counter stats:failed", StringComparison.Ordinal));
                 break;
 
+            case Scenario.CompletedAfterAnOutageLongerThanThreeRetries:
+                // The completion write fails more times than the three retries every write gets, while the job's lease
+                // holds: both modes keep retrying and the job ends Completed, counted once, never left for recovery.
+                single[nameof(Job.CurrentState)].ShouldBe(nameof(State.Completed));
+                single["counter stats:succeeded"].ShouldBe("1");
+                counted.ShouldNotContain(x => x.StartsWith("counter stats:failed", StringComparison.Ordinal));
+                break;
+
             case Scenario.TakenOverWhileRunning:
             case Scenario.TakenOverThenHostStopped:
             case Scenario.TakenOverThenCompleted:
@@ -263,6 +275,7 @@ public abstract partial class WorkerPathLockstepTestsBase : IntegrationTestBase
         var barrier = new BarrierSignal();
         var deleteAfterRead = new DeleteAfterTheModeRead(Fixture);
         var writeFailsOnce = new CompletionWriteFailsOnce();
+        var outage = new CompletionWriteFailsOnce(OutageFailures);
         WarpTestServer? stopped = null;
 
         // The host is stopped before anything is read: a graceful stop flushes the in-memory counter
@@ -302,6 +315,18 @@ public abstract partial class WorkerPathLockstepTestsBase : IntegrationTestBase
                     services.AddServerContextInterceptor(writeFailsOnce);
                 }
 
+                if (scenario == Scenario.CompletedAfterAnOutageLongerThanThreeRetries)
+                {
+                    // The single worker's write is an EF save, the dispatcher's the provider's completion statement.
+                    services.AddServerContextInterceptor(outage);
+                    var queries = services.Last(x => x.ServiceType == typeof(IWarpSqlQueries<TestContext>));
+                    services.Remove(queries);
+                    services.Add(new ServiceDescriptor(
+                        typeof(IWarpSqlQueries<TestContext>),
+                        x => CompletionStatementFails.Wrap((IWarpSqlQueries<TestContext>)Resolve(queries, x), outage.Fail),
+                        queries.Lifetime));
+                }
+
                 if (scenario == Scenario.TakenOverThenHostStopped)
                 {
                     // The stop gives up on the held handler: by then every worker's token has fired.
@@ -319,6 +344,11 @@ public abstract partial class WorkerPathLockstepTestsBase : IntegrationTestBase
             // still take the early exit, in both modes.
             barrier.CanFinish.Release();
             (await stopped.WaitForWorkToEndAsync(TimeSpan.FromSeconds(5))).ShouldBeTrue("the held worker did not finish");
+        }
+
+        if (scenario == Scenario.CompletedAfterAnOutageLongerThanThreeRetries)
+        {
+            outage.Failures.ShouldBe(OutageFailures, "the completion write did not fail as often as the outage lasts");
         }
 
         if (scenario == Scenario.CompletedAfterATransientWriteFailure && !useDispatcher)
@@ -403,6 +433,7 @@ public abstract partial class WorkerPathLockstepTestsBase : IntegrationTestBase
                 break;
 
             case Scenario.CompletedAfterATransientWriteFailure:
+            case Scenario.CompletedAfterAnOutageLongerThanThreeRetries:
                 // Waits for the job to come to rest either way, so a Failed ending shows as a difference.
                 jobId = await publisher.Enqueue(new UnitRequest());
                 await publisher.SaveChangesAsync(ct);
@@ -704,27 +735,92 @@ public abstract partial class WorkerPathLockstepTestsBase : IntegrationTestBase
             : text;
     }
 
-    // Fails, once, the save that writes a job Completed, as EF reports a transient provider error (a dropped
-    // connection, a command timeout). Only the single worker's finalization saves a Completed job through EF; the
-    // dispatcher's completion is a raw statement this never sees, and its retry of the same failure is
-    // CompletionBatchTests.FlushAsync_TransientDbExceptionOnTheFirstAttempt_CompletesEveryJob.
-    private sealed class CompletionWriteFailsOnce : SaveChangesInterceptor
-    {
-        private int _fired;
+    // The first and the three retries every finalizing write gets, and two more.
+    private const int OutageFailures = 6;
 
-        public bool Fired => Volatile.Read(ref _fired) == 1;
+    private static object Resolve(ServiceDescriptor descriptor, IServiceProvider services) =>
+        descriptor.ImplementationInstance
+            ?? descriptor.ImplementationFactory?.Invoke(services)
+            ?? ActivatorUtilities.CreateInstance(services, descriptor.ImplementationType!);
+
+    // Fails the first `failures` saves that write a job Completed (one by default), as EF reports a transient provider
+    // error (a dropped connection, a command timeout). Only the single worker's finalization saves a Completed job
+    // through EF; the dispatcher's completion is a raw statement this never sees (CompletionStatementFails fails that
+    // one), and its retry of a single failure is CompletionBatchTests.FlushAsync_TransientDbExceptionOnTheFirstAttempt_CompletesEveryJob.
+    private sealed class CompletionWriteFailsOnce(int failures = 1) : SaveChangesInterceptor
+    {
+        private int _failures;
+
+        public bool Fired => Failures > 0;
+
+        public int Failures => Volatile.Read(ref _failures);
 
         public override ValueTask<InterceptionResult<int>> SavingChangesAsync(DbContextEventData eventData, InterceptionResult<int> result, CancellationToken cancellationToken = default)
         {
             var completing = eventData.Context?.ChangeTracker
                 .Entries<Job>()
                 .Any(x => x.State == EntityState.Modified && x.Entity.CurrentState == State.Completed) == true;
-            if (completing && Interlocked.Exchange(ref _fired, 1) == 0)
+            if (completing)
+            {
+                Fail();
+            }
+
+            return base.SavingChangesAsync(eventData, result, cancellationToken);
+        }
+
+        // Throws while failures are left.
+        public void Fail()
+        {
+            if (Interlocked.Increment(ref _failures) <= failures)
             {
                 throw new DbUpdateException("Injected: the completion write failed", new InjectedTransientDbException());
             }
 
-            return base.SavingChangesAsync(eventData, result, cancellationToken);
+            Interlocked.Decrement(ref _failures);
+        }
+    }
+
+    // Forwards every query to the provider's, failing the dispatcher's completion statement as the outage asks. Not
+    // sealed: DispatchProxy.Create derives from it.
+    internal class CompletionStatementFails : DispatchProxy
+    {
+        private IWarpSqlQueries<TestContext> _target = null!;
+        private Action _fail = null!;
+
+        public static IWarpSqlQueries<TestContext> Wrap(IWarpSqlQueries<TestContext> target, Action fail)
+        {
+            var proxy = Create<IWarpSqlQueries<TestContext>, CompletionStatementFails>();
+            var self = (CompletionStatementFails)(object)proxy;
+            self._target = target;
+            self._fail = fail;
+
+            return proxy;
+        }
+
+        protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
+        {
+            ArgumentNullException.ThrowIfNull(targetMethod);
+            if (string.Equals(targetMethod.Name, nameof(IWarpSqlQueries<TestContext>.CompleteJobsAsync), StringComparison.Ordinal))
+            {
+                try
+                {
+                    _fail();
+                }
+                catch (DbUpdateException ex)
+                {
+                    return Task.FromException<IReadOnlyCollection<Guid>>(ex);
+                }
+            }
+
+            try
+            {
+                return targetMethod.Invoke(_target, args);
+            }
+            catch (TargetInvocationException ex) when (ex.InnerException != null)
+            {
+                System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(ex.InnerException).Throw();
+                throw;
+            }
         }
     }
 
