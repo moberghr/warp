@@ -45,16 +45,10 @@ public sealed class PrefetchStopScenario(int prefetch) : IScenario
         var (heldIds, readAt) = await PrefetchMeasures.WaitForFullAsync(trial, w1, Capacity);
         // w1's worker ids, read before its stop removes them: a job it claimed after the held set was read and still
         // held at its exit is the stop's too.
-        var w1Workers = (await trial.OwnersAsync())
-            .Where(x => string.Equals(x.Value, w1.Options.Name, StringComparison.Ordinal))
-            .Select(x => x.Key)
-            .ToHashSet();
+        var w1Owners = await trial.OwnerIdsAsync(w1);
         var stopAt = DateTime.UtcNow;
         var clean = await trial.StopAsync(w1);
-        var leftByStop = (await trial.ProcessingAsync())
-            .Where(x => x.Owner is { } owner && w1Workers.Contains(owner))
-            .Select(x => x.Id)
-            .ToHashSet();
+        var leftByStop = (await trial.HeldByIdsAsync(w1Owners)).ToHashSet();
         trial.Measure("stop took", DateTime.UtcNow - stopAt);
         trial.Measure("stopped cleanly", clean ? "yes" : "no");
 

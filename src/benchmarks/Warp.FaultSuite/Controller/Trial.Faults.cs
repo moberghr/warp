@@ -297,13 +297,15 @@ public sealed partial class Trial
             findings.Add(new LedgerViolation("F1", probe, $"the probe job did not run on {name} (attempts on pids: {string.Join(", ", ranOn)})"));
         }
 
+        // Read before the stop: a graceful stop deletes the worker rows that map a claim to this worker.
+        var owners = await OwnerIdsAsync(worker);
         var stopped = await StopAsync(worker);
         if (!stopped || worker.ExitCode != 0)
         {
             findings.Add(new LedgerViolation("F1", null, $"{name} did not stop clean on SIGTERM: {(stopped ? $"exit code {worker.ExitCode}" : "killed at the deadline or gone before")}"));
         }
 
-        var held = await HeldByAsync(worker);
+        var held = await HeldByIdsAsync(owners);
         if (held.Count > 0)
         {
             findings.Add(new LedgerViolation("F1", held[0], $"{name} stopped with {held.Count} jobs still claimed under its name"));

@@ -362,6 +362,24 @@ public sealed partial class Trial : IAsyncDisposable
     }
 
     /// <summary>
+    /// The worker and worker-group ids of the given worker's server. Read them before a graceful stop, which deletes
+    /// those rows: <see cref="HeldByIdsAsync"/> then finds what the stop left claimed under them.
+    /// </summary>
+    public async Task<IReadOnlySet<Guid>> OwnerIdsAsync(WorkerProcess worker) =>
+        (await OwnersAsync())
+            .Where(x => string.Equals(x.Value, worker.Options.Name, StringComparison.Ordinal))
+            .Select(x => x.Key)
+            .ToHashSet();
+
+    /// <summary>The Processing jobs stamped with one of the given owner ids.</summary>
+    public async Task<IReadOnlyList<Guid>> HeldByIdsAsync(IReadOnlySet<Guid> ownerIds) =>
+        [
+            .. (await ProcessingAsync())
+                .Where(x => x.Owner is { } owner && ownerIds.Contains(owner))
+                .Select(x => x.Id),
+        ];
+
+    /// <summary>
     /// Publishes <paramref name="perTick"/> jobs every <paramref name="tick"/> until cancelled: a steady stream of
     /// load beside a backlog. Each tick is one committed save, accepted as it commits; the journal gets one line for
     /// the whole stream, written here when it ends.
