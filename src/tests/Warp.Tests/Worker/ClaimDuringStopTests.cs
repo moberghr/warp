@@ -126,6 +126,34 @@ public abstract class ClaimDuringStopTestsBase : IAsyncLifetime
     }
 
     [TimedFact]
+    public async Task ExecuteAsync_StoppedAfterAnOlderServerClaimedTheJobWithItsRunId_LeavesItToThatServer()
+    {
+        // A server from before the run id, in a rolling deploy, recovers and claims a row without changing its run id:
+        // only the worker id says the row is no longer this claim's.
+        var job = await SeedJobAsync("a");
+        var olderWorker = Guid.NewGuid();
+        var stop = new StopDuringClaim(betweenQueues: false)
+        {
+            AfterClaim = id => ClaimedByAsync(id, olderWorker),
+        };
+
+        await using var provider = BuildDispatcherServices(stop);
+        using var dispatcher = CreateDispatcher(provider, ["a"]);
+        stop.Stops(() => dispatcher.StopAsync(CancellationToken.None));
+
+        // Act
+        await dispatcher.StartAsync(CancellationToken.None);
+        await stop.Stopped.WaitAsync(Ct);
+
+        // Assert
+        await using var assert = _fixture.CreateContext();
+        var row = await assert.Set<Job>().AsNoTracking().SingleAsync(x => x.Id == job, Ct);
+        row.CurrentState.ShouldBe(State.Processing);
+        row.CurrentWorkerId.ShouldBe(olderWorker);
+        dispatcher.Availability.Outstanding.ShouldBe(0);
+    }
+
+    [TimedFact]
     public async Task GetAndProcessJob_StoppedWhileTheClaimsRowIsRead_RunsTheClaimedJob()
     {
         // Single-worker mode is the one under test, not the dispatcher (rule 6.1).
@@ -172,6 +200,14 @@ public abstract class ClaimDuringStopTestsBase : IAsyncLifetime
         await ctx.Set<Job>()
             .Where(x => x.Id == jobId)
             .ExecuteUpdateAsync(x => x.SetProperty(p => p.RunId, runId), Ct);
+    }
+
+    private async Task ClaimedByAsync(Guid jobId, Guid workerId)
+    {
+        await using var ctx = _fixture.CreateContext();
+        await ctx.Set<Job>()
+            .Where(x => x.Id == jobId)
+            .ExecuteUpdateAsync(x => x.SetProperty(p => p.CurrentWorkerId, workerId), Ct);
     }
 
     private async Task AssertEnqueuedAsync(Guid jobId)

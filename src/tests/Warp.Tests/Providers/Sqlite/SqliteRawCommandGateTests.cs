@@ -76,6 +76,40 @@ public sealed class SqliteRawCommandGateTests : IAsyncLifetime
         Gate.Holder.ShouldBeNull();
     }
 
+    // The claim's statement runs uncancellable (rule 6.9), but its wait for the gate does not: a host stopping while
+    // another writer holds the gate ends the claim at once, with nothing claimed, not after the command timeout.
+    [TimedFact]
+    public async Task ClaimEnqueuedJobsAsync_StoppedWhileAnotherWriterHoldsTheGate_EndsAtOnceClaimingNothing()
+    {
+        var placeholder = new object();
+        (await Gate.AcquireAsync(placeholder, TimeSpan.Zero, Ct)).ShouldBeTrue();
+        await using var context = Gated();
+        using var stopping = new CancellationTokenSource();
+
+        var claiming = Queries(context).ClaimEnqueuedJobsAsync(context, ["a", "b"], Guid.NewGuid(), DateTime.UtcNow, 10, null, stopping.Token);
+
+        claiming.IsCompleted.ShouldBeFalse("the claim waits for the gate");
+        await stopping.CancelAsync();
+        await Should.ThrowAsync<OperationCanceledException>(() => claiming.WaitAsync(TimeSpan.FromSeconds(2), Ct));
+        Gate.Release(placeholder);
+        Gate.Holder.ShouldBeNull();
+    }
+
+    [TimedFact]
+    public async Task ClaimEnqueuedJobsAsync_AnotherWriterHoldsTheGate_WaitsAndThenReleasesIt()
+    {
+        await using var holder = Gated();
+        await using var transaction = await holder.Database.BeginTransactionAsync(Ct);
+        await using var context = Gated();
+
+        var claiming = Queries(context).ClaimEnqueuedJobsAsync(context, ["a"], Guid.NewGuid(), DateTime.UtcNow, 10, null, Ct);
+
+        claiming.IsCompleted.ShouldBeFalse();
+        await transaction.CommitAsync(Ct);
+        (await claiming).ShouldBeEmpty();
+        Gate.Holder.ShouldBeNull();
+    }
+
     [TimedFact]
     public async Task HeartbeatAsync_AnotherWriterHoldsTheGate_WaitsAndThenReleasesIt()
     {

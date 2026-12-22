@@ -351,11 +351,15 @@ internal sealed class WarpDispatcher<TContext> : BackgroundService
             var cleanupContext = cleanupScope.ServiceProvider.GetRequiredService<IWarpServerContext>().Context;
 
             // Only rows this claim still holds: one taken back by stale recovery (and maybe claimed again) has another
-            // run id, or none, and is left as it is. A row that matches nothing is not an error.
+            // run id, or none, and is left as it is. Still Processing under this dispatcher's worker id too: an older
+            // server in a rolling deploy can recover a row, and claim it again, without changing its run id. A row that
+            // matches nothing is not an error.
             var undeliveredRuns = jobs.Skip(delivered).Select(j => j.RunId).ToArray();
             await cleanupContext.Set<Job>()
                 .Where(x => undeliveredIds.Contains(x.Id))
                 .Where(x => undeliveredRuns.Contains(x.RunId))
+                .Where(x => x.CurrentState == State.Processing)
+                .Where(x => x.CurrentWorkerId == _workerGroupId)
                 .ExecuteUpdateAsync(
                     x => x
                         .SetProperty(p => p.CurrentState, State.Enqueued)
