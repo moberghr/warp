@@ -1,4 +1,7 @@
+using System.Data.Common;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
+using Microsoft.EntityFrameworkCore.Infrastructure;
 using Shouldly;
 using Warp.Core.Data.Entities;
 using Warp.Core.Entities;
@@ -357,6 +360,62 @@ public abstract class RetentionAwaitingParentTestsBase : IAsyncLifetime
     }
 
     [TimedFact]
+    public async Task RunCountBasedCleanup_MoreBatchesThanARunMayTake_StopsAtTheCapAndTheNextRunTakesTheRest()
+    {
+        var ct = Xunit.TestContext.Current.CancellationToken;
+        var ctx = _fixture.CreateContext();
+        var rows = Warp.Worker.Services.ExpirationCleanup<TestContext>.MaxJobBatchesPerRun + 1;
+        ctx.Set<Job>().AddRange(Enumerable.Range(1, rows).Select(Standalone));
+        await ctx.SaveChangesAsync(ct);
+
+        // One row a batch and no row allowed: the trim stops at the cap like the age pass, and the rerun takes the rest.
+        var first = await Warp.Tests.Helpers.TestTasks.CreateExpirationCleanup(_fixture.CreateContext(), TimeProvider.System)
+            .RunCountBasedCleanupAsync(maxCount: 0, batchSize: 1, CancellationToken.None);
+        var second = await Warp.Tests.Helpers.TestTasks.CreateExpirationCleanup(_fixture.CreateContext(), TimeProvider.System)
+            .RunCountBasedCleanupAsync(maxCount: 0, batchSize: 1, CancellationToken.None);
+
+        first.ShouldBe(Warp.Worker.Services.ExpirationCleanup<TestContext>.MaxJobBatchesPerRun);
+        second.ShouldBe(1);
+    }
+
+    [TimedFact]
+    public async Task RunCountBasedCleanup_ChainOfFinishedBatchesBeforeHeldRows_ReadsCandidatesOnceAndTakesTheChainFirst()
+    {
+        var ct = Xunit.TestContext.Current.CancellationToken;
+        var ctx = _fixture.CreateContext();
+        var outer = FinishedBatch(1);
+        var middle = FinishedBatch(2);
+        middle.ParentJobId = outer.Id;
+        var inner = FinishedBatch(3);
+        inner.ParentJobId = middle.Id;
+        var leaf = Child(inner.Id, State.Completed, 5);
+        var runningId = Guid.NewGuid();
+        var newer = new[] { Standalone(8), Standalone(9) };
+        ctx.Set<Job>().AddRange(outer, middle, inner, leaf, Parent(runningId, JobKind.Batch, 3));
+        ctx.Set<Job>().AddRange(Child(runningId, State.Completed, 6), Child(runningId, State.Completed, 7), Child(runningId, State.Processing, null));
+        ctx.Set<Job>().AddRange(newer);
+        await ctx.SaveChangesAsync(ct);
+
+        // One row a batch, four over a limit of two. The leaf goes first; each batch above it then becomes a leaf behind
+        // the cursor and fills the next batch on its own, so the candidates are read once, not once per batch (each read
+        // from the cursor would walk the running batch's held children again).
+        var counter = new CandidateReadCounter();
+        var options = (DbContextOptions<TestContext>)_fixture.CreateContext().GetService<IDbContextOptions>();
+        await using var counted = new TestContext(new DbContextOptionsBuilder<TestContext>(options).AddInterceptors(counter).Options);
+        var deleted = await Warp.Tests.Helpers.TestTasks.CreateExpirationCleanup(counted, TimeProvider.System)
+            .RunCountBasedCleanupAsync(maxCount: 2, batchSize: 1, CancellationToken.None);
+
+        deleted.ShouldBe(4);
+        counter.Count.ShouldBe(1, "the cached parents fill each later batch, so the query from the cursor is not sent again");
+        var remaining = await _fixture.CreateContext().Set<Job>()
+            .Where(x => x.Id != runningId)
+            .Where(x => x.ParentJobId != runningId)
+            .Select(x => x.Id)
+            .ToListAsync(ct);
+        remaining.ShouldBe(newer.Select(x => x.Id), ignoreOrder: true, "the chain goes before the newer jobs");
+    }
+
+    [TimedFact]
     public async Task RunOrchestration_CountTrimRanBeforeThePass_EndsTheBatchAndReleasesItsContinuation()
     {
         var ct = Xunit.TestContext.Current.CancellationToken;
@@ -521,5 +580,29 @@ public abstract class RetentionAwaitingParentTestsBase : IAsyncLifetime
             .RunOrchestrationCoreAsync(CancellationToken.None);
         await Warp.Tests.Helpers.TestTasks.CreateOrchestrator(_fixture.CreateContext(), TimeProvider.System, TimeSpan.FromDays(1))
             .RunOrchestrationCoreAsync(CancellationToken.None);
+    }
+
+    // Counts the trim's candidate reads: its one statement ordered by the expiry (the count, the parent read and the
+    // deletes are not), whatever the provider quotes the column with.
+    private sealed class CandidateReadCounter : DbCommandInterceptor
+    {
+        private int _count;
+
+        public int Count => Volatile.Read(ref _count);
+
+        public override ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(
+            DbCommand command,
+            CommandEventData eventData,
+            InterceptionResult<DbDataReader> result,
+            CancellationToken cancellationToken = default)
+        {
+            var orderBy = command.CommandText.IndexOf("ORDER BY", StringComparison.OrdinalIgnoreCase);
+            if (orderBy >= 0 && command.CommandText.IndexOf("expire", orderBy, StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                Interlocked.Increment(ref _count);
+            }
+
+            return ValueTask.FromResult(result);
+        }
     }
 }

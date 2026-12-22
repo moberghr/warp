@@ -213,25 +213,27 @@ internal sealed class ExpirationCleanup<TContext> : IServerTask
             // self-FK fk_job_job_parent_job_id can't fire on a parent whose children
             // happen to land in a different batch. Each batch starts at the expiry the last one ended on, so
             // held children older than that are walked past once per pass, not once per batch.
+            // A left-behind parent expires before the cursor and every row the query returns at or after it, so the
+            // parents go first and the query reads only the slots they leave (none when they fill the batch): no row
+            // it returns is discarded, and the cursor moves past every one.
             var count = Math.Min(excess - totalDeleted, batchSize);
-            var read = await OldestExpirableJobsQuery(_context, count, after)
-                .ToListAsync(ct);
-            var batch = read
-                .Concat(leftBehind)
-                .OrderBy(x => x.ExpireAt)
-                .Take(count)
-                .ToList();
+            leftBehind.Sort((x, y) => x.ExpireAt.CompareTo(y.ExpireAt));
+            var carried = Math.Min(leftBehind.Count, count);
+            var batch = leftBehind.GetRange(0, carried);
+            leftBehind.RemoveRange(0, carried);
+            if (carried < count)
+            {
+                var read = await OldestExpirableJobsQuery(_context, count - carried, after)
+                    .ToListAsync(ct);
+                batch.AddRange(read);
+                after = read.Count > 0 ? read[^1].ExpireAt : after;
+            }
 
             if (batch.Count == 0)
             {
                 break;
             }
 
-            // Rows the query returned and this batch did not take are read again from here; a left-behind parent
-            // expires before the cursor, so the query never returns it.
-            var taken = batch.ToHashSet();
-            leftBehind.RemoveAll(taken.Contains);
-            after = read.LastOrDefault(taken.Contains)?.ExpireAt ?? after;
             var jobIds = batch.ConvertAll(x => x.Id);
 
             // Both delete paths must stamp, or MaxExpirableJobCount silently loses the outcome the
