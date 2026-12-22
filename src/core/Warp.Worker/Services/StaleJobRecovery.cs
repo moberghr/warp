@@ -36,6 +36,14 @@ internal sealed class StaleJobRecovery<TContext> : IServerTask
 {
     private const int StuckDeliveryBatchSize = 100;
 
+    // Job ids per statement of the recovery-count read, sent as ONE parameter (EF.Parameter): one statement for
+    // any ordinary pass, bounded after a whole fleet went down.
+    private const int RecoveryCountIdsPerStatement = 1000;
+
+    // The level crash recovery has always written on its Requeued row (manual and bulk requeues write
+    // "Information"), which is how the recovery count tells the two apart without a column.
+    private const string RecoveryRequeueLevel = "Warning";
+
     private readonly DbContext _context;
     private readonly TimeProvider _time;
     private readonly IWarpSqlQueries<TContext> _sqlQueries;
@@ -93,7 +101,8 @@ internal sealed class StaleJobRecovery<TContext> : IServerTask
             return null;
         }
 
-        var message = $"Recovered {result.Total} stale jobs ({result.Requeued} requeued, {result.Failed} failed, {result.Deleted} deleted)";
+        var limitPart = result.LimitReached == 0 ? string.Empty : $", {result.LimitReached} of them at the recovery limit";
+        var message = $"Recovered {result.Total} stale jobs ({result.Requeued} requeued, {result.Failed} failed{limitPart}, {result.Deleted} deleted)";
 
         return stuckDeliveries == 0 ? message : $"{message}; re-enqueued {stuckDeliveries} stuck webhook deliveries";
     }
@@ -116,10 +125,30 @@ internal sealed class StaleJobRecovery<TContext> : IServerTask
 
         var staleJobs = await _sqlQueries.LockStaleProcessingJobsAsync(_context, cutoff, ct);
 
+        // A pending cancel or delete, then the restart setting, decide before the limit is looked at; the count is
+        // read only for the jobs that would otherwise be requeued, in one read for the whole pass.
+        var restartable = staleJobs
+            .Where(x => x.CancellationMode == CancellationMode.None)
+            .Where(x => ReadCanBeRestarted(x.Metadata) ?? restartByDefault)
+            .Select(x => x.Id)
+            .ToHashSet();
+
+        // Warp's own webhook executors are outside the limit: the delivery row carries its own attempt budget, and a
+        // failed executor would leave a pending exhausted callback with no automatic rerun, or a Pending delivery
+        // that the stuck-delivery sweep hands to a fresh executor with no recovery history (§8.20, §8.36).
+        var limited = staleJobs
+            .Where(x => restartable.Contains(x.Id))
+            .Where(x => !WebhookExecutorJobs.IsExecutorType(x.Type))
+            .Select(x => x.Id)
+            .ToHashSet();
+        var maxRecoveries = _configuration.MaxJobRecoveries;
+        var recoveries = await CountRecoveriesAsync(maxRecoveries == null ? [] : limited, ct);
+
         var requeued = 0;
         var failed = 0;
         var deleted = 0;
         var optedOut = 0;
+        var limitReached = 0;
 
         // One Counter row per key carrying the sweep's count, lifetime and hourly alike.
         var counts = new Dictionary<string, int>(StringComparer.Ordinal);
@@ -160,9 +189,29 @@ internal sealed class StaleJobRecovery<TContext> : IServerTask
                 continue;
             }
 
-            var canRestart = ReadCanBeRestarted(job.Metadata) ?? restartByDefault;
+            var recoveredBefore = recoveries.GetValueOrDefault(job.Id);
+            if (limited.Contains(job.Id) && recoveredBefore >= maxRecoveries)
+            {
+                // The job has already been requeued MaxJobRecoveries times since its last manual requeue and its
+                // worker is gone again: a job that takes its process down would otherwise run again for good.
+                job.CurrentState = State.Failed;
+                job.ExpireAt = null;
+                limitReached++;
+                _context.Set<JobLog>().Add(new JobLog
+                {
+                    JobId = job.Id,
+                    EventType = JobLogEventTypes.Failed,
+                    Timestamp = now,
+                    Level = "Error",
+                    Message = $"Failed by crash recovery — its worker stopped responding again after crash recovery had requeued it {recoveredBefore} times (MaxJobRecoveries = {maxRecoveries})",
+                });
+                failed++;
+                AnnounceFinalized(job);
 
-            if (canRestart)
+                continue;
+            }
+
+            if (restartable.Contains(job.Id))
             {
                 job.CurrentState = State.Enqueued;
                 _context.Set<JobLog>().Add(new JobLog
@@ -170,7 +219,7 @@ internal sealed class StaleJobRecovery<TContext> : IServerTask
                     JobId = job.Id,
                     EventType = JobLogEventTypes.Requeued,
                     Timestamp = now,
-                    Level = "Warning",
+                    Level = RecoveryRequeueLevel,
                     Message = "Requeued by crash recovery — worker stopped responding",
                 });
                 requeued++;
@@ -215,7 +264,8 @@ internal sealed class StaleJobRecovery<TContext> : IServerTask
         // total disagree with the sum of its own buckets, which is what the Counters chart plots against.
         CountWithBucket(counts, OutcomeStatKeys.Requeued, requeued, hourSuffix);
         CountWithBucket(counts, OutcomeStatKeys.Reason(OutcomeStatKeys.RequeuedToken, OutcomeReason.Recovery), requeued, hourSuffix);
-        CountWithBucket(counts, OutcomeStatKeys.Failed, optedOut, hourSuffix);
+        CountWithBucket(counts, OutcomeStatKeys.Failed, optedOut + limitReached, hourSuffix);
+        CountWithBucket(counts, OutcomeStatKeys.Reason(OutcomeStatKeys.FailedToken, OutcomeReason.RecoveryLimitReached), limitReached, hourSuffix);
         foreach (var (key, count) in counts)
         {
             _context.Set<Counter>().Add(new Counter { Key = key, Value = count });
@@ -232,7 +282,7 @@ internal sealed class StaleJobRecovery<TContext> : IServerTask
             await DispatchPendingNotificationsAsync();
         }
 
-        return new StaleJobRecoveryResult(requeued, failed, deleted);
+        return new StaleJobRecoveryResult(requeued, failed, deleted, limitReached);
     }
 
     // Post-commit hook (§8.25): the task host calls this only after its lock transaction has committed —
@@ -415,6 +465,42 @@ internal sealed class StaleJobRecovery<TContext> : IServerTask
         // CancellationToken.None: a shutdown mid-iteration still leaves the jobs committed, and another
         // server's workers should hear about them rather than wait out their own backoff.
         await NotificationDispatch.DispatchAsync(notifications, _signals, _notificationTransport, CancellationToken.None);
+    }
+
+    // How many times crash recovery has requeued each job since its last manual requeue, from the job's own
+    // Requeued log rows: recovery writes them at Warning, a manual or bulk requeue at Information, and a retry or a
+    // graceful hand-back writes no Requeued row at all. Each id is one seek on the (JobId, EventType, Timestamp)
+    // index, so the read does not grow with the log table, only with the requeues of the jobs in this pass. It runs
+    // after the row locks, so no requeue of these jobs can land in between.
+    private async Task<Dictionary<Guid, int>> CountRecoveriesAsync(HashSet<Guid> jobIds, CancellationToken ct)
+    {
+        var counts = new Dictionary<Guid, int>();
+        foreach (var chunk in jobIds.Chunk(RecoveryCountIdsPerStatement))
+        {
+            var rows = await _context.Set<JobLog>()
+                .AsNoTracking()
+                .Where(x => EF.Parameter(chunk).Contains(x.JobId))
+                .Where(x => x.EventType == JobLogEventTypes.Requeued)
+                .Select(x =>
+                    new
+                    {
+                        x.JobId,
+                        x.Timestamp,
+                        x.Level,
+                    })
+                .ToListAsync(ct);
+
+            foreach (var job in rows.GroupBy(x => x.JobId))
+            {
+                var lastManual = job
+                    .Where(x => !string.Equals(x.Level, RecoveryRequeueLevel, StringComparison.Ordinal))
+                    .Max(x => (DateTime?)x.Timestamp);
+                counts[job.Key] = job
+                    .Count(x => string.Equals(x.Level, RecoveryRequeueLevel, StringComparison.Ordinal) && (lastManual == null || x.Timestamp > lastManual));
+            }
+        }
+
+        return counts;
     }
 
     private static bool? ReadCanBeRestarted(string? metadataJson)

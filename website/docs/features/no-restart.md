@@ -85,7 +85,8 @@ NoRestart has two moving parts:
 - **`StaleJobRecovery`** runs on each server (default every 30s). It finds jobs in `Processing` with `LastKeepAlive` older than `InvisibilityTimeout`, then for each:
   - If a cancel or a delete was pending (`CancellationMode != None`) → `Failed` as cancelled for a cancel, `Deleted` for a delete (user intent wins).
   - Else read `CanBeRestarted` from metadata, fall back to `RestartStaleJobsByDefault`.
-    - `true` → `Enqueued` with an `EventType = "Requeued"` warning log.
+    - `true` and the job already requeued `MaxJobRecoveries` times (default 3) since its last manual requeue → `Failed`, `ExpireAt = null`, `stats:failed` + `stats:failed-recovery-limit`, an `EventType = "Failed"` error log that names the count. See [Recovery limit](../operations/crash-recovery.md#recovery-limit).
+    - `true` otherwise → `Enqueued` with an `EventType = "Requeued"` warning log.
     - `false` → `Failed`, `ExpireAt = null`, `stats:failed` counter incremented, `EventType = "Failed"` error log `"Failed by crash recovery — job opted out of restart"`.
 
 `Failed` jobs are never auto-deleted (per the project-wide rule); they stay visible in the dashboard for operator review until explicitly cleaned up.

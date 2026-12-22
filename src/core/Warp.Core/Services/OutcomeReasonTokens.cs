@@ -47,6 +47,7 @@ internal static class OutcomeReasonTokens
             OutcomeReason.Cancelled => "cancelled",
             OutcomeReason.RunAgain => "run-again",
             OutcomeReason.RunAgainLimitReached => "run-again-limit",
+            OutcomeReason.RecoveryLimitReached => "recovery-limit",
             _ => Unknown,
         };
 }

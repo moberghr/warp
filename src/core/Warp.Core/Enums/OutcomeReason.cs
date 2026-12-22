@@ -59,4 +59,10 @@ public enum OutcomeReason
 
     /// <summary>The handler asked to run again once more than its limit allows; the job ends failed.</summary>
     RunAgainLimitReached = 13,
+
+    /// <summary>
+    /// Crash recovery found the job's worker gone again after it had already requeued the job
+    /// <c>MaxJobRecoveries</c> times; the job ends failed. Not set via <c>JobOutcome</c>.
+    /// </summary>
+    RecoveryLimitReached = 14,
 }
