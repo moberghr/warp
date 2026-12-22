@@ -4,7 +4,9 @@ sidebar_position: 6
 
 # Releases
 
-## Unreleased
+## 10.2.0
+
+*2026-12-22*
 
 **One migration: on every database four additive columns on the recurring-job table, and on SQL Server also the job table's parent index, recreated to carry `Kind`. No configuration is required; a few behaviour changes are listed under [Upgrading from 10.1](#upgrading-from-101) with what to do.** Recurring jobs take **a time zone and an end** (a date or a run count), and **no longer catch up after downtime**. A continuation scheduled for later **waits for its time** after its parent releases it. Scheduled activation **works in batches** of `ServerTaskBatchSize`. Captured headers of adapter and endpoint calls are **hidden by name part**, as webhook reads already were. Both worker modes and stale recovery **end a job the same way**, and stale recovery **requeues one job at most three times** by default (`MaxJobRecoveries`) before it ends the job `Failed`. A Skip-mode mutex job requeued by stale recovery **waits for its key** instead of being deleted as a duplicate of its own lost run. Long finished lists in the dashboard are **ordered by creation time**. A webhook delivery that keeps losing its worker **ends `Exhausted`** after its schedule and one resend. The write that ends a job is **retried while the job's lease holds**, a claim that a stopping host interrupts **hands its jobs back**, and a run that stale recovery took over **is cancelled and ends without a write**. On SQL Server, Warp's own contexts **open on a pool of their own**. A handler can ask to **run again after a delay** (`AddRunAgain`), each server **reports unfinished jobs whose type it cannot run**, and cleanup **keeps the finished jobs of a batch or message until it has ended**. What 11.0 removes is **marked obsolete**, and [Preparing for 11.0](./operations/upgrading-to-11.md) lists it.
 
@@ -17,7 +19,7 @@ sidebar_position: 6
 - **Finished lists longer than 10,000 jobs are ordered by creation time.** Completed, Failed and Deleted, and the Failed list filtered by type, still show the job that finished last first while the list holds up to 10,000 jobs. A longer list shows the newest job first, by creation time, like the other lists, and reads no job history to sort. A list's order therefore changes when it grows past 10,000 jobs and changes back when it shrinks below. Jobs with the same time are ordered by id, so paging through a list that is not changing shows every job once. See [Order of the lists](./dashboard/jobs.md#order-of-the-lists).
 - **Other reads of the job table.** A job's spawned jobs on its detail page are looked up within its trace first; a worker's current job is read by kind and state; the home page counts jobs with one grouped count by kind and state; and a state chosen at run time goes to the database as a literal, so SQL Server can use its filtered job indexes for the state lists and counts. The results are the same, with one exception: the `Pending` field of the dashboard's status API is no longer counted on its own and repeats `Created`.
 
-### Migration (next release)
+### Migration (10.2)
 
 Generate it with `dotnet ef migrations add <Name>`.
 
@@ -109,6 +111,10 @@ A new `AddOrUpdateRecurringJob` overload takes `RecurringJobOptions`; the three-
 
 - **Cleanup keeps the finished jobs of a batch or message until it has ended** (#578). A job of a batch or message gets its expiry when it finishes, which can be long before its batch or message ends. Expiration cleanup now keeps such a job while its batch or message is `Awaiting` or `Processing`, both when it expires after `JobExpirationTimeout` and in the `MaxExpirableJobCount` trim; once the batch or message has ended, its jobs expire as before. The trim neither deletes nor counts the jobs it keeps, so a large running batch can keep more rows than the cap. A job whose parent row no longer exists is handled as before. See [Upgrading from 10.1](#upgrading-from-101), item 19.
 
+### Server tasks
+
+- **Counter and error-grouping aggregation delete each drained batch in one statement** (#602). `CounterAggregator` and `ErrorGroupAggregator` sent one delete per row they had folded; now one statement deletes the batch. As before, a pass fails and rolls back if another pass removed a row of its batch, so nothing is counted twice.
+
 ### Captured headers and dashboard inputs
 
 - **Captured headers are hidden by name part.** Outbound adapter calls and inbound endpoint calls store a header as `***` when its name is in `RedactedHeaders` or contains one of the new `RedactedHeaderNameParts`, ignoring case, on `WarpAdapterOptions` and `WarpEndpointObservabilityOptions`. The default parts are those webhooks already use: `authorization`, `token`, `secret`, `key`, `password`, `signature`, `cookie` and `credential`. Remove a part to see the headers only it hid (`key`, to see `Idempotency-Key`), or clear the set to hide the listed names only. Rows captured before the upgrade keep what they stored. See [Adapters](./features/adapters.md) and [Endpoint observability](./features/endpoint-observability.md).
@@ -152,7 +158,7 @@ No behaviour changes: the members and types that 11.0 removes or makes internal 
 
 ### Upgrading from 10.1
 
-Apply the [migration](#migration-next-release) before any process of this release starts. Then check these:
+Apply the [migration](#migration-102) before any process of 10.2 starts. Then check these:
 
 1. **`ServerTaskBatchSize` below 1** now stops `AddWarpServer` at startup. Set it to 1 or more, or remove it for the default.
 2. **A provider of your own** implementing `IWarpSqlQueries<TContext>` adds the `limit` parameter to `ActivateScheduledJobsAsync`.
