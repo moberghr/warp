@@ -30,7 +30,7 @@ public sealed class BridgeKillScenario : IScenario
 
     public string Name => "bridge-kill-before-ack";
 
-    public bool ExpectedToFail => false;
+    public IReadOnlySet<string> ExpectedViolations { get; } = new HashSet<string>();
 
     public string Question => "When a listener is killed after it committed a received batch and before it acknowledged it, is each message still one job?";
 

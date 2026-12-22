@@ -374,7 +374,7 @@ internal sealed class ClusterTaskScheduler<TContext> : IDisposable
         var ran = true;
         TimeSpan? runTime = null;
         var held = false;
-        var timerTask = entry.Signals.Count == 0;
+        var timerTask = entry.Signals.Count == 0 && !entry.Info.SkipsTimerSlot;
         var slotTaken = false;
         try
         {

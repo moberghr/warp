@@ -253,14 +253,14 @@ public abstract class RecurringJobTestsBase : IAsyncLifetime
     {
         // ExecuteAsync runs inside the server-task host's lock transaction, so the firing is not durable
         // yet when it returns. Waking a worker here would send it querying for a row it cannot see (§8.25).
-        await ArrangeDueRecurringJob("wake-precommit-test");
+        var clock = await ArrangeDueRecurringJob("wake-precommit-test");
 
         var transport = new RecordingNotificationTransport();
         var signals = new ServerTaskSignals<TestContext>();
         var woken = 0;
         using var subscription = signals.Subscribe(ServerTaskSignal.JobEnqueued, () => woken++);
 
-        await TestTasks.CreateRecurringJobScheduler(_fixture.CreateContext(), TimeProvider.System, signals, transport)
+        await TestTasks.CreateRecurringJobScheduler(_fixture.CreateContext(), clock, signals, transport)
             .ScheduleRecurringJobsAsync(CancellationToken.None);
 
         woken.ShouldBe(0);
@@ -273,14 +273,14 @@ public abstract class RecurringJobTestsBase : IAsyncLifetime
         // Regression: TriggerRecurringJob_FiresJobEnqueuedNotification fixed the manual "Trigger Now"
         // path, but the scheduler itself still enqueued silently — the firing waited out the worker's
         // backoff (up to MaxPollingInterval, which UseDatabasePush raises to 5 minutes) before pickup.
-        await ArrangeDueRecurringJob("wake-postcommit-test");
+        var clock = await ArrangeDueRecurringJob("wake-postcommit-test");
 
         var transport = new RecordingNotificationTransport();
         var signals = new ServerTaskSignals<TestContext>();
         var woken = 0;
         using var subscription = signals.Subscribe(ServerTaskSignal.JobEnqueued, () => woken++);
 
-        var scheduler = TestTasks.CreateRecurringJobScheduler(_fixture.CreateContext(), TimeProvider.System, signals, transport);
+        var scheduler = TestTasks.CreateRecurringJobScheduler(_fixture.CreateContext(), clock, signals, transport);
         await scheduler.ExecuteAsync(CancellationToken.None);
 
         // Act: the host calls this once the lock transaction has committed.
@@ -292,17 +292,19 @@ public abstract class RecurringJobTestsBase : IAsyncLifetime
         transport.Published[0].Queue.ShouldBe("default");
     }
 
-    private async Task<RecurringJob> ArrangeDueRecurringJob(string name)
+    // Due on an every-minute cron; the returned clock is the one the scheduler must read.
+    private async Task<Microsoft.Extensions.Time.Testing.FakeTimeProvider> ArrangeDueRecurringJob(string name)
     {
         var publisher = new RecurringJobPublisher<TestContext>(_fixture.CreateContext(), TimeProvider.System, new FakeLockProvider());
         await publisher.AddOrUpdateRecurringJob(new UnitRequest(), name, "* * * * *");
 
         var setupCtx = _fixture.CreateContext();
         var recurring = await setupCtx.Set<RecurringJob>().FirstAsync(r => r.Name == name, Xunit.TestContext.Current.CancellationToken);
-        recurring.NextExecution = DateTime.UtcNow.AddMinutes(-5);
+        var clock = Warp.Tests.Helpers.RecurringTestTimes.Clock();
+        recurring.NextExecution = Warp.Tests.Helpers.RecurringTestTimes.Due(clock);
         await setupCtx.SaveChangesAsync(Xunit.TestContext.Current.CancellationToken);
 
-        return recurring;
+        return clock;
     }
 
     private sealed class RecordingNotificationTransport : IWarpNotificationTransport
@@ -468,7 +470,8 @@ public abstract class RecurringJobTestsBase : IAsyncLifetime
         // Arrange — create a recurring job with NextExecution in the past
         var ctx = _fixture.CreateContext();
         var nextJobId = Guid.NewGuid();
-        var pastTime = DateTime.UtcNow.AddMinutes(-5);
+        var clock = Warp.Tests.Helpers.RecurringTestTimes.Clock();
+        var pastTime = Warp.Tests.Helpers.RecurringTestTimes.Due(clock);
 
         ctx.Set<Job>().Add(new Job
         {
@@ -505,7 +508,7 @@ public abstract class RecurringJobTestsBase : IAsyncLifetime
 
         // Act
         var schedCtx = _fixture.CreateContext();
-        var result = await Warp.Tests.Helpers.TestTasks.CreateRecurringJobScheduler(schedCtx, TimeProvider.System).ScheduleRecurringJobsAsync(CancellationToken.None);
+        var result = await Warp.Tests.Helpers.TestTasks.CreateRecurringJobScheduler(schedCtx, clock).ScheduleRecurringJobsAsync(CancellationToken.None);
 
         // Assert
         result.Scheduled.ShouldBeGreaterThanOrEqualTo(1);
@@ -518,7 +521,8 @@ public abstract class RecurringJobTestsBase : IAsyncLifetime
     public async Task RecurringJobScheduler_CreatesJobWithTraceId()
     {
         var ctx = _fixture.CreateContext();
-        var pastTime = DateTime.UtcNow.AddMinutes(-5);
+        var clock = Warp.Tests.Helpers.RecurringTestTimes.Clock();
+        var pastTime = Warp.Tests.Helpers.RecurringTestTimes.Due(clock);
         var recurringJob = new RecurringJob
         {
             Name = "scheduler-trace-test",
@@ -532,7 +536,7 @@ public abstract class RecurringJobTestsBase : IAsyncLifetime
         await ctx.SaveChangesAsync(Xunit.TestContext.Current.CancellationToken);
 
         var schedCtx = _fixture.CreateContext();
-        await Warp.Tests.Helpers.TestTasks.CreateRecurringJobScheduler(schedCtx, TimeProvider.System).ScheduleRecurringJobsAsync(CancellationToken.None);
+        await Warp.Tests.Helpers.TestTasks.CreateRecurringJobScheduler(schedCtx, clock).ScheduleRecurringJobsAsync(CancellationToken.None);
 
         var job = await _fixture.CreateContext().Set<Job>()
             .Where(x => x.CurrentState == State.Enqueued)

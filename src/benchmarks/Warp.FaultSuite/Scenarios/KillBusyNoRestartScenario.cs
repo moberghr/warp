@@ -18,7 +18,7 @@ public sealed class KillBusyNoRestartScenario : IScenario
 
     public string Name => "kill-busy-no-restart";
 
-    public bool ExpectedToFail => false;
+    public IReadOnlySet<string> ExpectedViolations { get; } = new HashSet<string>();
 
     public string Question => "When a worker is killed while it runs two [NoRestart] jobs, does each end Failed once, never run again?";
 

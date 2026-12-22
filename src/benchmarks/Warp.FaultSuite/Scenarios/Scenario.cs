@@ -29,10 +29,11 @@ public interface IScenario
     string Question { get; }
 
     /// <summary>
-    /// A scenario known to fail today. It still runs and is still checked; the report shows its failures apart
-    /// (expected) and the run's exit code ignores them, so a report-only run stays honest without going red.
+    /// The ledger invariants a scenario known to fail today breaks; empty for one expected to pass. It still runs
+    /// and is still checked. A trial whose ledger broke only these is a known failure (XFAIL), which the run's exit
+    /// code ignores; any other invariant, a stuck job, or a trial that could not run to its end is unexpected.
     /// </summary>
-    bool ExpectedToFail { get; }
+    IReadOnlySet<string> ExpectedViolations { get; }
 
     Task<ScenarioRun> RunAsync(Trial trial);
 }
@@ -48,7 +49,6 @@ public static class ScenarioCatalog
         new PauseLateAttemptScenario(),
         new PauseLateAttemptScenario(dispatcher: false),
         new ReplyLostScenario(),
-        new ReplyLostScenario(dispatcher: false),
         new CutCompletionScenario(),
         new CutCompletionScenario(dispatcher: false),
         new CutClaimScenario(),

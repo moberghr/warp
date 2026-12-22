@@ -28,6 +28,7 @@ Facts an agent should get right:
 - [Outbox Pattern](https://moberghr.github.io/warp/docs/features/outbox-pattern.md): Transactional outbox: a job is saved in the same transaction as your business data; staging many jobs in one save and saving them in chunks
 - [Recurring Jobs](https://moberghr.github.io/warp/docs/features/recurring-jobs.md): Cron-based scheduling, deduplication, execution history
 - [Sagas](https://moberghr.github.io/warp/docs/features/sagas.md): Correlated stateful workflows, [Correlate] / [StartsSaga], delete-on-completion
+- [Batches and Continuations](https://moberghr.github.io/warp/docs/features/batches-and-continuations.md): Run a job or a batch after another finishes: N jobs then one, stages in order, ContinuationOptions
 - [Background Services](https://moberghr.github.io/warp/docs/features/background-services.md): WarpBackgroundService supervisor loops, PerServer / Singleton lease scope
 - [Job Metadata](https://moberghr.github.io/warp/docs/features/metadata.md): Key-value metadata, publish pipeline behaviors, IJobContext
 - [Job Cancellation](https://moberghr.github.io/warp/docs/features/cancellation.md): Graceful CancellationMode, handler CancellationToken, transitive batch cancel
@@ -83,7 +84,7 @@ Facts an agent should get right:
 - [Memory Footprint](https://moberghr.github.io/warp/docs/operations/memory.md): What a Warp server adds to an ASP.NET Core process (GC heap, JIT, native), how an idle server peaks then settles, and the .NET, C library and container settings that reduce it
 - [Crash Recovery](https://moberghr.github.io/warp/docs/operations/crash-recovery.md): Sliding invisibility timeout, keep-alive, stale job recovery
 - [Dashboard Auth](https://moberghr.github.io/warp/docs/operations/dashboard-auth.md): MapWarpDashboard + RequireAuthorization, built-in cookie login, localhost-only, the X-Warp-Request header and login throttling
-- [Testing Apps That Use Warp](https://moberghr.github.io/warp/docs/operations/testing-apps.md): RemoveWarpHostedServices() for WebApplicationFactory tests, RequireDatabaseAtStartup, tests that need a real database
+- [Testing Apps That Use Warp](https://moberghr.github.io/warp/docs/operations/testing-apps.md): RemoveWarpHostedServices() for WebApplicationFactory tests, RequireDatabaseAtStartup, IWarpJobRunner to run one job from a test on SQLite, tests that need a real database
 - [Multi-Project Source Generation](https://moberghr.github.io/warp/docs/operations/multi-project-source-gen.md): How the source generators find handlers across several projects
 - [Optional Indexes](https://moberghr.github.io/warp/docs/operations/optional-indexes.md): Indexes Warp leaves out of its model (the job log by worker, statistic key prefixes on PostgreSQL): statements, when each is worth its write cost, finding your table and column names
 

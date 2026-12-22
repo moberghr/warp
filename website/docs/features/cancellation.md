@@ -98,7 +98,7 @@ If your handler ignores the token, cancellation still works, but the handler run
 
 `CancelBatch(batchId)` cancels a whole batch in one call (surfaced as a **Cancel** action on the batch detail page). It is **transitive**: it walks the `ParentJobId` tree breadth-first from the batch and gracefully cancels every non-terminal descendant: not just the direct children, but also pending continuations reached *through* children that have already finished. Jobs already in a terminal state (`Completed`, `Failed`, `Deleted`) are left untouched, so cancelling a mostly-finished batch only affects the work still outstanding.
 
-Each job of a cancelled batch follows the same path as a single `DeleteJob`, not `CancelJob`: `CancellationMode = Graceful`, the handler's token is cancelled on the next monitor tick, and the job settles to `Deleted` once the handler exits (or `Completed` if it ignores the token and finishes). A job that fails in the meantime is not retried. Passing a non-batch id throws `ArgumentException`.
+Each job of a cancelled batch follows the same path as a single `DeleteJob`, not `CancelJob`: `CancellationMode = Graceful`, the handler's token is cancelled on the next monitor tick, and the job settles to `Deleted` once the handler exits (or `Completed` if it ignores the token and finishes). A job that fails in the meantime is not retried. Passing a non-batch id throws `ArgumentException`. What a cancelled batch means for its continuations: [Batches and continuations](/docs/features/batches-and-continuations#when-a-job-fails-is-deleted-or-cancelled).
 
 ## CancellationMode Enum
 

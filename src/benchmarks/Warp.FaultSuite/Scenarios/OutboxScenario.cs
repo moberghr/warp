@@ -32,7 +32,7 @@ public sealed class OutboxScenario : IScenario
 
     public string Name => "outbox";
 
-    public bool ExpectedToFail => false;
+    public IReadOnlySet<string> ExpectedViolations { get; } = new HashSet<string>();
 
     public string Question => "Does a job staged in an application transaction exist exactly when that transaction committed, a killed one included?";
 

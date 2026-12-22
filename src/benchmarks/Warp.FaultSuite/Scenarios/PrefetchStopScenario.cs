@@ -23,7 +23,7 @@ public sealed class PrefetchStopScenario(int prefetch) : IScenario
 
     private int Capacity => PrefetchMeasures.Workers + prefetch;
 
-    public bool ExpectedToFail => false;
+    public IReadOnlySet<string> ExpectedViolations { get; } = new HashSet<string>();
 
     public string Question => $"At prefetch {prefetch}, when a busy process is stopped gracefully, what happens to the jobs it claimed but had not started, and how long until they run?";
 
@@ -37,25 +37,12 @@ public sealed class PrefetchStopScenario(int prefetch) : IScenario
             TimeSpan.FromSeconds(60),
             async () => await trial.CountAsync(backlog, State.Completed) >= CompletedBeforeStop);
 
-        // Waits for the target to look full; whether it was is decided below, from what it held at the signal.
-        try
-        {
-            await trial.WaitUntilAsync(
-                $"w1 holds {Capacity} jobs",
-                TimeSpan.FromSeconds(30),
-                async () => (await trial.HeldByAsync(w1)).Count >= Capacity);
-        }
-        catch (TimeoutException)
-        {
-            trial.Note("w1 never held a full set of jobs before the stop");
-        }
-
-        // The held set is read just before the signal and sorted afterwards from the final attempt record: fullness as
-        // of the read (a job claimed after it is not in the set), and what happened to each job as of the signal, so a
-        // job that started in between counts as started before the stop, not as one the stop left waiting.
+        // Reads until the target is full and signals right after that read. The held set of that read is sorted
+        // afterwards from the final attempt record: fullness as of the read (a job claimed after it is not in the
+        // set), and what happened to each job as of the signal, so a job that started in between counts as started
+        // before the stop, not as one the stop left waiting.
         var stopDbAt = await trial.DatabaseNowAsync();
-        var readAt = DateTime.UtcNow;
-        var heldIds = await trial.HeldByAsync(w1);
+        var (heldIds, readAt) = await PrefetchMeasures.WaitForFullAsync(trial, w1, Capacity);
         var stopAt = DateTime.UtcNow;
         var clean = await trial.StopAsync(w1);
         trial.Measure("stop took", DateTime.UtcNow - stopAt);

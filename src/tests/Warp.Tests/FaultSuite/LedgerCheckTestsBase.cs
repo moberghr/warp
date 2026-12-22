@@ -18,6 +18,7 @@ public abstract class LedgerCheckTestsBase : IAsyncLifetime
 {
     private const int DeadPid = 100;
     private const int LivePid = 200;
+    private const int OtherPid = 300;
 
     private static readonly DateTime T0 = new(2026, 12, 21, 10, 0, 0, DateTimeKind.Utc);
 
@@ -248,6 +249,40 @@ public abstract class LedgerCheckTestsBase : IAsyncLifetime
 
         result.Violations.ShouldBeEmpty();
         result.Numbers.ExplainedOverlaps.ShouldBe(1);
+    }
+
+    [TimedFact]
+    public async Task CheckAsync_StaleAttemptOverlappingTwoLaterOnes_CountsBothOverlaps()
+    {
+        // The first attempt ran on from second 1 to 30, past two recoveries (22, 24) and the two later attempts each
+        // made possible (23 to 24, 25 to 26); the later two do not overlap each other.
+        var stage = GoodStage();
+        stage.Logs.RemoveAll(x => x.JobId == _faulted && string.Equals(x.EventType, LedgerEventTypes.Completed, StringComparison.Ordinal));
+        stage.Logs.Add(Log(_faulted, LedgerEventTypes.Requeued, 24, null));
+        stage.Logs.Add(Log(_faulted, LedgerEventTypes.Processing, 25, Guid.NewGuid()));
+        stage.Logs.Add(Log(_faulted, LedgerEventTypes.Completed, 26, Guid.NewGuid()));
+        stage.Counters.Add(new Counter { Key = LedgerStatKeys.Requeued, Value = 1 });
+        stage.Statistics.Single(x => string.Equals(x.Key, LedgerStatKeys.RequeuedRecovery, StringComparison.Ordinal)).Value = 2;
+        await StageAsync(stage);
+
+        var input = GoodInput() with
+        {
+            Jobs = [.. GoodInput().Jobs.Select(x => x.Id == _faulted ? x with { ExactRequeues = 2 } : x)],
+            Attempts =
+            [
+                Attempt(_untouched, LivePid, 1, 2),
+                Attempt(_faulted, DeadPid, 1, 30),
+                Attempt(_faulted, LivePid, 23, 24),
+                Attempt(_faulted, OtherPid, 25, 26),
+            ],
+            Deaths = [],
+            Rules = GoodInput().Rules with { ExplainedOverlapAllowed = true },
+        };
+
+        var result = await LedgerCheck.CheckAsync(_fixture.CreateContext(), input);
+
+        result.Violations.ShouldBeEmpty();
+        result.Numbers.ExplainedOverlaps.ShouldBe(2);
     }
 
     [TimedFact]

@@ -27,7 +27,7 @@ public sealed class CutClaimScenario : IScenario
 
     public string Name => "cut-claim";
 
-    public bool ExpectedToFail => false;
+    public IReadOnlySet<string> ExpectedViolations { get; } = new HashSet<string>();
 
     public string Question => "When the reply to a committed claim is lost, do the claimed jobs still run exactly once?";
 

@@ -49,8 +49,10 @@ internal readonly record struct FlushedJobs(IReadOnlyCollection<Guid> Parents, I
 /// <para>
 /// On <see cref="DbUpdateException"/> (concurrency mismatch, phantom row, etc.) the flush
 /// recursively splits the batch in half to isolate the failing entries. A single-entry partition
-/// that still fails is logged and dropped — <c>StaleJobRecovery</c> will recover the underlying
-/// <c>Processing</c> row. Non-<see cref="DbUpdateException"/> failures propagate to the caller.
+/// that still fails for a reason that will repeat is written as <c>Failed</c> instead (rule 6.13), so
+/// that recovery does not run it again without end; it is dropped, its row left <c>Processing</c> for
+/// <c>StaleJobRecovery</c>, only when that write fails too, when the failure was transient, or for a job
+/// handed back while the host stops. Non-<see cref="DbUpdateException"/> failures propagate to the caller.
 /// </para>
 /// </summary>
 internal sealed class CompletionBatch
@@ -66,12 +68,8 @@ internal sealed class CompletionBatch
         IReadOnlyList<JobLog> logs,
         CancellationToken cancellationToken);
 
-    // Transient-deadlock retry budget for the whole batch flush. Three attempts with a short
-    // exponential backoff is enough to clear a SQL Server 1205 / PG 40P01 storm in practice
-    // without masking real defects (a deadlock that survives 3 retries indicates a structural
-    // issue worth surfacing). 50ms × 2^attempt = 50ms / 100ms / 200ms backoff schedule.
-    private const int MaxDeadlockRetries = 3;
-    private const int DeadlockRetryBaseDelayMs = 50;
+    // Job id order: the order a statement writes its rows in, and how a repeated job is found (HasRepeatedJob).
+    private static readonly Comparer<PendingCompletion> ById = Comparer<PendingCompletion>.Create(static (x, y) => x.Job.Id.CompareTo(y.Job.Id));
 
     // Guards the buffer and its timestamp. One worker owns a batch and is the only caller in normal
     // running, so this is never contended there. The second caller is WarpDispatcherWorker.StopAsync,
@@ -296,10 +294,26 @@ internal sealed class CompletionBatch
         return parents;
     }
 
-    private async Task FlushRangeAsync(PendingCompletion[] entries, int start, int count, HashSet<string>? handedBack, CancellationToken cancellationToken)
+    // lastResort: the range is the Failed ending of a completion that could not be written (AsUnwritable); should it
+    // fail too, it is dropped.
+    private async Task FlushRangeAsync(PendingCompletion[] entries, int start, int count, HashSet<string>? handedBack, CancellationToken cancellationToken, bool lastResort = false)
     {
         if (count == 0)
         {
+            return;
+        }
+
+        // One statement carries each job once. Two completions of one job in a flush are two runs of it (the job
+        // was taken back and claimed again by this group): the statement accepts only the run that holds the row,
+        // but it returns job ids and inserts log rows by job id, so both runs' log rows were written and both
+        // counted. The repeats go in a statement of their own, after this one, where a run that no longer holds
+        // the row writes nothing and counts nothing.
+        if (HasRepeatedJob(entries, start, count))
+        {
+            var (once, repeats) = SplitRepeatedJobs(entries, start, count);
+            await FlushRangeAsync(once, 0, once.Length, handedBack, cancellationToken);
+            await FlushRangeAsync(repeats, 0, repeats.Length, handedBack, cancellationToken);
+
             return;
         }
 
@@ -349,8 +363,8 @@ internal sealed class CompletionBatch
                     ? await context.Database.BeginTransactionAsync(cancellationToken)
                     : null;
 
-                // In id order, so two statements that ever touch the same rows lock them the same way round.
-                Array.Sort(finished, static (x, y) => x.Job.Id.CompareTo(y.Job.Id));
+                // In id order (sorted by HasRepeatedJob), so two statements that ever touch the same rows lock them
+                // the same way round.
                 var written = await _completeJobs(context, [.. finished.Select(x => x.Job)], [.. finished.Select(x => x.Owner)], logs, cancellationToken);
                 if (transaction is not null)
                 {
@@ -415,33 +429,50 @@ internal sealed class CompletionBatch
 
                 break;
             }
-            catch (Exception ex) when (attempt < MaxDeadlockRetries && (_exceptionClassifier.IsTransientDeadlock(ex) || ex is DbException { IsTransient: true }))
+            catch (Exception ex) when (attempt < FinalizingWriteRetry.MaxRetries && FinalizingWriteRetry.IsTransient(_exceptionClassifier, ex))
             {
-                // A command timeout or a dropped connection is transient too. The completion is a raw command,
-                // so it surfaces as a DbException, not wrapped in EF's DbUpdateException as a SaveChanges was.
+                // A command timeout or a dropped connection is transient too. The single worker retries its
+                // finalizing write by the same rule (rule 8.33 lockstep).
                 _logger.LogWarning(
                     ex,
                     "Completion flush hit a transient failure (attempt {attempt}/{max}); retrying after backoff",
                     attempt + 1,
-                    MaxDeadlockRetries);
+                    FinalizingWriteRetry.MaxRetries);
 
-                await Task.Delay(TimeSpan.FromMilliseconds(DeadlockRetryBaseDelayMs * (1 << attempt)), cancellationToken);
+                await Task.Delay(FinalizingWriteRetry.Backoff(attempt), cancellationToken);
                 attempt++;
             }
             catch (Exception ex) when (ex is DbUpdateException or DbException)
             {
                 if (count == 1)
                 {
+                    // A write that fails for a reason that will repeat is not left to StaleJobRecovery, which would
+                    // run the job again and fail its write again without end: the job is written Failed, as the
+                    // single worker's failure arm ends it. A transient failure that outlasted its retries, a job
+                    // handed back while the host stops, and a Failed ending that cannot be written either are
+                    // left Processing for recovery.
+                    var entry = entries[start];
+                    if (!lastResort && !entry.HandedBack && !FinalizingWriteRetry.IsTransient(_exceptionClassifier, ex))
+                    {
+                        _logger.LogError(
+                            ex,
+                            "The completion of job {jobId} could not be written; the job is written as Failed so that it is not run again",
+                            entry.Job.Id);
+                        await FlushRangeAsync([AsUnwritable(entry, ex)], 0, 1, handedBack, cancellationToken, lastResort: true);
+
+                        return;
+                    }
+
                     _logger.LogError(
                         ex,
                         "Dropping poison completion for job {jobId}; StaleJobRecovery will recover the underlying Processing row",
-                        entries[start].Job.Id);
+                        entry.Job.Id);
                     return;
                 }
 
                 var mid = count / 2;
-                await FlushRangeAsync(entries, start, mid, handedBack, cancellationToken);
-                await FlushRangeAsync(entries, start + mid, count - mid, handedBack, cancellationToken);
+                await FlushRangeAsync(entries, start, mid, handedBack, cancellationToken, lastResort);
+                await FlushRangeAsync(entries, start + mid, count - mid, handedBack, cancellationToken, lastResort);
 
                 return;
             }
@@ -455,6 +486,81 @@ internal sealed class CompletionBatch
         {
             await FlushRangeAsync(resend, 0, resend.Length, handedBack, cancellationToken);
         }
+    }
+
+    // The Failed ending of a completion whose write fails for a reason that will repeat (rule 6.13): Failed, no
+    // expiry (rule 8.2), guarded by the same run, one Failed log row that names the write failure's exception type
+    // only (never its message, which can quote the values written), stats:failed once and the job's statistics as a
+    // failure. The attempt's other rows (its log lines, progress, the deferred "Processing" row, its error
+    // occurrence) are left out: any of them may be what the database refuses. A deadline counter stays, since the
+    // job ends either way. No request is read again: a cancel or delete pending on the row refuses this write, and
+    // recovery settles the request.
+    private PendingCompletion AsUnwritable(PendingCompletion entry, Exception failure)
+    {
+        var now = _timeProvider.GetUtcNow().UtcDateTime;
+        var hourSuffix = OutcomeStatKeys.HourSuffix(now);
+        var job = entry.Job;
+        job.CurrentState = State.Failed;
+        job.ExpireAt = null;
+
+        var counters = new List<Counter>
+        {
+            new() { Key = OutcomeStatKeys.Failed, Value = 1 },
+            new() { Key = OutcomeStatKeys.Hourly(OutcomeStatKeys.Failed, hourSuffix), Value = 1 },
+        };
+        counters.AddRange(entry.Counters.Where(x => !x.Key.StartsWith("stats:", StringComparison.Ordinal)));
+
+        var log = new JobLog
+        {
+            JobId = job.Id,
+            EventType = JobLogEventTypes.Failed,
+            Timestamp = now,
+            Level = "Error",
+            Message = $"The job's completion could not be written ({failure.GetType().Name}); it is failed so that it is not run again",
+            WorkerId = entry.Owner.WorkerId,
+        };
+
+        return new PendingCompletion(
+            job,
+            entry.Owner,
+            counters,
+            [log],
+            Stats: entry.Stats is { } sample ? sample with { OutcomeToken = JobStatsKeys.FailedToken } : null);
+    }
+
+    // Whether a job appears twice in the range. Sorts the range in place by job id, the order the statement takes
+    // anyway, and compares neighbours: no set and no copy for a flush that holds each job once.
+    private static bool HasRepeatedJob(PendingCompletion[] entries, int start, int count)
+    {
+        if (count < 2)
+        {
+            return false;
+        }
+
+        Array.Sort(entries, start, count, ById);
+        for (var i = start + 1; i < start + count; i++)
+        {
+            if (entries[i].Job.Id == entries[i - 1].Job.Id)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    // The range's first completion of each job, and the others.
+    private static (PendingCompletion[] Once, PendingCompletion[] Repeats) SplitRepeatedJobs(PendingCompletion[] entries, int start, int count)
+    {
+        var seen = new HashSet<Guid>();
+        var once = new List<PendingCompletion>(count);
+        var repeats = new List<PendingCompletion>();
+        for (var i = start; i < start + count; i++)
+        {
+            (seen.Add(entries[i].Job.Id) ? once : repeats).Add(entries[i]);
+        }
+
+        return ([.. once], [.. repeats]);
     }
 
     // The refused completions, written again as their requests ask (PendingCancellation). The mode is read from

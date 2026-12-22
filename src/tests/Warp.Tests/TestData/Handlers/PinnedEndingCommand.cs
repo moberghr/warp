@@ -1,6 +1,7 @@
 using Warp.Core.Entities;
 using Warp.Core.Enums;
 using Warp.Core.Handlers;
+using Warp.Core.RunAgain;
 
 namespace Warp.Tests.TestData.Handlers;
 
@@ -13,6 +14,7 @@ public enum PinnedEnding
     RescheduleLater = 5,
     DeleteByTimeout = 6,
     ThrowDisposed = 7,
+    RunAgain = 8,
 }
 
 /// <summary>Holds its handler on a <see cref="BarrierSignal"/>, then ends it the way <see cref="Ending"/> says.</summary>
@@ -72,6 +74,11 @@ public class PinnedEndingCommand : IJobHandler<PinnedEndingRequest>
                     ClearHandlerType = true,
                     Reason = OutcomeReason.RateLimit,
                 };
+                break;
+
+            case PinnedEnding.RunAgain:
+                // An hour away, so a run that should not happen stays visible as Scheduled.
+                _jobContext.RunAgainIn(TimeSpan.FromHours(1));
                 break;
 
             case PinnedEnding.DeleteByTimeout:

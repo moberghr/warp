@@ -52,24 +52,22 @@ public abstract class RecurringJobBugTestsBase : IAsyncLifetime
         // Set NextExecution to the past so the scheduler picks it up
         var setupCtx = _fixture.CreateContext();
         var recurring = await setupCtx.Set<RecurringJob>().FirstAsync(r => r.Name == "schedule-now-test", Xunit.TestContext.Current.CancellationToken);
-        recurring.NextExecution = DateTime.UtcNow.AddMinutes(-5);
+        var clock = Warp.Tests.Helpers.RecurringTestTimes.Clock();
+        recurring.NextExecution = Warp.Tests.Helpers.RecurringTestTimes.Due(clock);
         await setupCtx.SaveChangesAsync(Xunit.TestContext.Current.CancellationToken);
 
         // Act
         var schedCtx = _fixture.CreateContext();
-        var beforeScheduler = DateTime.UtcNow;
-        await Warp.Tests.Helpers.TestTasks.CreateRecurringJobScheduler(schedCtx, TimeProvider.System).ScheduleRecurringJobsAsync(CancellationToken.None);
+        var beforeScheduler = clock.GetUtcNow().UtcDateTime;
+        await Warp.Tests.Helpers.TestTasks.CreateRecurringJobScheduler(schedCtx, clock).ScheduleRecurringJobsAsync(CancellationToken.None);
 
-        // Assert: the created job should have ScheduleTime <= now (ready for execution)
+        // Assert: the created job is due at the scheduler's now (ready for execution)
         var readCtx = _fixture.CreateContext();
         var job = await readCtx.Set<Job>().Where(j => j.Kind == JobKind.Job).FirstOrDefaultAsync(Xunit.TestContext.Current.CancellationToken);
         job.ShouldNotBeNull();
-        job.ScheduleTime.ShouldBeLessThanOrEqualTo(DateTime.UtcNow, "Job should be ready for immediate execution");
+        job.ScheduleTime.ShouldBe(beforeScheduler, "Job should be ready for immediate execution");
 
-        // NextExecution is computed from the scheduler's `now` via cron.GetNextOccurrence,
-        // which returns a strictly-future occurrence relative to that `now`. Compare against
-        // the time captured before invoking the scheduler — comparing against a fresh
-        // DateTime.UtcNow flakes when the scheduler runs just before a cron minute boundary.
+        // NextExecution is the cron's next occurrence after the scheduler's (fixed) now.
         var updatedRecurring = await readCtx.Set<RecurringJob>().FirstAsync(r => r.Name == "schedule-now-test", Xunit.TestContext.Current.CancellationToken);
         updatedRecurring.NextExecution.ShouldNotBeNull();
         updatedRecurring.NextExecution.Value.ShouldBeGreaterThan(beforeScheduler, "NextExecution should be after the scheduler ran");

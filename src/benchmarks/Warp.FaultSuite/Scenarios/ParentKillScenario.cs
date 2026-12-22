@@ -47,7 +47,7 @@ public sealed class ParentKillScenario(ParentFault fault) : IScenario
 
     public string Name => fault == ParentFault.FanOut ? "kill-fan-out" : "kill-finalize";
 
-    public bool ExpectedToFail => false;
+    public IReadOnlySet<string> ExpectedViolations { get; } = new HashSet<string>();
 
     public string Question => fault == ParentFault.FanOut
         ? "When the server routing messages is killed mid-pass, does each message still get one set of children and end once?"

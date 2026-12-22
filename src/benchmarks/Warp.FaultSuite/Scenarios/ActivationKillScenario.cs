@@ -29,7 +29,7 @@ public sealed class ActivationKillScenario : IScenario
 
     public string Name => "kill-activation";
 
-    public bool ExpectedToFail => false;
+    public IReadOnlySet<string> ExpectedViolations { get; } = new HashSet<string>();
 
     public string Question => "When the server activating scheduled jobs is killed mid-pass, does another take over and activate each job exactly once?";
 

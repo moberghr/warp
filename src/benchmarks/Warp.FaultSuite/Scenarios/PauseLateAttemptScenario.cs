@@ -17,7 +17,7 @@ public sealed class PauseLateAttemptScenario(bool dispatcher = true) : IScenario
 {
     public string Name => dispatcher ? "pause-late" : "pause-late-single";
 
-    public bool ExpectedToFail => false;
+    public IReadOnlySet<string> ExpectedViolations { get; } = new HashSet<string>();
 
     public string Question => "When a paused worker comes back after its jobs ran elsewhere, do its late completions change nothing?";
 
@@ -56,8 +56,23 @@ public sealed class PauseLateAttemptScenario(bool dispatcher = true) : IScenario
             TimeSpan.FromSeconds(30),
             async () => await trial.Effects.CountRunningAsync(AttemptKinds.Pinned, w1.Pid) == 0);
 
-        // The late completions are written (and refused) by w1 right after its handlers return, or at the latest
-        // by its final flush when the trial stops it.
+        // The late completions are written, and refused, by w1 right after its handlers return. The fault landed only
+        // when w1 says so for each job: a finished handler proves its effect was recorded, not that its completion
+        // was tried and refused.
+        var refused = false;
+        try
+        {
+            await trial.WaitUntilAsync(
+                "w1 refused the late completion of each job",
+                TimeSpan.FromSeconds(15),
+                () => Task.FromResult(pinned.All(x => trial.CountLogLines(w1, $"Discarding the completion of job {x}") > 0)));
+            refused = true;
+        }
+        catch (TimeoutException)
+        {
+            trial.Note("w1 did not log a refused late completion for each job: the fault missed");
+        }
+
         var stuck = await trial.QuiesceAsync(TimeSpan.FromSeconds(10));
         var expected = pinned
             .Select(x => new ExpectedJob(x, State.Completed, JobExposure.Faulted, ExactRequeues: 1, ExactAttempts: 2))
@@ -67,6 +82,7 @@ public sealed class PauseLateAttemptScenario(bool dispatcher = true) : IScenario
             expected,
             new TrialRules(Control: false, RecoveryExpected: true, ExplainedOverlapAllowed: true),
             stuck,
-            recovered - pausedAt);
+            recovered - pausedAt,
+            refused);
     }
 }

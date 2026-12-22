@@ -60,6 +60,7 @@ public abstract partial class WorkerPathLockstepTestsBase : IntegrationTestBase
         DeletePendingThenCancelledThenFailed = 20,
         CancelledThenDeletedBeforeTheWrite = 21,
         FailedFromARowThatHadAnExpiry = 22,
+        CompletedAfterATransientWriteFailure = 23,
     }
 
     // The request changing a SECOND time before the completion is saved (rule 8.5: a delete over a cancel makes
@@ -97,6 +98,7 @@ public abstract partial class WorkerPathLockstepTestsBase : IntegrationTestBase
     [InlineData(Scenario.DeletePendingThenCancelledThenFailed)]
     [InlineData(Scenario.CancelledThenDeletedBeforeTheWrite)]
     [InlineData(Scenario.FailedFromARowThatHadAnExpiry)]
+    [InlineData(Scenario.CompletedAfterATransientWriteFailure)]
     public async Task FinalizedRow_IsTheSameInSingleWorkerAndDispatcherMode(Scenario scenario)
     {
         // On SQLite the single worker reads the mode inside its finalizing transaction, which holds the one write
@@ -209,6 +211,14 @@ public abstract partial class WorkerPathLockstepTestsBase : IntegrationTestBase
                 single[nameof(Job.ExpireAt)].ShouldBe("null");
                 break;
 
+            case Scenario.CompletedAfterATransientWriteFailure:
+                // #547: the handler returned and the write that records it failed once, transiently. The write is
+                // retried, in both modes, and the job ends Completed, counted once, never Failed.
+                single[nameof(Job.CurrentState)].ShouldBe(nameof(State.Completed));
+                single["counter stats:succeeded"].ShouldBe("1");
+                counted.ShouldNotContain(x => x.StartsWith("counter stats:failed", StringComparison.Ordinal));
+                break;
+
             case Scenario.CancelIgnoredThenFailedAfterReturning:
                 // The handler returned: the error after it is the worker's, not part of the cancellation.
                 single[nameof(Job.CurrentState)].ShouldBe(nameof(State.Failed));
@@ -229,6 +239,7 @@ public abstract partial class WorkerPathLockstepTestsBase : IntegrationTestBase
         Guid jobId;
         var barrier = new BarrierSignal();
         var deleteAfterRead = new DeleteAfterTheModeRead(Fixture);
+        var writeFailsOnce = new CompletionWriteFailsOnce();
 
         // The host is stopped before anything is read: a graceful stop flushes the in-memory counter
         // buffer, so the counters below are complete rather than whatever a timer had written so far. It also
@@ -262,9 +273,19 @@ public abstract partial class WorkerPathLockstepTestsBase : IntegrationTestBase
                 services.AddSingleton(barrier);
                 services.AddScoped<ThrowsOnDispose>();
                 services.AddServerContextInterceptor(deleteAfterRead);
+                if (scenario == Scenario.CompletedAfterATransientWriteFailure)
+                {
+                    services.AddServerContextInterceptor(writeFailsOnce);
+                }
             }))
         {
             jobId = await RunScenarioAsync(server, scenario, barrier, deleteAfterRead, ct);
+        }
+
+        if (scenario == Scenario.CompletedAfterATransientWriteFailure && !useDispatcher)
+        {
+            // Two rows that agree because the fault never landed would pass the comparison.
+            writeFailsOnce.Fired.ShouldBeTrue("the single worker's completion write did not fail");
         }
 
         if (scenario is Scenario.CancelReadThenDeletedThenFailed or Scenario.CancelReadThenDeletedThenRequeued)
@@ -323,6 +344,24 @@ public abstract partial class WorkerPathLockstepTestsBase : IntegrationTestBase
                 jobId = await publisher.Enqueue(new UnitRequest());
                 await publisher.SaveChangesAsync(ct);
                 await server.WaitForJobState(jobId, State.Completed);
+                break;
+
+            case Scenario.CompletedAfterATransientWriteFailure:
+                // Waits for the job to come to rest either way, so a Failed ending shows as a difference.
+                jobId = await publisher.Enqueue(new UnitRequest());
+                await publisher.SaveChangesAsync(ct);
+                await WarpTestServer.WaitUntil(
+                    "the job at rest",
+                    async () =>
+                    {
+                        await using var read = server.CreateContext();
+
+                        return await read.Set<Job>()
+                            .AsNoTracking()
+                            .Where(x => x.Id == jobId)
+                            .AnyAsync(x => x.CurrentState == State.Completed || x.CurrentState == State.Failed, ct);
+                    },
+                    ct: ct);
                 break;
 
             case Scenario.FailedAfterRetry:
@@ -552,6 +591,30 @@ public abstract partial class WorkerPathLockstepTestsBase : IntegrationTestBase
         return DateTime.TryParse(text, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out _) && text.Length >= 10
             ? "(an instant)"
             : text;
+    }
+
+    // Fails, once, the save that writes a job Completed, as EF reports a transient provider error (a dropped
+    // connection, a command timeout). Only the single worker's finalization saves a Completed job through EF; the
+    // dispatcher's completion is a raw statement this never sees, and its retry of the same failure is
+    // CompletionBatchTests.FlushAsync_TransientDbExceptionOnTheFirstAttempt_CompletesEveryJob.
+    private sealed class CompletionWriteFailsOnce : SaveChangesInterceptor
+    {
+        private int _fired;
+
+        public bool Fired => Volatile.Read(ref _fired) == 1;
+
+        public override ValueTask<InterceptionResult<int>> SavingChangesAsync(DbContextEventData eventData, InterceptionResult<int> result, CancellationToken cancellationToken = default)
+        {
+            var completing = eventData.Context?.ChangeTracker
+                .Entries<Job>()
+                .Any(x => x.State == EntityState.Modified && x.Entity.CurrentState == State.Completed) == true;
+            if (completing && Interlocked.Exchange(ref _fired, 1) == 0)
+            {
+                throw new DbUpdateException("Injected: the completion write failed", new InjectedTransientDbException());
+            }
+
+            return base.SavingChangesAsync(eventData, result, cancellationToken);
+        }
     }
 
     // Deletes the armed job from another connection right after the worker has read its row's cancellation mode

@@ -23,7 +23,7 @@ public sealed class CutCompletionScenario(bool dispatcher = true) : IScenario
 {
     public string Name => dispatcher ? "cut-completion" : "cut-completion-single";
 
-    public bool ExpectedToFail => false;
+    public IReadOnlySet<string> ExpectedViolations { get; } = new HashSet<string>();
 
     public string Question => "When the connection is cut while completions are being written, does each job still end exactly once?";
 

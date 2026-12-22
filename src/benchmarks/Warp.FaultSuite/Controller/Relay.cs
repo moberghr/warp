@@ -33,6 +33,7 @@ public sealed class Relay : IAsyncDisposable
     private readonly Lock _sync = new();
     private readonly List<(TcpClient Client, TcpClient Database)> _open = [];
     private readonly Task _accept;
+    private long _resets;
     private long _droppedToDatabase;
     private long _droppedToClient;
 
@@ -72,6 +73,8 @@ public sealed class Relay : IAsyncDisposable
         List<(TcpClient Client, TcpClient Database)> open;
         lock (_sync)
         {
+            // A connection accepted before this reset and still connecting is refused when it would be admitted.
+            _resets++;
             open = [.. _open];
             _open.Clear();
         }
@@ -143,11 +146,17 @@ public sealed class Relay : IAsyncDisposable
                 continue;
             }
 
-            _ = CarryAsync(client);
+            long resets;
+            lock (_sync)
+            {
+                resets = _resets;
+            }
+
+            _ = CarryAsync(client, resets);
         }
     }
 
-    private async Task CarryAsync(TcpClient client)
+    private async Task CarryAsync(TcpClient client, long resetsAtAccept)
     {
         var database = new TcpClient();
         try
@@ -164,9 +173,23 @@ public sealed class Relay : IAsyncDisposable
 
         client.NoDelay = true;
         database.NoDelay = true;
+        bool admitted;
         lock (_sync)
         {
-            _open.Add((client, database));
+            // A reset since the accept covered this connection too: it must not outlive the cut.
+            admitted = _resets == resetsAtAccept && Mode != RelayMode.Down;
+            if (admitted)
+            {
+                _open.Add((client, database));
+            }
+        }
+
+        if (!admitted)
+        {
+            Reset(client);
+            Reset(database);
+
+            return;
         }
 
         try

@@ -5,6 +5,7 @@ import { getHubUrl, type RealtimeEvent } from '@/api/realtime';
 import { emit } from '@/lib/realtimeBus';
 import { loadSignalR } from '@/lib/loadSignalR';
 import { useDashboardStore } from '@/stores/dashboard';
+import { nextCountVersion, rememberStatsVersion } from '@/lib/countVersion';
 import { isTabHidden, onTabVisible } from '@/lib/visibility';
 import type { DashboardStatistics } from '@/types';
 
@@ -88,6 +89,9 @@ function bridgeEvent(connection: HubConnection, event: RealtimeEvent) {
   // lists, detail pages) still listen via the bus and refetch their own views.
   connection.on(event, (payload?: DashboardStatistics) => {
     if (payload && typeof payload === 'object' && 'totalSucceeded' in payload) {
+      // Versioned when received (as stores/jobCounts orders it), so a /status answer to a request sent before it
+      // does not overwrite it.
+      rememberStatsVersion(payload, nextCountVersion());
       useDashboardStore.setState({ stats: payload, error: null });
     } else {
       refreshStatsWithoutSnapshot();

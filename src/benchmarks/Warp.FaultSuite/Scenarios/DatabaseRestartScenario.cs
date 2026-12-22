@@ -30,7 +30,7 @@ public sealed class DatabaseRestartScenario(bool longer) : IScenario
 
     public string Name => longer ? "db-crash-long" : "db-crash";
 
-    public bool ExpectedToFail => false;
+    public IReadOnlySet<string> ExpectedViolations { get; } = new HashSet<string>();
 
     public string Question => longer
         ? "When the database crashes and stays down past the keep-alive timeout, does every job still end exactly once?"

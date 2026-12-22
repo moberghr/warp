@@ -38,6 +38,7 @@ import { useRealtimeStore, resetStatsFallbackForTests } from './realtime';
 import { setTabVisibility } from '@/lib/visibility.testUtils';
 import { useDashboardStore } from '@/stores/dashboard';
 import { subscribeRealtime } from '@/lib/realtimeBus';
+import { statsVersionOf } from '@/lib/countVersion';
 
 // zustand copies state on every setState, so a vi.spyOn on getState() leaks into later tests; stub the
 // action through setState instead and put the real one back before each test.
@@ -116,6 +117,8 @@ describe('realtime store', () => {
     h.handlers.JobFinalized(payload);
 
     expect(useDashboardStore.getState().stats).toBe(payload);
+    // Versioned when received, so a /status answer to a request sent before it cannot overwrite it.
+    expect(statsVersionOf(payload)).toBeDefined();
     expect(useRealtimeStore.getState().lastEventAt).toBe(Date.parse('2026-02-02T00:00:00Z'));
     expect(busHits).toEqual(['hit']);
 

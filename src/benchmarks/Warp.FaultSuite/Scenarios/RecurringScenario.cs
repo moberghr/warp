@@ -43,7 +43,7 @@ public sealed class RecurringScenario(RecurringFault fault) : IScenario
 
     public string Name => fault == RecurringFault.Scheduler ? "recurring-kill-scheduler" : "recurring-kill-run";
 
-    public bool ExpectedToFail => false;
+    public IReadOnlySet<string> ExpectedViolations { get; } = new HashSet<string>();
 
     public string Question => fault == RecurringFault.Scheduler
         ? "When the recurring scheduler is killed mid-pass, is every occurrence fired at most once and no definition run twice at once?"

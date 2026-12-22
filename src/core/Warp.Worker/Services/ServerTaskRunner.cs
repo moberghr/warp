@@ -14,7 +14,8 @@ internal sealed record ServerTaskInfo(
     TimeSpan Interval,
     bool RerunImmediately,
     bool LogOnSuccess,
-    IReadOnlyList<ServerTaskSignal> Signals)
+    IReadOnlyList<ServerTaskSignal> Signals,
+    bool SkipsTimerSlot = false)
 {
     /// <summary>A task every server runs for itself (the heartbeat): not cluster-wide, so no lease.</summary>
     public bool IsLocal => !ClusterWide;
@@ -28,7 +29,14 @@ internal sealed record ServerTaskInfo(
             task.DefaultInterval ?? TimeSpan.Zero,
             task.RerunImmediately,
             task.LogOnSuccess,
-            [.. task.Signals]);
+            [.. task.Signals],
+            SkipsTimerSlot: IsRecurringJobScheduler(task.GetType()));
+
+    // The recurring scheduler alone never waits for a timer slot (rule 6.23): an occurrence it finds
+    // past the on-time window is skipped, not run late, so a pass held behind two long timer tasks
+    // would lose runs on a healthy server. Its pass is short, so the connection cap barely moves.
+    private static bool IsRecurringJobScheduler(Type type) =>
+        type.IsGenericType && type.GetGenericTypeDefinition() == typeof(RecurringJobScheduler<>);
 }
 
 /// <summary>

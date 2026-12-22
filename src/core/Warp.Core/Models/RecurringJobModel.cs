@@ -22,6 +22,16 @@ public class RecurringJobModel
 
     public DateTime? DisabledAt { get; set; }
 
+    // The time zone id the cron is read in; null is UTC.
+    public string? TimeZone { get; set; }
+
+    public DateTime? EndAt { get; set; }
+
+    public int? MaxRuns { get; set; }
+
+    // Scheduled runs so far; manual triggers and skips are not counted.
+    public int RunCount { get; set; }
+
     // Last run = the newest non-skipped firing, scheduled or triggered manually. Every LastRun* field
     // and LastJobId / LastState describe that one RecurringJobLog row, so the time, the outcome and
     // the link can never be about different runs. HasLastRun distinguishes "never actually fired" from

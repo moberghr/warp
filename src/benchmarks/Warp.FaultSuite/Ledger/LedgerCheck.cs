@@ -181,14 +181,13 @@ public static class LedgerCheck
 
         var overlaps = 0;
 
-        // Attempts are ordered by start. An attempt ends when it finished, or when its process died; one that has
-        // neither already failed L6 and is treated as never ending.
-        for (var i = 1; i < attempts.Count; i++)
+        // Attempts are ordered by start, and each is compared with every earlier one, so a stale attempt that ran on
+        // past several later ones counts once against each. An attempt ends when it finished, or when its process
+        // died; one that has neither already failed L6 and is treated as never ending.
+        foreach (var (earlier, later) in attempts.SelectMany((x, i) => attempts.Skip(i + 1).Select(y => (x, y))))
         {
-            var earlier = attempts[i - 1];
             var end = earlier.FinishedAt
                 ?? (deaths.TryGetValue(earlier.ProcessId, out var died) ? died : DateTime.MaxValue);
-            var later = attempts[i];
             if (later.StartedAt >= end)
             {
                 continue;

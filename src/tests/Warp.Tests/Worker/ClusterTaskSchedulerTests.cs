@@ -326,6 +326,48 @@ public abstract class ClusterTaskSchedulerTestsBase : IAsyncLifetime
     }
 
     [TimedFact]
+    public async Task PassAsync_TimerSlotsFull_RecurringSchedulerStillRuns()
+    {
+        SqliteSkip.When(_fixture, "one writer: a running task holds the database's write lock in ServerTaskRunner's transaction, so the timer tasks pinned in their runs block every other task's BEGIN; two never hold slots at once");
+
+        // Arrange: both timer slots held by pinned runs, and a timer-only task with the recurring
+        // scheduler's flag due: a late pass of it loses runs, so it does not wait for a slot.
+        var barrier = new BarrierSignal();
+        var pinned = new[] { new SlotTask("slot-a", barrier), new SlotTask("slot-b", barrier) };
+        var onTime = new TimerOnlyTask("on-time");
+        using var scheduler = await BuildAsync([.. pinned, onTime], TimeSpan.Zero, skipsTimerSlot: onTime.Name);
+
+        try
+        {
+            // Act
+            await scheduler.PassAsync(Ct);
+            (await barrier.Running.WaitAsync(TimeSpan.FromSeconds(5), Ct)).ShouldBeTrue("the first timer task did not start");
+            (await barrier.Running.WaitAsync(TimeSpan.FromSeconds(5), Ct)).ShouldBeTrue("the second timer task did not start");
+
+            // Assert
+            (await onTime.Ran.WaitAsync(TimeSpan.FromSeconds(5), Ct)).ShouldBeTrue("the task waited for a timer slot");
+        }
+        finally
+        {
+            barrier.CanFinish.Release(2);
+            foreach (var task in pinned)
+            {
+                if (scheduler.RunningTask(task.Name) is { } running)
+                {
+                    await running;
+                }
+            }
+        }
+    }
+
+    [TimedFact]
+    public void From_RecurringJobScheduler_SkipsTheTimerSlotAndNoOtherTaskDoes()
+    {
+        ServerTaskInfo.From(TestTasks.CreateRecurringJobScheduler(_fixture.CreateContext(), TimeProvider.System)).SkipsTimerSlot.ShouldBeTrue();
+        ServerTaskInfo.From(new SlotTask("slot-a", new BarrierSignal())).SkipsTimerSlot.ShouldBeFalse();
+    }
+
+    [TimedFact]
     public async Task PassAsync_SignalWhileTheTaskRunsHere_RunsItAgainRightAfter()
     {
         var task = new PinnedTask(TimeSpan.FromHours(1));
@@ -552,7 +594,8 @@ public abstract class ClusterTaskSchedulerTestsBase : IAsyncLifetime
         TimeProvider? time = null,
         RenewalHook? renewals = null,
         CapturingLoggerProvider? logs = null,
-        bool gated = false)
+        bool gated = false,
+        string? skipsTimerSlot = null)
     {
         var services = new ServiceCollection();
 
@@ -572,7 +615,9 @@ public abstract class ClusterTaskSchedulerTestsBase : IAsyncLifetime
         var serverId = await AddServerAsync();
         var scopes = provider.GetRequiredService<IServiceScopeFactory>();
         var scheduler = new ClusterTaskScheduler<TestContext>(
-            tasks.Select(ServerTaskInfo.From),
+            tasks
+                .Select(ServerTaskInfo.From)
+                .Select(x => string.Equals(x.Name, skipsTimerSlot, StringComparison.Ordinal) ? x with { SkipsTimerSlot = true } : x),
             new ServerTaskRunner<TestContext>(scopes),
             scopes,
             time ?? TimeProvider.System,
@@ -714,6 +759,26 @@ public abstract class ClusterTaskSchedulerTestsBase : IAsyncLifetime
         public Task<string?> ExecuteAsync(CancellationToken ct)
         {
             Interlocked.Increment(ref _runs);
+
+            return Task.FromResult<string?>(null);
+        }
+    }
+
+    private sealed class TimerOnlyTask(string name) : IServerTask
+    {
+        public SemaphoreSlim Ran { get; } = new(0);
+
+        public string Name => name;
+
+        public string? LockKey => "warp:test:timer:" + name;
+
+        public TimeSpan? DefaultInterval => TimeSpan.FromHours(1);
+
+        public bool RerunImmediately => false;
+
+        public Task<string?> ExecuteAsync(CancellationToken ct)
+        {
+            Ran.Release();
 
             return Task.FromResult<string?>(null);
         }

@@ -22,7 +22,7 @@ public sealed class PrefetchShareScenario(int prefetch) : IScenario
 
     public string Name => $"prefetch-share-{prefetch}";
 
-    public bool ExpectedToFail => false;
+    public IReadOnlySet<string> ExpectedViolations { get; } = new HashSet<string>();
 
     public string Question => $"At prefetch {prefetch} with no fault, how is load shared between two processes, and how long does a claimed job wait on one while the other has a free worker?";
 
@@ -121,8 +121,10 @@ public sealed class PrefetchShareScenario(int prefetch) : IScenario
         {
             while (await timer.WaitForNextTickAsync(cancellationToken))
             {
+                // Stamped once the rows are read: a job claimed while the query ran must not look claimed earlier.
+                var processing = await trial.ProcessingAsync();
                 var seenAt = DateTime.UtcNow;
-                foreach (var (id, owner) in await trial.ProcessingAsync())
+                foreach (var (id, owner) in processing)
                 {
                     if (owner is not { } ownerId || claims.ContainsKey(id))
                     {

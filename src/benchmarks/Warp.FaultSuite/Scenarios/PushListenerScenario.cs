@@ -31,7 +31,7 @@ public sealed class PushListenerScenario(bool silent) : IScenario
 
     public string Name => silent ? "push-silent" : "push-reset";
 
-    public bool ExpectedToFail => false;
+    public IReadOnlySet<string> ExpectedViolations { get; } = new HashSet<string>();
 
     public string Question => silent
         ? "When the push listener's connection goes silent, is no work lost, and how late is it picked up?"

@@ -226,6 +226,10 @@ public interface IWarpSqlQueries<TContext>
     /// sends it again as the request asks.
     /// </para>
     /// <para>
+    /// Each job appears at most once in <paramref name="jobs"/>: the result names jobs, and a log row goes with the
+    /// job it names when that job was written. A caller holding two runs of one job sends the second in a later call.
+    /// </para>
+    /// <para>
     /// Through the change tracker the same flush is one UPDATE and one INSERT per row. Runs on the
     /// context's connection and joins its current transaction when there is one. Without one it is still
     /// atomic: the jobs and their log rows commit together or not at all (one statement on PostgreSQL; on

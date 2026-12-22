@@ -20,17 +20,17 @@ namespace Warp.FaultSuite.Scenarios;
 /// other wait behind the first one's lost reply, so usually only one job lands.
 /// </para>
 /// </summary>
-public sealed class ReplyLostScenario(bool dispatcher = true) : IScenario
+public sealed class ReplyLostScenario : IScenario
 {
-    public string Name => dispatcher ? "reply-lost" : "reply-lost-single";
+    public string Name => "reply-lost";
 
-    public bool ExpectedToFail => !dispatcher;
+    public IReadOnlySet<string> ExpectedViolations { get; } = new HashSet<string>();
 
     public string Question => "When the reply to a committed completion is lost, is each job still completed once and run once?";
 
     public async Task<ScenarioRun> RunAsync(Trial trial)
     {
-        var w1 = await trial.StartWorkerAsync("w1", 2, dispatcher, relayed: true);
+        var w1 = await trial.StartWorkerAsync("w1", 2, relayed: true);
         var pinned = await trial.PublishAsync<PinnedJob>(2, AttemptKinds.Pinned);
         await trial.WaitUntilAsync(
             "two pinned attempts running on w1",

@@ -96,6 +96,9 @@ internal sealed class CompletionFlusher<TContext> : IDisposable
     // _lateWrites is not disposed (rule 2.22). Called once every worker loop has ended.
     public void Dispose()
     {
+        // Ends a completion timer still pending (the final flush took its buffer), so it does not hold the flusher
+        // until CompletionFlushInterval, or for good on a clock that does not move.
+        _lifetime.Cancel();
         _lifetime.Dispose();
         _lateScope?.Dispose();
     }

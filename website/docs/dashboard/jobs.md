@@ -8,9 +8,23 @@ Browse jobs by state using the left sidebar: Enqueued, Scheduled, Processing, Co
 
 Each state shows a count. Bulk requeue or delete with checkboxes.
 
-In dispatcher mode (the default) a finished job stays Processing until its worker group writes its
-[completion batch](/docs/features/batched-completions), usually within 100 ms, so the Processing total can
-briefly be higher than the number of workers.
+The Processing total counts the jobs whose state is Processing, which is more than the jobs being run. In
+dispatcher mode (the default) a finished job stays Processing until its worker group writes its
+[completion batch](/docs/features/batched-completions), usually within 100 ms, and a job claimed ahead of the
+workers (`PrefetchCount`) is Processing before a worker starts it. So the total can briefly be higher than the
+number of workers.
+
+Beside it, **running** is how many jobs a worker is executing now, its pipeline included: a job counts from the
+moment its worker takes it up, so also while a behaviour (a rate limit, a semaphore) holds it before the handler is
+called, even when the job is then put back without its handler running. That is the time it occupies a worker. Each
+server counts its own and reports the number with its heartbeat, and the dashboard adds them up. It never counts a
+finished job waiting for its batch or a prefetched job, so it never exceeds the number of workers. Every server reports its number at every heartbeat, a
+server without a worker included (it reports 0); while no server reports one, the dashboard shows no running count.
+The two delays add up: a change is stored at the server's next heartbeat (up to `HealthCheckInterval`, 5 seconds by
+default), and the page shows it at its next read of the status (about a second while it polls, up to 5 seconds with
+[realtime push](/docs/features/dashboard-push) connected, since a heartbeat sends no push event and the page then reads
+the status every 5 seconds itself). So at the defaults the count can trail a change by up to about 10 seconds under
+push, about 6 seconds without. The status API carries it as `runningJobs`.
 
 Under a separator below them sits [Retrying](/docs/dashboard/retrying) — jobs waiting on their next
 attempt. It is a filtered view over Scheduled and Enqueued rather than a state of its own, so those

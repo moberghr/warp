@@ -59,7 +59,7 @@ public sealed class LimitHolderScenario(HolderLimit limit, HolderFault fault) : 
 
     public string Name => $"holder-{limit.ToString().ToLowerInvariant()}-{fault.ToString().ToLowerInvariant()}";
 
-    public bool ExpectedToFail => false;
+    public IReadOnlySet<string> ExpectedViolations { get; } = new HashSet<string>();
 
     public string Question =>
         $"When the process holding a {limit} {Verb}, is the limit still kept and does its job still complete once?";

@@ -20,7 +20,7 @@ public sealed class KillBusyWorkerScenario(bool dispatcher = true) : IScenario
 
     public string Name => dispatcher ? "kill-busy" : "kill-busy-single";
 
-    public bool ExpectedToFail => false;
+    public IReadOnlySet<string> ExpectedViolations { get; } = new HashSet<string>();
 
     public string Question => "When a worker process is killed while it runs two jobs, do both end exactly once, and is nothing else touched?";
 

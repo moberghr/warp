@@ -5,6 +5,7 @@ using Warp.Core.Concurrency;
 using Warp.Core.Handlers;
 using Warp.Core.RateLimit;
 using Warp.Core.Retry;
+using Warp.Core.RunAgain;
 using Warp.Core.Timeout;
 
 namespace Warp.Core.Policies;
@@ -134,6 +135,19 @@ internal static class PolicyResolver
         if (attr.Delays is { Length: > 0 })
         {
             meta.RetryDelays = attr.Delays;
+        }
+    }
+
+    public static void StampRunAgain(IRunAgainMetadata meta, Type? handlerType, Type requestType)
+    {
+        if (meta.RunAgainMaxRuns != null)
+        {
+            return;
+        }
+
+        if (Resolve<RunAgainLimitAttribute>(handlerType, requestType) is { } attr)
+        {
+            meta.RunAgainMaxRuns = attr.MaxRuns;
         }
     }
 

@@ -7,6 +7,7 @@ using Warp.Core.Data.Queries;
 using Warp.Core.Entities;
 using Warp.Core.Enums;
 using Warp.Core.Events;
+using Warp.Core.Helper;
 using Warp.Core.Logging;
 using Warp.Core.Models;
 using Warp.Core.Notifications;
@@ -187,6 +188,33 @@ internal sealed class JobCommandService<TContext> : IJobCommandService
 
     public async Task RequeueJob(Guid jobId)
     {
+        // A requeued run of a recurring job claims its definition's Version (ClaimRecurringRunAsync): a scheduler
+        // pass or a trigger that saved first makes the save fail, and the next attempt sees that run alive. The last
+        // attempt's conflict is not caught, so the loop never ends without a save, a return or a throw.
+        var attempt = 1;
+        while (true)
+        {
+            try
+            {
+                var requeued = await RequeueAttemptAsync(jobId);
+
+                if (requeued is not null)
+                {
+                    await AnnounceRequeueAsync(requeued);
+                }
+
+                return;
+            }
+            catch (DbUpdateConcurrencyException) when (attempt < MaxChunkAttempts)
+            {
+                attempt++;
+            }
+        }
+    }
+
+    // One attempt at RequeueJob, in a transaction of its own: the job it requeued, or null when it left it as it was.
+    private async Task<Job?> RequeueAttemptAsync(Guid jobId)
+    {
         StartCommand();
         await using var transaction = await _context.Database.BeginTransactionAsync();
 
@@ -201,7 +229,7 @@ internal sealed class JobCommandService<TContext> : IJobCommandService
         if (job.CurrentState == State.Enqueued)
         {
             await transaction.RollbackAsync();
-            return;
+            return null;
         }
 
         // Can't requeue a Processing job — worker is still executing it.
@@ -209,8 +237,11 @@ internal sealed class JobCommandService<TContext> : IJobCommandService
         if (job.CurrentState == State.Processing)
         {
             await transaction.RollbackAsync();
-            return;
+            return null;
         }
+
+        // After the job's lock and before its parent's: the definition is written only by this save.
+        await ClaimRecurringRunAsync(job.Id);
 
         job.CurrentState = State.Enqueued;
         job.ScheduleTime = _timeProvider.GetUtcNow().UtcDateTime;
@@ -224,7 +255,10 @@ internal sealed class JobCommandService<TContext> : IJobCommandService
             if (parent != null)
             {
                 parent.JobCount++;
-                if (parent.CurrentState == State.Completed || parent.CurrentState == State.Failed)
+
+                // Only a message or a batch is ended again from its children (the Orchestrator); a job that a
+                // continuation hangs off has run and stays as it ended, or nothing would ever end it.
+                if (parent.Kind != JobKind.Job && (parent.CurrentState == State.Completed || parent.CurrentState == State.Failed))
                 {
                     parent.CurrentState = parent.Kind == JobKind.Batch ? State.Awaiting : State.Processing;
                     parent.ExpireAt = null;
@@ -253,6 +287,11 @@ internal sealed class JobCommandService<TContext> : IJobCommandService
         await _context.SaveChangesAsync();
         await transaction.CommitAsync();
 
+        return job;
+    }
+
+    private async Task AnnounceRequeueAsync(Job job)
+    {
         // The always-on meter moves with the DB counter — a manual requeue is one of the two reasons an
         // Otel-only deployment (JobMetricsSink = Otel, no stats: rows) most needs visible after an incident.
         // Post-commit, so the meter never records a requeue a rollback undid.
@@ -489,6 +528,8 @@ internal sealed class JobCommandService<TContext> : IJobCommandService
     // rows in id order, and a parent can start running again (a child requeued) between a bulk call's read and its
     // lock. When the attempts run out the error reaches the caller; every attempt was rolled back whole, chunks
     // committed before it stay. Each attempt starts from an empty change tracker (StartCommand).
+    // A concurrency conflict is retried too: it is a recurring definition's Version claim (ClaimRecurringRunsAsync, the
+    // only token a chunk saves), a scheduler pass or a trigger started a run first, and the next attempt sees it alive.
     private async Task<T> RetryOnDeadlockAsync<T>(Func<Task<T>> attemptAsync)
     {
         var attempt = 1;
@@ -498,7 +539,7 @@ internal sealed class JobCommandService<TContext> : IJobCommandService
             {
                 return await attemptAsync();
             }
-            catch (Exception ex) when (attempt < MaxChunkAttempts && _classifier.IsTransientDeadlock(ex))
+            catch (Exception ex) when (attempt < MaxChunkAttempts && (_classifier.IsTransientDeadlock(ex) || ex is DbUpdateConcurrencyException))
             {
                 attempt++;
             }
@@ -573,7 +614,10 @@ internal sealed class JobCommandService<TContext> : IJobCommandService
         return await BulkDeleteJobs([.. toCancel]);
     }
 
-    public async Task<BulkResultModel> BulkRequeueJobs(Guid[] jobIds)
+    public Task<BulkResultModel> BulkRequeueJobs(Guid[] jobIds) => BulkRequeueAsync(jobIds, []);
+
+    // BulkRequeueJobs, adding to refused the recurring runs it refused (they stay as they were).
+    private async Task<BulkResultModel> BulkRequeueAsync(Guid[] jobIds, HashSet<Guid> refused)
     {
         var result = new BulkResultModel();
 
@@ -584,8 +628,10 @@ internal sealed class JobCommandService<TContext> : IJobCommandService
 
         // Dedupe — matches 1-by-1 where repeating an ID after the first requeue is a no-op
         // success (state is already Enqueued). Credit each duplicate to Succeeded so totals
-        // stay at jobIds.Length.
-        var uniqueIds = jobIds.Distinct().ToArray();
+        // stay at jobIds.Length, except a refused recurring run's: it stays as it was, so every
+        // time it was passed is skipped (moved back below).
+        var passed = jobIds.CountBy(x => x).ToDictionary(x => x.Key, x => x.Value);
+        var uniqueIds = passed.Keys.ToArray();
         result.Succeeded += jobIds.Length - uniqueIds.Length;
 
         var now = _timeProvider.GetUtcNow().UtcDateTime;
@@ -595,9 +641,11 @@ internal sealed class JobCommandService<TContext> : IJobCommandService
 
         foreach (var chunk in uniqueIds.Chunk(chunkSize))
         {
-            var (chunkResult, queues, flippedForMeter) = await RequeueChunkAsync(chunk, now);
-            result.Succeeded += chunkResult.Succeeded;
-            result.Skipped += chunkResult.Skipped;
+            var (chunkResult, queues, flippedForMeter, chunkRefused) = await RequeueChunkAsync(chunk, now);
+            refused.UnionWith(chunkRefused);
+            var refusedDuplicates = TimesPassed(passed, chunkRefused) - chunkRefused.Count;
+            result.Succeeded += chunkResult.Succeeded - refusedDuplicates;
+            result.Skipped += chunkResult.Skipped + refusedDuplicates;
             queuesToNotify.UnionWith(queues);
 
             foreach (var (type, jobQueue) in flippedForMeter)
@@ -623,7 +671,7 @@ internal sealed class JobCommandService<TContext> : IJobCommandService
 
     // One chunk of BulkRequeueJobs, in a transaction of its own: what it counted, the queues to wake and the requeues
     // to meter once it committed.
-    private async Task<(BulkResultModel Result, HashSet<string> Queues, List<(string? Type, string Queue)> Flipped)> RequeueChunkAsync(Guid[] chunk, DateTime now)
+    private async Task<(BulkResultModel Result, HashSet<string> Queues, List<(string? Type, string Queue)> Flipped, HashSet<Guid> Refused)> RequeueChunkAsync(Guid[] chunk, DateTime now)
     {
         // Read once, outside the retried part (as the bulk delete): the caller that won a deadlock may have deleted a
         // job this call saw failed.
@@ -644,7 +692,7 @@ internal sealed class JobCommandService<TContext> : IJobCommandService
 
         if (requeueable.Count == 0)
         {
-            return (new BulkResultModel { Succeeded = succeeded, Skipped = skipped }, [], []);
+            return (new BulkResultModel { Succeeded = succeeded, Skipped = skipped }, [], [], []);
         }
 
         // Pre-fetch parent kinds (lock-free) so the child UPDATE step can decide HandlerType
@@ -669,15 +717,15 @@ internal sealed class JobCommandService<TContext> : IJobCommandService
                     })
                 .ToDictionaryAsync(x => x.Id, x => x.Kind));
 
-        var (result, queues, flippedForMeter) = await RetryOnDeadlockAsync(() => RequeueCandidatesAsync(requeueable, parentKinds, now));
+        var (result, queues, flippedForMeter, refused) = await RetryOnDeadlockAsync(() => RequeueCandidatesAsync(requeueable, parentKinds, now));
         result.Succeeded += succeeded;
         result.Skipped += skipped;
 
-        return (result, queues, flippedForMeter);
+        return (result, queues, flippedForMeter, refused);
     }
 
     // One attempt at a chunk: lock the jobs, in the state the call first read them in, and requeue those still in it.
-    private async Task<(BulkResultModel Result, HashSet<string> Queues, List<(string? Type, string Queue)> Flipped)> RequeueCandidatesAsync(
+    private async Task<(BulkResultModel Result, HashSet<string> Queues, List<(string? Type, string Queue)> Flipped, HashSet<Guid> Refused)> RequeueCandidatesAsync(
         List<RequeueCandidate> requeueable,
         Dictionary<Guid, JobKind> parentKinds,
         DateTime now)
@@ -699,6 +747,13 @@ internal sealed class JobCommandService<TContext> : IJobCommandService
         // UPDATEs below. On a small table SQL Server ran those through a secondary index, and two bulk
         // requeues deadlocked. Parents are locked after their children, as in the single RequeueJob.
         await _sqlQueries.LockJobsByIdWaitAsync(_context, [.. requeueable.Select(x => x.Id).Order()], default);
+
+        // Runs of a recurring job whose definition has another run alive are refused and counted skipped, read under
+        // the jobs' locks; the definitions of the rest are claimed in this chunk's save (lock order: jobs, parents,
+        // definitions, as in RequeueJob).
+        var refused = await ClaimRecurringRunsAsync([.. requeueable.Select(x => x.Id)]);
+        result.Skipped += refused.Count;
+        requeueable = requeueable.FindAll(x => !refused.Contains(x.Id));
 
         // Step 1: UPDATE all child rows first. ExecuteUpdateAsync acquires statement-level
         // row locks held until commit, matching the child-then-parent lock order used by
@@ -777,17 +832,82 @@ internal sealed class JobCommandService<TContext> : IJobCommandService
         await _context.SaveChangesAsync();
         await transaction.CommitAsync();
 
-        return (result, queues, flippedForMeter);
+        return (result, queues, flippedForMeter, refused);
     }
 
-    // Each parent waits for that many more children, and one that had ended runs again, as in RequeueJob.
+    // Each parent waits for that many more children, and a message or batch that had ended runs again, as in
+    // RequeueJob. A job a continuation hangs off stays as it ended: nothing ends a reopened job again.
     private Task<int> ReopenParentsAsync(Guid[] parentIds, int requeued, State reopened) =>
         _context.Set<Job>()
             .Where(x => parentIds.Contains(x.Id))
             .ExecuteUpdateAsync(s => s
                 .SetProperty(j => j.JobCount, j => j.JobCount + requeued)
-                .SetProperty(j => j.ExpireAt, j => j.CurrentState == State.Completed || j.CurrentState == State.Failed ? null : j.ExpireAt)
-                .SetProperty(j => j.CurrentState, j => j.CurrentState == State.Completed || j.CurrentState == State.Failed ? reopened : j.CurrentState));
+                .SetProperty(j => j.ExpireAt, j => j.Kind != JobKind.Job && (j.CurrentState == State.Completed || j.CurrentState == State.Failed) ? null : j.ExpireAt)
+                .SetProperty(j => j.CurrentState, j => j.Kind != JobKind.Job && (j.CurrentState == State.Completed || j.CurrentState == State.Failed) ? reopened : j.CurrentState));
+
+    // A requeued run of a recurring job starts a run of its definition, so it keeps rule 8.9's one run alive at a time
+    // as the scheduler and the trigger do: refused while another run of the definition is alive, and the definition's
+    // Version claimed in this save (read before the check), so of two starts that both read "nothing alive" the later
+    // save fails. A job that is no run pays one read through the RecurringJobLog.JobId index.
+    private async Task ClaimRecurringRunAsync(Guid jobId)
+    {
+        var refused = await ClaimRecurringRunsAsync([jobId]);
+
+        if (refused.Count > 0)
+        {
+            throw new RecurringJobRunInProgressException();
+        }
+    }
+
+    // The bulk form: the jobs refused. Of several runs of one definition in these jobs, one is requeued and the rest are
+    // refused (a run that is itself alive, Scheduled, is the one kept), so two are never alive at once.
+    private async Task<HashSet<Guid>> ClaimRecurringRunsAsync(Guid[] jobIds)
+    {
+        var definitionOf = await RecurringJobRuns.DefinitionsOfAsync(_context, jobIds, default);
+
+        if (definitionOf.Count == 0)
+        {
+            return [];
+        }
+
+        var definitionIds = definitionOf.Values.Distinct().ToArray();
+        var definitions = await _context.Set<RecurringJob>()
+            .Where(x => EF.Parameter(definitionIds).Contains(x.Id))
+            .ToListAsync();
+        var aliveRuns = (await RecurringJobRuns.AliveRunsAsync(_context, definitionIds, default))
+            .GroupBy(x => x.RecurringJobId)
+            .ToDictionary(x => x.Key, x => x.Select(y => y.JobId).ToHashSet());
+        var refused = new HashSet<Guid>();
+        var started = new HashSet<int>();
+
+        foreach (var jobId in definitionOf.Keys.Order())
+        {
+            var definitionId = definitionOf[jobId];
+
+            if (!aliveRuns.TryGetValue(definitionId, out var alive))
+            {
+                alive = [];
+                aliveRuns[definitionId] = alive;
+            }
+
+            if (alive.Any(x => x != jobId))
+            {
+                refused.Add(jobId);
+
+                continue;
+            }
+
+            alive.Add(jobId);
+            started.Add(definitionId);
+        }
+
+        foreach (var definition in definitions.Where(x => started.Contains(x.Id)))
+        {
+            definition.Version = Guid.NewGuid();
+        }
+
+        return refused;
+    }
 
     // A command reads every job it changes under its own lock: a job an earlier command in the scope left tracked would
     // come back from the locking query with the values it had then, and a parent's JobCount another caller raised since
@@ -961,13 +1081,19 @@ internal sealed class JobCommandService<TContext> : IJobCommandService
     public async Task<BulkResultModel> RequeueFailedJobsByType(string type)
     {
         var result = new BulkResultModel();
+
+        // A refused recurring run stays Failed: later rounds leave it out, or the loop would pick it forever.
+        var refused = new HashSet<Guid>();
         while (true)
         {
+            var passedOver = refused.ToArray();
+
             // Oldest first: each round stamps a later ScheduleTime than the one before it, and the
             // worker claim orders by ScheduleTime, so paging oldest-first runs the oldest failures first.
             // Within a round every row shares one ScheduleTime, so pickup order inside it is not guaranteed.
             var ids = await _context.Set<Job>()
                 .Where(x => x.Kind == JobKind.Job && x.CurrentState == State.Failed && x.Type == type)
+                .Where(x => !EF.Parameter(passedOver).Contains(x.Id))
                 .OrderBy(x => x.CreateTime)
                 .ThenBy(x => x.Id)
                 .Select(x => x.Id)
@@ -979,7 +1105,7 @@ internal sealed class JobCommandService<TContext> : IJobCommandService
                 break;
             }
 
-            var batchResult = await BulkRequeueJobs([.. ids]);
+            var batchResult = await BulkRequeueAsync([.. ids], refused);
             result.Succeeded += batchResult.Succeeded;
             result.Skipped += batchResult.Skipped;
         }

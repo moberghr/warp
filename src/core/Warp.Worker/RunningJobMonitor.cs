@@ -55,6 +55,10 @@ internal sealed class RunningJobMonitor
     private Task? _loop;
     private TimeSpan _sinceRenewal;
 
+    // Handlers running now: one per registration until the worker disposes it. Not the entries: the monitor stops
+    // watching a job it has cancelled (it leaves _entries then), while its handler may still run (#560).
+    private int _running;
+
     public RunningJobMonitor(
         IServiceScopeFactory scopeFactory,
         TimeProvider timeProvider,
@@ -108,6 +112,15 @@ internal sealed class RunningJobMonitor
     public bool IsWatching => Volatile.Read(ref _loop) != null;
 
     /// <summary>
+    /// How many of this group's jobs have a handler running now: counted from the job's registration, just before
+    /// its handler starts, until its worker disposes the registration, when the handler has returned and before its
+    /// completion is written. A job this monitor has cancelled stays counted (it is no longer renewed or flushed) until
+    /// its handler returns. So, unlike the job table's <c>Processing</c> rows, this never counts a finished job waiting
+    /// for its completion batch or a prefetched job no worker has started. Read by the heartbeat (#560).
+    /// </summary>
+    public int RunningCount => Volatile.Read(ref _running);
+
+    /// <summary>
     /// Starts watching a job. Dispose the result when the job's handler has returned, before its
     /// finalizing write: from then on the job is neither renewed nor flushed by this monitor.
     /// </summary>
@@ -120,6 +133,7 @@ internal sealed class RunningJobMonitor
         CancellationToken stoppingToken)
     {
         var entry = new Entry(this, run, logs, progress, processingLog, jobCts, _timeProvider.GetTimestamp(), stoppingToken);
+        Interlocked.Increment(ref _running);
         lock (_gate)
         {
             _entries[run.JobId] = entry;
@@ -407,6 +421,7 @@ internal sealed class RunningJobMonitor
         private readonly CancellationTokenSource _jobCts;
         private readonly Lock _gate = new();
         private bool _released;
+        private bool _disposed;
         private int _requestedCancellation;
 
         public Entry(
@@ -505,13 +520,22 @@ internal sealed class RunningJobMonitor
             }
         }
 
+        // The worker disposes its registration more than once (explicitly, then its using), so the handler is
+        // counted out once.
         public void Dispose()
         {
             lock (_gate)
             {
                 _released = true;
+                if (_disposed)
+                {
+                    return;
+                }
+
+                _disposed = true;
             }
 
+            Interlocked.Decrement(ref _owner._running);
             _owner.Remove(this);
         }
     }

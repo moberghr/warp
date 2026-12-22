@@ -2,6 +2,7 @@ import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tansta
 import { toast } from 'sonner';
 import * as api from '@/api';
 import { COUNTDOWN_POLL_MS, queryKeys, queryScopes } from '@/lib/queryClient';
+import { errorMessage } from '@/lib/apiError';
 
 export function useRecurringList(page: number, pageSize: number) {
   return useQuery({
@@ -70,7 +71,8 @@ export function useTriggerRecurringJob() {
       qc.invalidateQueries({ queryKey: queryScopes.jobs });
       toast.success('Recurring job triggered');
     },
-    onError: (err: Error) => toast.error(err.message),
+    // A 409 carries the server's reason (a run is still in progress); the button stays usable.
+    onError: (err: Error) => toast.error(errorMessage(err, 'Could not trigger the recurring job.')),
   });
 }
 

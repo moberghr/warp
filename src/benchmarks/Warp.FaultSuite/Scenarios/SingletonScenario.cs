@@ -27,7 +27,7 @@ public sealed class SingletonScenario(bool pause) : IScenario
 
     public string Name => pause ? "singleton-pause" : "singleton-kill";
 
-    public bool ExpectedToFail => false;
+    public IReadOnlySet<string> ExpectedViolations { get; } = new HashSet<string>();
 
     public string Question => pause
         ? "When a singleton's holder is paused past its lease and resumes, does it stop within one heartbeat of the new holder?"
