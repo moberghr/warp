@@ -199,6 +199,12 @@ public sealed class BridgeKillScenario : IScenario
             violations.Add(new LedgerViolation("B1", row.JobId, $"message {row.MessageId}: its inbox row names no existing job"));
         }
 
+        // One message, one job: no job may be named by two inbox rows.
+        foreach (var shared in rows.Where(x => x.JobId is not null).GroupBy(x => x.JobId!.Value).Where(x => x.Count() > 1))
+        {
+            violations.Add(new LedgerViolation("B1", shared.Key, $"{shared.Count()} inbox rows name this job: two messages became one job"));
+        }
+
         var named = rows
             .Where(x => x.JobId is not null)
             .Select(x => x.JobId!.Value)
