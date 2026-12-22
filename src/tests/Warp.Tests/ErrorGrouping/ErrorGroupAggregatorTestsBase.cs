@@ -1,5 +1,8 @@
+using System.Data.Common;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
+using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.Extensions.Options;
 using Microsoft.Extensions.Time.Testing;
 using Shouldly;
@@ -51,7 +54,8 @@ public abstract class ErrorGroupAggregatorTestsBase : IAsyncLifetime
         WarpNotifierDispatcher? dispatcher = null,
         Action<WarpServerConfiguration>? configure = null,
         TimeProvider? time = null,
-        ClientIssueAdmissions? admissions = null)
+        ClientIssueAdmissions? admissions = null,
+        TestContext? context = null)
     {
         var config = new WarpServerConfiguration
         {
@@ -67,7 +71,7 @@ public abstract class ErrorGroupAggregatorTestsBase : IAsyncLifetime
         configure?.Invoke(config);
 
         return new(
-            new TestServerContext(_fixture.CreateContext()),
+            new TestServerContext(context ?? _fixture.CreateContext()),
             Options.Create(config),
             time ?? TimeProvider.System,
             dispatcher ?? TestNotifiers.EmptyDispatcher(),
@@ -178,6 +182,29 @@ public abstract class ErrorGroupAggregatorTestsBase : IAsyncLifetime
 
         var group = (await _fixture.CreateContext().Set<ErrorGroup>().AsNoTracking().ToListAsync(Ct)).ShouldHaveSingleItem();
         group.Count.ShouldBe(1);               // not double-counted
+    }
+
+    [TimedFact]
+    public async Task Aggregator_ABatchOfOccurrences_IsDeletedByOneStatement()
+    {
+        var basis = new DateTime(2026, 7, 28, 10, 0, 0, DateTimeKind.Utc);
+        var ctx = _fixture.CreateContext();
+        ctx.Set<ErrorOccurrence>().AddRange(
+            JobNre("one", basis),
+            JobNre("two", basis.AddSeconds(1)),
+            JobNre("three", basis.AddSeconds(2)));
+        await ctx.SaveChangesAsync(Ct);
+
+        var deletes = new DeleteStatementCounter();
+        var options = (DbContextOptions<TestContext>)_fixture.CreateContext().GetService<IDbContextOptions>();
+        await using var counted = new TestContext(new DbContextOptionsBuilder<TestContext>(options).AddInterceptors(deletes).Options);
+
+        await Aggregator(context: counted).ExecuteAsync(Ct);
+
+        // Removed through the change tracker, each occurrence was a DELETE of its own (one per failure in a pass).
+        deletes.Count.ShouldBe(1);
+        (await _fixture.CreateContext().Set<ErrorOccurrence>().AnyAsync(Ct)).ShouldBeFalse();
+        (await _fixture.CreateContext().Set<ErrorGroup>().AsNoTracking().ToListAsync(Ct)).ShouldHaveSingleItem().Count.ShouldBe(3);
     }
 
     [TimedFact]
@@ -824,5 +851,36 @@ public abstract class ErrorGroupAggregatorTestsBase : IAsyncLifetime
         var groups = await ClientGroupsAsync();
         groups.Count.ShouldBe(2);
         ClientOther(groups).Count.ShouldBe(1);
+    }
+
+    // Counts DELETE statements, not commands: a batched save sends many statements in one command.
+    private sealed class DeleteStatementCounter : DbCommandInterceptor
+    {
+        private int _count;
+
+        public int Count => Volatile.Read(ref _count);
+
+        public override ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(DbCommand command, CommandEventData eventData, InterceptionResult<DbDataReader> result, CancellationToken cancellationToken = default)
+        {
+            Record(command);
+
+            return base.ReaderExecutingAsync(command, eventData, result, cancellationToken);
+        }
+
+        public override ValueTask<InterceptionResult<int>> NonQueryExecutingAsync(DbCommand command, CommandEventData eventData, InterceptionResult<int> result, CancellationToken cancellationToken = default)
+        {
+            Record(command);
+
+            return base.NonQueryExecutingAsync(command, eventData, result, cancellationToken);
+        }
+
+        private void Record(DbCommand command)
+        {
+            var text = command.CommandText;
+            for (var at = text.IndexOf("DELETE ", StringComparison.OrdinalIgnoreCase); at >= 0; at = text.IndexOf("DELETE ", at + 1, StringComparison.OrdinalIgnoreCase))
+            {
+                Interlocked.Increment(ref _count);
+            }
+        }
     }
 }
