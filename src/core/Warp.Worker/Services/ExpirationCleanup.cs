@@ -200,6 +200,10 @@ internal sealed class ExpirationCleanup<TContext> : IServerTask
         var batches = 0;
         DateTime? after = null;
 
+        // Parents a batch turned into leaves that expire before the cursor: the cursor never moves back to them (each
+        // move back walked the held rows behind it again), they are merged into the next batch, oldest first.
+        var leftBehind = new List<ExpirableJob>();
+
         // Capped per run like the age pass (MaxJobBatchesPerRun); the host reruns the task while the excess remains.
         while (totalDeleted < excess && batches < MaxJobBatchesPerRun)
         {
@@ -209,16 +213,26 @@ internal sealed class ExpirationCleanup<TContext> : IServerTask
             // self-FK fk_job_job_parent_job_id can't fire on a parent whose children
             // happen to land in a different batch. Each batch starts at the expiry the last one ended on, so
             // held children older than that are walked past once per pass, not once per batch.
-            var batch = await OldestExpirableJobsQuery(_context, Math.Min(excess - totalDeleted, batchSize), after)
+            var count = Math.Min(excess - totalDeleted, batchSize);
+            var read = await OldestExpirableJobsQuery(_context, count, after)
                 .ToListAsync(ct);
+            var batch = read
+                .Concat(leftBehind)
+                .OrderBy(x => x.ExpireAt)
+                .Take(count)
+                .ToList();
 
             if (batch.Count == 0)
             {
                 break;
             }
 
+            // Rows the query returned and this batch did not take are read again from here; a left-behind parent
+            // expires before the cursor, so the query never returns it.
+            var taken = batch.ToHashSet();
+            leftBehind.RemoveAll(taken.Contains);
+            after = read.LastOrDefault(taken.Contains)?.ExpireAt ?? after;
             var jobIds = batch.ConvertAll(x => x.Id);
-            after = batch[^1].ExpireAt;
 
             // Both delete paths must stamp, or MaxExpirableJobCount silently loses the outcome the
             // age-based sweep preserves.
@@ -234,8 +248,8 @@ internal sealed class ExpirationCleanup<TContext> : IServerTask
 
             totalDeleted += jobIds.Count;
 
-            // A parent whose last child this batch took is a leaf now, and it may expire before the cursor: start the
-            // next batch at it, or a newer job would go in its place and the cap, once reached, would never take it.
+            // A parent whose last child this batch took is a leaf now, and it may expire before the cursor: unless the
+            // next batches take it, a newer job would go in its place and the cap, once reached, would never take it.
             var parentIds = batch
                 .Where(x => x.ParentJobId != null)
                 .Select(x => x.ParentJobId!.Value)
@@ -244,10 +258,11 @@ internal sealed class ExpirationCleanup<TContext> : IServerTask
             if (parentIds.Count > 0)
             {
                 var cursor = after;
-                after = await ExpirableQuery(_context)
+                leftBehind.AddRange(await ExpirableQuery(_context)
                     .Where(x => parentIds.Contains(x.Id))
                     .Where(x => x.ExpireAt < cursor)
-                    .MinAsync(x => x.ExpireAt, ct) ?? after;
+                    .Select(x => new ExpirableJob(x.Id, x.ExpireAt!.Value, x.ParentJobId))
+                    .ToListAsync(ct));
             }
         }
 

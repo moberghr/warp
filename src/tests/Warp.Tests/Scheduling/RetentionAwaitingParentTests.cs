@@ -158,6 +158,100 @@ public abstract class RetentionAwaitingParentTestsBase : IAsyncLifetime
     }
 
     [TimedFact]
+    public async Task RunCountBasedCleanup_SeveralParentsBecomeLeavesBehindHeldRows_TakesThemOldestFirst()
+    {
+        var ct = Xunit.TestContext.Current.CancellationToken;
+        var ctx = _fixture.CreateContext();
+        var runningId = Guid.NewGuid();
+        ctx.Set<Job>().Add(Parent(runningId, JobKind.Batch, 3));
+        ctx.Set<Job>().AddRange(Child(runningId, State.Completed, 1), Child(runningId, State.Completed, 2), Child(runningId, State.Processing, null));
+        var first = FinishedBatch(3);
+        var second = FinishedBatch(4);
+        var firstChild = Child(first.Id, State.Completed, 5);
+        var secondChild = Child(second.Id, State.Completed, 6);
+        var newer = new[] { Standalone(7), Standalone(8) };
+        ctx.Set<Job>().AddRange(first, second, firstChild, secondChild);
+        ctx.Set<Job>().AddRange(newer);
+        await ctx.SaveChangesAsync(ct);
+
+        // One row a batch, four over a limit of two, the running batch's finished children expiring before all of it.
+        // Each finished batch becomes a leaf behind the cursor its child left; both go before the two newer jobs.
+        var deleted = await Warp.Tests.Helpers.TestTasks.CreateExpirationCleanup(_fixture.CreateContext(), TimeProvider.System)
+            .RunCountBasedCleanupAsync(maxCount: 2, batchSize: 1, CancellationToken.None);
+
+        deleted.ShouldBe(4);
+        var remaining = await _fixture.CreateContext().Set<Job>()
+            .Where(x => x.Id != runningId)
+            .Where(x => x.ParentJobId != runningId)
+            .Select(x => x.Id)
+            .ToListAsync(ct);
+        remaining.ShouldBe(newer.Select(x => x.Id), ignoreOrder: true, "the trim takes the oldest rows that may go, not newer jobs past the cursor");
+    }
+
+    [TimedFact]
+    public async Task RunCleanup_ExpiredChildOfAnAwaitingParent_KeepsIt()
+    {
+        var ct = Xunit.TestContext.Current.CancellationToken;
+        var ctx = _fixture.CreateContext();
+        var parent = Parent(Guid.NewGuid(), JobKind.Batch, 1);
+        parent.CurrentState = State.Awaiting;
+        var finished = Child(parent.Id, State.Completed, -1);
+        ctx.Set<Job>().AddRange(parent, finished);
+        await ctx.SaveChangesAsync(ct);
+
+        var deleted = await Warp.Tests.Helpers.TestTasks.CreateExpirationCleanup(_fixture.CreateContext(), TimeProvider.System)
+            .RunCleanupAsync(CancellationToken.None);
+
+        deleted.ShouldBe(0);
+        var kept = await _fixture.CreateContext().Set<Job>()
+            .Where(x => x.Id == finished.Id)
+            .AnyAsync(ct);
+        kept.ShouldBeTrue("a parent in Awaiting has not ended, so it holds its finished child");
+    }
+
+    [TimedFact]
+    public async Task RunCountBasedCleanup_ChildOfAnAwaitingParent_NeitherCountsNorDeletesIt()
+    {
+        var ct = Xunit.TestContext.Current.CancellationToken;
+        var ctx = _fixture.CreateContext();
+        var parent = Parent(Guid.NewGuid(), JobKind.Batch, 1);
+        parent.CurrentState = State.Awaiting;
+        var finished = Child(parent.Id, State.Completed, 1);
+        var standalone = Standalone(2);
+        ctx.Set<Job>().AddRange(parent, finished, standalone);
+        await ctx.SaveChangesAsync(ct);
+
+        // Counted, the child would put the table one over the limit and, as the oldest leaf, be the row trimmed.
+        var deleted = await Warp.Tests.Helpers.TestTasks.CreateExpirationCleanup(_fixture.CreateContext(), TimeProvider.System)
+            .RunCountBasedCleanupAsync(maxCount: 1, batchSize: 10, CancellationToken.None);
+
+        deleted.ShouldBe(0);
+        var remaining = await _fixture.CreateContext().Set<Job>()
+            .CountAsync(ct);
+        remaining.ShouldBe(3);
+    }
+
+    [TimedFact]
+    public async Task RunCleanup_ExpiredChildOfAFinishedBatch_DeletesIt()
+    {
+        var ct = Xunit.TestContext.Current.CancellationToken;
+        var ctx = _fixture.CreateContext();
+        var batch = FinishedBatch(2);
+        var finished = Child(batch.Id, State.Completed, -1);
+        ctx.Set<Job>().AddRange(batch, finished);
+        await ctx.SaveChangesAsync(ct);
+
+        var deleted = await Warp.Tests.Helpers.TestTasks.CreateExpirationCleanup(_fixture.CreateContext(), TimeProvider.System)
+            .RunCleanupAsync(CancellationToken.None);
+
+        deleted.ShouldBe(1);
+        var kept = await _fixture.CreateContext().Set<Job>()
+            .Where(x => x.Id == finished.Id)
+            .AnyAsync(ct);
+        kept.ShouldBeFalse("once its batch has ended, an expired child may go again");
+    }
+
+    [TimedFact]
     public async Task RunCleanup_OnlyHeldChildrenExpired_StillDeletesOldServerLogs()
     {
         var ct = Xunit.TestContext.Current.CancellationToken;
@@ -370,6 +464,15 @@ public abstract class RetentionAwaitingParentTestsBase : IAsyncLifetime
             ParentJobId = parentId,
             ExpireAt = expiredHoursAgo is { } hours ? DateTime.UtcNow.AddHours(hours) : null,
         };
+
+    private static Job FinishedBatch(int expiresInHours)
+    {
+        var batch = Parent(Guid.NewGuid(), JobKind.Batch, 1);
+        batch.CurrentState = State.Completed;
+        batch.ExpireAt = DateTime.UtcNow.AddHours(expiresInHours);
+
+        return batch;
+    }
 
     private static Job Standalone(int expiresInHours) =>
         new()
