@@ -232,7 +232,8 @@ public sealed class RecurringScenario(RecurringFault fault) : IScenario
         });
 
     // A firing moves the definition's next run to the first occurrence after it, so the next firing can be no earlier
-    // than that; every occurrence between the two was passed over (the previous run was still alive).
+    // than that; every occurrence between the two was passed over (the previous run was still alive). A measure only,
+    // read from pass times as R2 is: a pass that was late counts its occurrence in the slot it ran in.
     private static int PassedOver(List<Firing> fired) =>
         fired
             .GroupBy(x => x.DefinitionId)
@@ -260,7 +261,12 @@ public sealed class RecurringScenario(RecurringFault fault) : IScenario
         var violations = new List<LedgerViolation>();
         foreach (var definition in fired.GroupBy(x => x.Definition, StringComparer.Ordinal))
         {
-            // No occurrence twice: a later firing on the same occurrence slot as the one before it.
+            // No occurrence twice: a later firing on the same occurrence slot as the one before it. Warp stores no
+            // occurrence per firing (the log row and the job carry the pass time; the definition keeps only its latest),
+            // so the slot is worked out from the pass time. That is exact for what it can see, because a firing moves the
+            // next run to the first occurrence after the pass: a firing earlier than that grid point fired an occurrence
+            // already fired. A second firing of one occurrence landing after that grid point looks like an on-time firing
+            // of the next one and is not seen here; R1 (never two runs alive) stays exact either way.
             foreach (var (earlier, later) in Pairs(definition).Where(x => Slot(x.Later.CreatedAt) <= Slot(x.Earlier.CreatedAt)))
             {
                 violations.Add(new LedgerViolation("R2", later.JobId, $"definition {definition.Key} fired twice on one occurrence: {earlier.CreatedAt:HH:mm:ss.fff} and {later.CreatedAt:HH:mm:ss.fff}"));
