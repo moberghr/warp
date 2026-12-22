@@ -1,6 +1,7 @@
 using System.Globalization;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
+using Warp.Core.Concurrency;
 using Warp.Core.Data;
 using Warp.Core.Data.Entities;
 using Warp.Core.Data.Queries;
@@ -246,6 +247,14 @@ internal sealed class JobCommandService<TContext> : IJobCommandService
         job.CurrentState = State.Enqueued;
         job.ScheduleTime = _timeProvider.GetUtcNow().UtcDateTime;
         job.ExpireAt = null;
+
+        // An operator's requeue starts the job afresh: a crash recovery's wait for an earlier run's slot no longer
+        // applies, so a Skip-mode refusal deletes it again (#585).
+        var cleared = RecoveryStamp.ClearedOrNull(job.Metadata, out var stampCleared);
+        if (stampCleared)
+        {
+            job.Metadata = cleared;
+        }
 
         // Restore parent counters so they wait for this job again
         Job? parent = null;
@@ -814,6 +823,8 @@ internal sealed class JobCommandService<TContext> : IJobCommandService
             }
         }
 
+        await ClearRecoveryStampsAsync([.. requeueable.Select(x => x.Id)], now);
+
         // Step 2: lock the parents, in id order in one statement as the children, and bump JobCount. Set-based: the
         // values come from the rows under the lock, never from a parent an earlier chunk or the application tracks.
         if (perParentAffected.Count > 0)
@@ -940,6 +951,51 @@ internal sealed class JobCommandService<TContext> : IJobCommandService
                 .SetProperty(j => j.CurrentState, State.Enqueued)
                 .SetProperty(j => j.ScheduleTime, now)
                 .SetProperty(j => j.ExpireAt, (DateTime?)null));
+    }
+
+    // An operator's requeue starts the job afresh, so a crash recovery's wait for an earlier run's slot is dropped (#585).
+    // Recovery stamps every job it requeues, and a job with no concurrency key keeps the stamp, so a chunk can hold many:
+    // one read of the flipped rows that carry it, then each row's cleared metadata rides the chunk's one save, which EF
+    // batches. The rows are under the chunk's locks, and each stub carries the RunId and CancellationMode read under
+    // them, the concurrency tokens of a tracked job update on Warp's own context (§2.14). The chunk's retry starts from
+    // an empty change tracker (StartCommand), so a retried chunk attaches them again.
+    private async Task ClearRecoveryStampsAsync(Guid[] ids, DateTime now)
+    {
+        var stamped = await _context.Set<Job>()
+            .AsNoTracking()
+            .Where(x => ids.Contains(x.Id))
+            .Where(x => x.CurrentState == State.Enqueued)
+            .Where(x => x.ScheduleTime == now)
+            .Where(x => x.Metadata != null)
+            .Where(x => x.Metadata!.Contains(RecoveryStamp.RecoveredAtKey))
+            .Select(x =>
+                new
+                {
+                    x.Id,
+                    x.Metadata,
+                    x.RunId,
+                    x.CancellationMode,
+                })
+            .ToListAsync();
+
+        foreach (var row in stamped)
+        {
+            var cleared = RecoveryStamp.ClearedOrNull(row.Metadata, out var changed);
+            if (!changed)
+            {
+                continue;
+            }
+
+            var stub = new Job
+            {
+                Id = row.Id,
+                Metadata = row.Metadata,
+                RunId = row.RunId,
+                CancellationMode = row.CancellationMode,
+            };
+            _context.Set<Job>().Attach(stub);
+            stub.Metadata = cleared;
+        }
     }
 
     // Requeueing no longer rewrites the source state's counter. Those counters record that a job DID

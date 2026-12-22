@@ -65,6 +65,10 @@ key, limit and mode together, never a field of one. An `IConcurrencyLimitManager
 all of it for the *limit* only (see [Admin overrides](./mutex.md#admin-overrides)); it never changes which
 key a job contends on. See [Where do I declare the policy?](./mutex.md#where-do-i-declare-the-policy-contract-vs-handler).
 
+## After crash recovery
+
+A `[Semaphore]` in `Skip` mode whose job crash recovery requeued is rescheduled rather than deleted while every slot is held, since one of the slots may still be held by the job's own lost run. `Wait` mode needs no change: it requeues anyway. See [After crash recovery](./mutex.md#after-crash-recovery).
+
 ## Related
 
 For full details on modes, the admin-override layer, the `Mutex` vs `Semaphore` namespace split on shared keys, dashboard integration, and edge cases, see [Concurrency control](./mutex.md). That page is the canonical reference for both attributes.
