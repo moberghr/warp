@@ -37,6 +37,9 @@ public sealed class WorkerProcess : IDisposable
     /// <summary>When the process ended (UTC); only valid once <see cref="HasExited"/>.</summary>
     public DateTime ExitedAt => _process.ExitTime.ToUniversalTime();
 
+    /// <summary>The process's exit code; only valid once <see cref="HasExited"/>.</summary>
+    public int ExitCode => _process.ExitCode;
+
     public static WorkerProcess Start(WorkerOptions options, string logPath)
     {
         var path = Environment.ProcessPath ?? throw new InvalidOperationException("No process path to start a worker from.");

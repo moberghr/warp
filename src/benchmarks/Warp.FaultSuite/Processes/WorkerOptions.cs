@@ -10,7 +10,8 @@ public sealed record WorkerOptions(
     string EffectsPath,
     string GatePath,
     bool Dispatcher,
-    int Prefetch)
+    int Prefetch,
+    WorkerExtras? Extras = null)
 {
     public IEnumerable<string> ToArguments()
     {
@@ -22,6 +23,10 @@ public sealed record WorkerOptions(
         yield return $"--gate={GatePath}";
         yield return $"--dispatcher={(Dispatcher ? "true" : "false")}";
         yield return $"--prefetch={Prefetch.ToString(CultureInfo.InvariantCulture)}";
+        if (Extras is not null)
+        {
+            yield return $"--extras={Extras.Serialize()}";
+        }
     }
 
     public static WorkerOptions Parse(IReadOnlyList<string> args)
@@ -37,6 +42,7 @@ public sealed record WorkerOptions(
             Value("effects"),
             Value("gate"),
             bool.Parse(Value("dispatcher")),
-            int.Parse(Value("prefetch"), CultureInfo.InvariantCulture));
+            int.Parse(Value("prefetch"), CultureInfo.InvariantCulture),
+            args.FirstOrDefault(x => x.StartsWith("--extras=", StringComparison.Ordinal)) is { } extras ? WorkerExtras.Parse(extras[9..]) : null);
     }
 }

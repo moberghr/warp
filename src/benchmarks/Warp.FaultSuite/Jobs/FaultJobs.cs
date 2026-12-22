@@ -28,8 +28,15 @@ public sealed class PinnedJobHandler(IJobContext context, EffectStore effects, G
     {
         var attemptId = Guid.NewGuid();
         await effects.RecordStartAsync(context.JobId, attemptId, AttemptKinds.Pinned);
-        await gate.WaitAsync(cancellationToken);
-        await effects.RecordFinishAsync(attemptId);
+        try
+        {
+            await gate.WaitAsync(cancellationToken);
+        }
+        finally
+        {
+            // The attempt ends however the handler does: a run taken over is cancelled through its token.
+            await effects.RecordFinishAsync(attemptId);
+        }
     }
 }
 
@@ -53,8 +60,14 @@ public sealed class WorkJobHandler(IJobContext context, EffectStore effects) : I
         await effects.RecordStartAsync(context.JobId, attemptId, AttemptKinds.Load);
 
         // The handler's work, as the gate wait is a pinned job's.
-        await Task.Delay(Work, cancellationToken);
-        await effects.RecordFinishAsync(attemptId);
+        try
+        {
+            await Task.Delay(Work, cancellationToken);
+        }
+        finally
+        {
+            await effects.RecordFinishAsync(attemptId);
+        }
     }
 }
 
@@ -66,7 +79,13 @@ public sealed class SlowJobHandler(IJobContext context, EffectStore effects) : I
     {
         var attemptId = Guid.NewGuid();
         await effects.RecordStartAsync(context.JobId, attemptId, AttemptKinds.Load);
-        await Task.Delay(Work, cancellationToken);
-        await effects.RecordFinishAsync(attemptId);
+        try
+        {
+            await Task.Delay(Work, cancellationToken);
+        }
+        finally
+        {
+            await effects.RecordFinishAsync(attemptId);
+        }
     }
 }

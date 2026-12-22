@@ -45,8 +45,6 @@ internal sealed class CompletionFlusher<TContext> : IDisposable
     private long _bufferStartedAt;
     private Task? _loop;
 
-    private const int FinalFlushBudgetSeconds = 5;
-
     // Completed when a write ends, then replaced: a worker that found the group holding too many unwritten
     // completions waits on the one current when it added (#348).
     private TaskCompletionSource _writeEnded = NewWriteEnded();
@@ -221,6 +219,8 @@ internal sealed class CompletionFlusher<TContext> : IDisposable
     /// </summary>
     public async Task StopAsync(CancellationToken cancellationToken)
     {
+        // A write still retrying through an outage gives up FinalizingWriteRetry.StopBudget from now.
+        _batch.Stopping();
         if (_availability.Outstanding > 0)
         {
             _lateBatch = _batch.OpenForLateCompletions(out _lateScope);
@@ -250,7 +250,7 @@ internal sealed class CompletionFlusher<TContext> : IDisposable
         // would drop every completion still buffered.
         try
         {
-            using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(FinalFlushBudgetSeconds));
+            using var budget = new CancellationTokenSource(FinalizingWriteRetry.StopBudget, _timeProvider);
             var flushed = await _batch.FlushAsync(budget.Token);
             await AnnounceAsync(flushed, budget.Token);
         }

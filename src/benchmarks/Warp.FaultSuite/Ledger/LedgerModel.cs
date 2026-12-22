@@ -29,8 +29,10 @@ public sealed record ProcessDeath(int ProcessId, DateTime DiedAt);
 /// <paramref name="RecoveryExpected"/>: the fault leaves jobs to crash recovery. <paramref name="ExplainedOverlapAllowed"/>:
 /// two attempts of one job may run at once when a recovery row explains it (a paused process, not a killed one).
 /// <paramref name="HandBacksAllowed"/>: a stopping worker may hand jobs it never started back, on any job.
+/// <paramref name="PolicyRequeuesAllowed"/>: a Wait-mode limit may put a job back (an Enqueued or Scheduled row written
+/// by a worker), and each such row counts in <c>stats:requeued</c> beside the recovery rows.
 /// </summary>
-public sealed record TrialRules(bool Control, bool RecoveryExpected, bool ExplainedOverlapAllowed, bool HandBacksAllowed = false);
+public sealed record TrialRules(bool Control, bool RecoveryExpected, bool ExplainedOverlapAllowed, bool HandBacksAllowed = false, bool PolicyRequeuesAllowed = false);
 
 public sealed record LedgerInput(
     IReadOnlyList<ExpectedJob> Jobs,
@@ -47,7 +49,7 @@ public sealed record JobRow(
     DateTime? LastKeepAlive,
     CancellationMode CancellationMode);
 
-public sealed record LogRow(Guid JobId, string EventType, DateTime Timestamp, Guid? WorkerId);
+public sealed record LogRow(Guid JobId, string EventType, DateTime Timestamp, Guid? WorkerId, bool StopHandBack = false);
 
 /// <summary>Warp's tables after quiesce, as the ledger needs them.</summary>
 public sealed record LedgerSnapshot(

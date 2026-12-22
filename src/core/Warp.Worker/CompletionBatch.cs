@@ -20,7 +20,8 @@ namespace Warp.Worker;
 /// per-type / per-handler statistics travel as one <see cref="JobStatSample"/>, expanded into keys at the flush.
 /// <c>IfCancelled</c> is set on a failed or requeued completion: how it ends if its job was cancelled or deleted meanwhile.
 /// <c>HandedBack</c> marks a job whose handler never started, put back on its queue (<see cref="NeverStartedHandBack"/>):
-/// once written it is announced as an enqueue.
+/// once written it is announced as an enqueue. <c>RetryUntil</c> is how long a transient failure of its write may be
+/// retried past the first three: until its job's lease would be taken back (<see cref="FinalizingWriteRetry.RetryUntil"/>).
 /// </summary>
 internal readonly record struct PendingCompletion(
     Job Job,
@@ -30,7 +31,8 @@ internal readonly record struct PendingCompletion(
     ErrorOccurrence? Occurrence = null,
     JobStatSample? Stats = null,
     PendingCancellation? IfCancelled = null,
-    bool HandedBack = false);
+    bool HandedBack = false,
+    DateTime RetryUntil = default);
 
 /// <summary>
 /// What a flush took, for the wake that follows it (rule 6.11): the distinct parents of the flushed
@@ -88,6 +90,10 @@ internal sealed class CompletionBatch
     private readonly CompleteJobs _completeJobs;
     private readonly int _batchSize;
     private readonly TimeSpan _flushInterval;
+
+    // When the host began to stop (CompletionFlusher.StopAsync), on the monotonic clock. Past the first three retries, a
+    // write is retried no longer than FinalizingWriteRetry.StopBudget after it.
+    private readonly FinalizingWriteRetry.StopTime _stopTime;
     private DateTimeOffset? _firstEntryTimestamp;
 
     // Set only on a batch from OpenForLateCompletions: the context it writes through, instead of one per statement.
@@ -112,6 +118,7 @@ internal sealed class CompletionBatch
         _completeJobs = completeJobs;
         _scopeFactory = scopeFactory;
         _timeProvider = timeProvider;
+        _stopTime = new FinalizingWriteRetry.StopTime(timeProvider);
         _logger = logger;
         _exceptionClassifier = exceptionClassifier;
         _batchSize = batchSize <= 0 ? 1 : batchSize;
@@ -134,6 +141,10 @@ internal sealed class CompletionBatch
             _heldContext = context,
         };
     }
+
+    // Marks the host as stopping: the write in flight, and every later one, then retries no longer than
+    // FinalizingWriteRetry.StopBudget past its first three retries.
+    internal void Stopping() => _stopTime.Mark();
 
     // A statement writes at most this many buffers' worth of jobs, and past the same number of buffers
     // unwritten a worker waits for the write in flight before taking its next job (#348).
@@ -322,6 +333,7 @@ internal sealed class CompletionBatch
         // before falling through to the split-on-failure path so we don't fragment the batch
         // unnecessarily on a contention spike.
         var attempt = 0;
+        var retryUntil = RetryUntilOf(entries, start, count);
         List<PendingCompletion>? refused = null;
         while (true)
         {
@@ -429,18 +441,36 @@ internal sealed class CompletionBatch
 
                 break;
             }
-            catch (Exception ex) when (attempt < FinalizingWriteRetry.MaxRetries && FinalizingWriteRetry.IsTransient(_exceptionClassifier, ex))
+            catch (Exception ex) when (FinalizingWriteRetry.IsTransient(_exceptionClassifier, ex) && ShouldRetry(attempt, retryUntil))
             {
                 // A command timeout or a dropped connection is transient too. The single worker retries its
-                // finalizing write by the same rule (rule 8.33 lockstep).
+                // finalizing write by the same rule (rule 8.33 lockstep): while the jobs' leases hold, so an outage
+                // of a few seconds does not leave finished jobs to be recovered and run again.
+                // The text up to "failure" is matched by the fault suite (CutCompletionScenario).
                 _logger.LogWarning(
                     ex,
-                    "Completion flush hit a transient failure (attempt {attempt}/{max}); retrying after backoff",
-                    attempt + 1,
-                    FinalizingWriteRetry.MaxRetries);
+                    "Completion flush hit a transient failure ({count} jobs, attempt {attempt}); retrying after backoff",
+                    count,
+                    attempt + 1);
 
-                await Task.Delay(FinalizingWriteRetry.Backoff(attempt), cancellationToken);
+                // On the database clock, as the leases it is bounded by.
+                await Task.Delay(FinalizingWriteRetry.Backoff(attempt), _timeProvider, cancellationToken);
                 attempt++;
+            }
+            catch (Exception ex) when (FinalizingWriteRetry.IsTransient(_exceptionClassifier, ex))
+            {
+                // Past the bound, whatever the exception's type (a bare timeout or socket error included) and however
+                // many jobs: the database stayed unreachable for as long as the jobs' leases allowed, and smaller
+                // statements would fail the same way while the leases run out. Only this range is left Processing for
+                // StaleJobRecovery, which a write arriving later could not change anyway (the run id); the flush's
+                // other ranges are still written. The text is matched by the fault suite (CutCompletionScenario).
+                _logger.LogError(
+                    ex,
+                    "Could not write the completions of {count} jobs after {retries} retries; they stay Processing and StaleJobRecovery takes them over",
+                    count,
+                    attempt);
+
+                return;
             }
             catch (Exception ex) when (ex is DbUpdateException or DbException)
             {
@@ -448,11 +478,10 @@ internal sealed class CompletionBatch
                 {
                     // A write that fails for a reason that will repeat is not left to StaleJobRecovery, which would
                     // run the job again and fail its write again without end: the job is written Failed, as the
-                    // single worker's failure arm ends it. A transient failure that outlasted its retries, a job
-                    // handed back while the host stops, and a Failed ending that cannot be written either are
-                    // left Processing for recovery.
+                    // single worker's failure arm ends it. A job handed back while the host stops, and a Failed
+                    // ending that cannot be written either, are left Processing for recovery.
                     var entry = entries[start];
-                    if (!lastResort && !entry.HandedBack && !FinalizingWriteRetry.IsTransient(_exceptionClassifier, ex))
+                    if (!lastResort && !entry.HandedBack)
                     {
                         _logger.LogError(
                             ex,
@@ -486,6 +515,32 @@ internal sealed class CompletionBatch
         {
             await FlushRangeAsync(resend, 0, resend.Length, handedBack, cancellationToken);
         }
+    }
+
+    // The latest bound among the range's completions: the statement writes them all or none, and the job whose lease
+    // lasts longest is still worth the retry.
+    private static DateTime RetryUntilOf(PendingCompletion[] entries, int start, int count)
+    {
+        var until = DateTime.MinValue;
+        for (var i = start; i < start + count; i++)
+        {
+            if (entries[i].RetryUntil > until)
+            {
+                until = entries[i].RetryUntil;
+            }
+        }
+
+        return until;
+    }
+
+    // A late batch (OpenForLateCompletions) writes after its host has stopped: three retries, as before.
+    private bool ShouldRetry(int retries, DateTime retryUntil)
+    {
+        return FinalizingWriteRetry.ShouldRetry(
+            retries,
+            _timeProvider.GetUtcNow().UtcDateTime,
+            _heldContext is null ? retryUntil : DateTime.MinValue,
+            _stopTime.Elapsed);
     }
 
     // The Failed ending of a completion whose write fails for a reason that will repeat (rule 6.13): Failed, no
@@ -525,7 +580,8 @@ internal sealed class CompletionBatch
             entry.Owner,
             counters,
             [log],
-            Stats: entry.Stats is { } sample ? sample with { OutcomeToken = JobStatsKeys.FailedToken } : null);
+            Stats: entry.Stats is { } sample ? sample with { OutcomeToken = JobStatsKeys.FailedToken } : null,
+            RetryUntil: entry.RetryUntil);
     }
 
     // Whether a job appears twice in the range. Sorts the range in place by job id, the order the statement takes
@@ -633,6 +689,7 @@ internal sealed class CompletionBatch
                     }),
             ],
             [.. entry.Logs.Where(x => !ifCancelled.IsReplaced(x)), cancelled.Log],
-            IfCancelled: ifCancelled.After(cancelled));
+            IfCancelled: ifCancelled.After(cancelled),
+            RetryUntil: entry.RetryUntil);
     }
 }

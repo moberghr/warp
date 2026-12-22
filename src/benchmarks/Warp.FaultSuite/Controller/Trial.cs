@@ -1,17 +1,17 @@
+using System.Data;
 using System.Diagnostics;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
-using Npgsql;
 using Warp.Core;
 using Warp.Core.Data.Entities;
 using Warp.Core.Entities;
 using Warp.Core.Enums;
+using Warp.Core.NoRestart;
 using Warp.FaultSuite.Effects;
 using Warp.FaultSuite.Ledger;
 using Warp.FaultSuite.Processes;
-using Warp.Provider.PostgreSql;
 
 namespace Warp.FaultSuite.Controller;
 
@@ -21,7 +21,7 @@ namespace Warp.FaultSuite.Controller;
 /// accepted. Every wait here is on a condition read from the database or the effect store, with a deadline;
 /// nothing waits a fixed time.
 /// </summary>
-public sealed class Trial : IAsyncDisposable
+public sealed partial class Trial : IAsyncDisposable
 {
     private static readonly TimeSpan PollInterval = TimeSpan.FromMilliseconds(100);
     private static readonly TimeSpan StartDeadline = TimeSpan.FromSeconds(60);
@@ -70,10 +70,9 @@ public sealed class Trial : IAsyncDisposable
             .ConfigureLogging(logging => logging.ClearProviders())
             .ConfigureServices(services =>
             {
-                services.AddDbContext<FaultContext>(db => db
-                    .UseNpgsql(connectionString)
-                    .UseSnakeCaseNamingConvention());
-                services.AddWarp<FaultContext>(config => config.UsePostgreSql());
+                services.AddDbContext<FaultContext>(db => db.UseSuiteDatabase(connectionString));
+                // [NoRestart] is stamped on the job at publish, so the controller's publisher carries the addon.
+                services.AddWarp<FaultContext>(config => config.UseSuiteProvider(connectionString).AddNoRestart());
             })
             .Build();
 
@@ -103,19 +102,20 @@ public sealed class Trial : IAsyncDisposable
     /// Starts a worker process and returns once its server row has beaten since the launch. A relayed worker
     /// reaches the database only through its own <see cref="Relay"/>, which the trial can then cut.
     /// </summary>
-    public async Task<WorkerProcess> StartWorkerAsync(string name, int workers, bool dispatcher = true, bool relayed = false, int prefetch = 0)
+    public async Task<WorkerProcess> StartWorkerAsync(string name, int workers, bool dispatcher = true, bool relayed = false, int prefetch = 0, Func<WorkerOptions, WorkerOptions>? configure = null)
     {
         var launchedAt = await DatabaseNowAsync();
         Relay? relay = null;
         var connectionString = ConnectionString;
         if (relayed)
         {
-            var target = new NpgsqlConnectionStringBuilder(ConnectionString);
-            relay = new Relay(target.Host!, target.Port);
-            connectionString = new NpgsqlConnectionStringBuilder(ConnectionString) { Host = "127.0.0.1", Port = relay.Port }.ConnectionString;
+            var (host, port) = SuiteProvider.Target(ConnectionString);
+            relay = new Relay(host, port);
+            connectionString = SuiteProvider.ThroughRelay(ConnectionString, relay.Port);
         }
 
         var options = new WorkerOptions(name, connectionString, workers, Path.Combine(Folder, "effects.db"), Path.Combine(Folder, "gate-open"), dispatcher, prefetch);
+        options = configure?.Invoke(options) ?? options;
         var worker = WorkerProcess.Start(options, Path.Combine(Folder, $"{name}.log"));
         _workers.Add(worker);
         if (relay is not null)
@@ -204,6 +204,20 @@ public sealed class Trial : IAsyncDisposable
         Note($"relay of {worker.Options.Name}: {mode}");
     }
 
+    /// <summary>
+    /// From now on the database's answers are discarded on each of the worker's connections that sends a statement
+    /// containing <paramref name="marker"/>; its other connections pass.
+    /// </summary>
+    public void DropRepliesAfter(WorkerProcess worker, string marker, int passTdsReplies = 0)
+    {
+        _relays[worker].SetMarker(marker, passTdsReplies);
+        _relays[worker].Set(RelayMode.DropRepliesAfterMarker);
+        Note($"relay of {worker.Options.Name}: answers dropped on a connection once it sends the marked statement");
+    }
+
+    /// <summary>The worker's connections that sent the marked statement (<see cref="DropRepliesAfter"/>).</summary>
+    public long MarkedConnections(WorkerProcess worker) => _relays[worker].MarkedConnections;
+
     public void ResetRelay(WorkerProcess worker)
     {
         _relays[worker].ResetAll();
@@ -264,22 +278,30 @@ public sealed class Trial : IAsyncDisposable
             .CountAsync() == names.Count);
 
     /// <summary>Log rows of one event type on the given jobs; recovery requeues are the ones with no worker.</summary>
-    public Task<int> CountLogsAsync(IReadOnlyCollection<Guid> ids, string eventType, DateTime? since = null) =>
-        QueryAsync(context => context.Set<JobLog>()
-            .Where(x => ids.Contains(x.JobId))
+    public Task<int> CountLogsAsync(IReadOnlyCollection<Guid> ids, string eventType, DateTime? since = null)
+    {
+        var idList = ids.ToArray();
+
+        return QueryAsync(context => context.Set<JobLog>()
+            .Where(x => EF.Parameter(idList).Contains(x.JobId))
             .Where(x => x.EventType == eventType)
             .Where(x => since == null || x.Timestamp >= since)
             .CountAsync());
+    }
 
     /// <summary>The first terminal log time among the given jobs at or after <paramref name="since"/>.</summary>
-    public Task<DateTime?> FirstTerminalSinceAsync(IReadOnlyCollection<Guid> ids, DateTime since) =>
-        QueryAsync(context => context.Set<JobLog>()
-            .Where(x => ids.Contains(x.JobId))
+    public Task<DateTime?> FirstTerminalSinceAsync(IReadOnlyCollection<Guid> ids, DateTime since)
+    {
+        var idList = ids.ToArray();
+
+        return QueryAsync(context => context.Set<JobLog>()
+            .Where(x => EF.Parameter(idList).Contains(x.JobId))
             .Where(x => x.EventType == LedgerEventTypes.Completed
                 || x.EventType == LedgerEventTypes.Failed
                 || x.EventType == LedgerEventTypes.Deleted)
             .Where(x => x.Timestamp >= since)
             .MinAsync(x => (DateTime?)x.Timestamp));
+    }
 
     /// <summary>Lines of a worker's log that contain <paramref name="text"/>, and <paramref name="also"/> when given.</summary>
     public int CountLogLines(WorkerProcess worker, string text, string? also = null)
@@ -348,6 +370,24 @@ public sealed class Trial : IAsyncDisposable
     }
 
     /// <summary>
+    /// The worker and worker-group ids of the given worker's server. Read them before a graceful stop, which deletes
+    /// those rows: <see cref="HeldByIdsAsync"/> then finds what the stop left claimed under them.
+    /// </summary>
+    public async Task<IReadOnlySet<Guid>> OwnerIdsAsync(WorkerProcess worker) =>
+        (await OwnersAsync())
+            .Where(x => string.Equals(x.Value, worker.Options.Name, StringComparison.Ordinal))
+            .Select(x => x.Key)
+            .ToHashSet();
+
+    /// <summary>The Processing jobs stamped with one of the given owner ids.</summary>
+    public async Task<IReadOnlyList<Guid>> HeldByIdsAsync(IReadOnlySet<Guid> ownerIds) =>
+        [
+            .. (await ProcessingAsync())
+                .Where(x => x.Owner is { } owner && ownerIds.Contains(owner))
+                .Select(x => x.Id),
+        ];
+
+    /// <summary>
     /// Publishes <paramref name="perTick"/> jobs every <paramref name="tick"/> until cancelled: a steady stream of
     /// load beside a backlog. Each tick is one committed save, accepted as it commits; the journal gets one line for
     /// the whole stream, written here when it ends.
@@ -381,41 +421,68 @@ public sealed class Trial : IAsyncDisposable
     }
 
     /// <summary>The database's own clock, the one Warp stamps job logs with.</summary>
-    public Task<DateTime> DatabaseNowAsync() =>
-        QueryAsync(context => context.Database
-            .SqlQueryRaw<DateTime>("SELECT now() AS \"Value\"")
-            .SingleAsync());
+    // UTC on both providers. SQL Server's datetime2 reads back unspecified, and Warp's UTC converter takes an
+    // unspecified parameter for local time, so a comparison with a Warp time column was off by the local offset.
+    public async Task<DateTime> DatabaseNowAsync() =>
+        DateTime.SpecifyKind(
+            await QueryAsync(context => context.Database
+                .SqlQueryRaw<DateTime>(SuiteProvider.NowSql(ConnectionString))
+                .SingleAsync()),
+            DateTimeKind.Utc);
 
-    public Task<int> CountAsync(IReadOnlyCollection<Guid> ids, State state) =>
-        QueryAsync(context => context.Set<Job>()
-            .Where(x => ids.Contains(x.Id))
+    public Task<int> CountAsync(IReadOnlyCollection<Guid> ids, State state)
+    {
+        var idList = ids.ToArray();
+
+        return QueryAsync(context => context.Set<Job>()
+            .Where(x => EF.Parameter(idList).Contains(x.Id))
             .Where(x => x.CurrentState == state)
             .CountAsync());
+    }
 
     /// <summary>How many of the given jobs are not terminal yet.</summary>
-    public Task<int> CountActiveAsync(IReadOnlyCollection<Guid> ids) =>
-        QueryAsync(context => context.Set<Job>()
-            .Where(x => ids.Contains(x.Id))
+    public Task<int> CountActiveAsync(IReadOnlyCollection<Guid> ids)
+    {
+        var idList = ids.ToArray();
+
+        return QueryAsync(context => context.Set<Job>()
+            .Where(x => EF.Parameter(idList).Contains(x.Id))
             .Where(x => x.CurrentState == State.Enqueued
                 || x.CurrentState == State.Processing
                 || x.CurrentState == State.Scheduled
                 || x.CurrentState == State.Awaiting)
             .CountAsync());
+    }
 
     /// <summary>The latest terminal log time among the given jobs, on the database clock.</summary>
-    public Task<DateTime?> LastTerminalAsync(IReadOnlyCollection<Guid> ids) =>
-        QueryAsync(context => context.Set<JobLog>()
-            .Where(x => ids.Contains(x.JobId))
+    public Task<DateTime?> LastTerminalAsync(IReadOnlyCollection<Guid> ids)
+    {
+        var idList = ids.ToArray();
+
+        return QueryAsync(context => context.Set<JobLog>()
+            .Where(x => EF.Parameter(idList).Contains(x.JobId))
             .Where(x => x.EventType == LedgerEventTypes.Completed
                 || x.EventType == LedgerEventTypes.Failed
                 || x.EventType == LedgerEventTypes.Deleted)
             .MaxAsync(x => (DateTime?)x.Timestamp));
+    }
 
     public async Task<T> QueryAsync<T>(Func<FaultContext, Task<T>> query)
     {
         await using var scope = _host.Services.CreateAsyncScope();
+        var context = scope.ServiceProvider.GetRequiredService<FaultContext>();
+        if (SuiteProvider.Of(ConnectionString) != SuiteProviderKind.SqlServer)
+        {
+            return await query(context);
+        }
 
-        return await query(scope.ServiceProvider.GetRequiredService<FaultContext>());
+        // On SQL Server a read committed read waits for the row locks of a worker transaction whose reply a fault dropped,
+        // until the fault ends. A snapshot read sees what was committed and never waits.
+        await using var transaction = await context.Database.BeginTransactionAsync(IsolationLevel.Snapshot);
+        var result = await query(context);
+        await transaction.CommitAsync();
+
+        return result;
     }
 
     public async Task WaitUntilAsync(string what, TimeSpan deadline, Func<Task<bool>> condition)
@@ -504,17 +571,22 @@ public sealed class Trial : IAsyncDisposable
             await relay.DisposeAsync();
         }
 
+        await DisposePushHostAsync();
         await _host.StopAsync();
         _host.Dispose();
     }
 
-    private Task<List<Guid>> ActiveAsync(List<Guid> ids) =>
-        QueryAsync(context => context.Set<Job>()
-            .Where(x => ids.Contains(x.Id))
+    private Task<List<Guid>> ActiveAsync(List<Guid> ids)
+    {
+        var idList = ids.ToArray();
+
+        return QueryAsync(context => context.Set<Job>()
+            .Where(x => EF.Parameter(idList).Contains(x.Id))
             .Where(x => x.CurrentState == State.Enqueued
                 || x.CurrentState == State.Processing
                 || x.CurrentState == State.Scheduled
                 || x.CurrentState == State.Awaiting)
             .Select(x => x.Id)
             .ToListAsync());
+    }
 }

@@ -153,57 +153,68 @@ internal sealed class RecurringJobService<TContext> : IRecurringJobService
             .ToPagedListAsync(request);
     }
 
-    public async Task TriggerRecurringJob(string name)
+    public async Task TriggerRecurringJob(string name) =>
+        await ClaimingSaveAsync(name, StageTriggerAsync, save: () => EnqueueNotifyingSave.SaveChangesAsync(_context, _signals, _notificationTransport, CancellationToken.None));
+
+    public async Task DeleteRecurringJob(string name) =>
+        await ClaimingSaveAsync(name, recurringJob => _context.Set<RecurringJob>().Remove(recurringJob));
+
+    public async Task EnableRecurringJob(string name) =>
+        await ClaimingSaveAsync(name, recurringJob => recurringJob.DisabledAt = null);
+
+    public async Task DisableRecurringJob(string name) =>
+        await ClaimingSaveAsync(name, recurringJob => recurringJob.DisabledAt = _timeProvider.GetUtcNow().UtcDateTime);
+
+    private async Task StageTriggerAsync(RecurringJob recurringJob)
     {
-        // The last attempt's conflict is not caught, so the loop never ends without a save or a throw.
-        for (var attempt = 1; attempt <= RecurringJobServiceConstants.TriggerAttempts; attempt++)
+        if (await RecurringJobRuns.AnyAliveAsync(_context, recurringJob.Id, CancellationToken.None))
+        {
+            throw new RecurringJobRunInProgressException();
+        }
+
+        StageRun(recurringJob);
+
+        // Claims the definition: the save matches the Version read before the check, so a trigger or a
+        // scheduler pass that read the same definition and saved first makes this save fail, and the
+        // next attempt sees its run alive.
+        recurringJob.Version = Guid.NewGuid();
+    }
+
+    private Task ClaimingSaveAsync(string name, Action<RecurringJob> stage) =>
+        ClaimingSaveAsync(
+            name,
+            recurringJob =>
+            {
+                stage(recurringJob);
+
+                return Task.CompletedTask;
+            },
+            save: () => _context.SaveChangesAsync());
+
+    // Every command saves the definition it read, and the save carries the Version read with it: a
+    // scheduler pass, a trigger, a requeue of a run or a registration that changed the definition
+    // meanwhile makes the save fail. The command then reads the definition again on an empty change
+    // tracker and applies itself once more, so its intent wins over the other writer's (a disable that
+    // overlaps a firing ends disabled). The last attempt's conflict is not caught, so the loop never
+    // ends without a save or a throw.
+    private async Task ClaimingSaveAsync(string name, Func<RecurringJob, Task> stage, Func<Task> save)
+    {
+        for (var attempt = 1; attempt <= RecurringJobServiceConstants.SaveAttempts; attempt++)
         {
             var recurringJob = await LoadByName(name);
-
-            if (await RecurringJobRuns.AnyAliveAsync(_context, recurringJob.Id, CancellationToken.None))
-            {
-                throw new RecurringJobRunInProgressException();
-            }
-
-            StageRun(recurringJob);
-
-            // Claims the definition: the save matches the Version read above, so a trigger or a scheduler
-            // pass that read the same definition and saved first makes this save fail, and the next
-            // attempt sees its run alive.
-            recurringJob.Version = Guid.NewGuid();
+            await stage(recurringJob);
 
             try
             {
-                await EnqueueNotifyingSave.SaveChangesAsync(_context, _signals, _notificationTransport, CancellationToken.None);
+                await save();
 
                 return;
             }
-            catch (DbUpdateConcurrencyException) when (attempt < RecurringJobServiceConstants.TriggerAttempts)
+            catch (DbUpdateConcurrencyException) when (attempt < RecurringJobServiceConstants.SaveAttempts)
             {
                 _context.ChangeTracker.Clear();
             }
         }
-    }
-
-    public async Task DeleteRecurringJob(string name)
-    {
-        var recurringJob = await LoadByName(name);
-        _context.Set<RecurringJob>().Remove(recurringJob);
-        await _context.SaveChangesAsync();
-    }
-
-    public async Task EnableRecurringJob(string name)
-    {
-        var recurringJob = await LoadByName(name);
-        recurringJob.DisabledAt = null;
-        await _context.SaveChangesAsync();
-    }
-
-    public async Task DisableRecurringJob(string name)
-    {
-        var recurringJob = await LoadByName(name);
-        recurringJob.DisabledAt = _timeProvider.GetUtcNow().UtcDateTime;
-        await _context.SaveChangesAsync();
     }
 
     private void StageRun(RecurringJob recurringJob)
@@ -307,6 +318,7 @@ internal sealed class RecurringJobService<TContext> : IRecurringJobService
 
 file static class RecurringJobServiceConstants
 {
-    // A trigger that lost its claim to another writer reads again; one that keeps losing gives up.
-    public const int TriggerAttempts = 3;
+    // A command that lost its claim on the definition to another writer reads again; one that keeps
+    // losing gives up and surfaces the conflict.
+    public const int SaveAttempts = 3;
 }

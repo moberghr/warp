@@ -11,16 +11,19 @@ namespace Warp.FaultSuite.Ledger;
 /// L2 the job ended in its expected state;
 /// L3 exactly one terminal log row (Completed, Failed or Deleted), naming that state;
 /// L4 the row is clean: no run id, worker, keep-alive or pending cancellation left behind;
-/// L5 handler attempts never exceed claims (one, plus one per recovery requeue or hand-back);
+/// L5 handler attempts never exceed one plus one per recovery requeue (a hand-back or a Wait-mode reschedule ends its
+/// claim before the handler starts, so it allows no other attempt);
 /// L6 a completed job has a finished attempt, and an attempt left unfinished was on a process that died;
 /// L7 two attempts of one job never ran at once, unless the trial allows it and a recovery row written before the
 /// later attempt started explains it;
-/// L8 "Processing" log rows never exceed claims;
+/// L8 "Processing" log rows never exceed claims (one, plus one per recovery requeue, hand-back or Wait-mode
+/// reschedule);
 /// L9 recovery requeues appear only on jobs the fault could reach, in trials that expect recovery; hand-backs
 /// likewise, unless the trial allows them everywhere; no cancellation rows appear at all;
 /// L10 a job the fault could not reach ran exactly once, with one "Processing" row (one more per hand-back where the
 /// trial allows them), and a job with an exact requeue or attempt count has exactly that many;
-/// L13 the recovery stat keys equal the recovery log rows, which recovery writes in the same transaction;
+/// L13 the recovery stat keys equal the recovery log rows, which recovery writes in the same transaction (the total also
+/// counts a Wait-mode limit's requeue rows where the trial allows them);
 /// L14 outcome stats never count more jobs than ended that way;
 /// L15 the control trial is perfect, its success count included.
 /// </para>
@@ -141,10 +144,14 @@ public static class LedgerCheck
 
         var requeues = logs.Count(IsRecoveryRequeue);
         var handBacks = logs.Count(IsHandBack);
-        var claims = 1 + requeues + handBacks;
-        if (attempts.Count > claims)
+
+        // A hand-back and a worker-written Scheduled row (a Wait-mode limit) each end a claim without ending the job, so
+        // each allows one more claim; both come before the handler starts, so neither allows another handler attempt.
+        var claims = 1 + requeues + handBacks + logs.Count(IsReschedule);
+        var runs = 1 + requeues;
+        if (attempts.Count > runs)
         {
-            violations.Add(new LedgerViolation("L5", id, $"{attempts.Count} handler attempts but only {claims} claims"));
+            violations.Add(new LedgerViolation("L5", id, $"{attempts.Count} handler attempts but only {runs} claims that could run the handler"));
         }
 
         var overlaps = CheckAttempts(id, row, logs, attempts, deaths, rules, violations);
@@ -272,9 +279,13 @@ public static class LedgerCheck
     {
         var requeuedTotal = snapshot.Stats.GetValueOrDefault(LedgerStatKeys.Requeued);
         var requeuedRecovery = snapshot.Stats.GetValueOrDefault(LedgerStatKeys.RequeuedRecovery);
-        if (requeuedTotal != recoveryRequeues)
+
+        // A stopping worker's hand-back counts nothing; a Wait-mode limit's requeue counts one.
+        var policyRequeues = input.Rules.PolicyRequeuesAllowed ? snapshot.Logs.Count(x => (IsHandBack(x) && !x.StopHandBack) || IsReschedule(x)) : 0;
+        if (requeuedTotal != recoveryRequeues + policyRequeues)
         {
-            violations.Add(new LedgerViolation("L13", null, $"{LedgerStatKeys.Requeued} = {requeuedTotal}, but {recoveryRequeues} recovery requeue rows"));
+            var policy = input.Rules.PolicyRequeuesAllowed ? $" and {policyRequeues} policy requeue rows" : string.Empty;
+            violations.Add(new LedgerViolation("L13", null, $"{LedgerStatKeys.Requeued} = {requeuedTotal}, but {recoveryRequeues} recovery requeue rows{policy}"));
         }
 
         if (requeuedRecovery != recoveryRequeues)
@@ -322,7 +333,12 @@ public static class LedgerCheck
     private static bool IsRecoveryRequeue(LogRow log) =>
         string.Equals(log.EventType, LedgerEventTypes.Requeued, StringComparison.Ordinal) && log.WorkerId is null;
 
-    // A job handed back by a stopping worker before its handler started: "Enqueued", written by that worker.
+    // A job a Wait-mode limit put back for later: "Scheduled", written by the worker that claimed it.
+    private static bool IsReschedule(LogRow log) =>
+        string.Equals(log.EventType, LedgerEventTypes.Scheduled, StringComparison.Ordinal) && log.WorkerId is not null;
+
+    // A job handed back by a stopping worker before its handler started, or put back by a Wait-mode concurrency limit:
+    // "Enqueued", written by that worker.
     private static bool IsHandBack(LogRow log) =>
         string.Equals(log.EventType, LedgerEventTypes.Enqueued, StringComparison.Ordinal) && log.WorkerId is not null;
 }

@@ -19,12 +19,19 @@ public static class LedgerEventTypes
 {
     public const string Processing = "Processing";
     public const string Enqueued = "Enqueued";
+    public const string Scheduled = "Scheduled";
     public const string Requeued = "Requeued";
     public const string Completed = "Completed";
     public const string Failed = "Failed";
     public const string Deleted = "Deleted";
     public const string Cancelled = "Cancelled";
     public const string CancellationRequested = "CancellationRequested";
+
+    /// <summary>
+    /// The message of the Enqueued row a stopping worker writes for a job whose handler never started; a Wait-mode
+    /// limit's hand-back has another. Warp's text (its worker's NeverStartedHandBack), compared as written.
+    /// </summary>
+    public const string StopHandBackMessage = "Handed back to the queue: the server stopped before the handler started";
 
     public static bool IsTerminal(string eventType) =>
         string.Equals(eventType, Completed, StringComparison.Ordinal)

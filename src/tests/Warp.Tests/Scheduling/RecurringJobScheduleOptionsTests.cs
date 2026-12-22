@@ -356,6 +356,92 @@ public abstract class RecurringJobScheduleOptionsTestsBase : IAsyncLifetime
     }
 
     [TimedFact]
+    public async Task DisableRecurringJob_SchedulerFiresBetweenItsReadAndItsSave_EndsDisabled()
+    {
+        // The disable read the definition and is held before its save; a scheduler pass fires the due
+        // occurrence, which claims the definition's Version. The held save conflicts, and the disable
+        // reads again and wins over the firing.
+        await SeedAsync("hourly", "0 * * * *", Utc(2026, 11, 30, 12, 0), _ => { });
+        var context = _fixture.CreateContext();
+        using var hold = new FirstSaveHold(context);
+        var svc = new RecurringJobService<TestContext>(context, new FakeTimeProvider(Now), new NullNotificationTransport(), TestTasks.NullSignals);
+        var disable = Task.Run(() => svc.DisableRecurringJob("hourly"), Ct);
+        await hold.WaitUntilHeldAsync();
+        await ScheduleAsync(Now);
+
+        hold.Release();
+        await disable;
+
+        var stored = await ReadAsync("hourly");
+        stored.DisabledAt.ShouldBe(Now.UtcDateTime);
+        stored.LastExecution.ShouldBe(Utc(2026, 11, 30, 12, 0));
+        (await CountJobsAsync()).ShouldBe(1);
+    }
+
+    [TimedFact]
+    public async Task EnableRecurringJob_SchedulerPassesBetweenItsReadAndItsSave_EndsEnabled()
+    {
+        // A disabled definition's due occurrence is skipped by the pass, which still changes the
+        // definition (its next occurrence) and so its Version. The held enable reads again and wins.
+        await SeedAsync("hourly", "0 * * * *", Utc(2026, 11, 30, 12, 0), x => x.DisabledAt = Utc(2026, 11, 30, 9, 0));
+        var context = _fixture.CreateContext();
+        using var hold = new FirstSaveHold(context);
+        var svc = new RecurringJobService<TestContext>(context, new FakeTimeProvider(Now), new NullNotificationTransport(), TestTasks.NullSignals);
+        var enable = Task.Run(() => svc.EnableRecurringJob("hourly"), Ct);
+        await hold.WaitUntilHeldAsync();
+        await ScheduleAsync(Now);
+
+        hold.Release();
+        await enable;
+
+        var stored = await ReadAsync("hourly");
+        stored.DisabledAt.ShouldBeNull();
+        stored.NextExecution.ShouldBe(Utc(2026, 11, 30, 13, 0));
+        (await CountLogsAsync(stored.Id, skipped: true)).ShouldBe(1);
+    }
+
+    [TimedFact]
+    public async Task DeleteRecurringJob_SchedulerFiresBetweenItsReadAndItsSave_DeletesTheDefinition()
+    {
+        await SeedAsync("hourly", "0 * * * *", Utc(2026, 11, 30, 12, 0), _ => { });
+        var context = _fixture.CreateContext();
+        using var hold = new FirstSaveHold(context);
+        var svc = new RecurringJobService<TestContext>(context, new FakeTimeProvider(Now), new NullNotificationTransport(), TestTasks.NullSignals);
+        var delete = Task.Run(() => svc.DeleteRecurringJob("hourly"), Ct);
+        await hold.WaitUntilHeldAsync();
+        await ScheduleAsync(Now);
+
+        hold.Release();
+        await delete;
+
+        (await _fixture.CreateContext().Set<RecurringJob>().CountAsync(Ct)).ShouldBe(0);
+        (await CountJobsAsync()).ShouldBe(1);
+    }
+
+    [TimedFact]
+    public async Task DisableRecurringJob_VersionChangesBeforeEverySave_ThrowsTheConflictAfterTheLastAttempt()
+    {
+        // Another writer claims the definition before each of the disable's saves: after its last
+        // attempt the conflict reaches the caller, as it did before the retry.
+        await SeedAsync("hourly", "0 * * * *", Utc(2026, 11, 30, 13, 0), _ => { });
+        var context = _fixture.CreateContext();
+        var saves = 0;
+        context.SavingChanges += (_, _) =>
+        {
+            saves++;
+            _fixture.CreateContext().Set<RecurringJob>()
+                .Where(x => x.Name == "hourly")
+                .ExecuteUpdate(x => x.SetProperty(y => y.Version, Guid.NewGuid()));
+        };
+        var svc = new RecurringJobService<TestContext>(context, new FakeTimeProvider(Now), new NullNotificationTransport(), TestTasks.NullSignals);
+
+        await Should.ThrowAsync<DbUpdateConcurrencyException>(() => svc.DisableRecurringJob("hourly"));
+
+        saves.ShouldBe(3);
+        (await ReadAsync("hourly")).DisabledAt.ShouldBeNull();
+    }
+
+    [TimedFact]
     public async Task TriggerEndpoint_RunAlive_Returns409WithTheReason()
     {
         await SeedPreviousRunAsync("hourly", State.Processing);
@@ -1006,6 +1092,34 @@ public abstract class RecurringJobScheduleOptionsTestsBase : IAsyncLifetime
             .Where(x => x.RecurringJobId == recurringJobId)
             .Where(x => x.Skipped == skipped)
             .CountAsync(Ct);
+
+    // Holds the context's first save, after the command's read, until released; later saves go through.
+    private sealed class FirstSaveHold : IDisposable
+    {
+        private readonly SemaphoreSlim _held = new(0);
+        private readonly SemaphoreSlim _maySave = new(0);
+        private int _saves;
+
+        public FirstSaveHold(DbContext context) =>
+            context.SavingChanges += (_, _) =>
+            {
+                if (Interlocked.Increment(ref _saves) == 1)
+                {
+                    _held.Release();
+                    _maySave.Wait(TimeSpan.FromSeconds(5)).ShouldBeTrue();
+                }
+            };
+
+        public async Task WaitUntilHeldAsync() => (await _held.WaitAsync(TimeSpan.FromSeconds(5), Ct)).ShouldBeTrue();
+
+        public void Release() => _maySave.Release();
+
+        public void Dispose()
+        {
+            _held.Dispose();
+            _maySave.Dispose();
+        }
+    }
 
     private sealed class WarningLogger : ILogger<RecurringJobScheduler<TestContext>>
     {

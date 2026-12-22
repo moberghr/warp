@@ -43,8 +43,12 @@ public sealed class PrefetchStopScenario(int prefetch) : IScenario
         // before the stop, not as one the stop left waiting.
         var stopDbAt = await trial.DatabaseNowAsync();
         var (heldIds, readAt) = await PrefetchMeasures.WaitForFullAsync(trial, w1, Capacity);
+        // w1's worker ids, read before its stop removes them: a job it claimed after the held set was read and still
+        // held at its exit is the stop's too.
+        var w1Owners = await trial.OwnerIdsAsync(w1);
         var stopAt = DateTime.UtcNow;
         var clean = await trial.StopAsync(w1);
+        var leftByStop = (await trial.HeldByIdsAsync(w1Owners)).ToHashSet();
         trial.Measure("stop took", DateTime.UtcNow - stopAt);
         trial.Measure("stopped cleanly", clean ? "yes" : "no");
 
@@ -88,11 +92,13 @@ public sealed class PrefetchStopScenario(int prefetch) : IScenario
         trial.Measure("ran on w1 while stopping", ranOnW1);
         trial.Measure("handed back", handedBack);
         trial.Measure("left to recovery", recovered);
+        trial.Measure("left Processing by the stop", leftByStop.Count);
         trial.Measure("ran elsewhere", elsewhere.Count);
         trial.Measure("elsewhere start median", PrefetchMeasures.Median(elsewhere));
         trial.Measure("elsewhere start max", PrefetchMeasures.Max(elsewhere));
 
         var exposed = waitingAtStop.ToHashSet();
+        exposed.UnionWith(leftByStop);
         var expected = trial.Accepted
             .Select(x => new ExpectedJob(x.Id, State.Completed, exposed.Contains(x.Id) ? JobExposure.Faulted : JobExposure.Untouched))
             .ToList();
