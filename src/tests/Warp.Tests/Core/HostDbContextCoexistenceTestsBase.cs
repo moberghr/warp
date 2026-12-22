@@ -270,7 +270,8 @@ public abstract class HostDbContextCoexistenceTestsBase : IAsyncLifetime
             builder.UseSqlServer(connection);
         }
 
-        builder.UseSnakeCaseNamingConvention().AddInterceptors(interceptor);
+        // Snake case on every provider, with and without Warp: shapes no shared host or fixture builds (Uncached()).
+        builder.UseSnakeCaseNamingConvention().AddInterceptors(interceptor).Uncached();
     }
 
     private static DbConnection CreateConnection(string connectionString, TestDatabaseKind kind) => kind switch

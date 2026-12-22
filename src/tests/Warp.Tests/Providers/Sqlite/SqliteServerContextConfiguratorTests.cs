@@ -6,6 +6,7 @@ using Warp.Core;
 using Warp.Core.Entities;
 using Warp.Core.Enums;
 using Warp.Provider.Sqlite;
+using Warp.Tests.Helpers;
 
 namespace Warp.Tests.Providers.Sqlite;
 
@@ -83,7 +84,10 @@ public sealed class SqliteServerContextConfiguratorTests
         var services = new ServiceCollection();
         services.AddLogging();
         services.AddSingleton(connection);
-        services.AddDbContext<OnConfiguringContext>();
+
+        // Uncached(): Warp reads the provider from a live context built on the registered options alone, a shape of
+        // this test's own.
+        services.AddDbContext<OnConfiguringContext>(x => x.Uncached());
         services.AddWarp<OnConfiguringContext>(x => x.UseSqlite());
         await using var provider = services.BuildServiceProvider();
         await using var scope = provider.CreateAsyncScope();
@@ -179,7 +183,14 @@ public sealed class SqliteServerContextConfiguratorTests
     {
         var services = new ServiceCollection();
         services.AddLogging();
-        services.AddDbContext<TestContext>(configure);
+
+        // Uncached(): a context opened on a connection makes Warp read the connection string from a context built on
+        // the application's own options alone, a shape no shared host builds.
+        services.AddDbContext<TestContext>(x =>
+        {
+            configure(x);
+            x.Uncached();
+        });
         services.AddWarp<TestContext>(x => x.UseSqlite());
 
         return services.BuildServiceProvider();

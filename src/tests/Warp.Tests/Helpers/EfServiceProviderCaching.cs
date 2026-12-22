@@ -13,7 +13,7 @@ namespace Warp.Tests.Helpers;
 // A test whose options shape is its own (a hostile convention context, a converter copy, a warnings set no product
 // host uses) builds it through Uncached(): its provider is never cached, and the cap warning, which is about the
 // cache, is ignored for it. Shapes a real host builds (AddWarp's TContext and Warp's own context, per provider) stay
-// cached, as they are in an application. EfServiceProviderBudget fails a NoDb run whose cached shapes go past its
+// cached, as they are in an application. EfServiceProviderBudget fails any run whose cached shapes go past its
 // budget, well before EF's twenty.
 internal static class EfServiceProviderCaching
 {

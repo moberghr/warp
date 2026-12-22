@@ -5,26 +5,26 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Warp.Tests.Fixtures;
-using Xunit.Sdk;
 
 [assembly: AssemblyFixture(typeof(EfServiceProviderBudget))]
 
 namespace Warp.Tests.Fixtures;
 
-// The rot guard for EfServiceProviderCaching: at the end of a NoDb run, fails it if EF's process-wide cache of internal
-// service providers holds more than Budget. The NoDb suite's set of cached shapes does not depend on test order, so the
-// count is the same on every run and this fails every time, where EF's own cap fails whichever test comes after the
-// twentieth. Over the budget: build a test-only shape through Uncached(), or reuse a shape a host already builds.
-// Enforced only when every context came from a NoDb test: a database run builds other shapes and is not budgeted here.
+// The rot guard for EfServiceProviderCaching: at the end of a run, fails it if EF's process-wide cache of internal
+// service providers holds more than Budget. A run's set of cached shapes does not depend on test order, so the count is
+// the same on every run of the same tests and this fails every time, where EF's own cap fails whichever test comes after
+// the twentieth. Over the budget: build a test-only shape through Uncached(), or reuse a shape a host already builds.
+// Enforced on every run: one category, NoDb included, builds a subset of the shapes the whole suite in one process
+// builds (dotnet test without a filter), so a budget the whole run keeps holds for each CI row too.
 public sealed class EfServiceProviderBudget : IAsyncDisposable, IObserver<DiagnosticListener>, IObserver<KeyValuePair<string, object?>>
 {
-    // EF's cap is twenty; the NoDb suite holds thirteen.
+    // EF's cap is twenty; the whole suite in one process holds fourteen: the four fixture shapes, a host's TContext and
+    // Warp's own context per provider, a PostgreSQL host without a naming convention, and one with no extensions at all.
     public const int Budget = 15;
 
     private readonly Lock _gate = new();
     private readonly Dictionary<IDbContextOptions, string> _firstTests = [];
     private readonly List<IDisposable> _subscriptions = [];
-    private bool _outsideNoDb;
 
     public EfServiceProviderBudget()
     {
@@ -49,7 +49,7 @@ public sealed class EfServiceProviderBudget : IAsyncDisposable, IObserver<Diagno
 
         lock (_gate)
         {
-            if (_outsideNoDb || cached.Count <= Budget)
+            if (cached.Count <= Budget)
             {
                 return ValueTask.CompletedTask;
             }
@@ -60,7 +60,7 @@ public sealed class EfServiceProviderBudget : IAsyncDisposable, IObserver<Diagno
                 .Order(StringComparer.Ordinal);
 
             return ValueTask.FromException(new InvalidOperationException(
-                $"The NoDb run cached {cached.Count} EF internal service providers, over the budget of {Budget} (EF fails "
+                $"The run cached {cached.Count} EF internal service providers, over the budget of {Budget} (EF fails "
                 + "every provider it builds once it holds twenty). Build a test-only options shape through Uncached() "
                 + "(Helpers/EfServiceProviderCaching.cs). Each shape, with the first test seen on it:"
                 + Environment.NewLine
@@ -102,11 +102,6 @@ public sealed class EfServiceProviderBudget : IAsyncDisposable, IObserver<Diagno
 
         lock (_gate)
         {
-            if (test is not null && !IsNoDb(test))
-            {
-                _outsideNoDb = true;
-            }
-
             _firstTests.TryAdd(key, $"{data.Context.GetType().Name} in {test?.TestDisplayName ?? "(no test)"}");
         }
     }
@@ -126,7 +121,4 @@ public sealed class EfServiceProviderBudget : IAsyncDisposable, IObserver<Diagno
     void IObserver<KeyValuePair<string, object?>>.OnCompleted()
     {
     }
-
-    private static bool IsNoDb(ITest test)
-        => test.Traits.TryGetValue("Category", out var categories) && categories.Contains("NoDb", StringComparer.Ordinal);
 }
