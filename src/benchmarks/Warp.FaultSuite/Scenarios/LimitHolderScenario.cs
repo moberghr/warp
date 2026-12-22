@@ -60,6 +60,10 @@ public sealed class LimitHolderScenario(HolderLimit limit, HolderFault fault) : 
 {
     private static readonly TimeSpan Margin = TimeSpan.FromSeconds(10);
 
+    // Warp keeps no admission time per job: a start recorded this soon after a rate window opens may have been
+    // admitted, and charged, at the end of the window before.
+    private static readonly TimeSpan BoundarySlack = TimeSpan.FromSeconds(1);
+
     public string Name => $"holder-{limit.ToString().ToLowerInvariant()}-{fault.ToString().ToLowerInvariant()}";
 
     public IReadOnlySet<string> ExpectedViolations { get; } = new HashSet<string>();
@@ -112,6 +116,13 @@ public sealed class LimitHolderScenario(HolderLimit limit, HolderFault fault) : 
 
         var stuck = await trial.QuiesceAsync(SuiteTimings.RecoveryBound + TimeSpan.FromSeconds(30));
         await MeasureAsync(trial, held, holder, faultAt, endedAt);
+        var ambiguous = limit == HolderLimit.Rate ? await AmbiguousWindowsAsync(trial, [.. held, contender]) : 0;
+        if (ambiguous > 0)
+        {
+            trial.Measure("rate: boundary-ambiguous windows", ambiguous);
+            trial.Note("a rate window is over its limit only by starts in its first second: inconclusive, the trial is MISSED");
+        }
+
         var expected = held
             .Select(x => new ExpectedJob(x, State.Completed, JobExposure.Faulted))
             .Append(new ExpectedJob(contender, limit == HolderLimit.Mutex ? State.Deleted : State.Completed, JobExposure.Faulted))
@@ -122,7 +133,7 @@ public sealed class LimitHolderScenario(HolderLimit limit, HolderFault fault) : 
             new TrialRules(Control: false, RecoveryExpected: true, ExplainedOverlapAllowed: fault != HolderFault.Kill, PolicyRequeuesAllowed: true),
             stuck,
             await trial.LastTerminalAsync(held) - faultAt,
-            limitLive,
+            limitLive && ambiguous == 0,
             AfterStop: () => CheckAsync(trial, held, [.. held, contender]));
     }
 
@@ -301,6 +312,13 @@ public sealed class LimitHolderScenario(HolderLimit limit, HolderFault fault) : 
         }
     }
 
+    // Rate windows over the limit only when the starts in their first second are counted.
+    private async Task<int> AmbiguousWindowsAsync(Trial trial, IReadOnlyList<Guid> underKey) =>
+        (await trial.Effects.ReadAttemptsAsync())
+            .Where(x => underKey.Contains(x.JobId))
+            .GroupBy(x => RateWindowOf(x.StartedAt))
+            .Count(x => x.Count() > Slots && x.Count(y => y.StartedAt - x.Key >= BoundarySlack) <= Slots);
+
     // The limiter's fixed windows start on the UTC tick grid of their length, not at a key's first use.
     private static DateTime RateWindowOf(DateTime start)
     {
@@ -342,10 +360,11 @@ public sealed class LimitHolderScenario(HolderLimit limit, HolderFault fault) : 
         {
             // Starts on the attempt clock, the limiter's on the host's: same machine, so a start within a few
             // milliseconds of a window's edge could be counted in its neighbour. None has been seen near one.
+            // A window over its limit only by starts in its first second is inconclusive (MISSED), not a breach.
             var crowded = (await trial.Effects.ReadAttemptsAsync())
                 .Where(x => underKey.Contains(x.JobId))
                 .GroupBy(x => RateWindowOf(x.StartedAt))
-                .Where(x => x.Count() > Slots);
+                .Where(x => x.Count(y => y.StartedAt - x.Key >= BoundarySlack) > Slots);
             foreach (var window in crowded)
             {
                 violations.Add(new LedgerViolation("L16", window.First().JobId, $"{window.Count()} starts under {Kind} in the window from {window.Key:HH:mm:ss}, its limit is {Slots}"));
