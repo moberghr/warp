@@ -16,7 +16,7 @@ namespace Warp.FaultSuite.Scenarios;
 /// next heartbeat and stops: the time both ran (from the resume to the old run's end) is at most one
 /// <c>HealthCheckInterval</c> plus a margin. After the stop every recorded run is checked against every other: no two
 /// may overlap (a run without an end lasts to its last beat plus one beat interval), except the paused holder's run beside
-/// a successor, which the bound above judges. Reported: the takeover time and that overlap.
+/// a successor started after the pause, which the bound above judges. Reported: the takeover time and that overlap.
 /// </para>
 /// </summary>
 public sealed class SingletonScenario(bool pause) : IScenario
@@ -81,7 +81,7 @@ public sealed class SingletonScenario(bool pause) : IScenario
                 {
                     next = (await runs.ReadAsync())
                         .Where(x => x.ProcessId != holder.Pid)
-                        .Where(x => x.StartedAt > first!.StartedAt)
+                        .Where(x => x.StartedAt >= faultAt)
                         .Min(x => (DateTime?)x.StartedAt);
 
                     return next is not null;
@@ -108,12 +108,13 @@ public sealed class SingletonScenario(bool pause) : IScenario
             [],
             next - faultAt,
             next is not null,
-            AfterStop: async () => [.. findings, .. await OverlapsAsync(trial, runs, holder, first!)]);
+            AfterStop: async () => [.. findings, .. await OverlapsAsync(trial, runs, holder, first!, faultAt)]);
     }
 
     // Every pair of runs, every successor included: two may never overlap. Killed, no other run may start before the
-    // holder died; paused, the holder's own run beside a successor is the one overlap allowed, and S2 bounds it.
-    private async Task<IReadOnlyList<LedgerViolation>> OverlapsAsync(Trial trial, SingletonRuns runs, WorkerProcess holder, SingletonRun first)
+    // holder died; paused, the holder's own run beside a successor started after the pause is the one overlap allowed,
+    // and S2 bounds it. A run alive before the fault is judged with the holder like any other.
+    private async Task<IReadOnlyList<LedgerViolation>> OverlapsAsync(Trial trial, SingletonRuns runs, WorkerProcess holder, SingletonRun first, DateTime faultAt)
     {
         var all = (await runs.ReadAsync())
             .OrderBy(x => x.StartedAt)
@@ -130,7 +131,7 @@ public sealed class SingletonScenario(bool pause) : IScenario
             for (var j = i + 1; j < all.Count; j++)
             {
                 var (a, b) = (all[i], all[j]);
-                if (pause && (a.RunId == first.RunId || b.RunId == first.RunId))
+                if (pause && a.RunId == first.RunId && b.StartedAt >= faultAt)
                 {
                     continue;
                 }
