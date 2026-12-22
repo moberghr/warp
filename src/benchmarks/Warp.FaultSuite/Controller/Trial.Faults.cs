@@ -116,11 +116,31 @@ public sealed partial class Trial
     /// <summary>Disables recurring definitions, as an operator would from the dashboard: they stop firing.</summary>
     public async Task DisableRecurringAsync(IEnumerable<string> names)
     {
-        await using var scope = _host.Services.CreateAsyncScope();
-        var service = scope.ServiceProvider.GetRequiredService<Warp.Core.Services.IRecurringJobService>();
         foreach (var name in names)
         {
-            await service.DisableRecurringJob(name);
+            // A scheduler pass that fires the definition claims its Version, so a disable that read it first loses its
+            // save; it is tried again from a fresh scope until it lands or the deadline passes.
+            var conflicts = 0;
+            await WaitUntilAsync($"recurring definition {name} disabled", TimeSpan.FromSeconds(30), async () =>
+            {
+                await using var scope = _host.Services.CreateAsyncScope();
+                try
+                {
+                    await scope.ServiceProvider.GetRequiredService<Warp.Core.Services.IRecurringJobService>().DisableRecurringJob(name);
+
+                    return true;
+                }
+                catch (DbUpdateConcurrencyException)
+                {
+                    conflicts++;
+
+                    return false;
+                }
+            });
+            if (conflicts > 0)
+            {
+                Note($"recurring definition {name}: {conflicts} disable attempts lost to a scheduler pass");
+            }
         }
 
         Note("recurring definitions disabled");
