@@ -69,5 +69,7 @@ public static class ScenarioCatalog
         new RecurringScenario(RecurringFault.Run),
         new DatabaseRestartScenario(longer: false),
         new DatabaseRestartScenario(longer: true),
+        new SingletonScenario(pause: false),
+        new SingletonScenario(pause: true),
     ];
 }

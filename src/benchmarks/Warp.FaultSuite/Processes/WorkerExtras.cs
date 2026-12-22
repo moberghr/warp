@@ -1,8 +1,10 @@
 using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
+using Warp.Core.BackgroundServices;
 using Warp.Core.Concurrency;
 using Warp.Core.RateLimit;
 using Warp.FaultSuite.Effects;
+using Warp.FaultSuite.Jobs;
 using Warp.Worker;
 
 namespace Warp.FaultSuite.Processes;
@@ -26,6 +28,12 @@ public sealed record WorkerExtras
     /// <summary>Runs the outbox scenario's application writer in this process.</summary>
     public OutboxPlan? Outbox { get; init; }
 
+    /// <summary>Hosts the singleton probe service; with <see cref="AcquirePollMs"/>, how often a waiting server tries its lease.</summary>
+    public bool Singleton { get; init; }
+
+    /// <summary><c>BackgroundServiceAcquirePollInterval</c>.</summary>
+    public int? AcquirePollMs { get; init; }
+
     /// <summary>Turns on the concurrency (mutex, semaphore) and rate-limit addons, in their documented order.</summary>
     public bool Limits { get; init; }
 
@@ -37,10 +45,20 @@ public sealed record WorkerExtras
     public void Apply<TContext>(WarpServerBuilder<TContext> configuration)
         where TContext : Microsoft.EntityFrameworkCore.DbContext
     {
+        if (Singleton)
+        {
+            configuration.AddBackgroundService<SingletonProbeService>();
+        }
+
         if (Limits)
         {
             configuration.AddConcurrency();
             configuration.AddRateLimit();
+        }
+
+        if (AcquirePollMs is { } poll)
+        {
+            configuration.BackgroundServiceAcquirePollInterval = TimeSpan.FromMilliseconds(poll);
         }
 
         if (SignalIntervalMs is { } signal)
@@ -66,6 +84,11 @@ public sealed record WorkerExtras
             services.AddSingleton(outbox);
             services.AddSingleton(new OutboxJournal(options.EffectsPath));
             services.AddHostedService<OutboxWriter>();
+        }
+
+        if (Singleton)
+        {
+            services.AddSingleton(new SingletonRuns(options.EffectsPath));
         }
     }
 }
