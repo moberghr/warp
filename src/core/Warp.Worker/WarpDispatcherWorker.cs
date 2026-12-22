@@ -158,6 +158,9 @@ internal sealed class WarpDispatcherWorker<TContext> : BackgroundService
         // guarded by it, so a run whose job was taken back and claimed again cannot write the new run's row.
         var owner = JobRunOwner.Of(job, _workerId);
 
+        // The keep-alive the row holds when the handler starts: the claim's, or the one ConfirmOwnership wrote.
+        DateTime? keepAlive;
+
         // OTel "receive" span — covers post-fetch / pre-handler bookkeeping (mark worker ownership).
         // Closes before the consumer span opens, so receive and process are siblings under the
         // caller's trace, not nested.
@@ -171,7 +174,9 @@ internal sealed class WarpDispatcherWorker<TContext> : BackgroundService
             // CancellationToken.None: the claim already committed State=Processing, so aborting this
             // UPDATE on shutdown would orphan the row without clearing the worker stamp. Fast UPDATE,
             // uncancellable is cheap insurance.
-            if (!await ConfirmOwnership(job, processingLog, CancellationToken.None))
+            var (ours, renewedKeepAlive) = await ConfirmOwnership(job, processingLog, CancellationToken.None);
+            keepAlive = renewedKeepAlive;
+            if (!ours)
             {
                 // Reclaimed while it waited in the channel — another claim owns it now, and may
                 // already have run it. Drop it: no execution, no completion, no log rows.
@@ -189,7 +194,7 @@ internal sealed class WarpDispatcherWorker<TContext> : BackgroundService
         var progressCollector = new JobProgressCollector { JobId = job.Id, TimeProvider = _timeProvider, WorkerId = _workerId };
 
         using var jobCts = new CancellationTokenSource();
-        using var monitoring = _monitor.Register(owner, logCollector, progressCollector, processingLog, jobCts, cancellationToken);
+        using var monitoring = _monitor.Register(owner, logCollector, progressCollector, processingLog, jobCts, keepAlive, cancellationToken);
 
         var jobTypeName = WarpTelemetry.GetShortTypeName(job.Type);
         var activity = JobAttempt.StartActivity(job, _workerId, jobTypeName);
@@ -274,7 +279,7 @@ internal sealed class WarpDispatcherWorker<TContext> : BackgroundService
 
             var (counters, finalLogs, stats) = BuildFinalization(job, null, durationMs, successOutcome, totalDeadlineUtc, incomingAttempts);
             var logs = CollectLogs(finalLogs, logCollector, progressCollector, processingLog).ToArray();
-            await AddCompletionAsync(new PendingCompletion(job, owner, counters, logs, Stats: stats, IfCancelled: ifCancelled), cancellationToken);
+            await AddCompletionAsync(new PendingCompletion(job, owner, counters, logs, Stats: stats, IfCancelled: ifCancelled, RetryUntil: RetryUntil(monitoring)), cancellationToken);
         }
         catch (Exception) when (monitoring.TakenOver)
         {
@@ -300,7 +305,7 @@ internal sealed class WarpDispatcherWorker<TContext> : BackgroundService
 
             var handBack = NeverStartedHandBack.Apply(job, _workerId, _timeProvider.GetUtcNow().UtcDateTime, _configuration.JobExpirationTimeout);
             var logs = CollectLogs([handBack.Log], logCollector, progressCollector, processingLog).ToArray();
-            await AddCompletionAsync(new PendingCompletion(job, owner, [], logs, IfCancelled: handBack.IfCancelled, HandedBack: true), cancellationToken);
+            await AddCompletionAsync(new PendingCompletion(job, owner, [], logs, IfCancelled: handBack.IfCancelled, HandedBack: true, RetryUntil: RetryUntil(monitoring)), cancellationToken);
         }
         catch (Exception e) when (!handlerReturned && jobCts.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
         {
@@ -367,7 +372,7 @@ internal sealed class WarpDispatcherWorker<TContext> : BackgroundService
                     }),
             ];
             var logs = CollectLogs([cancelled.Log], logCollector, progressCollector, processingLog).ToArray();
-            await AddCompletionAsync(new PendingCompletion(job, owner, cancelCounters, logs, IfCancelled: ifReplaced), cancellationToken);
+            await AddCompletionAsync(new PendingCompletion(job, owner, cancelCounters, logs, IfCancelled: ifReplaced, RetryUntil: RetryUntil(monitoring)), cancellationToken);
         }
         catch (Exception e)
         {
@@ -409,7 +414,7 @@ internal sealed class WarpDispatcherWorker<TContext> : BackgroundService
                 ? ErrorOccurrenceFactory.FromException(ErrorSource.Job, e, culprit, job.TraceId, _configuration.ApplicationName, _timeProvider.GetUtcNow().UtcDateTime, _configuration.ApplicationVersion, _configuration.ApplicationEnvironment, job.Id)
                 : null;
 
-            await AddCompletionAsync(new PendingCompletion(job, owner, counters, logs, occurrence, stats, ifCancelled), cancellationToken);
+            await AddCompletionAsync(new PendingCompletion(job, owner, counters, logs, occurrence, stats, ifCancelled, RetryUntil: RetryUntil(monitoring)), cancellationToken);
         }
         finally
         {
@@ -450,7 +455,12 @@ internal sealed class WarpDispatcherWorker<TContext> : BackgroundService
     /// InvisibilityTimeout, by which point the group's RunningJobMonitor is renewing it.
     /// </para>
     /// </summary>
-    private async Task<bool> ConfirmOwnership(Job job, DeferredJobLog processingLog, CancellationToken cancellationToken)
+    // Read once the watch is disposed: its last renewal is final by then.
+    private DateTime RetryUntil(RunningJobMonitor.IWatchedJob monitoring) =>
+        FinalizingWriteRetry.RetryUntil(monitoring.LastKeepAlive, _configuration.InvisibilityTimeout);
+
+    // Whether the job is still this run's, and the keep-alive its row holds now (renewed here when it waited).
+    private async Task<(bool Ours, DateTime? KeepAlive)> ConfirmOwnership(Job job, DeferredJobLog processingLog, CancellationToken cancellationToken)
     {
         var now = _timeProvider.GetUtcNow().UtcDateTime;
 
@@ -462,9 +472,15 @@ internal sealed class WarpDispatcherWorker<TContext> : BackgroundService
         // keep-alive: the other half is margin for two servers' clocks disagreeing.
         var waited = job.LastKeepAlive is { } claimedAt ? now - claimedAt : TimeSpan.MaxValue;
         var freshFor = (_configuration.InvisibilityTimeout / 2) - _configuration.CancellationCheckInterval;
-        if ((waited < TimeSpan.Zero || waited >= freshFor) && !await RenewClaim(job, now, cancellationToken))
+        var keepAlive = job.LastKeepAlive;
+        if (waited < TimeSpan.Zero || waited >= freshFor)
         {
-            return false;
+            if (!await RenewClaim(job, now, cancellationToken))
+            {
+                return (false, keepAlive);
+            }
+
+            keepAlive = now;
         }
 
         // Written with the monitor's first flush or the completion, not here on its own (DeferredJobLog).
@@ -481,7 +497,7 @@ internal sealed class WarpDispatcherWorker<TContext> : BackgroundService
             _counterBuffer.Add(queueWait[i].Key, queueWait[i].Value);
         }
 
-        return true;
+        return (true, keepAlive);
     }
 
     // The guard for a job that waited: still Processing, still stamped by the claim that handed it to

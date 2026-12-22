@@ -268,26 +268,54 @@ internal sealed class SqliteWarpSqlQueries<TContext> : IWarpSqlQueries<TContext>
         ClaimWatermark? watermark,
         CancellationToken ct)
     {
-        if (queues.Length == 1)
+        // The token stops the claim only where stopping loses nothing: while the connection opens, while a queue's
+        // statement waits for the write gate, and between two queues' statements, which returns what the claim has taken
+        // so far. A statement and the read of its rows run to their end: cancelled there, a statement that had committed
+        // left its rows Processing with nobody knowing them, until stale recovery. Opened here, the connection serves
+        // every queue's statement; one the caller's context already had open stays open (EF closes only what it opened,
+        // at its last close).
+        await context.Database.OpenConnectionAsync(ct);
+        try
         {
-            return await ClaimFromQueueAsync(context, queues[0], workerId, now, limit, watermark, ct);
-        }
-
-        var ordered = queues.OrderBy(x => x, StringComparer.Ordinal);
-        var claimed = new List<Job>(limit);
-
-        foreach (var queue in ordered)
-        {
-            var remaining = limit - claimed.Count;
-            if (remaining <= 0)
+            if (queues.Length == 1)
             {
-                break;
+                return ct.IsCancellationRequested
+                    ? []
+                    : await ClaimGatedAsync(context, queues[0], workerId, now, limit, watermark, ct);
             }
 
-            claimed.AddRange(await ClaimFromQueueAsync(context, queue, workerId, now, remaining, watermark, ct));
-        }
+            var ordered = queues.OrderBy(x => x, StringComparer.Ordinal);
+            var claimed = new List<Job>(limit);
+            var ran = false;
 
-        return claimed;
+            foreach (var queue in ordered)
+            {
+                var remaining = limit - claimed.Count;
+                if (remaining <= 0 || ct.IsCancellationRequested)
+                {
+                    break;
+                }
+
+                try
+                {
+                    claimed.AddRange(await ClaimGatedAsync(context, queue, workerId, now, remaining, watermark, ct));
+                    ran = true;
+                }
+                catch (OperationCanceledException) when (ran)
+                {
+                    // Stopped while waiting for the gate after a statement has run: nothing of this queue was claimed, and
+                    // the contract throws only before the first statement, so what was taken so far (maybe nothing) is
+                    // returned.
+                    break;
+                }
+            }
+
+            return claimed;
+        }
+        finally
+        {
+            await context.Database.CloseConnectionAsync();
+        }
     }
 
     public async Task<List<Job>> ClaimEnqueuedMessagesAsync(DbContext context, int limit, CancellationToken ct)
@@ -995,6 +1023,37 @@ internal sealed class SqliteWarpSqlQueries<TContext> : IWarpSqlQueries<TContext>
 
     // Built once from the resolved model on first use.
     private SqliteClusterTaskSql ClusterTaskSql(DbContext context) => _clusterTaskSql ??= SqliteClusterTaskSql.Build(context.Model);
+
+    // Takes the write gate under the caller's token (the interceptor would wait for it under the statement's, which is
+    // CancellationToken.None: a stop then waited for another writer up to the command timeout), then runs the statement
+    // uncancellable. A gate already held for the connection (the caller's transaction) is left to its holder.
+    private async Task<List<Job>> ClaimGatedAsync(
+        DbContext context,
+        string queue,
+        Guid workerId,
+        DateTime now,
+        int limit,
+        ClaimWatermark? watermark,
+        CancellationToken ct)
+    {
+        var connection = (SqliteConnection)context.Database.GetDbConnection();
+        var gate = context.Database.CurrentTransaction is null ? SqliteWriteGate.For(connection.ConnectionString) : null;
+
+        // The timeout the interceptor would wait with: the command's, which EF takes from the context when one is set.
+        var timeout = SqliteWriteGate.Timeout(context.Database.GetCommandTimeout() ?? connection.DefaultTimeout);
+        var gated = gate is not null && await gate.AcquireAsync(connection, timeout, ct);
+        try
+        {
+            return await ClaimFromQueueAsync(context, queue, workerId, now, limit, watermark, CancellationToken.None);
+        }
+        finally
+        {
+            if (gated)
+            {
+                gate!.Release(connection);
+            }
+        }
+    }
 
     private async Task<List<Job>> ClaimFromQueueAsync(
         DbContext context,

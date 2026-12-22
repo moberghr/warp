@@ -389,26 +389,41 @@ internal sealed class PostgresWarpSqlQueries<TContext> : IWarpSqlQueries<TContex
         ClaimWatermark? watermark,
         CancellationToken ct)
     {
-        if (queues.Length == 1)
+        // The token stops the claim only where stopping loses nothing: while the connection opens, and between two
+        // queues' statements, which returns what the claim has taken so far. A statement and the read of its rows run
+        // to their end: cancelled there, a statement that had committed left its rows Processing with nobody knowing
+        // them, until stale recovery. Opened here, the connection serves every queue's statement; one the caller's
+        // context already had open stays open (EF closes only what it opened, at its last close).
+        await context.Database.OpenConnectionAsync(ct);
+        try
         {
-            return await ClaimFromQueueAsync(context, queues[0], workerId, now, limit, watermark, ct);
-        }
-
-        var ordered = queues.OrderBy(x => x, StringComparer.Ordinal);
-        var claimed = new List<Job>(limit);
-
-        foreach (var queue in ordered)
-        {
-            var remaining = limit - claimed.Count;
-            if (remaining <= 0)
+            if (queues.Length == 1)
             {
-                break;
+                return ct.IsCancellationRequested
+                    ? []
+                    : await ClaimFromQueueAsync(context, queues[0], workerId, now, limit, watermark, CancellationToken.None);
             }
 
-            claimed.AddRange(await ClaimFromQueueAsync(context, queue, workerId, now, remaining, watermark, ct));
-        }
+            var ordered = queues.OrderBy(x => x, StringComparer.Ordinal);
+            var claimed = new List<Job>(limit);
 
-        return claimed;
+            foreach (var queue in ordered)
+            {
+                var remaining = limit - claimed.Count;
+                if (remaining <= 0 || ct.IsCancellationRequested)
+                {
+                    break;
+                }
+
+                claimed.AddRange(await ClaimFromQueueAsync(context, queue, workerId, now, remaining, watermark, CancellationToken.None));
+            }
+
+            return claimed;
+        }
+        finally
+        {
+            await context.Database.CloseConnectionAsync();
+        }
     }
 
     public async Task<List<Job>> ClaimEnqueuedMessagesAsync(DbContext context, int limit, CancellationToken ct)

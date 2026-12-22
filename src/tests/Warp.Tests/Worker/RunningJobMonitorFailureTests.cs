@@ -260,6 +260,10 @@ public abstract class RunningJobMonitorFailureTestsBase : IAsyncLifetime
         // Assert
         olderWatch.TakenOver.ShouldBeTrue();
         newerWatch.TakenOver.ShouldBeFalse();
+
+        // Only the run that holds the row takes the renewal's keep-alive (a finalizing write retries on it, rule 6.13).
+        olderWatch.LastKeepAlive.ShouldBeNull();
+        newerWatch.LastKeepAlive.ShouldNotBeNull();
         newerCts.IsCancellationRequested.ShouldBeFalse();
         Volatile.Read(ref renewedNewer).ShouldBeGreaterThan(renewedBefore);
         (await CountLogsAsync(jobId)).ShouldBe(1);
@@ -583,6 +587,113 @@ public abstract class RunningJobMonitorFailureTestsBase : IAsyncLifetime
         return logs;
     }
 
+    [TimedFact]
+    public async Task Tick_ARenewalGoesThrough_TheWatchKnowsTheNewKeepAlive()
+    {
+        // Arrange
+        var ct = Xunit.TestContext.Current.CancellationToken;
+        var jobId = await InsertProcessingJobAsync();
+        var claimed = DateTime.UtcNow.AddMinutes(-1);
+        var renewedAt = new List<DateTime>();
+        using var renewals = new SemaphoreSlim(0);
+        var monitor = CreateMonitor(
+            (_, _, now, _) =>
+            {
+                lock (renewedAt)
+                {
+                    renewedAt.Add(now);
+                }
+
+                renewals.Release();
+
+                return Task.FromResult(Renewal([]));
+            },
+            new RecordingLogger());
+        using var cts = new CancellationTokenSource();
+
+        // Act
+        using var entry = monitor.Register(new JobRunOwner(jobId, Guid.NewGuid(), null, claimed), new JobLogCollector { JobId = jobId }, new JobProgressCollector { JobId = jobId }, new DeferredJobLog(), cts, CancellationToken.None);
+
+        // Assert: by the second renewal, the first one's keep-alive is on the watch.
+        (await renewals.WaitAsync(TimeSpan.FromSeconds(3), ct)).ShouldBeTrue("the first renewal never ran");
+        (await renewals.WaitAsync(TimeSpan.FromSeconds(3), ct)).ShouldBeTrue("the second renewal never ran");
+        DateTime first;
+        lock (renewedAt)
+        {
+            first = renewedAt[0];
+        }
+
+        entry.LastKeepAlive.ShouldNotBeNull();
+        entry.LastKeepAlive.Value.ShouldBeGreaterThanOrEqualTo(first);
+    }
+
+    [TimedFact]
+    public async Task Tick_TheDatabaseClockIsCorrectedBackBetweenTwoRenewals_TheWatchKeepsTheLaterRenewal()
+    {
+        // Arrange: the first renewal writes T; the database clock is then corrected back by an hour, and every later
+        // renewal writes T - 1 h, which is what the row then holds. The watch must say so, not keep the larger T: a
+        // retry bound from T would outlast the row's lease by an hour.
+        var ct = Xunit.TestContext.Current.CancellationToken;
+        var jobId = await InsertProcessingJobAsync();
+        var clock = new SettableClock(DateTimeOffset.UtcNow);
+        var corrected = clock.GetUtcNow().UtcDateTime.AddHours(-1);
+        var renewalsSeen = 0;
+        using var renewals = new SemaphoreSlim(0);
+        var monitor = CreateMonitor(
+            (_, _, _, _) =>
+            {
+                if (Interlocked.Increment(ref renewalsSeen) == 1)
+                {
+                    clock.Set(corrected);
+                }
+
+                renewals.Release();
+
+                return Task.FromResult(Renewal([]));
+            },
+            new RecordingLogger(),
+            clock: clock);
+        using var cts = new CancellationTokenSource();
+
+        // Act
+        using var entry = monitor.Register(new JobRunOwner(jobId, Guid.NewGuid(), null, DateTime.UtcNow.AddMinutes(-1)), new JobLogCollector { JobId = jobId }, new JobProgressCollector { JobId = jobId }, new DeferredJobLog(), cts, CancellationToken.None);
+
+        // Assert: once the third renewal has started, the second one's (corrected) keep-alive is on the watch.
+        for (var i = 1; i <= 3; i++)
+        {
+            (await renewals.WaitAsync(TimeSpan.FromSeconds(3), ct)).ShouldBeTrue($"renewal {i} never ran");
+        }
+
+        entry.LastKeepAlive.ShouldBe(corrected);
+    }
+
+    [TimedFact]
+    public async Task Tick_TheRenewalFails_TheWatchKeepsTheClaimsKeepAlive()
+    {
+        // Arrange: every renewal throws, so the row keeps the claim's keep-alive.
+        var ct = Xunit.TestContext.Current.CancellationToken;
+        var jobId = await InsertProcessingJobAsync();
+        var claimed = DateTime.UtcNow.AddMinutes(-1);
+        using var renewals = new SemaphoreSlim(0);
+        var monitor = CreateMonitor(
+            (_, _, _, _) =>
+            {
+                renewals.Release();
+
+                throw new InjectedTransientDbException("Injected: the renewal could not reach the database");
+            },
+            new RecordingLogger());
+        using var cts = new CancellationTokenSource();
+
+        // Act
+        using var entry = monitor.Register(new JobRunOwner(jobId, Guid.NewGuid(), null, claimed), new JobLogCollector { JobId = jobId }, new JobProgressCollector { JobId = jobId }, new DeferredJobLog(), cts, CancellationToken.None);
+
+        // Assert: the first renewal has ended once the second starts.
+        (await renewals.WaitAsync(TimeSpan.FromSeconds(3), ct)).ShouldBeTrue("the first renewal never ran");
+        (await renewals.WaitAsync(TimeSpan.FromSeconds(3), ct)).ShouldBeTrue("the second renewal never ran");
+        entry.LastKeepAlive.ShouldBe(claimed);
+    }
+
     private static Task<RunningJobRenewal> NoCancellations(DbContext context, IReadOnlyList<JobRunOwner> runs, DateTime now, CancellationToken ct) =>
         Task.FromResult(Renewal([]));
 
@@ -611,7 +722,8 @@ public abstract class RunningJobMonitorFailureTestsBase : IAsyncLifetime
         RunningJobMonitor.RenewRunningJobs renew,
         ILogger logger,
         Func<IServiceScopeFactory, IServiceScopeFactory>? wrapScopes = null,
-        Action<TestContext>? onContext = null)
+        Action<TestContext>? onContext = null,
+        TimeProvider? clock = null)
     {
         var services = new ServiceCollection();
         services.AddScoped<TestContext>(_ =>
@@ -625,7 +737,7 @@ public abstract class RunningJobMonitorFailureTestsBase : IAsyncLifetime
         var scopes = services.BuildServiceProvider().GetRequiredService<IServiceScopeFactory>();
         var configuration = new WarpServerConfiguration { LogFlushInterval = Tick, CancellationCheckInterval = Tick };
 
-        return new RunningJobMonitor(wrapScopes?.Invoke(scopes) ?? scopes, TimeProvider.System, configuration, renew, logger);
+        return new RunningJobMonitor(wrapScopes?.Invoke(scopes) ?? scopes, clock ?? TimeProvider.System, configuration, renew, logger);
     }
 
     private async Task<Guid> InsertProcessingJobAsync(Guid? id = null)
@@ -728,5 +840,14 @@ public abstract class RunningJobMonitorFailureTestsBase : IAsyncLifetime
                 Warnings.Release();
             }
         }
+    }
+
+    private sealed class SettableClock(DateTimeOffset start) : TimeProvider
+    {
+        private long _ticks = start.UtcTicks;
+
+        public void Set(DateTime now) => Interlocked.Exchange(ref _ticks, now.Ticks);
+
+        public override DateTimeOffset GetUtcNow() => new(Interlocked.Read(ref _ticks), TimeSpan.Zero);
     }
 }
