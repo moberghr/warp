@@ -15,6 +15,7 @@ namespace Warp.FaultSuite.Controller;
 /// </summary>
 public sealed class SuiteDatabase : IAsyncDisposable
 {
+    private static readonly string[] DurableSettings = ["-c", "fsync=on", "-c", "full_page_writes=on", "-c", "synchronous_commit=on"];
     private readonly IDatabaseContainer _container;
 
     private SuiteDatabase(IDatabaseContainer container, SuiteProviderKind kind)
@@ -29,11 +30,14 @@ public sealed class SuiteDatabase : IAsyncDisposable
 
     public static async Task<SuiteDatabase> StartAsync(string image)
     {
-        // A fixed host port, so a restarted container (scenario 6) comes back at the same address.
+        // A fixed host port, so a restarted container (scenario 6) comes back at the same address. The PostgreSQL module
+        // turns fsync, full-page writes and synchronous commit off; a killed container then loses commits a worker was
+        // told had landed, so they are turned back on (a later -c wins).
         var kind = SuiteProvider.FromImage(image);
         IDatabaseContainer container = kind == SuiteProviderKind.PostgreSql
             ? new PostgreSqlBuilder(image)
                 .WithPortBinding(FreePort(), PostgreSqlBuilder.PostgreSqlPort)
+                .WithCommand(DurableSettings)
                 .Build()
             : new MsSqlBuilder(image)
                 .WithPortBinding(FreePort(), MsSqlBuilder.MsSqlPort)
