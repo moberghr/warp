@@ -30,6 +30,13 @@ public interface IWarpSqlQueries<TContext>
     /// With a <paramref name="watermark"/> (the dispatcher's), each queue's claim starts where the
     /// watermark says and records what it took (rule 6.16); without one it reads from the head.
     /// </para>
+    /// <para>
+    /// <paramref name="ct"/> never abandons committed rows: a cancelled claim returns the rows it has already
+    /// committed (checked between queues' statements; each statement and the read of its rows are not cancelled), and
+    /// throws <see cref="OperationCanceledException"/> only before its first statement. The worker passes its stopping
+    /// token and hands back what it cannot deliver; a claim that threw after committing rows leaves them to stale
+    /// recovery.
+    /// </para>
     /// </summary>
     Task<List<Job>> ClaimEnqueuedJobsAsync(
         DbContext context,
