@@ -257,7 +257,7 @@ public interface IWarpSqlQueries<TContext>
     /// <summary>
     /// <see cref="RenewRunningJobsAsync"/>, returning with each job to cancel the <c>CancellationMode</c> its
     /// row carries, which says how the job ends once its handler has stopped: deleted, or failed without a
-    /// retry. This is the form the worker calls; it is still one statement.
+    /// retry. Still one statement; the worker calls <see cref="RenewRunningJobsAndReportAsync"/>.
     /// <para>
     /// The default implementation is for a provider written before this member existed: it calls
     /// <see cref="RenewRunningJobsAsync"/> and reports every cancellation as
@@ -277,6 +277,19 @@ public interface IWarpSqlQueries<TContext>
 #pragma warning restore CS0618
 
         return [.. cancelled.Select(x => new RunningJobCancellation(x, CancellationMode.Graceful))];
+    }
+
+    /// <summary><see cref="RenewRunningJobsWithModeAsync"/>, also naming the jobs of <paramref name="runs"/> it did not renew because their row is no longer that run's; the form the worker calls, still one statement.</summary>
+    async Task<RunningJobRenewal> RenewRunningJobsAndReportAsync(
+        DbContext context,
+        IReadOnlyList<JobRunOwner> runs,
+        DateTime now,
+        CancellationToken ct)
+    {
+        // A provider written before this member: it cannot tell which rows it left alone, so nothing is reported.
+        var cancellations = await RenewRunningJobsWithModeAsync(context, runs, now, ct);
+
+        return new RunningJobRenewal(cancellations, null);
     }
 
     /// <summary>

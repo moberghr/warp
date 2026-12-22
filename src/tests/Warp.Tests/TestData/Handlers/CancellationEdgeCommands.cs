@@ -131,3 +131,33 @@ public class CancelledThenPinnedCommand : IJobHandler<CancelledThenPinnedRequest
         }
     }
 }
+
+public class IgnoresTokenThenEndsRequest : IJob
+{
+    public bool Throws { get; set; }
+}
+
+/// <summary>
+/// Reports on <c>Running</c> when it starts and again when its token is cancelled, which it never observes; once
+/// released it returns, or throws an error of its own when <see cref="IgnoresTokenThenEndsRequest.Throws"/> is set.
+/// </summary>
+public class IgnoresTokenThenEndsCommand : IJobHandler<IgnoresTokenThenEndsRequest>
+{
+    private readonly BarrierSignal _signal;
+
+    public IgnoresTokenThenEndsCommand(BarrierSignal signal) => _signal = signal;
+
+    public async Task HandleAsync(IgnoresTokenThenEndsRequest message, CancellationToken cancellationToken)
+    {
+        _signal.Running.Release();
+        await using (cancellationToken.Register(() => _signal.Running.Release()))
+        {
+            await _signal.CanFinish.WaitAsync(CancellationToken.None);
+        }
+
+        if (message.Throws)
+        {
+            throw new InvalidOperationException("Failed by itself after its job was taken over");
+        }
+    }
+}

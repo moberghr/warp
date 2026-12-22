@@ -185,6 +185,22 @@ The distributed semaphore ensures slot exclusivity across all workers and server
 
 There is one subtle window: at `limit > 1`, the provider scans slots linearly. If a slot frees during the scan **after** the scanner has passed it, the scan returns `null` even though a slot was technically free at one point during the call. `Wait` mode requeues immediately and the next pickup succeeds — eventual liveness is preserved. `Skip` mode drops the job, but `Skip`'s semantics are already "drop on contention" so this is consistent.
 
+### After crash recovery
+
+A worker can stop responding without closing its database session: the process is frozen, or the network between it and the database is cut. Crash recovery then requeues its job once the keep-alive is stale (`InvisibilityTimeout`), but the database still holds the key for the lost run's session. In `Skip` mode the next attempt would be refused by the job's own earlier run and deleted. It is not:
+
+- Recovery records in the job's metadata that it requeued the job (`WarpRecoveredAt`) and until when the job may wait for its key (`WarpRecoveryWaitUntil` = the recovery time + `InvisibilityTimeout × MaxJobRecoveries`, 15 minutes with the defaults). This is written on the row recovery updates anyway, and the attempt reads it from the metadata it already has: no extra read.
+- A `Skip` refusal of such an attempt reschedules it 30 seconds later, or at the end of the wait if that comes sooner, (`Scheduled`, log row `Rescheduled — '{key}' full ({N} slots) after crash recovery; an earlier run may still hold it`, counted under `stats:requeued-concurrency`). A routed message handler keeps its handler, as in `Wait` mode. Like every refusal in `Wait` mode, each reschedule writes one log row.
+- Once the attempt gets the key, the record is removed, and the job runs. A later `Skip` refusal of the same job deletes it as before. A requeue from the dashboard or `IJobCommandService` removes the record too.
+- If the key is still held when the wait is over, the job ends `Failed` with the reason `RecoveryLimitReached` (`stats:failed-recovery-limit`) and the log row `Failed — '{key}' still full ({N} slots) at the end of the wait after crash recovery; an earlier run's session may still hold it`. It stays in the Failed list until you requeue or delete it. With `MaxJobRecoveries = null` there is no end to the wait. Times are the database's, as everywhere crash recovery compares them. With a circuit breaker on the job, this ending is no answer about the dependency: the handler never ran, so a half-open probe is given back rather than counted as a failure.
+- The reschedules are not recoveries: they write no `Requeued` row, so they neither count toward `MaxJobRecoveries` nor start its count again.
+
+**How long the earlier session lasts.** The database ends a session-held lock only when the session ends, and it ends an idle session on its own only when it notices the client is gone. PostgreSQL has no idle-session timeout by default (`idle_session_timeout = 0`). It finds a client cut off from it only through TCP keep-alive, which defaults to the operating system's settings: on Linux, about 2 hours 11 minutes (7,200 s idle, then 9 probes 75 s apart). SQL Server has no idle-session timeout either. Its own keep-alive (30 s, then 1 s between probes, on Windows) finds a cut-off client in under a minute. A process that is frozen on a host that still answers keep-alive probes keeps its session on both until the process ends. Hence the wait's end: without it, a job could wait for good.
+
+**A key held by another job.** A recovered attempt refused because a *different* job holds the key also waits, where a fresh job would be deleted. The two cases cannot be told apart without recording which session holds each key. This is acceptable: the recovered job is not a duplicate. Its own run was lost before it finished, and it runs once the holder is done, within the wait.
+
+`Wait` mode needs none of this: a refused attempt is requeued, recovered or not, for as long as the key is held. Rate limits do not hold their lock while the handler runs, so a lost run leaves nothing held.
+
 ### Zero overhead for regular jobs
 
 Jobs without a concurrency key skip the slot check entirely. The behavior reads the metadata, finds no key, and calls the next behavior immediately.

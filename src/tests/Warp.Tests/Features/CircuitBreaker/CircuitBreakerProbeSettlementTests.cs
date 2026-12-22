@@ -214,6 +214,29 @@ public abstract class CircuitBreakerProbeSettlementTestsBase : IAsyncLifetime
         await AssertReopenedAsync();
     }
 
+    // A cancelled (or taken-over) probe whose handler ignores its token and returns Failed says nothing about the
+    // dependency: released, as a throw under a cancelled token is.
+    [TimedFact]
+    public async Task HandleAsync_ProbeReturnsAFailedOutcomeWhileTokenIsCancelled_ReleasesTheSlot()
+    {
+        await SeedAsync(CircuitState.Open, Now.AddSeconds(-1));
+        using var cts = new CancellationTokenSource();
+        var context = new JobContext { JobId = Guid.NewGuid() };
+
+        await RunAsync(
+            context,
+            async (_, _) =>
+            {
+                await cts.CancelAsync();
+                context.Outcome = new JobOutcome { State = State.Failed };
+
+                return Unit.Value;
+            },
+            cts.Token);
+
+        await AssertReleasedAsync();
+    }
+
     // A circuit opened by hand has no counted failures; the reset used to be skipped for it.
     [TimedFact]
     public async Task HandleAsync_ProbeSucceedsWithNoCountedFailures_Closes()

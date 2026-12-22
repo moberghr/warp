@@ -254,7 +254,7 @@ public class IdleCollectionTests
             scopes,
             TimeProvider.System,
             configuration,
-            (_, _, _, _) => Task.FromResult<IReadOnlyCollection<RunningJobCancellation>>([]),
+            (_, _, _, _) => Task.FromResult(new RunningJobRenewal([], [])),
             NullLogger.Instance);
     }
 

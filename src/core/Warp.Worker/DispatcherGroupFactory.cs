@@ -87,7 +87,7 @@ internal sealed class DispatcherGroupFactory<TContext>
             _serviceScopeFactory,
             _timeProvider,
             _configuration,
-            _sqlQueries.RenewRunningJobsWithModeAsync,
+            _sqlQueries.RenewRunningJobsAndReportAsync,
             _loggerFactory.CreateLogger<RunningJobMonitor>());
 
         var workers = workerIds

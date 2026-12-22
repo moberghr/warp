@@ -160,7 +160,7 @@ internal class CircuitBreakerPipelineBehavior<TRequest, TResponse> : IPipelineBe
 
         if (probeUntil is { } returnedProbe)
         {
-            await SettleReturnedProbeAsync(groupKey, returnedProbe, attr, options);
+            await SettleReturnedProbeAsync(groupKey, returnedProbe, attr, options, cancellationToken);
 
             return response;
         }
@@ -197,12 +197,21 @@ internal class CircuitBreakerPipelineBehavior<TRequest, TResponse> : IPipelineBe
         return _jobContext.Outcome is null or { State: State.Failed or State.Enqueued or State.Scheduled };
     }
 
-    private async Task SettleReturnedProbeAsync(string groupKey, DateTime probeUntil, CircuitBreakerAttribute? attr, CircuitBreakerOptions options)
+    private async Task SettleReturnedProbeAsync(string groupKey, DateTime probeUntil, CircuitBreakerAttribute? attr, CircuitBreakerOptions options, CancellationToken cancellationToken)
     {
         switch (_jobContext.Outcome?.State)
         {
             case null or State.Completed:
                 await ResetAsync(groupKey, CancellationToken.None);
+
+                break;
+
+            // No answer about the dependency, as on the throw path (IsProbeFailure and the catch above): an inner behaviour
+            // that ended the attempt Failed before the handler was entered (a recovered job's wait for its key ran out,
+            // #585), or an attempt whose token was cancelled (cancelled, or taken over, and its handler ignored the token
+            // and returned Failed). A returned success still closes the circuit (the case above).
+            case State.Failed when cancellationToken.IsCancellationRequested || JobExecutionContext.Current is { HandlerMayHaveRun: false }:
+                await ReleaseProbeAsync(groupKey, probeUntil);
 
                 break;
 

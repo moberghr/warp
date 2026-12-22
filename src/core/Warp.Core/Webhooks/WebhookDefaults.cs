@@ -14,6 +14,13 @@ internal static class WebhookDefaults
         TimeSpan.FromHours(1),
         TimeSpan.FromHours(6),
     ];
+
+    /// <summary>
+    /// Attempts allowed past a delivery's schedule that recorded no outcome (#582): one resend of a final attempt whose
+    /// outcome was lost. A delivery with <c>AttemptCount &gt;= RetrySchedule.Count + 1 + LostAttemptMargin</c> is ended
+    /// Exhausted without another send.
+    /// </summary>
+    internal const int LostAttemptMargin = 1;
 }
 
 /// <summary>
