@@ -1,0 +1,295 @@
+using System.Text.Json;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
+using Moq;
+using Shouldly;
+using Warp.Core;
+using Warp.Core.Data.Entities;
+using Warp.Core.Data.Queries;
+using Warp.Core.Entities;
+using Warp.Core.Enums;
+using Warp.Core.Events;
+using Warp.Core.Handlers;
+using Warp.Core.Handlers.Generated;
+using Warp.Core.Services;
+using Warp.Tests.Fixtures;
+using Warp.Tests.Helpers;
+using Warp.Tests.TestData.Handlers;
+using Warp.Worker;
+
+namespace Warp.Tests.Worker;
+
+// A claim commits its rows as Processing, one statement per queue (rule 6.9). The host stopping while a claim is under
+// way must not leave rows the claim committed Processing with nobody knowing them, waiting for stale recovery: the claim
+// runs to its end, and the rows it took are then unclaimed (dispatcher) or run (single worker). The stop is pinned
+// between the claim's statements by a claim that runs the provider's own statements and stops the host in between, as
+// the provider's loop over the queues would see it: between two queues' statements, or after its one statement
+// committed while its rows were being read.
+[GenerateDatabaseTests]
+public abstract class ClaimDuringStopTestsBase : IAsyncLifetime
+{
+    private static readonly Guid ServerId = Guid.NewGuid();
+    private static readonly Guid WorkerId = Guid.NewGuid();
+    private static readonly string TypeUnit = typeof(UnitRequest).AssemblyQualifiedName!;
+
+    private readonly IDatabaseFixture _fixture;
+
+    protected ClaimDuringStopTestsBase(IDatabaseFixture fixture) => _fixture = fixture;
+
+    private static CancellationToken Ct => Xunit.TestContext.Current.CancellationToken;
+
+    public async ValueTask InitializeAsync()
+    {
+        await _fixture.ResetAsync();
+
+        await using var ctx = _fixture.CreateContext();
+        ctx.Set<Server>().Add(new Server { Id = ServerId, StartedTime = DateTime.UtcNow, LastHeartbeatTime = DateTime.UtcNow, ServiceCount = 1 });
+        ctx.Set<Warp.Core.Data.Entities.Worker>().Add(new Warp.Core.Data.Entities.Worker { Id = WorkerId, ServerId = ServerId, StartedTime = DateTime.UtcNow, LastHeartbeatTime = DateTime.UtcNow });
+        await ctx.SaveChangesAsync(Ct);
+    }
+
+    public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+
+    [TimedFact]
+    public async Task ExecuteAsync_StoppedBetweenTwoQueuesClaims_PutsEveryClaimedJobBack()
+    {
+        var first = await SeedJobAsync("a");
+        var second = await SeedJobAsync("b");
+        var stop = new StopDuringClaim(betweenQueues: true);
+
+        await using var provider = BuildDispatcherServices(stop);
+        using var dispatcher = CreateDispatcher(provider, ["a", "b"]);
+        stop.Stops(() => dispatcher.StopAsync(CancellationToken.None));
+
+        // Act
+        await dispatcher.StartAsync(CancellationToken.None);
+        await stop.Stopped.WaitAsync(Ct);
+
+        // Assert: both queues' statements ran, and neither job is left Processing.
+        stop.QueuesClaimed.ShouldBe(["a", "b"]);
+        await AssertEnqueuedAsync(first);
+        await AssertEnqueuedAsync(second);
+        dispatcher.Availability.Outstanding.ShouldBe(0);
+    }
+
+    [TimedFact]
+    public async Task ExecuteAsync_StoppedWhileTheClaimsRowsAreRead_PutsTheClaimedJobBack()
+    {
+        var job = await SeedJobAsync("a");
+        var stop = new StopDuringClaim(betweenQueues: false);
+
+        await using var provider = BuildDispatcherServices(stop);
+        using var dispatcher = CreateDispatcher(provider, ["a"]);
+        stop.Stops(() => dispatcher.StopAsync(CancellationToken.None));
+
+        // Act
+        await dispatcher.StartAsync(CancellationToken.None);
+        await stop.Stopped.WaitAsync(Ct);
+
+        // Assert
+        await AssertEnqueuedAsync(job);
+        dispatcher.Availability.Outstanding.ShouldBe(0);
+    }
+
+    [TimedFact]
+    public async Task GetAndProcessJob_StoppedWhileTheClaimsRowIsRead_RunsTheClaimedJob()
+    {
+        // Single-worker mode is the one under test, not the dispatcher (rule 6.1).
+        var job = await SeedJobAsync("default");
+        using var stopping = new CancellationTokenSource();
+        var stop = new StopDuringClaim(betweenQueues: false);
+        stop.Stops(stopping.CancelAsync);
+
+        var worker = CreateWorker(stop);
+
+        // Act
+        await worker.GetAndProcessJob(stopping.Token);
+
+        // Assert: the job a claim took as the host stopped runs, as one claimed a moment earlier does.
+        await using var assert = _fixture.CreateContext();
+        var row = await assert.Set<Job>().AsNoTracking().SingleAsync(x => x.Id == job, Ct);
+        row.CurrentState.ShouldBe(State.Completed);
+        row.RunId.ShouldBeNull();
+    }
+
+    private async Task<Guid> SeedJobAsync(string queue)
+    {
+        var id = Guid.NewGuid();
+        await using var ctx = _fixture.CreateContext();
+        ctx.Set<Job>().Add(new Job
+        {
+            Id = id,
+            Kind = JobKind.Job,
+            CurrentState = State.Enqueued,
+            Type = TypeUnit,
+            Message = JsonSerializer.Serialize(new UnitRequest()),
+            CreateTime = DateTime.UtcNow,
+            ScheduleTime = DateTime.UtcNow,
+            Queue = queue,
+        });
+        await ctx.SaveChangesAsync(Ct);
+
+        return id;
+    }
+
+    private async Task AssertEnqueuedAsync(Guid jobId)
+    {
+        await using var assert = _fixture.CreateContext();
+        var row = await assert.Set<Job>().AsNoTracking().SingleAsync(x => x.Id == jobId, Ct);
+        row.CurrentState.ShouldBe(State.Enqueued);
+        row.CurrentWorkerId.ShouldBeNull();
+        row.LastKeepAlive.ShouldBeNull();
+        row.RunId.ShouldBeNull();
+    }
+
+    // The provider's own claim, with the stop in between its statements.
+    private Mock<IWarpSqlQueries<TestContext>> ClaimQueries(StopDuringClaim stop)
+    {
+        var real = TestTasks.QueriesFor(_fixture.CreateContext());
+        var queries = new Mock<IWarpSqlQueries<TestContext>>();
+        queries
+            .Setup(x => x.ClaimEnqueuedJobsAsync(
+                It.IsAny<DbContext>(),
+                It.IsAny<string[]>(),
+                It.IsAny<Guid>(),
+                It.IsAny<DateTime>(),
+                It.IsAny<int>(),
+                It.IsAny<ClaimWatermark?>(),
+                It.IsAny<CancellationToken>()))
+            .Returns<DbContext, string[], Guid, DateTime, int, ClaimWatermark?, CancellationToken>((context, queues, workerId, now, limit, watermark, ct) =>
+                stop.ClaimAsync(real, context, queues, workerId, now, limit, watermark, ct));
+        queries
+            .Setup(x => x.RenewRunningJobsAndReportAsync(
+                It.IsAny<DbContext>(),
+                It.IsAny<IReadOnlyList<JobRunOwner>>(),
+                It.IsAny<DateTime>(),
+                It.IsAny<CancellationToken>()))
+            .Returns<DbContext, IReadOnlyList<JobRunOwner>, DateTime, CancellationToken>((context, runs, now, ct) =>
+                real.RenewRunningJobsAndReportAsync(context, runs, now, ct));
+
+        return queries;
+    }
+
+    private ServiceProvider BuildDispatcherServices(StopDuringClaim stop)
+    {
+        var services = new ServiceCollection();
+        services.AddSingleton(ClaimQueries(stop).Object);
+        services.AddScoped<TestContext>(_ => _fixture.CreateContext());
+        services.AddTestServerContext<TestContext>();
+
+        return services.BuildServiceProvider();
+    }
+
+    private static WarpDispatcher<TestContext> CreateDispatcher(ServiceProvider provider, string[] queues) =>
+        new(
+            provider.GetRequiredService<IServiceScopeFactory>(),
+            NullLogger<WarpDispatcher<TestContext>>.Instance,
+            Options.Create(new WarpServerConfiguration()),
+            new WorkerGroupConfiguration
+            {
+                // Room for both jobs, and no worker reading: the hand-over is what the stop cancels.
+                WorkerCount = 2,
+                PrefetchCount = 0,
+                Queues = queues,
+                PollingInterval = TimeSpan.FromMilliseconds(10),
+                MaxPollingInterval = TimeSpan.FromSeconds(30),
+                PollingIntervalFactor = 2.0,
+            },
+            TimeProvider.System,
+            new PauseStateHolder(),
+            Guid.NewGuid(),
+            new DispatcherRegistry(),
+            new ServerTaskSignals<TestContext>());
+
+    private WarpWorkerService<TestContext> CreateWorker(StopDuringClaim stop)
+    {
+        var queues = new[] { "default" };
+        var services = new ServiceCollection();
+        services.AddWarpMediator();
+        services.AddLogging();
+        services.AddScoped<TestContext>(_ => _fixture.CreateContext());
+        services.AddTestServerContext<TestContext>();
+        services.AddSingleton<CounterService>();
+        services.AddScoped<JobContext>();
+        services.AddScoped<IJobContext>(x => x.GetRequiredService<JobContext>());
+        services.TryAddSingleton(TimeProvider.System);
+
+        var workerConfig = new OptionsWrapper<WarpServerConfiguration>(new WarpServerConfiguration
+        {
+            WorkerCount = 1,
+            ServerId = ServerId,
+            Queues = queues,
+        });
+        services.AddSingleton<IOptions<WarpServerConfiguration>>(workerConfig);
+        services.AddSingleton<IOptions<WarpConfiguration>>(workerConfig);
+
+        var provider = services.BuildServiceProvider();
+
+        return new WarpWorkerService<TestContext>(
+            WorkerId,
+            provider.GetRequiredService<IServiceScopeFactory>(),
+            NullLogger<WarpWorkerService<TestContext>>.Instance,
+            workerConfig,
+            new WorkerGroupConfiguration { WorkerCount = 1, Queues = queues },
+            TimeProvider.System,
+            ClaimQueries(stop).Object,
+            TestTasks.NullTransport,
+            TestTasks.NullSignals,
+            new WarpCounterBuffer());
+    }
+
+    // Runs the claim as the provider does, one queue's statement after another under the caller's token, and stops the
+    // host after the first statement has committed: before the next queue's statement, or (one queue) before its rows
+    // are handed back, which is where a cancelled read throws. The first claim only.
+    private sealed class StopDuringClaim(bool betweenQueues)
+    {
+        private readonly TaskCompletionSource _stopped = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private Func<Task>? _stop;
+        private int _claims;
+
+        public List<string> QueuesClaimed { get; } = [];
+
+        public Task Stopped => _stopped.Task;
+
+        public void Stops(Func<Task> stop) => _stop = stop;
+
+        public async Task<List<Job>> ClaimAsync(IWarpSqlQueries<TestContext> real, DbContext context, string[] queues, Guid workerId, DateTime now, int limit, ClaimWatermark? watermark, CancellationToken ct)
+        {
+            if (Interlocked.Increment(ref _claims) > 1)
+            {
+                return [];
+            }
+
+            var claimed = new List<Job>();
+            foreach (var queue in queues.Order(StringComparer.Ordinal))
+            {
+                if (QueuesClaimed.Count > 0 && betweenQueues)
+                {
+                    Stop();
+                }
+
+                claimed.AddRange(await real.ClaimEnqueuedJobsAsync(context, [queue], workerId, now, limit - claimed.Count, watermark, ct));
+                QueuesClaimed.Add(queue);
+            }
+
+            if (!betweenQueues)
+            {
+                Stop();
+                ct.ThrowIfCancellationRequested();
+            }
+
+            return claimed;
+        }
+
+        // Cancels the host's token now; the stop itself ends once the loop has. Not awaited here: the loop is inside this
+        // claim.
+        private void Stop()
+        {
+            var stopping = _stop!();
+            _ = stopping.ContinueWith(x => _stopped.TrySetResult(), TaskScheduler.Default);
+        }
+    }
+}

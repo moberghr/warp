@@ -234,6 +234,10 @@ internal sealed class WarpDispatcher<TContext> : BackgroundService
         // in the claim subquery.
         // Mutex enforcement runs inside the handler pipeline (MutexPipelineBehavior) — same
         // as before; it short-circuits to Deleted if the concurrency key is held.
+        // Not the stopping token: a claim commits its rows as Processing (one statement per queue, rule 6.9), and one
+        // cancelled partway through (between two queues' statements, or while its rows were being read) left the rows
+        // it had committed Processing with nobody knowing them, until stale recovery. Run to the end, the rows are
+        // known, and a stop is handled below: the hand-over is cancelled and the undelivered rows are unclaimed.
         var jobs = await sqlQueries.ClaimEnqueuedJobsAsync(
             context,
             _groupConfiguration.Queues,
@@ -241,7 +245,7 @@ internal sealed class WarpDispatcher<TContext> : BackgroundService
             now,
             available,
             _claimWatermark,
-            ct);
+            CancellationToken.None);
 
         if (timed)
         {
