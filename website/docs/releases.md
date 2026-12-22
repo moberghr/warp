@@ -10,7 +10,7 @@ sidebar_position: 6
 
 **One migration: on every database four additive columns on the recurring-job table, and on SQL Server also the job table's parent index, recreated to carry `Kind`. No configuration is required; the behaviour changes are listed under [Upgrading from 10.1](#upgrading-from-101) with what to do.** Recurring jobs take **a time zone and an end** (a date or a run count), and **no longer catch up after downtime**. A continuation scheduled for later **waits for its time** after its parent releases it. Scheduled activation **works in batches** of `ServerTaskBatchSize`. Captured headers of adapter and endpoint calls are **hidden by name part**, as webhook reads already were. Both worker modes and stale recovery **end a job the same way**, and stale recovery **requeues one job at most three times** by default (`MaxJobRecoveries`) before it ends the job `Failed`. A Skip-mode mutex job requeued by stale recovery **waits for its key** instead of being deleted as a duplicate of its own lost run. Long finished lists in the dashboard are **ordered by creation time**. A webhook delivery that keeps losing its worker **ends `Exhausted`** after its schedule and one resend. The write that ends a job is **retried while the job's lease holds**, a claim that a stopping host interrupts **hands its jobs back**, and a run that stale recovery took over **is cancelled and ends without a write**. On SQL Server, Warp's own contexts **open on a pool of their own**. A handler can ask to **run again after a delay** (`AddRunAgain`), each server **reports unfinished jobs whose type it cannot run**, and cleanup **keeps the finished jobs of a batch or message until it has ended**. What 11.0 removes is **marked obsolete**, and [Preparing for 11.0](./operations/upgrading-to-11.md) lists it.
 
-**About the migration.** The recurring-job columns are read by every process that registers or schedules a recurring job, so apply the migration before any process of this release starts. The SQL Server index part fails nothing when missing: the dashboard's batch list stays slow on a large table until it is applied. Two indexes for large installations are [documented as optional](./operations/optional-indexes.md) and are not part of the migration.
+**About the migration.** The recurring-job columns are read by every process that registers or schedules a recurring job, so apply the migration before any process of this release starts. The SQL Server index part fails nothing when missing: the dashboard's batch list stays slow on a large table until it is applied.
 
 ### Dashboard: large-table reads
 
@@ -45,13 +45,6 @@ CREATE INDEX [IX_Job_ParentJobId_CurrentState] ON [warp].[Job] ([ParentJobId], [
 `ONLINE = ON` needs Enterprise or Developer edition, Azure SQL Database or Managed Instance. On other editions remove it (`WITH (DROP_EXISTING = ON)`) and run the statement in a quiet window: writes to the job table wait for the build.
 
 Then keep the generated migration (so the model snapshot matches), but remove from its `Up` only the parent index's two operations (`DropIndex` and `CreateIndex`), and apply it: the four `AddColumn` operations on the recurring-job table must still run, since every process that registers or schedules a recurring job reads those columns. Do not empty `Up` or mark the migration applied. The index build is one command under the migration's command timeout (30 seconds by default): raise it for the run on a large table. A filtered index needs `QUOTED_IDENTIFIER ON` (see the 8.0 upgrade).
-
-### Optional indexes
-
-Two indexes help some large installations and cost every installation that has them write work, so they are not in Warp's model: EF neither creates nor drops them, and no migration touches them. [Optional indexes](./operations/optional-indexes.md) gives the statements, what was measured for each, when each is worth it and how to find your table and column names.
-
-- **The job log by worker** (PostgreSQL, SQL Server, SQLite): for a slow worker page on a large job log. Every job writes to it.
-- **Statistic key prefixes** (PostgreSQL only): for slow status and queue-metric pages on a large statistic table, in a database whose collation is not `C`.
 
 ### API (additive)
 
