@@ -35,7 +35,8 @@ Each trial gets one verdict:
 Exit code 0 when no trial failed unexpectedly (XFAIL does not count), 1 when one did, 2 for a usage error.
 
 The `Fault suite` workflow (`.github/workflows/fault.yml`) runs the suite weekly, on demand and when another
-workflow calls it. It is report-only: the run's exit code goes to the job summary with the report, and the
+workflow calls it, in one job per database (PostgreSQL and SQL Server, on the images `test.yml` pins), each with its
+own report and artifact. It is report-only: the run's exit code goes to the job summary with the report, and the
 job itself never fails, so a finding never blocks a release.
 
 ## Scenarios

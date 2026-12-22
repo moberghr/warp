@@ -1,8 +1,13 @@
 name: Fault suite
 
-# Runs Warp as separate worker processes against a real PostgreSQL database, injects faults (processes killed,
-# paused or stopped; database connections cut, half-dropped or refused) and checks from the final database state
-# that every accepted job reached exactly one outcome. See src/benchmarks/Warp.FaultSuite/README.md.
+# Runs Warp as separate worker processes against a real database, injects faults (processes killed, paused or
+# stopped; database connections cut, half-dropped or refused) and checks from the final database state that every
+# accepted job reached exactly one outcome. See src/benchmarks/Warp.FaultSuite/README.md.
+#
+# One job per database, each with its own report in its step summary and its own artifact: PostgreSQL and
+# SQL Server. The suite picks the provider from --image (a name containing "mssql" is SQL Server) and itself
+# reports a scenario that does not apply on that database (the PostgreSQL push listener's) as MISSED; the
+# workflow keeps no list of its own.
 #
 # REPORT-ONLY: this workflow never fails because a trial failed. The verdict, every finding and the measured
 # numbers are in the step summary and the uploaded report; a release that calls it is never held back by it.
@@ -47,15 +52,29 @@ env:
   DOTNET_VERSION: |
     10.0
     11.0
-  # Pinned like test.yml's rows, so a new upstream release never changes what a run tested.
-  POSTGRES_IMAGE: postgres:18.7
+  # The bridge scenario starts Floci (an SQS emulator) inside its trial; the suite reads this variable for its image,
+  # so the tag pulled ahead below is the one it runs.
+  WARP_TEST_FLOCI_IMAGE: floci/floci:2.5.0
 
 permissions:
   contents: read
 
 jobs:
   fault:
-    name: Fault suite (PostgreSQL, net10.0)
+    name: Fault suite (${{ matrix.database }}, net10.0)
+    strategy:
+      # One database's failure never cancels the other's run.
+      fail-fast: false
+      matrix:
+        # Pinned to the tags of test.yml's "PostgreSQL 18" and "SQL Server 2025" rows, so a new upstream release
+        # never changes what a run tested; bump them together with test.yml. artifact: the row's artifact name part.
+        include:
+          - database: PostgreSQL
+            image: postgres:18.7
+            artifact: postgresql
+          - database: SQL Server
+            image: mcr.microsoft.com/mssql/server:2025-CU11-ubuntu-22.04
+            artifact: sqlserver
     # Report-only as a whole: an image pull or a build that fails must not fail a calling workflow either. The run
     # still shows red with its summary and logs.
     continue-on-error: true
@@ -71,8 +90,13 @@ jobs:
         with:
           dotnet-version: ${{ env.DOTNET_VERSION }}
 
-      - name: Pull the database image
-        run: docker pull "$POSTGRES_IMAGE"
+      # Pulled ahead, so a cold pull is outside any trial.
+      - name: Pull the database and Floci images
+        env:
+          IMAGE: ${{ matrix.image }}
+        run: |
+          docker pull "$IMAGE"
+          docker pull "$WARP_TEST_FLOCI_IMAGE"
 
       - name: Build
         run: dotnet build src/benchmarks/Warp.FaultSuite/Warp.FaultSuite.csproj -c Release
@@ -83,9 +107,10 @@ jobs:
           SUITE: ${{ github.event_name == 'schedule' && 'weekly' || inputs.suite }}
           SCENARIOS: ${{ inputs.scenarios }}
           REPEAT: ${{ github.event_name == 'schedule' && 3 || inputs.repeat }}
+          IMAGE: ${{ matrix.image }}
         run: |
           # One argument per option, the selection quoted whole: names may be written with spaces after the commas.
-          args=(run --repeat="$REPEAT" --output=artifacts/fault-suite --image="$POSTGRES_IMAGE")
+          args=(run --repeat="$REPEAT" --output=artifacts/fault-suite --image="$IMAGE")
           if [ -n "$SCENARIOS" ]; then
             args+=("--scenarios=$SCENARIOS")
           elif [ "$SUITE" = "short" ]; then
@@ -118,7 +143,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: fault-suite-${{ github.run_id }}
+          name: fault-suite-${{ matrix.artifact }}-${{ github.run_id }}
           path: artifacts/fault-suite
           retention-days: 14
           if-no-files-found: ignore
