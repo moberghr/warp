@@ -72,7 +72,7 @@ public sealed class RecurringScenario(RecurringFault fault) : IScenario
         }
 
         trial.Note($"registered {names.Count} recurring definitions, every {GridSeconds} s");
-        var (dead, held, landed, takeover) = fault == RecurringFault.Scheduler
+        var (dead, held, judge) = fault == RecurringFault.Scheduler
             ? await KillSchedulerAsync(trial)
             : await KillRunAsync(trial);
 
@@ -82,6 +82,7 @@ public sealed class RecurringScenario(RecurringFault fault) : IScenario
             $"{Observe.TotalSeconds:F0} s of firings after the fault",
             Observe + TimeSpan.FromSeconds(30),
             async () => await trial.DatabaseNowAsync() >= resumedAt + Observe);
+        var (landed, takeover) = await judge();
         await trial.DisableRecurringAsync(names);
         var fired = await FiringsAsync(trial);
         var jobs = fired.ConvertAll(x => x.JobId);
@@ -104,52 +105,62 @@ public sealed class RecurringScenario(RecurringFault fault) : IScenario
             AfterStop: () => CheckFiringsAsync(trial));
     }
 
-    private static async Task<(int? Dead, HashSet<Guid> Held, bool Landed, TimeSpan? Takeover)> KillSchedulerAsync(Trial trial)
+    // The kill is judged after the cluster has fired on for a while: another server takes the lease only once the killed
+    // one's lapses, seconds after the kill.
+    private static async Task<(int? Dead, HashSet<Guid> Held, Func<Task<(bool Landed, TimeSpan? Takeover)>> Judge)> KillSchedulerAsync(Trial trial)
     {
         var kill = await trial.KillWhileFiringAsync(Task, TimeSpan.FromSeconds(40));
         if (kill is not { } found)
         {
-            return (null, [], false, null);
+            return (null, [], () => System.Threading.Tasks.Task.FromResult((false, (TimeSpan?)null)));
         }
 
         var held = (await trial.HeldByAsync(found.Worker)).ToHashSet();
         trial.Measure("killed", found.Worker.Options.Name);
         trial.Measure("firing at kill", found.Firing.Count);
 
+        return (found.Worker.Pid, held, () => JudgeSchedulerKillAsync(trial, found.KilledAt, found.Firing));
+    }
+
+    private static async Task<(bool Landed, TimeSpan? Takeover)> JudgeSchedulerKillAsync(
+        Trial trial,
+        DateTime killedAt,
+        IReadOnlyList<(int Id, DateTime? NextExecution)> firing)
+    {
         // Each occurrence the killed pass was firing: its firing is the first one at or after it. Stamped after the kill,
         // another server fired it after the pass was rolled back; stamped before, the pass had committed.
         var fired = await FiringsAsync(trial);
         var before = 0;
         var after = 0;
-        foreach (var (id, next) in found.Firing)
+        foreach (var (id, next) in firing)
         {
-            var firing = fired
+            var stamped = fired
                 .Where(x => x.DefinitionId == id)
                 .Where(x => next is null || x.CreatedAt >= next)
                 .Min(x => (DateTime?)x.CreatedAt);
-            if (firing > found.KilledAt)
+            if (stamped > killedAt)
             {
                 after++;
             }
-            else if (firing is not null)
+            else if (stamped is not null)
             {
                 before++;
             }
         }
 
         var firstAfter = fired
-            .Where(x => x.CreatedAt > found.KilledAt)
+            .Where(x => x.CreatedAt > killedAt)
             .Min(x => (DateTime?)x.CreatedAt);
         trial.Measure("fired after kill", after);
         trial.Measure("committed before kill", before);
-        trial.Note($"of the {found.Firing.Count} definitions being fired at the kill: {after} fired after it, {before} committed before it");
-        var takeover = firstAfter - found.KilledAt;
+        trial.Note($"of the {firing.Count} definitions being fired at the kill: {after} fired after it, {before} committed before it");
+        var takeover = firstAfter - killedAt;
         trial.Measure("takeover", takeover);
 
-        return (found.Worker.Pid, held, after > 0 && before == 0, takeover);
+        return (after > 0 && before == 0, takeover);
     }
 
-    private static async Task<(int? Dead, HashSet<Guid> Held, bool Landed, TimeSpan? Takeover)> KillRunAsync(Trial trial)
+    private static async Task<(int? Dead, HashSet<Guid> Held, Func<Task<(bool Landed, TimeSpan? Takeover)>> Judge)> KillRunAsync(Trial trial)
     {
         var running = await WaitForLongRunAsync(trial);
         var worker = trial.Workers.Single(x => x.Pid == running.ProcessId);
@@ -165,7 +176,9 @@ public sealed class RecurringScenario(RecurringFault fault) : IScenario
             async () => await trial.CountAsync([running.JobId], State.Completed) == 1);
         var recovered = await trial.LastTerminalAsync([running.JobId]);
 
-        return (worker.Pid, held, true, recovered - killedAt);
+        var takeover = recovered - killedAt;
+
+        return (worker.Pid, held, () => System.Threading.Tasks.Task.FromResult((true, takeover)));
     }
 
     // The first firing of the long definition holds at the gate; the attempt names the process running it.
