@@ -314,15 +314,27 @@ public class WarpMeterCollectorTests
             if (Interlocked.Increment(ref pinned) <= 2)
             {
                 barrier.Running.Release();
-                barrier.CanFinish.Wait(TimeSpan.FromSeconds(5), Ct).ShouldBeTrue();
+
+                // No timeout of its own: one that ran out before the test released it threw into the collector, which
+                // never throws to host code, so the measurement was dropped and the test read a lost measurement. The
+                // test's own timeout cancels Ct, and the release below runs whatever happens.
+                barrier.CanFinish.Wait(Ct);
             }
         };
 
-        var one = Task.Run(() => counter.Add(1), Ct);
-        var two = Task.Run(() => counter.Add(1), Ct);
-        (await barrier.Running.WaitAsync(TimeSpan.FromSeconds(5), Ct)).ShouldBeTrue();
-        (await barrier.Running.WaitAsync(TimeSpan.FromSeconds(5), Ct)).ShouldBeTrue();
-        barrier.CanFinish.Release(2);
+        // Dedicated threads: two pinned recorders must not hold the pool threads the test's continuation needs.
+        var one = Task.Factory.StartNew(() => counter.Add(1), Ct, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+        var two = Task.Factory.StartNew(() => counter.Add(1), Ct, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+        try
+        {
+            (await barrier.Running.WaitAsync(TimeSpan.FromSeconds(5), Ct)).ShouldBeTrue();
+            (await barrier.Running.WaitAsync(TimeSpan.FromSeconds(5), Ct)).ShouldBeTrue();
+        }
+        finally
+        {
+            barrier.CanFinish.Release(2);
+        }
+
         await Task.WhenAll(one, two);
 
         var point = harness.Aggregator.Drain().ShouldHaveSingleItem();
