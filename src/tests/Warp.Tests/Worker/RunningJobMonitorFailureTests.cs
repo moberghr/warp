@@ -463,6 +463,62 @@ public abstract class RunningJobMonitorFailureTestsBase : IAsyncLifetime
         olderCts.IsCancellationRequested.ShouldBe(runLevel);
     }
 
+    // Which of two runs of one job registered LATER is decided by the order of registration, never by a clock reading:
+    // a frozen (or coarse) clock gives both the same one. From a job-level report, the later registration is the lost one.
+    [TimedFact]
+    public async Task Tick_TwoRunsOfOneJobRegisteredAtOneClockReading_AJobLevelReportTakesTheLaterRegistration()
+    {
+        // Arrange
+        var ct = Xunit.TestContext.Current.CancellationToken;
+        var jobId = await InsertProcessingJobAsync();
+        var older = Run(jobId) with { RunId = Guid.NewGuid() };
+        var newer = Run(jobId) with { RunId = Guid.NewGuid() };
+        var monitor = CreateMonitor((_, _, _, _) => Task.FromResult(Renewal([], [jobId])), new RecordingLogger(), clock: new FrozenClock());
+        using var olderCts = new CancellationTokenSource();
+        using var newerCts = new CancellationTokenSource();
+        var decided = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var olderCancelled = olderCts.Token.Register(() => decided.TrySetResult());
+        await using var newerCancelled = newerCts.Token.Register(() => decided.TrySetResult());
+
+        // Act
+        using var olderWatch = monitor.Register(older, new JobLogCollector { JobId = jobId }, new JobProgressCollector { JobId = jobId }, new DeferredJobLog(), olderCts, CancellationToken.None);
+        using var newerWatch = monitor.Register(newer, new JobLogCollector { JobId = jobId }, new JobProgressCollector { JobId = jobId }, new DeferredJobLog(), newerCts, CancellationToken.None);
+        await decided.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+
+        // Assert
+        newerWatch.TakenOver.ShouldBeTrue();
+        olderWatch.TakenOver.ShouldBeFalse();
+        olderCts.IsCancellationRequested.ShouldBeFalse();
+    }
+
+    // As above, for a cancel the renewal asks of the job without naming runs: it goes to the later registration.
+    [TimedFact]
+    public async Task Tick_TwoRunsOfOneJobRegisteredAtOneClockReading_AJobLevelCancelGoesToTheLaterRegistration()
+    {
+        // Arrange
+        var ct = Xunit.TestContext.Current.CancellationToken;
+        var jobId = await InsertProcessingJobAsync();
+        var older = Run(jobId) with { RunId = Guid.NewGuid() };
+        var newer = Run(jobId) with { RunId = Guid.NewGuid() };
+        RunningJobCancellation[] cancel = [new(jobId, CancellationMode.GracefulFail)];
+        var monitor = CreateMonitor((_, _, _, _) => Task.FromResult(new RunningJobRenewal(cancel, null)), new RecordingLogger(), clock: new FrozenClock());
+        using var olderCts = new CancellationTokenSource();
+        using var newerCts = new CancellationTokenSource();
+        var decided = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var olderCancelled = olderCts.Token.Register(() => decided.TrySetResult());
+        await using var newerCancelled = newerCts.Token.Register(() => decided.TrySetResult());
+
+        // Act
+        using var olderWatch = monitor.Register(older, new JobLogCollector { JobId = jobId }, new JobProgressCollector { JobId = jobId }, new DeferredJobLog(), olderCts, CancellationToken.None);
+        using var newerWatch = monitor.Register(newer, new JobLogCollector { JobId = jobId }, new JobProgressCollector { JobId = jobId }, new DeferredJobLog(), newerCts, CancellationToken.None);
+        await decided.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+
+        // Assert
+        newerWatch.RequestedCancellation.ShouldBe(CancellationMode.GracefulFail);
+        olderWatch.RequestedCancellation.ShouldBe(CancellationMode.None);
+        olderCts.IsCancellationRequested.ShouldBeFalse();
+    }
+
     // The rows a tick took from a run its renewal then finds taken over belong to a job that is another run's now:
     // they are not written. The group's other job's rows, taken by the same tick, are.
     [TimedFact]
@@ -1043,6 +1099,16 @@ public abstract class RunningJobMonitorFailureTestsBase : IAsyncLifetime
                 Warnings.Release();
             }
         }
+    }
+
+    // Every reading, wall time and timestamp, is the same one.
+    private sealed class FrozenClock : TimeProvider
+    {
+        private readonly DateTimeOffset _now = DateTimeOffset.UtcNow;
+
+        public override DateTimeOffset GetUtcNow() => _now;
+
+        public override long GetTimestamp() => 0;
     }
 
     private sealed class SettableClock(DateTimeOffset start) : TimeProvider

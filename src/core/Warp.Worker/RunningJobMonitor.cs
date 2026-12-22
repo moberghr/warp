@@ -60,6 +60,10 @@ internal sealed class RunningJobMonitor
     private Task? _loop;
     private TimeSpan _sinceRenewal;
 
+    // Numbers registrations in order, under _gate: of two runs of one job, the later is the one with the larger number
+    // (a clock reading can tie).
+    private long _registrations;
+
     // Handlers running now: one per registration until the worker disposes it. Not the entries: the monitor stops
     // watching a job it has cancelled (it leaves _entries then), while its handler may still run (#560).
     private int _running;
@@ -170,6 +174,7 @@ internal sealed class RunningJobMonitor
         Interlocked.Increment(ref _running);
         lock (_gate)
         {
+            entry.Registration = ++_registrations;
             _entries[entry.Key] = entry;
             if (_loop == null && !_stopping.Task.IsCompleted)
             {
@@ -379,11 +384,11 @@ internal sealed class RunningJobMonitor
             .. watched
                 .Where(x => ids.Contains(x.JobId))
                 .GroupBy(x => x.JobId)
-                .Select(x => x.MaxBy(y => y.StartedAt)!),
+                .Select(x => x.MaxBy(y => y.Registration)!),
         ];
     }
 
-    private static Entry? Latest(IEnumerable<Entry> entries) => entries.MaxBy(x => x.StartedAt);
+    private static Entry? Latest(IEnumerable<Entry> entries) => entries.MaxBy(x => x.Registration);
 
     // Entries whose row the renewal left alone because it is no longer the run's: StaleJobRecovery took the job
     // back while its handler ran (and maybe this group claimed it again, as another run), and its writes would be
@@ -588,6 +593,9 @@ internal sealed class RunningJobMonitor
         public CancellationToken StoppingToken { get; }
 
         public long StartedAt { get; }
+
+        // Set by Register under the monitor's gate, before the entry is watched.
+        public long Registration { get; set; }
 
         public CancellationMode RequestedCancellation => (CancellationMode)Volatile.Read(ref _requestedCancellation);
 
