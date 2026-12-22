@@ -869,6 +869,7 @@ function makeMessage(
     totalJobs,
     completedJobs: completed,
     failedJobs: failed,
+    deletedJobs: 0,
     continuationOptions: null,
   };
 }
@@ -931,6 +932,7 @@ function makeBatch(
     totalJobs,
     completedJobs: completed,
     failedJobs: failed,
+    deletedJobs: 0,
     continuationOptions: seed % 4 === 0 ? 1 : null,
   };
 }
@@ -1301,6 +1303,7 @@ export const jobDetailFailed: UnifiedJobDetailModel = {
   totalJobs: 0,
   completedJobs: 0,
   failedJobs: 0,
+  deletedJobs: 0,
   continuationOptions: null,
   queue: 'default',
   traceId: null,
@@ -1368,6 +1371,7 @@ export const jobDetailCompleted: UnifiedJobDetailModel = {
   totalJobs: 0,
   completedJobs: 0,
   failedJobs: 0,
+  deletedJobs: 0,
   continuationOptions: null,
   queue: 'default',
   traceId: IDS.traceId,
@@ -1414,6 +1418,7 @@ export const jobDetailProcessing: UnifiedJobDetailModel = {
   totalJobs: 0,
   completedJobs: 0,
   failedJobs: 0,
+  deletedJobs: 0,
   continuationOptions: 1,
   queue: 'reports',
   traceId: IDS.traceId,
@@ -1466,6 +1471,7 @@ export const batchDetailUnified: UnifiedJobDetailModel = {
   totalJobs: 25,
   completedJobs: 18,
   failedJobs: 1,
+  deletedJobs: 0,
   continuationOptions: 1,
   queue: 'default',
   traceId: IDS.traceId,
@@ -1558,6 +1564,7 @@ export const messageDetailUnified: UnifiedJobDetailModel = {
   totalJobs: 4,
   completedJobs: 3,
   failedJobs: 0,
+  deletedJobs: 0,
   continuationOptions: null,
   queue: 'default',
   traceId: null,
