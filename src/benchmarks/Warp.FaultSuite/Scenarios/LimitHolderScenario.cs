@@ -125,7 +125,14 @@ public sealed class LimitHolderScenario(HolderLimit limit, HolderFault fault) : 
 
         var expected = held
             .Select(x => new ExpectedJob(x, State.Completed, JobExposure.Faulted))
-            .Append(new ExpectedJob(contender, limit == HolderLimit.Mutex ? State.Deleted : State.Completed, JobExposure.Faulted))
+            // w1's fault cannot reach the contender (w1 is pinned, no prefetch): Faulted only so its policy refusals
+            // are not read as touched; no recovery requeue, and a handler run only where the limit lets it run.
+            .Append(new ExpectedJob(
+                contender,
+                limit == HolderLimit.Mutex ? State.Deleted : State.Completed,
+                JobExposure.Faulted,
+                ExactRequeues: 0,
+                ExactAttempts: limit == HolderLimit.Mutex ? 0 : 1))
             .ToList();
 
         return new ScenarioRun(
