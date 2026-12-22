@@ -286,6 +286,7 @@ internal sealed class SqliteWarpSqlQueries<TContext> : IWarpSqlQueries<TContext>
 
             var ordered = queues.OrderBy(x => x, StringComparer.Ordinal);
             var claimed = new List<Job>(limit);
+            var ran = false;
 
             foreach (var queue in ordered)
             {
@@ -298,10 +299,13 @@ internal sealed class SqliteWarpSqlQueries<TContext> : IWarpSqlQueries<TContext>
                 try
                 {
                     claimed.AddRange(await ClaimGatedAsync(context, queue, workerId, now, remaining, watermark, ct));
+                    ran = true;
                 }
-                catch (OperationCanceledException) when (claimed.Count > 0)
+                catch (OperationCanceledException) when (ran)
                 {
-                    // Stopped while waiting for the gate: nothing of this queue was claimed, the rows taken so far are kept.
+                    // Stopped while waiting for the gate after a statement has run: nothing of this queue was claimed, and
+                    // the contract throws only before the first statement, so what was taken so far (maybe nothing) is
+                    // returned.
                     break;
                 }
             }
@@ -1030,7 +1034,10 @@ internal sealed class SqliteWarpSqlQueries<TContext> : IWarpSqlQueries<TContext>
     {
         var connection = (SqliteConnection)context.Database.GetDbConnection();
         var gate = context.Database.CurrentTransaction is null ? SqliteWriteGate.For(connection.ConnectionString) : null;
-        var gated = gate is not null && await gate.AcquireAsync(connection, SqliteWriteGate.Timeout(connection.DefaultTimeout), ct);
+
+        // The timeout the interceptor would wait with: the command's, which EF takes from the context when one is set.
+        var timeout = SqliteWriteGate.Timeout(context.Database.GetCommandTimeout() ?? connection.DefaultTimeout);
+        var gated = gate is not null && await gate.AcquireAsync(connection, timeout, ct);
         try
         {
             return await ClaimFromQueueAsync(context, queue, workerId, now, limit, watermark, CancellationToken.None);
