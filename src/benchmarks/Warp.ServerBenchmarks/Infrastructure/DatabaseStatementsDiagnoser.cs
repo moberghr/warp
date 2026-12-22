@@ -63,6 +63,16 @@ public class DatabaseStatementsDiagnoser : IDiagnoser
     // inherits the variable (RoundTripCounter). One file per host process.
     private static readonly string RoundTripFile = NameRoundTripFile();
 
+    /// <summary>
+    /// Set <c>WARP_BENCH_TOP_STATEMENTS</c> to print, for each PostgreSQL window, the statements that ran in it
+    /// by calls (with buffers), so a moved statements/job figure can be traced to the statements that moved it.
+    /// The per-statement reads are taken just inside the totals' readings and are not part of any metric.
+    /// </summary>
+    private static readonly bool PrintTopStatements =
+        Environment.GetEnvironmentVariable("WARP_BENCH_TOP_STATEMENTS") is not null;
+
+    private Dictionary<string, StatementTotals>? _statementsBefore;
+
     private readonly ConcurrentDictionary<BenchmarkCase, Counters> _deltas = new();
     private readonly ConcurrentDictionary<BenchmarkCase, TimeSpan> _elapsed = new();
     private readonly ConcurrentDictionary<BenchmarkCase, ClientCounts> _client = new();
@@ -115,6 +125,7 @@ public class DatabaseStatementsDiagnoser : IDiagnoser
                 }
 
                 _before = ReadCounters(provider, countsJobs);
+                _statementsBefore = provider == BenchmarkProvider.PostgreSql && PrintTopStatements ? ReadPostgresStatements() : null;
                 _beforeTimestamp = System.Diagnostics.Stopwatch.GetTimestamp();
                 _lockSampler = provider == BenchmarkProvider.PostgreSql ? PostgresLockSampler.Start(PostgresConnectionString!) : null;
                 _connectionSampler = ConnectionSampler.Start(provider, ConnectionStringFor(provider)!);
@@ -143,12 +154,19 @@ public class DatabaseStatementsDiagnoser : IDiagnoser
                     break;
                 }
 
+                var statementsAfter = _statementsBefore is null ? null : ReadPostgresStatements();
+
                 // The statements are read at once, the job count after the settle (the window's statements
                 // must not include the idle server's while it waits). The benchmark is held meanwhile.
                 if (countsJobs)
                 {
                     Thread.Sleep(PostgresStatsSettle);
                     after = after with { Totals = after.Totals with { Jobs = ReadPostgresJobs() ?? -1 } };
+                }
+
+                if (_statementsBefore is { } statementsBefore && statementsAfter is not null)
+                {
+                    PrintStatementDiff(parameters.BenchmarkCase, statementsBefore, statementsAfter, after.Totals.Jobs - before.Totals.Jobs);
                 }
 
                 RecordWindow(parameters.BenchmarkCase, before, after, lockWaitMs, elapsed);
@@ -427,6 +445,61 @@ public class DatabaseStatementsDiagnoser : IDiagnoser
             yield return new Metric(PerJobDescriptor.Deadlocks, delta.Deadlocks);
         }
     }
+
+    private static Dictionary<string, StatementTotals>? ReadPostgresStatements()
+    {
+        try
+        {
+            using var connection = new NpgsqlConnection(PostgresConnectionString);
+            connection.Open();
+            using var command = connection.CreateCommand();
+            command.CommandText = @"
+                SELECT queryid::text, MIN(query), SUM(calls), SUM(shared_blks_hit + shared_blks_read), SUM(rows)
+                FROM pg_stat_statements
+                WHERE query NOT LIKE '%pg_stat_statements%' AND query NOT LIKE '%" + Harness.Tag + @"%'
+                GROUP BY queryid";
+            using var reader = command.ExecuteReader();
+            var result = new Dictionary<string, StatementTotals>(StringComparer.Ordinal);
+            while (reader.Read())
+            {
+                result[reader.GetString(0)] = new StatementTotals(
+                    reader.GetString(1),
+                    Convert.ToInt64(reader.GetValue(2), CultureInfo.InvariantCulture),
+                    Convert.ToInt64(reader.GetValue(3), CultureInfo.InvariantCulture),
+                    Convert.ToInt64(reader.GetValue(4), CultureInfo.InvariantCulture));
+            }
+
+            return result;
+        }
+        catch (NpgsqlException)
+        {
+            return null;
+        }
+    }
+
+    private static void PrintStatementDiff(BenchmarkCase benchmarkCase, Dictionary<string, StatementTotals> before, Dictionary<string, StatementTotals> after, long jobs)
+    {
+        var rows = after
+            .Select(x =>
+            {
+                before.TryGetValue(x.Key, out var b);
+                return (Query: x.Value.Query, Calls: x.Value.Calls - (b?.Calls ?? 0), Buffers: x.Value.Buffers - (b?.Buffers ?? 0), Rows: x.Value.Rows - (b?.Rows ?? 0));
+            })
+            .Where(x => x.Calls > 0)
+            .OrderByDescending(x => x.Calls)
+            .ToList();
+
+        Console.WriteLine($"// Statements in the window of {benchmarkCase.DisplayInfo} by calls (total {rows.Sum(x => x.Calls)}, jobs counter at read {jobs}):");
+        foreach (var row in rows.Take(40))
+        {
+            var text = row.Query.ReplaceLineEndings(" ");
+            Console.WriteLine(string.Create(
+                CultureInfo.InvariantCulture,
+                $"//   calls {row.Calls,7}  buffers {row.Buffers,9}  rows {row.Rows,7}  {(text.Length > 220 ? text[..220] : text)}"));
+        }
+    }
+
+    private sealed record StatementTotals(string Query, long Calls, long Buffers, long Rows);
 
     /// <summary>
     /// Numerator from <c>pg_stat_statements</c>, denominator from the job table's own insert counter
