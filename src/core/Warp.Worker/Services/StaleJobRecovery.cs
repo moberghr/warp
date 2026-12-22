@@ -3,6 +3,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 using Warp.Core;
+using Warp.Core.Concurrency;
 using Warp.Core.Data.Entities;
 using Warp.Core.Data.Queries;
 using Warp.Core.Entities;
@@ -143,6 +144,7 @@ internal sealed class StaleJobRecovery<TContext> : IServerTask
             .ToHashSet();
         var maxRecoveries = _configuration.MaxJobRecoveries;
         var recoveries = await CountRecoveriesAsync(maxRecoveries == null ? [] : limited, ct);
+        var waitUntil = RecoveryStamp.WaitUntil(now, _configuration.InvisibilityTimeout, maxRecoveries);
 
         var requeued = 0;
         var failed = 0;
@@ -214,6 +216,11 @@ internal sealed class StaleJobRecovery<TContext> : IServerTask
             if (restartable.Contains(job.Id))
             {
                 job.CurrentState = State.Enqueued;
+
+                // The lost run may still hold the job's concurrency slot through a session the database keeps open
+                // (#585): stamped, a Skip-mode refusal of the next attempt reschedules instead of deleting, until the
+                // time the recovery limit allows. On the row this pass writes anyway: no column, no statement.
+                job.Metadata = RecoveryStamp.Stamp(job.Metadata, now, waitUntil);
                 _context.Set<JobLog>().Add(new JobLog
                 {
                     JobId = job.Id,

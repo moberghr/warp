@@ -33,6 +33,11 @@ public static class ConcurrencyServiceConfiguration
                 (await x.GetRequiredService<IConcurrencyLimitManager>().GetLimit(name, ct))?.Limit)
             : new ConcurrencyLimitResolver(x.GetRequiredService<DeferredWarpContext>()));
 
+        // The database's clock, rule 2.20. Crash recovery writes the end of a recovered job's wait on it, so the behaviour
+        // compares and reschedules on it too, issue 585. AddWarpServer registers the same thing, whichever comes first.
+        // Without a server nothing measures an offset, and it reads the local clock.
+        builder.Services.TryAddSingleton(x => new DatabaseClock(x.GetRequiredService<TimeProvider>()));
+
         // Process-wide: the slots this process holds, so a key it alone fills is refused without a round trip.
         builder.Services.TryAddSingleton<ConcurrencyLocalHolds>();
 
