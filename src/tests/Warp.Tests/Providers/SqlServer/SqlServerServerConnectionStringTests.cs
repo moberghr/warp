@@ -1,5 +1,6 @@
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Shouldly;
 using Warp.Core;
@@ -51,6 +52,68 @@ public class SqlServerServerConnectionStringTests
         server.ShouldBe(connectionString);
     }
 
+    [TimedTheory]
+    [InlineData("Name=ConnectionStrings:Warp", "ConnectionStrings:Warp")]
+    [InlineData("Name=Warp", "ConnectionStrings:Warp")]
+    [InlineData("name=Warp", "Warp")]
+    public void BuildServerConnectionString_NamedStringTheConfigurationHolds_NeverBlocksTheStringItNames(string named, string key)
+    {
+        // As EF resolves a named string: the key itself, then under ConnectionStrings.
+        var configuration = Configuration(key, BaseConnectionString);
+
+        // Act
+        var server = new SqlConnectionStringBuilder(SqlServerServiceConfiguration.BuildServerConnectionString(named, configuration));
+
+        // Assert
+        server.PoolBlockingPeriod.ShouldBe(PoolBlockingPeriod.NeverBlock);
+        server.DataSource.ShouldBe(new SqlConnectionStringBuilder(BaseConnectionString).DataSource);
+    }
+
+    [TimedFact]
+    public void BuildServerConnectionString_NamedStringItCannotResolve_KeepsItsString()
+    {
+        const string named = "Name=ConnectionStrings:Warp";
+
+        // Act: no configuration, and a configuration without the entry. EF reports the missing entry when it opens.
+        var withoutConfiguration = SqlServerServiceConfiguration.BuildServerConnectionString(named);
+        var withoutEntry = SqlServerServiceConfiguration.BuildServerConnectionString(named, Configuration("ConnectionStrings:Other", BaseConnectionString));
+
+        // Assert
+        withoutConfiguration.ShouldBe(named);
+        withoutEntry.ShouldBe(named);
+    }
+
+    [TimedTheory]
+    [InlineData("not a connection string")]
+    [InlineData("Server=unreachable.invalid;Not A SqlClient Keyword=1")]
+    public void BuildServerConnectionString_StringItCannotRead_KeepsIt(string connectionString)
+    {
+        // Act
+        var server = SqlServerServiceConfiguration.BuildServerConnectionString(connectionString);
+
+        // Assert: EF opens it, or refuses it, as it did before.
+        server.ShouldBe(connectionString);
+    }
+
+    [TimedFact]
+    public void ServerContext_UseSqlServerWithANamedString_OpensTheNamedDatabaseWithoutTheBlockingPeriod()
+    {
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton(Configuration("ConnectionStrings:Warp", BaseConnectionString));
+        services.AddDbContext<TestContext>(x => x.UseSqlServer("Name=ConnectionStrings:Warp"));
+        services.AddWarpServer<TestContext>(x => x.UseSqlServer());
+        using var provider = services.BuildServiceProvider();
+        using var scope = provider.CreateScope();
+
+        // Act
+        var connection = new SqlConnectionStringBuilder(scope.ServiceProvider.GetRequiredService<IWarpServerContext>().Context.Database.GetConnectionString());
+
+        // Assert
+        connection.PoolBlockingPeriod.ShouldBe(PoolBlockingPeriod.NeverBlock);
+        connection.InitialCatalog.ShouldBe("warp_guard");
+    }
+
     [TimedFact]
     public void ServerContext_UseSqlServerWithAConnectionString_OpensWithoutTheBlockingPeriod()
     {
@@ -68,4 +131,9 @@ public class SqlServerServerConnectionStringTests
         // Assert
         new SqlConnectionStringBuilder(connection).PoolBlockingPeriod.ShouldBe(PoolBlockingPeriod.NeverBlock);
     }
+
+    private static IConfiguration Configuration(string key, string value) =>
+        new ConfigurationBuilder()
+            .AddInMemoryCollection([new KeyValuePair<string, string?>(key, value)])
+            .Build();
 }
