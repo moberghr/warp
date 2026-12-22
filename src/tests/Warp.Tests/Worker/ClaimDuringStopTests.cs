@@ -68,6 +68,7 @@ public abstract class ClaimDuringStopTestsBase : IAsyncLifetime
 
         // Act
         await dispatcher.StartAsync(CancellationToken.None);
+        stop.HostStarted();
         await stop.Stopped.WaitAsync(Ct);
 
         // Assert: the claim ended after the first queue's statement, and neither job is left Processing.
@@ -89,6 +90,7 @@ public abstract class ClaimDuringStopTestsBase : IAsyncLifetime
 
         // Act
         await dispatcher.StartAsync(CancellationToken.None);
+        stop.HostStarted();
         await stop.Stopped.WaitAsync(Ct);
 
         // Assert
@@ -114,6 +116,7 @@ public abstract class ClaimDuringStopTestsBase : IAsyncLifetime
 
         // Act
         await dispatcher.StartAsync(CancellationToken.None);
+        stop.HostStarted();
         await stop.Stopped.WaitAsync(Ct);
 
         // Assert: the other run's row is untouched, and an unclaim that matched nothing is not an error.
@@ -143,6 +146,7 @@ public abstract class ClaimDuringStopTestsBase : IAsyncLifetime
 
         // Act
         await dispatcher.StartAsync(CancellationToken.None);
+        stop.HostStarted();
         await stop.Stopped.WaitAsync(Ct);
 
         // Assert
@@ -161,6 +165,7 @@ public abstract class ClaimDuringStopTestsBase : IAsyncLifetime
         using var stopping = new CancellationTokenSource();
         var stop = new StopDuringClaim(betweenQueues: false);
         stop.Stops(stopping.CancelAsync);
+        stop.HostStarted();
 
         var worker = CreateWorker(stop);
 
@@ -319,8 +324,11 @@ public abstract class ClaimDuringStopTestsBase : IAsyncLifetime
     // Runs the claim as the provider does: one queue's statement after another, the token looked at only between them
     // (a cancelled claim returns what it took), and stops the host after the first statement has committed: before the
     // next queue's statement, or (one queue) before its rows are handed back. The first claim only.
+    // The stop waits for the host's StartAsync to have returned: BackgroundService.StartAsync starts ExecuteAsync with
+    // Task.Run and stores the task after, and a StopAsync that runs before the store returns without cancelling.
     private sealed class StopDuringClaim(bool betweenQueues)
     {
+        private readonly TaskCompletionSource _started = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private readonly TaskCompletionSource _stopped = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private Func<Task>? _stop;
         private int _claims;
@@ -332,6 +340,8 @@ public abstract class ClaimDuringStopTestsBase : IAsyncLifetime
         public Func<Guid, Task>? AfterClaim { get; init; }
 
         public void Stops(Func<Task> stop) => _stop = stop;
+
+        public void HostStarted() => _started.TrySetResult();
 
         public async Task<List<Job>> ClaimAsync(IWarpSqlQueries<TestContext> real, DbContext context, string[] queues, Guid workerId, DateTime now, int limit, ClaimWatermark? watermark, CancellationToken ct)
         {
@@ -352,7 +362,7 @@ public abstract class ClaimDuringStopTestsBase : IAsyncLifetime
                 QueuesClaimed.Add(queue);
                 if (betweenQueues && QueuesClaimed.Count == 1)
                 {
-                    Stop();
+                    await StopAsync(ct);
                 }
             }
 
@@ -363,17 +373,23 @@ public abstract class ClaimDuringStopTestsBase : IAsyncLifetime
 
             if (!betweenQueues)
             {
-                Stop();
+                await StopAsync(ct);
             }
 
             return claimed;
         }
 
         // Cancels the host's token now; the stop itself ends once the loop has. Not awaited here: the loop is inside this
-        // claim.
-        private void Stop()
+        // claim. A stop that did not cancel the claim's token fails the test at Stopped rather than letting the claim go on.
+        private async Task StopAsync(CancellationToken claim)
         {
+            await _started.Task.WaitAsync(Ct);
             var stopping = _stop!();
+            if (!claim.IsCancellationRequested)
+            {
+                _stopped.TrySetException(new InvalidOperationException("The stop did not cancel the claim's token."));
+            }
+
             _ = stopping.ContinueWith(x => _stopped.TrySetResult(), TaskScheduler.Default);
         }
     }
