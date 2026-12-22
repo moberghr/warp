@@ -233,6 +233,22 @@ internal sealed class ExpirationCleanup<TContext> : IServerTask
                 .ExecuteDeleteAsync(ct);
 
             totalDeleted += jobIds.Count;
+
+            // A parent whose last child this batch took is a leaf now, and it may expire before the cursor: start the
+            // next batch at it, or a newer job would go in its place and the cap, once reached, would never take it.
+            var parentIds = batch
+                .Where(x => x.ParentJobId != null)
+                .Select(x => x.ParentJobId!.Value)
+                .Distinct()
+                .ToList();
+            if (parentIds.Count > 0)
+            {
+                var cursor = after;
+                after = await ExpirableQuery(_context)
+                    .Where(x => parentIds.Contains(x.Id))
+                    .Where(x => x.ExpireAt < cursor)
+                    .MinAsync(x => x.ExpireAt, ct) ?? after;
+            }
         }
 
         return totalDeleted;
@@ -270,7 +286,7 @@ internal sealed class ExpirationCleanup<TContext> : IServerTask
 
         return query
             .OrderBy(x => x.ExpireAt)
-            .Select(x => new ExpirableJob(x.Id, x.ExpireAt!.Value))
+            .Select(x => new ExpirableJob(x.Id, x.ExpireAt!.Value, x.ParentJobId))
             .Take(batchSize);
     }
 
@@ -284,11 +300,11 @@ internal sealed class ExpirationCleanup<TContext> : IServerTask
 
         return query
             .OrderBy(x => x.ExpireAt)
-            .Select(x => new ExpirableJob(x.Id, x.ExpireAt!.Value))
+            .Select(x => new ExpirableJob(x.Id, x.ExpireAt!.Value, x.ParentJobId))
             .Take(count);
     }
 
-    internal sealed record ExpirableJob(Guid Id, DateTime ExpireAt);
+    internal sealed record ExpirableJob(Guid Id, DateTime ExpireAt, Guid? ParentJobId);
 
     // Preserves a recurring firing's outcome on its audit row before the Job it points at is deleted
     // (§8.9). Deleting a Job nulls RecurringJobLog.JobId (DeleteBehavior.SetNull), so the dashboard

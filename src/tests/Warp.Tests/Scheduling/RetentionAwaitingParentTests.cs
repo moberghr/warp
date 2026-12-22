@@ -132,6 +132,32 @@ public abstract class RetentionAwaitingParentTestsBase : IAsyncLifetime
     }
 
     [TimedFact]
+    public async Task RunCountBasedCleanup_ParentBecomesALeafBehindTheCursor_TakesItBeforeANewerJob()
+    {
+        var ct = Xunit.TestContext.Current.CancellationToken;
+        var ctx = _fixture.CreateContext();
+        var batch = Parent(Guid.NewGuid(), JobKind.Batch, 1);
+        batch.CurrentState = State.Completed;
+        batch.ExpireAt = DateTime.UtcNow.AddHours(1);
+        var child = Child(batch.Id, State.Completed, null);
+        child.ExpireAt = DateTime.UtcNow.AddHours(2);
+        var newer = Standalone(3);
+        ctx.Set<Job>().AddRange(batch, child, newer);
+        await ctx.SaveChangesAsync(ct);
+
+        // One row a batch, two over a limit of one. The finished batch expires first but has a child, so the first
+        // batch takes the child; the batch is then the oldest row that may go, behind the cursor the child left.
+        var deleted = await Warp.Tests.Helpers.TestTasks.CreateExpirationCleanup(_fixture.CreateContext(), TimeProvider.System)
+            .RunCountBasedCleanupAsync(maxCount: 1, batchSize: 1, CancellationToken.None);
+
+        deleted.ShouldBe(2);
+        var remaining = await _fixture.CreateContext().Set<Job>()
+            .Select(x => x.Id)
+            .ToListAsync(ct);
+        remaining.ShouldBe([newer.Id], "the trim takes the oldest row that may go, not a newer job past the cursor");
+    }
+
+    [TimedFact]
     public async Task RunCleanup_OnlyHeldChildrenExpired_StillDeletesOldServerLogs()
     {
         var ct = Xunit.TestContext.Current.CancellationToken;
