@@ -264,9 +264,11 @@ public abstract class RunningJobMonitorFailureTestsBase : IAsyncLifetime
     // In single-worker mode a job whose worker let go while the renewal was in flight has already written its
     // ending, so the renewal finds its row finished and names it: its token must not be cancelled.
     [TimedFact]
-    public async Task Tick_TheJobLetGoWhileItsRenewalWasInFlight_ItIsNotCancelled()
+    public async Task Tick_TheJobLetGoWhileItsRenewalWasInFlight_ItIsNotCancelledAndItsRowsAreWritten()
     {
-        // Arrange: job B keeps the loop running; the first renewal lets go of A, then names it not renewed.
+        // Arrange: job B keeps the loop running; the first renewal lets go of A, then names it not renewed. As in
+        // single-worker mode, whose finalized row comes back not renewed: A's line, taken by that tick, is still the
+        // monitor's to write (rule 6.14).
         var ct = Xunit.TestContext.Current.CancellationToken;
         var jobA = await InsertProcessingJobAsync();
         var jobB = await InsertProcessingJobAsync();
@@ -292,74 +294,17 @@ public abstract class RunningJobMonitorFailureTestsBase : IAsyncLifetime
         using var entryB = Register(monitor, jobB, ctsB, new DeferredJobLog());
 
         // Act
-        registeredA.SetResult(Register(monitor, jobA, ctsA, new DeferredJobLog()));
+        registeredA.SetResult(Register(monitor, jobA, ctsA, new DeferredJobLog(), OneLine(jobA)));
         await ticks.WaitForTickAfterNowAsync(ct);
 
         // Assert
         ctsA.IsCancellationRequested.ShouldBeFalse();
         ctsB.IsCancellationRequested.ShouldBeFalse();
+        (await CountLogsAsync(jobA)).ShouldBe(1);
     }
 
     // A tick takes a job's rows before it writes them, so from then on the job's completion does not carry
     // them: a host that stopped without waiting for the tick lost them with the process.
-    // The group claims a job again while an earlier run of it still runs (taken back by recovery, #576): the earlier
-    // registration is displaced, so no tick would ever renew or cancel it; it is cancelled as taken over at once, and
-    // the new run is not.
-    [TimedFact]
-    public async Task Register_TheSameJobRegisteredForAnotherRun_CancelsTheDisplacedRunAsTakenOver()
-    {
-        // Arrange
-        var ct = Xunit.TestContext.Current.CancellationToken;
-        var jobId = await InsertProcessingJobAsync();
-        using var ticks = new TickCounter();
-        var monitor = CreateMonitor(ticks.Renew(NoCancellations), new RecordingLogger());
-        using var earlierCts = new CancellationTokenSource();
-        using var laterCts = new CancellationTokenSource();
-        var watch = new TaskCompletionSource<RunningJobMonitor.IWatchedJob>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var seen = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-        await using var registration = earlierCts.Token.Register(() => seen.TrySetResult(watch.Task.Result.TakenOver));
-        using var earlier = monitor.Register(Run(jobId), new JobLogCollector { JobId = jobId }, new JobProgressCollector { JobId = jobId }, new DeferredJobLog(), earlierCts, CancellationToken.None);
-        watch.SetResult(earlier);
-
-        // Act
-        using var later = monitor.Register(Run(jobId), new JobLogCollector { JobId = jobId }, new JobProgressCollector { JobId = jobId }, new DeferredJobLog(), laterCts, CancellationToken.None);
-
-        // Assert
-        (await seen.Task.WaitAsync(TimeSpan.FromSeconds(5), ct)).ShouldBeTrue();
-        earlier.RequestedCancellation.ShouldBe(CancellationMode.None);
-        await ticks.WaitForTickAfterNowAsync(ct);
-        laterCts.IsCancellationRequested.ShouldBeFalse();
-        later.TakenOver.ShouldBeFalse();
-    }
-
-    // The rows a tick took from a job its renewal then names as no longer the run's are not written: the job is
-    // another run's, and a late progress value would stand as that run's. Another job keeps the ticks going.
-    [TimedFact]
-    public async Task Tick_TheRenewalNamesAJobAsNotRenewed_ItsRowsFromThatTickAreNotWritten()
-    {
-        // Arrange
-        var ct = Xunit.TestContext.Current.CancellationToken;
-        var lostId = await InsertProcessingJobAsync();
-        var otherId = await InsertProcessingJobAsync();
-        using var ticks = new TickCounter();
-        var monitor = CreateMonitor(ticks.Renew((_, runs, _, _) => Task.FromResult(Renewal([], [.. runs.Select(x => x.JobId).Where(x => x == lostId)]))), new RecordingLogger());
-        using var lostCts = new CancellationTokenSource();
-        using var otherCts = new CancellationTokenSource();
-        var progress = new JobProgressCollector { JobId = lostId };
-        progress.Report("step", 50);
-        var cancelled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        await using var registration = lostCts.Token.Register(() => cancelled.TrySetResult());
-        using var other = Register(monitor, otherId, otherCts, new DeferredJobLog());
-
-        // Act
-        using var lost = monitor.Register(Run(lostId), OneLine(lostId), progress, new DeferredJobLog(), lostCts, CancellationToken.None);
-
-        // Assert
-        await cancelled.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
-        await ticks.WaitForTickAfterNowAsync(ct);
-        (await CountLogsAsync(lostId)).ShouldBe(0);
-    }
-
     // A taken-over handler is stopped before the tick's save, so a slow save does not keep it running: the save here
     // is held open (another job's rows) until the test has seen the cancel.
     [TimedFact]

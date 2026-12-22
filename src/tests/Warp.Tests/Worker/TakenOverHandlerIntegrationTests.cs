@@ -117,7 +117,7 @@ public abstract class TakenOverHandlerIntegrationTestsBase : IntegrationTestBase
         var at = Volatile.Read(ref mark);
         at.ShouldBeGreaterThan(0);
         statements.Take(at).ShouldContain(x => Names(x, takenOver), "no renewal of the job was recognised");
-        statements.Skip(at).Where(x => Names(x, takenOver)).Select(x => x.Sql).ShouldBeEmpty();
+        statements.Skip(at).Where(x => Names(x, takenOver) && !IsMonitorLogSave(x)).Select(x => x.Sql).ShouldBeEmpty();
 
         // Ended as taken over on its span too, not as succeeded: the check after the handler returned decided it, in
         // dispatcher mode as well, where the refused completion is a command the recorder cannot see.
@@ -171,7 +171,7 @@ public abstract class TakenOverHandlerIntegrationTestsBase : IntegrationTestBase
         var at = Volatile.Read(ref mark);
         at.ShouldBeGreaterThan(0);
         statements.Take(at).ShouldContain(x => Names(x, takenOver), "no renewal of the job was recognised");
-        statements.Skip(at).Where(x => Names(x, takenOver)).Select(x => x.Sql).ShouldBeEmpty();
+        statements.Skip(at).Where(x => Names(x, takenOver) && !IsMonitorLogSave(x)).Select(x => x.Sql).ShouldBeEmpty();
     }
 
     // The host starts stopping after the monitor cancelled the handler and before it throws: the worker's token is then
@@ -226,7 +226,7 @@ public abstract class TakenOverHandlerIntegrationTestsBase : IntegrationTestBase
         var at = Volatile.Read(ref mark);
         at.ShouldBeGreaterThan(0);
         statements.Take(at).ShouldContain(x => Names(x, takenOver), "no renewal of the job was recognised");
-        statements.Skip(at).Where(x => Names(x, takenOver)).Select(x => x.Sql).ShouldBeEmpty();
+        statements.Skip(at).Where(x => Names(x, takenOver) && !IsMonitorLogSave(x)).Select(x => x.Sql).ShouldBeEmpty();
         await AssertRowAndLogAsync(takenOver, secondRun);
     }
 
@@ -272,6 +272,17 @@ public abstract class TakenOverHandlerIntegrationTestsBase : IntegrationTestBase
                 .ToListAsync(Ct);
         }
     }
+
+    // The monitor's save of log rows it had taken before it found the takeover: the tick that cancels the handler still
+    // saves them after the cancel (a lost run's taken rows are saved, rule 6.14), so it can follow the mark. It inserts
+    // log rows and nothing else; any write of the attempt's end touches the job row in the same command (the single
+    // worker's finalizing save) or reads it (dispatcher mode, after a refused completion), and is still caught.
+    private static bool IsMonitorLogSave(RecordedStatement statement) =>
+        statement.Sql
+            .Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Where(x => !x.StartsWith("SET ", StringComparison.OrdinalIgnoreCase))
+            .All(x => x.StartsWith("INSERT INTO", StringComparison.OrdinalIgnoreCase)
+                && (x.Contains("job_log", StringComparison.Ordinal) || x.Contains("JobLog", StringComparison.Ordinal)));
 
     // Whether a command carries the job's id: as a parameter of its own, in an array of ids, or in a JSON document of them.
     private static bool Names(RecordedStatement statement, Guid jobId) =>

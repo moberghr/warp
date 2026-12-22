@@ -231,9 +231,24 @@ internal sealed class WarpDispatcherWorker<TContext> : BackgroundService
             (totalDeadlineUtc, incomingAttempts) = JobAttempt.ReadAttempt(jobContext, activity);
 
             handlerStopwatch = Stopwatch.StartNew();
-            await JobAttempt.ExecuteAsync(job, handlerScope.ServiceProvider, jobCts.Token);
+            try
+            {
+                await JobAttempt.ExecuteAsync(job, handlerScope.ServiceProvider, jobCts.Token);
+            }
+            catch
+            {
+                // Let go of the watch before any catch below reads it: the monitor never marks a released watch, so
+                // TakenOver is final from here on (#576). Not a finally: the catches' filters run before it would.
+                monitoring.Dispose();
+                throw;
+            }
+
             handlerStopwatch.Stop();
             handlerReturned = true;
+
+            // Released before TakenOver is read, so a takeover the monitor finds from now on cannot change the decision
+            // below; its write is refused by the run id, as any write of a run no longer holding its row.
+            monitoring.Dispose();
             if (monitoring.TakenOver)
             {
                 EndTakenOver(monitoring, activity);
@@ -259,8 +274,6 @@ internal sealed class WarpDispatcherWorker<TContext> : BackgroundService
             JobExecutionContext.Current = null;
 
             WorkerLog.CompletedJob(_logger, _workerId, job.Id);
-
-            monitoring.Dispose();
 
             // As the attempt leaves them, before its outcome plans a next one (PendingCancellation).
             var ifCancelled = successOutcome != null && PendingCancellation.CanBeOverridden(successOutcome.State)
