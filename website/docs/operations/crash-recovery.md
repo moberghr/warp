@@ -88,7 +88,7 @@ A job is stored with its type name. If a deploy renames or removes the type (or 
 message handler), the stored jobs of that type cannot run: a server that claims one fails it with `Unknown type`.
 
 So that this shows before a worker claims one, each server with a worker checks once, right after it starts. The
-check looks at the oldest waiting jobs: the oldest 5,000 of each state (`Enqueued`, `Scheduled`, `Awaiting`,
+check looks at the oldest unfinished jobs: the oldest 5,000 of each state (`Enqueued`, `Scheduled`, `Awaiting`,
 `Processing`, and messages not yet routed), which is where jobs created before a deploy are. It keeps the jobs on
 the queues its worker groups drain, and the messages on any queue. It then reports each type it cannot run: a type
 that is not in the application, a type with no handler registered, or a routed job whose handler class is gone.
