@@ -1,3 +1,4 @@
+using System.Data;
 using System.Diagnostics;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
@@ -413,8 +414,19 @@ public sealed partial class Trial : IAsyncDisposable
     public async Task<T> QueryAsync<T>(Func<FaultContext, Task<T>> query)
     {
         await using var scope = _host.Services.CreateAsyncScope();
+        var context = scope.ServiceProvider.GetRequiredService<FaultContext>();
+        if (SuiteProvider.Of(ConnectionString) != SuiteProviderKind.SqlServer)
+        {
+            return await query(context);
+        }
 
-        return await query(scope.ServiceProvider.GetRequiredService<FaultContext>());
+        // On SQL Server a read committed read waits for the row locks of a worker transaction whose reply a fault dropped,
+        // until the fault ends. A snapshot read sees what was committed and never waits.
+        await using var transaction = await context.Database.BeginTransactionAsync(IsolationLevel.Snapshot);
+        var result = await query(context);
+        await transaction.CommitAsync();
+
+        return result;
     }
 
     public async Task WaitUntilAsync(string what, TimeSpan deadline, Func<Task<bool>> condition)

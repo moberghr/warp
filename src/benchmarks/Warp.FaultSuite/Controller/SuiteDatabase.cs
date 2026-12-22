@@ -53,6 +53,9 @@ public sealed class SuiteDatabase : IAsyncDisposable
         {
             await ExecuteOnServerAsync($"CREATE DATABASE [{name}]");
 
+            // The controller reads under snapshot isolation (Trial.QueryAsync); the workers keep read committed.
+            await ExecuteOnServerAsync($"ALTER DATABASE [{name}] SET ALLOW_SNAPSHOT_ISOLATION ON");
+
             return new SqlConnectionStringBuilder(_container.GetConnectionString()) { InitialCatalog = name }.ConnectionString;
         }
 
