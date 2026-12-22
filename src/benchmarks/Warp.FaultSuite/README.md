@@ -100,11 +100,11 @@ against staged ledgers on every provider. Hard invariants (any one fails the tri
 - **L2** the job ended in its expected state
 - **L3** exactly one terminal log row, naming that state
 - **L4** the row is clean: no run id, worker, keep-alive or pending cancellation left
-- **L5** handler attempts (from the effect store) never exceed claims (one, plus one per recovery requeue or hand-back)
+- **L5** handler attempts (from the effect store) never exceed one plus one per recovery requeue (a hand-back or a Wait-mode reschedule comes before the handler)
 - **L6** a completed job has a finished attempt; an unfinished attempt was on a process that died
 - **L7** two attempts of one job never ran at the same time, unless a recovery row written before the later
   attempt started explains it, in a scenario that allows that (a paused worker's late attempt)
-- **L8** `Processing` log rows never exceed claims
+- **L8** `Processing` log rows never exceed claims (one, plus one per recovery requeue, hand-back or Wait-mode reschedule)
 - **L9** recovery requeues only on jobs the fault could reach, hand-backs only there or where the scenario
   allows them (a graceful stop), and no cancellation rows
 - **L10** a job the fault could not reach ran exactly once, with one `Processing` row (one more per hand-back

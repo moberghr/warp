@@ -11,11 +11,13 @@ namespace Warp.FaultSuite.Ledger;
 /// L2 the job ended in its expected state;
 /// L3 exactly one terminal log row (Completed, Failed or Deleted), naming that state;
 /// L4 the row is clean: no run id, worker, keep-alive or pending cancellation left behind;
-/// L5 handler attempts never exceed claims (one, plus one per recovery requeue or hand-back);
+/// L5 handler attempts never exceed one plus one per recovery requeue (a hand-back or a Wait-mode reschedule ends its
+/// claim before the handler starts, so it allows no other attempt);
 /// L6 a completed job has a finished attempt, and an attempt left unfinished was on a process that died;
 /// L7 two attempts of one job never ran at once, unless the trial allows it and a recovery row written before the
 /// later attempt started explains it;
-/// L8 "Processing" log rows never exceed claims;
+/// L8 "Processing" log rows never exceed claims (one, plus one per recovery requeue, hand-back or Wait-mode
+/// reschedule);
 /// L9 recovery requeues appear only on jobs the fault could reach, in trials that expect recovery; hand-backs
 /// likewise, unless the trial allows them everywhere; no cancellation rows appear at all;
 /// L10 a job the fault could not reach ran exactly once, with one "Processing" row (one more per hand-back where the
@@ -143,11 +145,13 @@ public static class LedgerCheck
         var requeues = logs.Count(IsRecoveryRequeue);
         var handBacks = logs.Count(IsHandBack);
 
-        // A worker-written Scheduled row ends its claim without ending the job (a Wait-mode limit), so it allows one more.
+        // A hand-back and a worker-written Scheduled row (a Wait-mode limit) each end a claim without ending the job, so
+        // each allows one more claim; both come before the handler starts, so neither allows another handler attempt.
         var claims = 1 + requeues + handBacks + logs.Count(IsReschedule);
-        if (attempts.Count > claims)
+        var runs = 1 + requeues;
+        if (attempts.Count > runs)
         {
-            violations.Add(new LedgerViolation("L5", id, $"{attempts.Count} handler attempts but only {claims} claims"));
+            violations.Add(new LedgerViolation("L5", id, $"{attempts.Count} handler attempts but only {runs} claims that could run the handler"));
         }
 
         var overlaps = CheckAttempts(id, row, logs, attempts, deaths, rules, violations);

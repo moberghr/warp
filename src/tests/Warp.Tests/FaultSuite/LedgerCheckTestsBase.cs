@@ -196,8 +196,8 @@ public abstract class LedgerCheckTestsBase : IAsyncLifetime
 
         var result = await LedgerCheck.CheckAsync(_fixture.CreateContext(), input);
 
-        // The hand-back row makes the second attempt a legitimate claim, so only the exposure rules object.
-        Codes(result).ShouldBe(["L10", "L9"], ignoreOrder: true);
+        // A hand-back comes before the handler, so it allows no second run (L5); the exposure rules object too.
+        Codes(result).ShouldBe(["L5", "L10", "L9"], ignoreOrder: true);
     }
 
     [TimedFact]
@@ -237,6 +237,22 @@ public abstract class LedgerCheckTestsBase : IAsyncLifetime
         var result = await LedgerCheck.CheckAsync(_fixture.CreateContext(), GoodInput());
 
         Codes(result).ShouldBe(["L13"]);
+    }
+
+    [TimedFact]
+    public async Task CheckAsync_RescheduledClaimThatRanTheHandlerAgain_FailsL5()
+    {
+        // The rescheduled claim allows another claim, not another handler run: three runs after one recovery are one too many.
+        await StageAsync(RescheduledStage());
+        var input = GoodInput() with
+        {
+            Attempts = [.. GoodInput().Attempts, Attempt(_faulted, LivePid, 22, 22)],
+            Rules = GoodInput().Rules with { PolicyRequeuesAllowed = true },
+        };
+
+        var result = await LedgerCheck.CheckAsync(_fixture.CreateContext(), input);
+
+        Codes(result).ShouldContain("L5");
     }
 
     [TimedFact]
