@@ -67,8 +67,6 @@ internal sealed class Orchestrator<TContext> : IServerTask, IScheduledRunAware, 
 
     public string Name => "Orchestration";
 
-    public string? LockKey => "warp:orchestration";
-
     public TimeSpan? DefaultInterval => _configuration.OrchestrationInterval;
 
     public IEnumerable<ServerTaskSignal> Signals => [ServerTaskSignal.JobFinalized];

@@ -98,7 +98,7 @@ public abstract class ServerTaskSpanTestsBase : IntegrationTestBase
 
         public string Name => TaskName;
 
-        public string? LockKey => null;
+        public bool ClusterWide => false;
 
         public TimeSpan? DefaultInterval => TimeSpan.FromMilliseconds(250);
 

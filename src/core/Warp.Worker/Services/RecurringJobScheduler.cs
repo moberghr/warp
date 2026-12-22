@@ -59,8 +59,6 @@ internal sealed class RecurringJobScheduler<TContext> : IServerTask
 
     public string Name => "RecurringJobScheduler";
 
-    public string? LockKey => "warp:recurring-scheduler";
-
     public TimeSpan? DefaultInterval => _configuration.RecurringJobSchedulerInterval;
 
     public bool RerunImmediately => false;

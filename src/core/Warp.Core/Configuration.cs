@@ -77,16 +77,6 @@ public class WarpConfiguration
     public List<Action<ModelBuilder, string?>> EntityConfigurators { get; } = [];
 
     /// <summary>
-    /// Has no effect: nothing reads it. How long a stopping host waits for each
-    /// <c>WarpBackgroundService.ExecuteAsync</c> to return is the host's own
-    /// <c>HostOptions.ShutdownTimeout</c>. Removed in 11.0.
-    /// </summary>
-#pragma warning disable S1133 // Removed in 11.0; kept until then so code that names it still compiles.
-    [Obsolete("BackgroundServiceShutdownTimeout has no effect. Set HostOptions.ShutdownTimeout to bound how long a stopping host waits for a WarpBackgroundService. Removed in 11.0.")]
-#pragma warning restore S1133
-    public TimeSpan BackgroundServiceShutdownTimeout { get; set; } = TimeSpan.FromSeconds(30);
-
-    /// <summary>
     /// Global default for the maximum number of captured log rows retained per
     /// <c>WarpBackgroundService</c> instance. Oldest rows are deleted by
     /// <c>ExpirationCleanup</c> when the count exceeds this value. Per-service overrides

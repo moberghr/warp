@@ -68,8 +68,6 @@ internal sealed class MetricRollup<TContext> : IServerTask
 
     public string Name => "RollupMetrics";
 
-    public string? LockKey => "warp:metric-rollup";
-
     public TimeSpan? DefaultInterval => _configuration.MetricRollupInterval;
 
     // The scheduler re-runs only when ExecuteAsync returned a message, and this returns null when it rolled

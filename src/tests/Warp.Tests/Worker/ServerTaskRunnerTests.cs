@@ -31,13 +31,11 @@ public abstract class ServerTaskRunnerTestsBase : IAsyncLifetime
     {
         // The task inserts a Job through the scoped server context: its SaveChanges joins the transaction
         // the runner opened, and the row is visible once that commits.
-        var lockKey = "warp:test:routing-xact-" + Guid.NewGuid().ToString("N");
         var jobId = Guid.NewGuid();
         var sawAmbientTransaction = false;
 
         var stub = new StubTask
         {
-            LockKey = lockKey,
             LocksWithTransaction = true,
             Body = (ctx, ct) =>
             {
@@ -72,13 +70,11 @@ public abstract class ServerTaskRunnerTestsBase : IAsyncLifetime
         // The post-commit hook (§8.25) must fire after the task's transaction commits, and by then the
         // task's own work is durable. Assert the hook ran AND that at hook time the committed Job is visible
         // in a fresh connection (i.e. genuinely post-commit).
-        var lockKey = "warp:test:routing-oncommitted-" + Guid.NewGuid().ToString("N");
         var jobId = Guid.NewGuid();
         var visibleAtHook = false;
 
         var stub = new StubTask
         {
-            LockKey = lockKey,
             LocksWithTransaction = true,
             Body = (ctx, ct) =>
             {
@@ -115,12 +111,10 @@ public abstract class ServerTaskRunnerTestsBase : IAsyncLifetime
         // NOT invoke the post-commit hook — so a task that buffers an operational event and dispatches it in
         // OnCommittedAsync never alerts for a change that rolled back. Guards the regression the notifier fix
         // addressed.
-        var lockKey = "warp:test:routing-throw-" + Guid.NewGuid().ToString("N");
         var hookCalled = false;
 
         var stub = new StubTask
         {
-            LockKey = lockKey,
             LocksWithTransaction = true,
             Body = (_, _) => throw new InvalidOperationException("boom"),
             OnCommitted = () => hookCalled = true,
@@ -212,8 +206,6 @@ public abstract class ServerTaskRunnerTestsBase : IAsyncLifetime
     {
         public string Name => inner.Name;
 
-        public string? LockKey => inner.LockKey;
-
         public TimeSpan? DefaultInterval => inner.DefaultInterval;
 
         public async Task<string?> ExecuteAsync(CancellationToken ct)
@@ -230,8 +222,6 @@ public abstract class ServerTaskRunnerTestsBase : IAsyncLifetime
     private sealed class StubTask : IServerTask
     {
         public string Name => "routing-stub";
-
-        public string? LockKey { get; init; }
 
         public TimeSpan? DefaultInterval => TimeSpan.FromSeconds(1);
 

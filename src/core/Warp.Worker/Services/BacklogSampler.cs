@@ -41,8 +41,6 @@ internal sealed class BacklogSampler<TContext> : IServerTask
 
     public string Name => "BacklogSampler";
 
-    public string? LockKey => "warp:backlog-sample";
-
     public TimeSpan? DefaultInterval => _configuration.BacklogSampleInterval;
 
     public bool RerunImmediately => false;

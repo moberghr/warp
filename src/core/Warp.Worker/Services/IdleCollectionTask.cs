@@ -26,7 +26,7 @@ internal sealed class IdleCollectionTask : IServerTask
 
     public string Name => "IdleCollection";
 
-    public string? LockKey => null;
+    public bool ClusterWide => false;
 
     // Twice per monitor tick, so no job's monitor loop starts and ends between two checks.
     public TimeSpan? DefaultInterval =>

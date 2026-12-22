@@ -68,8 +68,6 @@ internal sealed class SloEvaluator<TContext> : IServerTask
 
     public string Name => "EvaluateSlos";
 
-    public string? LockKey => "warp:slo-eval";
-
     public TimeSpan? DefaultInterval => _configuration.SloEvaluationInterval;
 
     public bool RerunImmediately => false;

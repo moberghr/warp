@@ -85,7 +85,7 @@ internal sealed class Heartbeat<TContext> : IServerTask
 
     public string Name => "Heartbeat";
 
-    public string? LockKey => null;
+    public bool ClusterWide => false;
 
     public TimeSpan? DefaultInterval => _configuration.HealthCheckInterval;
 

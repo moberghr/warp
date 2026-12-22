@@ -86,8 +86,6 @@ internal sealed class StaleJobRecovery<TContext> : IServerTask
 
     public string Name => "StaleJobRecovery";
 
-    public string? LockKey => "warp:stale-job-recovery";
-
     public TimeSpan? DefaultInterval => _configuration.StaleJobRecoveryInterval;
 
     public bool RerunImmediately => false;

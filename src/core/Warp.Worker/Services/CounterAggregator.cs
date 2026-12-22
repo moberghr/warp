@@ -55,8 +55,6 @@ internal sealed class CounterAggregator<TContext> : IServerTask
 
     public string Name => "AggregateCounters";
 
-    public string? LockKey => "warp:counter-aggregation";
-
     public TimeSpan? DefaultInterval => _configuration.CounterAggregationInterval;
 
     // Re-run back-to-back while there is still a backlog. MaxBatchesPerTick caps how much ONE tick

@@ -54,8 +54,6 @@ internal sealed class MessageRouter<TContext> : IServerTask
     // Cluster-wide: the task's lease (rule 6.23) lets one server route at a time. The batch claim
     // (<see cref="IWarpSqlQueries{TContext}.ClaimEnqueuedMessagesAsync"/>) would hand two routers distinct rows
     // anyway, but routing on one server saves the second router's handler lookups and SaveChanges traffic.
-    public string? LockKey => "warp:message-routing";
-
     public TimeSpan? DefaultInterval => _configuration.MessageRoutingInterval;
 
     public IEnumerable<ServerTaskSignal> Signals => [ServerTaskSignal.MessageEnqueued];

@@ -28,8 +28,6 @@ namespace Warp.Tests.Worker;
 [GenerateDatabaseTests]
 public abstract class ClusterTaskSchedulerTestsBase : IAsyncLifetime
 {
-    private const string TaskLockKey = "warp:test-cluster-task";
-
     private readonly IDatabaseFixture _fixture;
 
     protected ClusterTaskSchedulerTestsBase(IDatabaseFixture fixture) => _fixture = fixture;
@@ -693,8 +691,6 @@ public abstract class ClusterTaskSchedulerTestsBase : IAsyncLifetime
 
         public string Name => TaskName;
 
-        public string? LockKey => ClusterTaskSchedulerTestsBase.TaskLockKey;
-
         public TimeSpan? DefaultInterval => interval;
 
         public bool RerunImmediately => false;
@@ -726,8 +722,6 @@ public abstract class ClusterTaskSchedulerTestsBase : IAsyncLifetime
 
         public string Name => name;
 
-        public string? LockKey => "warp:test:slot:" + name;
-
         public TimeSpan? DefaultInterval => TimeSpan.FromHours(1);
 
         public bool RerunImmediately => false;
@@ -752,8 +746,6 @@ public abstract class ClusterTaskSchedulerTestsBase : IAsyncLifetime
 
         public string Name => TaskName;
 
-        public string? LockKey => ClusterTaskSchedulerTestsBase.TaskLockKey;
-
         public TimeSpan? DefaultInterval => interval;
 
         public Task<string?> ExecuteAsync(CancellationToken ct)
@@ -769,8 +761,6 @@ public abstract class ClusterTaskSchedulerTestsBase : IAsyncLifetime
         public SemaphoreSlim Ran { get; } = new(0);
 
         public string Name => name;
-
-        public string? LockKey => "warp:test:timer:" + name;
 
         public TimeSpan? DefaultInterval => TimeSpan.FromHours(1);
 
@@ -796,8 +786,6 @@ public abstract class ClusterTaskSchedulerTestsBase : IAsyncLifetime
 
         public string Name => TaskName;
 
-        public string? LockKey => ClusterTaskSchedulerTestsBase.TaskLockKey;
-
         public TimeSpan? DefaultInterval => interval;
 
         public IEnumerable<ServerTaskSignal> Signals => [ServerTaskSignal.JobFinalized];
@@ -821,8 +809,6 @@ public abstract class ClusterTaskSchedulerTestsBase : IAsyncLifetime
         public ConcurrentQueue<bool> Runs { get; } = new();
 
         public string Name => TaskName;
-
-        public string? LockKey => ClusterTaskSchedulerTestsBase.TaskLockKey;
 
         public TimeSpan? DefaultInterval => TimeSpan.FromHours(1);
 
