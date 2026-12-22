@@ -76,11 +76,11 @@ internal sealed class RunningJobMonitor
 
     /// <summary>
     /// Renews the keep-alive of the given runs' jobs, stamping each with its worker, and returns the ones
-    /// whose cancellation was requested, each with the mode its row carries; a row no longer the run's is left
-    /// alone (<see cref="JobRunOwner"/>). Supplied by the provider
-    /// (<c>IWarpSqlQueries.RenewRunningJobsWithModeAsync</c>).
+    /// whose cancellation was requested, each with the mode its row carries, and the ones whose row is no longer
+    /// the run's, which it leaves alone (<see cref="JobRunOwner"/>). Supplied by the provider
+    /// (<c>IWarpSqlQueries.RenewRunningJobsAndReportAsync</c>).
     /// </summary>
-    public delegate Task<IReadOnlyCollection<RunningJobCancellation>> RenewRunningJobs(
+    public delegate Task<RunningJobRenewal> RenewRunningJobs(
         DbContext context,
         IReadOnlyList<JobRunOwner> runs,
         DateTime now,
@@ -95,6 +95,14 @@ internal sealed class RunningJobMonitor
         /// is cancelled, so a worker that sees its token cancelled reads the mode that cancelled it.
         /// </summary>
         CancellationMode RequestedCancellation { get; }
+
+        /// <summary>
+        /// Whether this monitor cancelled the job's token because its row is no longer this run's: taken back by
+        /// <c>StaleJobRecovery</c> (and maybe claimed again) while the handler ran (#576). The attempt then ends
+        /// without a write: the job belongs to another run. Set before the token is cancelled, as
+        /// <see cref="RequestedCancellation"/> is, which stays <c>None</c>.
+        /// </summary>
+        bool TakenOver { get; }
     }
 
     /// <summary>How often the loop of a monitor built with <paramref name="configuration"/> ticks while it runs.</summary>
@@ -263,14 +271,18 @@ internal sealed class RunningJobMonitor
             return;
         }
 
-        IReadOnlyCollection<RunningJobCancellation> cancelled = [];
+        RunningJobRenewal? renewal = null;
         try
         {
             using var scope = _scopeFactory.CreateScope();
             var context = scope.ServiceProvider.GetRequiredService<IWarpServerContext>().Context;
             if (renew)
             {
-                cancelled = await RenewAsync(context, watched).ConfigureAwait(false);
+                renewal = await RenewAsync(context, watched).ConfigureAwait(false);
+                if (renewal?.NotRenewed is { Count: > 0 } notRenewed)
+                {
+                    CancelTakenOver(watched.FindAll(x => notRenewed.Contains(x.JobId)));
+                }
             }
 
             if (logs.Count > 0)
@@ -289,9 +301,16 @@ internal sealed class RunningJobMonitor
             _logger.LogWarning(e, "Failed to write the logs of {count} running jobs; the monitor tries them again", taken.Count);
         }
 
+        if (renewal == null)
+        {
+            return;
+        }
+
         // Whether or not the logs were saved. Not awaited: CancelAsync returns only once the job token's
-        // callbacks have run, and a handler's callback that blocks would hold the whole group's tick.
-        foreach (var cancellation in cancelled)
+        // callbacks have run, and a handler's callback that blocks would hold the whole group's tick. Only an
+        // entry this renewal was sent for: a job of the same id registered since is another run. One whose worker
+        // let go in the meantime is not cancelled (Entry.CancelAsync).
+        foreach (var cancellation in renewal.Cancellations)
         {
             if (watched.Find(x => x.JobId == cancellation.JobId) is not { } entry)
             {
@@ -299,11 +318,27 @@ internal sealed class RunningJobMonitor
             }
 
             _logger.LogInformation("Job {jobId} cancellation requested, cancelling handler", entry.JobId);
-            _ = CancelAsync(entry, cancellation.Mode);
+            _ = CancelAsync(entry, cancellation.Mode, takenOver: false);
         }
     }
 
-    private async Task<IReadOnlyCollection<RunningJobCancellation>> RenewAsync(DbContext context, List<Entry> watched)
+    // Entries whose row the renewal left alone because it is no longer the run's: StaleJobRecovery took the job
+    // back while its handler ran, and its writes would be refused anyway (#576). The handler is stopped at once,
+    // before the tick's save, which a slow database would otherwise hold up; not awaited, and a throwing token
+    // callback ends in CancelAsync's catch. Only entries this renewal was sent for: a job of the same id registered
+    // since is another run. One whose worker let go meanwhile is not cancelled (Entry.CancelAsync), and nothing taken
+    // from any of them is dropped: those rows are written as any taken rows are (rule 6.14).
+    private void CancelTakenOver(List<Entry> lost)
+    {
+        foreach (var entry in lost)
+        {
+            _logger.LogDebug("Job {jobId} is no longer this run's: it was taken back while its handler ran; cancelling the handler", entry.JobId);
+            _ = CancelAsync(entry, CancellationMode.None, takenOver: true);
+        }
+    }
+
+    // Null when the renewal failed: a renewal that did not run reports nothing, never a job as not renewed.
+    private async Task<RunningJobRenewal?> RenewAsync(DbContext context, List<Entry> watched)
     {
         // In id order, as the completion writes them, so the two never lock rows the opposite way round.
         var ordered = watched.OrderBy(x => x.JobId).ToArray();
@@ -317,7 +352,7 @@ internal sealed class RunningJobMonitor
             // The next check renews again; a missed renewal costs nothing until InvisibilityTimeout.
             _logger.LogWarning(e, "Failed to renew the keep-alive of {count} running jobs", ordered.Length);
 
-            return [];
+            return null;
         }
     }
 
@@ -389,11 +424,11 @@ internal sealed class RunningJobMonitor
         await context.SaveChangesAsync(CancellationToken.None).ConfigureAwait(false);
     }
 
-    private async Task CancelAsync(Entry entry, CancellationMode mode)
+    private async Task CancelAsync(Entry entry, CancellationMode mode, bool takenOver)
     {
         try
         {
-            await entry.CancelAsync(mode).ConfigureAwait(false);
+            await entry.CancelAsync(mode, takenOver).ConfigureAwait(false);
         }
         catch (Exception e)
         {
@@ -423,6 +458,7 @@ internal sealed class RunningJobMonitor
         private bool _released;
         private bool _disposed;
         private int _requestedCancellation;
+        private bool _takenOver;
 
         public Entry(
             RunningJobMonitor owner,
@@ -460,6 +496,8 @@ internal sealed class RunningJobMonitor
 
         public CancellationMode RequestedCancellation => (CancellationMode)Volatile.Read(ref _requestedCancellation);
 
+        public bool TakenOver => Volatile.Read(ref _takenOver);
+
         public bool IsReleased
         {
             get
@@ -495,8 +533,9 @@ internal sealed class RunningJobMonitor
 
         // Cancels the handler unless the job has already left: its worker disposes the token source
         // soon after, so cancelling a job that has gone could touch a disposed one. The mode is recorded
-        // before the token is cancelled: the worker reads it only once it has seen the token cancelled.
-        public async Task CancelAsync(CancellationMode mode)
+        // before the token is cancelled: the worker reads it only once it has seen the token cancelled. So is a
+        // takeover.
+        public async Task CancelAsync(CancellationMode mode, bool takenOver)
         {
             lock (_gate)
             {
@@ -507,6 +546,7 @@ internal sealed class RunningJobMonitor
 
                 _released = true;
                 Volatile.Write(ref _requestedCancellation, (int)mode);
+                Volatile.Write(ref _takenOver, takenOver);
             }
 
             _owner.Remove(this);

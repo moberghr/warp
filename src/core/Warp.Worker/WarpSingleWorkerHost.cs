@@ -121,7 +121,7 @@ internal sealed class WarpSingleWorkerHost<TContext> : IHostedService
                 _serviceScopeFactory,
                 _timeProvider,
                 _configuration,
-                _sqlQueries.RenewRunningJobsWithModeAsync,
+                _sqlQueries.RenewRunningJobsAndReportAsync,
                 _loggerFactory.CreateLogger<RunningJobMonitor>());
             _monitors.Add(monitor);
             _monitorRegistry?.Add(monitor);
