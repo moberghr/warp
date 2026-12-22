@@ -73,5 +73,6 @@ public static class ScenarioCatalog
         new SingletonScenario(pause: true),
         new PushListenerScenario(silent: false),
         new PushListenerScenario(silent: true),
+        new BridgeKillScenario(),
     ];
 }

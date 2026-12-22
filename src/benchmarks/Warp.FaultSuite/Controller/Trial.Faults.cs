@@ -392,6 +392,9 @@ public sealed partial class Trial
     /// <summary>Reads the database's deadlock count before the trial starts; the trial reports what it adds.</summary>
     public async Task MarkDeadlocksAsync() => _deadlocksAtStart = await DeadlocksAsync();
 
+    /// <summary>Accepts jobs a worker process created (the bridge's), once the controller has read their rows.</summary>
+    public void AcceptCreated(IEnumerable<Guid> ids, string kind) => Accept(ids, kind);
+
     private Task<long> DeadlocksAsync() =>
         QueryAsync(context => context.Database
             .SqlQueryRaw<long>(SuiteProvider.DeadlocksSql(ConnectionString))

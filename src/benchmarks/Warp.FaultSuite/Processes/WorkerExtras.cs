@@ -1,8 +1,11 @@
 using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
+using Warp.Bridge.Aws;
 using Warp.Core.BackgroundServices;
+using Warp.Core.Bridging;
 using Warp.Core.Concurrency;
 using Warp.Core.RateLimit;
+using Warp.FaultSuite.Controller;
 using Warp.FaultSuite.Effects;
 using Warp.FaultSuite.Jobs;
 using Warp.Worker;
@@ -34,6 +37,9 @@ public sealed record WorkerExtras
     /// <summary><c>BackgroundServiceAcquirePollInterval</c>.</summary>
     public int? AcquirePollMs { get; init; }
 
+    /// <summary>Runs an SQS listener on the bridge scenario's emulated queue.</summary>
+    public BridgePlan? Bridge { get; init; }
+
     /// <summary>Turns on database push (<c>UseDatabasePush</c>, shipped settings).</summary>
     public bool Push { get; init; }
 
@@ -51,6 +57,15 @@ public sealed record WorkerExtras
         if (Singleton)
         {
             configuration.AddBackgroundService<SingletonProbeService>();
+        }
+
+        if (Bridge is { } bridge)
+        {
+            configuration.AddSqsListener(bridge.QueueUrl, x =>
+            {
+                x.WaitTimeSeconds = 1;
+                x.Mapper = BridgeMappers.TypeAttribute(FlociQueue.TypeAttribute).Map<BridgeOrderJob>(BridgeOrderJob.TypeName);
+            });
         }
 
         if (Push)
@@ -98,5 +113,14 @@ public sealed record WorkerExtras
         {
             services.AddSingleton(new SingletonRuns(options.EffectsPath));
         }
+
+        // Registered before AddWarpServer, which adds its default client only when none is registered.
+        if (Bridge is { } bridge)
+        {
+            services.AddSingleton<Amazon.SQS.IAmazonSQS>(FlociQueue.Client(bridge.ServiceUrl));
+        }
     }
 }
+
+/// <summary>The emulated queue a bridge scenario's worker listens on.</summary>
+public sealed record BridgePlan(string ServiceUrl, string QueueUrl);
