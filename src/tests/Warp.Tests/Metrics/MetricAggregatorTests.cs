@@ -172,14 +172,23 @@ public class MetricAggregatorTests
             if (Interlocked.Exchange(ref blocked, 1) == 0)
             {
                 barrier.Running.Release();
-                barrier.CanFinish.Wait(TimeSpan.FromSeconds(5), Ct).ShouldBeTrue();
+
+                // No timeout of its own, so it cannot run out before the test releases it; Ct ends it on a timeout.
+                barrier.CanFinish.Wait(Ct);
             }
         };
-        var recorder = Task.Run(() => aggregator.Record(series, 1), Ct);
-        (await barrier.Running.WaitAsync(TimeSpan.FromSeconds(5), Ct)).ShouldBeTrue();
+        var recorder = Task.Factory.StartNew(() => aggregator.Record(series, 1), Ct, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+        IReadOnlyList<MetricPointSnapshot> first;
+        try
+        {
+            (await barrier.Running.WaitAsync(TimeSpan.FromSeconds(5), Ct)).ShouldBeTrue();
+            first = aggregator.Drain();
+        }
+        finally
+        {
+            barrier.CanFinish.Release();
+        }
 
-        var first = aggregator.Drain();
-        barrier.CanFinish.Release();
         (await recorder).ShouldBeTrue();
         var second = aggregator.Drain();
 
