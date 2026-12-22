@@ -370,7 +370,6 @@ internal sealed class ClusterTaskScheduler<TContext> : IDisposable
         var renewal = RenewWhileRunningAsync(entry, run, stopRenewing.Token);
 
         string? message = null;
-        var backlogRemains = true;
         Exception? failure = null;
         var ran = true;
         TimeSpan? runTime = null;
@@ -390,9 +389,7 @@ internal sealed class ClusterTaskScheduler<TContext> : IDisposable
 
             try
             {
-                var outcome = await _runner.RunForOutcomeAsync(entry.Info, run.Token, scheduledRun);
-                message = outcome.Message;
-                backlogRemains = outcome.BacklogRemains;
+                message = await _runner.RunAsync(entry.Info, run.Token, scheduledRun);
             }
             finally
             {
@@ -410,7 +407,7 @@ internal sealed class ClusterTaskScheduler<TContext> : IDisposable
             // server, becomes a run request the completion turns into one rerun, so the cluster runs the
             // task at most once per interval however many signals arrive. Its completion is then always
             // written, so a request from another server is not left behind the lease until the next tick.
-            var hold = ClusterTaskTimings.HoldAfterRun(entry.Info, _signalInterval, runTime.Value, signalStarted, message != null && backlogRemains);
+            var hold = ClusterTaskTimings.HoldAfterRun(entry.Info, _signalInterval, runTime.Value, signalStarted, message != null);
             if (hold > TimeSpan.Zero)
             {
                 held = true;
@@ -451,7 +448,7 @@ internal sealed class ClusterTaskScheduler<TContext> : IDisposable
             if (ran && !ct.IsCancellationRequested)
             {
                 var elapsed = runTime ?? Stopwatch.GetElapsedTime(started);
-                var claimable = await FinishAsync(entry, message, backlogRemains, failure, elapsed.TotalMilliseconds, held);
+                var claimable = await FinishAsync(entry, message, failure, elapsed.TotalMilliseconds, held);
 
                 // A run that outlasted half its interval may have been skipped by the passes it ran through
                 // (a running task is not claimed), so the loop has to look at it again.
@@ -490,7 +487,7 @@ internal sealed class ClusterTaskScheduler<TContext> : IDisposable
 
     // Returns whether the scheduling loop has to look at the task again: its completion moved the next
     // run, or left the task due at once.
-    private async Task<bool> FinishAsync(Entry entry, string? message, bool backlogRemains, Exception? failure, double durationMs, bool held)
+    private async Task<bool> FinishAsync(Entry entry, string? message, Exception? failure, double durationMs, bool held)
     {
         var now = _time.GetUtcNow();
         var status = failure == null ? "Completed" : "Failed";
@@ -499,8 +496,7 @@ internal sealed class ClusterTaskScheduler<TContext> : IDisposable
         bool record;
         lock (_gate)
         {
-            // A run that did work reruns at once unless it says it emptied what it drains (IReportsBacklog).
-            rerun = entry.RerunRequested || (message != null && backlogRemains && entry.RerunImmediately);
+            rerun = entry.RerunRequested || (message != null && entry.RerunImmediately);
 
             // A rerun a signal asked for is signal-started too, so it holds in turn while signals keep coming.
             entry.SignalStarted = entry.RerunRequested;

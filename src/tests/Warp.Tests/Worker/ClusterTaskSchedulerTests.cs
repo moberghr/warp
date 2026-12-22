@@ -170,38 +170,6 @@ public abstract class ClusterTaskSchedulerTestsBase : IAsyncLifetime
     }
 
     [TimedFact]
-    public async Task RunningTask_WorkThatEmptiedWhatItDrains_WaitsForTheNextTick()
-    {
-        // A drain that did work and emptied its table (IReportsBacklog false) is not rerun at once: under a steady
-        // trickle of new rows it ran back to back, folding a few rows a run.
-        var task = new DrainingTask(TimeSpan.FromSeconds(10), backlogRemains: false);
-        using var scheduler = await BuildAsync(task);
-        await RunOnceAsync(scheduler, DrainingTask.TaskName);
-
-        // Act: the pass right after it.
-        await RunOnceAsync(scheduler, DrainingTask.TaskName);
-
-        // Assert: the work is recorded, and the task was not claimed again before its next tick.
-        task.Runs.ShouldBe(1);
-        (await ReadAsync(DrainingTask.TaskName)).LastRunAt.ShouldNotBeNull();
-    }
-
-    [TimedFact]
-    public async Task RunningTask_WorkThatStoppedAtItsCap_RunsAgainAtOnce()
-    {
-        // More rows are known to wait (IReportsBacklog true), so the drain goes on without waiting out the interval.
-        var task = new DrainingTask(TimeSpan.FromSeconds(10), backlogRemains: true);
-        using var scheduler = await BuildAsync(task);
-        await RunOnceAsync(scheduler, DrainingTask.TaskName);
-
-        // Act
-        await RunOnceAsync(scheduler, DrainingTask.TaskName);
-
-        // Assert
-        task.Runs.ShouldBe(2);
-    }
-
-    [TimedFact]
     public async Task PassAsync_SignalOnAnotherServerAfterAnIdleScheduledRun_RunsTheTaskThereAtOnce()
     {
         // Two servers, signals in-process only. The first wins the tick and finds nothing; a job then
@@ -793,30 +761,6 @@ public abstract class ClusterTaskSchedulerTestsBase : IAsyncLifetime
             Interlocked.Increment(ref _runs);
 
             return Task.FromResult<string?>(null);
-        }
-    }
-
-    private sealed class DrainingTask(TimeSpan interval, bool backlogRemains) : IServerTask, IReportsBacklog
-    {
-        public const string TaskName = "draining";
-
-        private int _runs;
-
-        public int Runs => Volatile.Read(ref _runs);
-
-        public string Name => TaskName;
-
-        public string? LockKey => ClusterTaskSchedulerTestsBase.TaskLockKey;
-
-        public TimeSpan? DefaultInterval => interval;
-
-        public bool BacklogRemains => backlogRemains;
-
-        public Task<string?> ExecuteAsync(CancellationToken ct)
-        {
-            Interlocked.Increment(ref _runs);
-
-            return Task.FromResult<string?>("drained");
         }
     }
 

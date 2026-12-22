@@ -51,11 +51,10 @@ public abstract class AggregatorDrainBoundTestsBase : IAsyncLifetime
     {
         await SeedCountersAsync(Seeded);
 
-        var aggregator = TestTasks.CreateCounterAggregator(_fixture.CreateContext());
-        var drained = await aggregator.AggregateCountersAsync(Ct);
+        var drained = await TestTasks.CreateCounterAggregator(_fixture.CreateContext())
+            .AggregateCountersAsync(Ct);
 
         drained.ShouldBe(OneTickCapacity, "one tick must stop at the cap, not drain the whole backlog");
-        aggregator.BacklogRemains.ShouldBeTrue("the host reruns a capped tick at once");
 
         var remaining = await _fixture.CreateContext().Set<Counter>().CountAsync(Ct);
         remaining.ShouldBe(Seeded - OneTickCapacity);
@@ -80,11 +79,11 @@ public abstract class AggregatorDrainBoundTestsBase : IAsyncLifetime
     }
 
     /// <summary>
-    /// A tick that read a short batch emptied the table: it reports no backlog, so the host does not rerun it at once
-    /// (a steady trickle of new counters had it running back to back), and it deletes the batch in one statement.
+    /// A batch is deleted by one statement with its ids as one parameter: removed through the change tracker, every
+    /// counter row was a DELETE of its own.
     /// </summary>
     [TimedFact]
-    public async Task AggregateCounters_FewerRowsThanABatch_ReportsNoBacklogAndDeletesThemInOneStatement()
+    public async Task AggregateCounters_ABatch_IsDeletedByOneStatement()
     {
         await SeedCountersAsync(3);
         var deletes = new DeleteStatementCounter();
@@ -95,7 +94,6 @@ public abstract class AggregatorDrainBoundTestsBase : IAsyncLifetime
         var drained = await aggregator.AggregateCountersAsync(Ct);
 
         drained.ShouldBe(3);
-        aggregator.BacklogRemains.ShouldBeFalse();
         deletes.Count.ShouldBe(1);
         (await _fixture.CreateContext().Set<Counter>().CountAsync(Ct)).ShouldBe(0);
     }

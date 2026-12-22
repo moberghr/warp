@@ -22,7 +22,7 @@ namespace Warp.Worker.Services;
 /// regressions. Drain-and-delete is exactly-once by construction (no cursor). A regression fires
 /// <see cref="IssueRegressedEvent"/> from <see cref="OnCommittedAsync"/> so it's dispatched post-commit (§8.25).
 /// </summary>
-internal sealed class ErrorGroupAggregator<TContext> : IServerTask, IReportsBacklog
+internal sealed class ErrorGroupAggregator<TContext> : IServerTask
     where TContext : DbContext
 {
     private const int DrainBatchSize = 1000;
@@ -48,7 +48,6 @@ internal sealed class ErrorGroupAggregator<TContext> : IServerTask, IReportsBack
     private readonly ILogger<ErrorGroupAggregator<TContext>> _logger;
     private readonly List<IssueRegressedEvent> _pendingRegressions = [];
     private readonly HashSet<(ErrorSource Source, FoldReason Reason)> _cardinalityCappedWarned = [];
-    private bool _backlogRemains;
 
     public ErrorGroupAggregator(
         IWarpServerContext serverContext,
@@ -73,11 +72,8 @@ internal sealed class ErrorGroupAggregator<TContext> : IServerTask, IReportsBack
     public TimeSpan? DefaultInterval => _configuration.ErrorGroupingInterval;
 
     // With MaxBatchesPerTick bounding one tick, a backlog has to drain across consecutive ticks
-    // rather than waiting a whole ErrorGroupingInterval between slices. Only a tick that stopped at the cap reruns
-    // (BacklogRemains): one that emptied the inbox waits for its next due time even though it did work.
+    // rather than waiting a whole ErrorGroupingInterval between slices.
     public bool RerunImmediately => true;
-
-    public bool BacklogRemains => _backlogRemains;
 
     // Re-ticking means this runs far more often than its interval, and every logged run costs a
     // ServerTask UPDATE plus a ServerLog INSERT. ExpirationCleanup sizes ServerLog retention as
@@ -129,8 +125,6 @@ internal sealed class ErrorGroupAggregator<TContext> : IServerTask, IReportsBack
 
             if (batch.Count == 0)
             {
-                _backlogRemains = false;
-
                 break;
             }
 
@@ -145,14 +139,6 @@ internal sealed class ErrorGroupAggregator<TContext> : IServerTask, IReportsBack
                 .ExecuteDeleteAsync(ct);
 
             total += batch.Count;
-
-            // A short batch read the whole inbox: rows written since then are the next tick's. Reading again folded
-            // the few rows a steady stream of failures had added meanwhile, batch after batch up to the cap.
-            _backlogRemains = batch.Count == DrainBatchSize;
-            if (!_backlogRemains)
-            {
-                break;
-            }
         }
 
         return total > 0 ? $"Grouped {total} error occurrence(s)" : null;

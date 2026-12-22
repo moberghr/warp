@@ -63,11 +63,7 @@ internal sealed class ServerTaskRunner<TContext>
     /// (<see cref="IScheduledRunAware"/>) that its schedule, not a signal, started the run. Exceptions from the
     /// task propagate, and the hook is then not called.
     /// </summary>
-    public async Task<string?> RunAsync(ServerTaskInfo info, CancellationToken ct, bool scheduledRun = false) =>
-        (await RunForOutcomeAsync(info, ct, scheduledRun)).Message;
-
-    // The backlog answer travels beside the message, not in IServerTask (public), so the contract stays as it is.
-    public async Task<ServerTaskOutcome> RunForOutcomeAsync(ServerTaskInfo info, CancellationToken ct, bool scheduledRun = false)
+    public async Task<string?> RunAsync(ServerTaskInfo info, CancellationToken ct, bool scheduledRun = false)
     {
         await using var scope = _scopes.CreateAsyncScope();
         var task = scope.ServiceProvider
@@ -83,7 +79,7 @@ internal sealed class ServerTaskRunner<TContext>
             var message = await task.ExecuteAsync(ct);
             await task.OnCommittedAsync(ct);
 
-            return new ServerTaskOutcome(message, BacklogRemains(task));
+            return message;
         }
 
         // One transaction: every statement of a pass commits together.
@@ -97,11 +93,6 @@ internal sealed class ServerTaskRunner<TContext>
 
         await task.OnCommittedAsync(ct);
 
-        return new ServerTaskOutcome(result, BacklogRemains(task));
+        return result;
     }
-
-    // A task that does not say keeps the old rule: rerun after any run that returned a message.
-    private static bool BacklogRemains(IServerTask task) => task is not IReportsBacklog backlog || backlog.BacklogRemains;
 }
-
-internal sealed record ServerTaskOutcome(string? Message, bool BacklogRemains);
