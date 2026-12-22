@@ -83,6 +83,17 @@ public sealed class DatabaseRestartScenario(bool longer) : IScenario
         // most the outage plus two renewal intervals apart.
         var claimKept = !longer && outage + (SuiteTimings.CancellationCheckInterval * 2) < SuiteTimings.InvisibilityTimeout;
         trial.Measure("pinned must keep their claim", claimKept ? "yes" : "no");
+
+        // The short trial asks whether running jobs keep their claim: an outage too long to tell is not that question,
+        // so the fault missed. The long one asks about an outage past the keep-alive timeout, which must have passed.
+        var landed = longer ? outage >= SuiteTimings.InvisibilityTimeout : claimKept;
+        if (!landed)
+        {
+            trial.Note(longer
+                ? $"the outage ({outage.TotalSeconds:F1} s) did not pass the keep-alive timeout: the fault missed"
+                : $"the outage ({outage.TotalSeconds:F1} s) was too long to prove the claims were kept: the fault missed");
+        }
+
         var expected = pinned
             .Select(x => claimKept
                 ? new ExpectedJob(x, State.Completed, JobExposure.Faulted, ExactRequeues: 0, ExactAttempts: 1)
@@ -95,6 +106,7 @@ public sealed class DatabaseRestartScenario(bool longer) : IScenario
             new TrialRules(Control: false, RecoveryExpected: true, ExplainedOverlapAllowed: longer),
             stuck,
             await trial.LastTerminalAsync(pinned) - upAt,
+            landed,
             AfterStop: () => Task.FromResult<IReadOnlyList<LedgerViolation>>(findings));
     }
 
