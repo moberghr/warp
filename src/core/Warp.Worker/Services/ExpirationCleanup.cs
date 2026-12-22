@@ -204,6 +204,10 @@ internal sealed class ExpirationCleanup<TContext> : IServerTask
         // move back walked the held rows behind it again), they are merged into the next batch, oldest first.
         var leftBehind = new List<ExpirableJob>();
 
+        // Set once a read from the cursor comes back short: the range past it holds nothing more this run may take, and
+        // reading it again would walk its held rows again for nothing.
+        var exhausted = false;
+
         // Capped per run like the age pass (MaxJobBatchesPerRun); the host reruns the task while the excess remains.
         while (totalDeleted < excess && batches < MaxJobBatchesPerRun)
         {
@@ -221,12 +225,14 @@ internal sealed class ExpirationCleanup<TContext> : IServerTask
             var carried = Math.Min(leftBehind.Count, count);
             var batch = leftBehind.GetRange(0, carried);
             leftBehind.RemoveRange(0, carried);
-            if (carried < count)
+            if (carried < count && !exhausted)
             {
-                var read = await OldestExpirableJobsQuery(_context, count - carried, after)
+                var asked = count - carried;
+                var read = await OldestExpirableJobsQuery(_context, asked, after)
                     .ToListAsync(ct);
                 batch.AddRange(read);
                 after = read.Count > 0 ? read[^1].ExpireAt : after;
+                exhausted = read.Count < asked;
             }
 
             if (batch.Count == 0)
@@ -259,10 +265,16 @@ internal sealed class ExpirationCleanup<TContext> : IServerTask
                 .ToList();
             if (parentIds.Count > 0)
             {
+                // Once the range is exhausted no read will find a parent past the cursor either, so it is kept too.
                 var cursor = after;
-                leftBehind.AddRange(await ExpirableQuery(_context)
-                    .Where(x => parentIds.Contains(x.Id))
-                    .Where(x => x.ExpireAt < cursor)
+                var parents = ExpirableQuery(_context)
+                    .Where(x => parentIds.Contains(x.Id));
+                if (!exhausted)
+                {
+                    parents = parents.Where(x => x.ExpireAt < cursor);
+                }
+
+                leftBehind.AddRange(await parents
                     .Select(x => new ExpirableJob(x.Id, x.ExpireAt!.Value, x.ParentJobId))
                     .ToListAsync(ct));
             }

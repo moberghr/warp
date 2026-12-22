@@ -399,20 +399,69 @@ public abstract class RetentionAwaitingParentTestsBase : IAsyncLifetime
         // One row a batch, four over a limit of two. The leaf goes first; each batch above it then becomes a leaf behind
         // the cursor and fills the next batch on its own, so the candidates are read once, not once per batch (each read
         // from the cursor would walk the running batch's held children again).
-        var counter = new CandidateReadCounter();
-        var options = (DbContextOptions<TestContext>)_fixture.CreateContext().GetService<IDbContextOptions>();
-        await using var counted = new TestContext(new DbContextOptionsBuilder<TestContext>(options).AddInterceptors(counter).Options);
-        var deleted = await Warp.Tests.Helpers.TestTasks.CreateExpirationCleanup(counted, TimeProvider.System)
-            .RunCountBasedCleanupAsync(maxCount: 2, batchSize: 1, CancellationToken.None);
+        var (deleted, reads) = await RunCountedTrimAsync(maxCount: 2, batchSize: 1);
 
         deleted.ShouldBe(4);
-        counter.Count.ShouldBe(1, "the cached parents fill each later batch, so the query from the cursor is not sent again");
+        reads.ShouldBe(1, "the cached parents fill each later batch, so the query from the cursor is not sent again");
         var remaining = await _fixture.CreateContext().Set<Job>()
             .Where(x => x.Id != runningId)
             .Where(x => x.ParentJobId != runningId)
             .Select(x => x.Id)
             .ToListAsync(ct);
         remaining.ShouldBe(newer.Select(x => x.Id), ignoreOrder: true, "the chain goes before the newer jobs");
+    }
+
+    [TimedFact]
+    public async Task RunCountBasedCleanup_ReadComesBackShortAndAChainFollows_DoesNotReadAgain()
+    {
+        var ct = Xunit.TestContext.Current.CancellationToken;
+        var ctx = _fixture.CreateContext();
+        var outer = FinishedBatch(1);
+        var middle = FinishedBatch(2);
+        middle.ParentJobId = outer.Id;
+        var inner = FinishedBatch(3);
+        inner.ParentJobId = middle.Id;
+        var leaf = Child(inner.Id, State.Completed, 5);
+        var runningId = Guid.NewGuid();
+        ctx.Set<Job>().AddRange(outer, middle, inner, leaf, Parent(runningId, JobKind.Batch, 3));
+        ctx.Set<Job>().AddRange(Child(runningId, State.Completed, 6), Child(runningId, State.Completed, 7), Child(runningId, State.Processing, null));
+        await ctx.SaveChangesAsync(ct);
+
+        // Two rows a batch, none allowed. The first read finds only the leaf (short: the rest past it is held); each
+        // batch after it carries one freed parent, and a read from the cursor would walk the held children again.
+        var (deleted, reads) = await RunCountedTrimAsync(maxCount: 0, batchSize: 2);
+
+        deleted.ShouldBe(4);
+        reads.ShouldBe(1, "once a read comes back short, the run does not read the same range again");
+        var remaining = await _fixture.CreateContext().Set<Job>()
+            .Where(x => x.Id != runningId)
+            .Where(x => x.ParentJobId != runningId)
+            .CountAsync(ct);
+        remaining.ShouldBe(0);
+    }
+
+    [TimedFact]
+    public async Task RunCountBasedCleanup_ParentPastTheCursorFreedAfterAShortRead_TakesItInTheSameRun()
+    {
+        var ct = Xunit.TestContext.Current.CancellationToken;
+        var ctx = _fixture.CreateContext();
+        var batch = FinishedBatch(9);
+        var child = Child(batch.Id, State.Completed, 5);
+        var runningId = Guid.NewGuid();
+        ctx.Set<Job>().AddRange(batch, child, Parent(runningId, JobKind.Batch, 2));
+        ctx.Set<Job>().AddRange(Child(runningId, State.Completed, 6), Child(runningId, State.Processing, null));
+        await ctx.SaveChangesAsync(ct);
+
+        // The batch expires after its child, so after the short first read it lies past the cursor; no read is sent
+        // again, so it must be carried like a parent behind the cursor.
+        var (deleted, reads) = await RunCountedTrimAsync(maxCount: 0, batchSize: 2);
+
+        deleted.ShouldBe(2);
+        reads.ShouldBe(1);
+        var gone = await _fixture.CreateContext().Set<Job>()
+            .Where(x => x.Id == batch.Id || x.Id == child.Id)
+            .AnyAsync(ct);
+        gone.ShouldBeFalse();
     }
 
     [TimedFact]
@@ -580,6 +629,17 @@ public abstract class RetentionAwaitingParentTestsBase : IAsyncLifetime
             .RunOrchestrationCoreAsync(CancellationToken.None);
         await Warp.Tests.Helpers.TestTasks.CreateOrchestrator(_fixture.CreateContext(), TimeProvider.System, TimeSpan.FromDays(1))
             .RunOrchestrationCoreAsync(CancellationToken.None);
+    }
+
+    private async Task<(int Deleted, int Reads)> RunCountedTrimAsync(int maxCount, int batchSize)
+    {
+        var counter = new CandidateReadCounter();
+        var options = (DbContextOptions<TestContext>)_fixture.CreateContext().GetService<IDbContextOptions>();
+        await using var counted = new TestContext(new DbContextOptionsBuilder<TestContext>(options).AddInterceptors(counter).Options);
+        var deleted = await Warp.Tests.Helpers.TestTasks.CreateExpirationCleanup(counted, TimeProvider.System)
+            .RunCountBasedCleanupAsync(maxCount, batchSize, CancellationToken.None);
+
+        return (deleted, counter.Count);
     }
 
     // Counts the trim's candidate reads: its one statement ordered by the expiry (the count, the parent read and the
