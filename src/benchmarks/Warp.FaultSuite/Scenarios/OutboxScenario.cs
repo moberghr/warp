@@ -93,7 +93,7 @@ public sealed class OutboxScenario : IScenario
             stuck,
             null,
             heldLanded && doubtLanded,
-            AfterStop: () => ExistsIffCommittedAsync(trial, journal));
+            AfterStop: () => ExistsIffCommittedAsync(trial, journal, heldLanded ? held.OrderId : null));
     }
 
     private static WorkerExtras Application(int transactions) =>
@@ -129,8 +129,9 @@ public sealed class OutboxScenario : IScenario
         ];
 
     // Exists iff committed: an order and its job are there together or not at all; the writer's view agrees where it
-    // has one (committed: there; rolled back: not); a job whose transaction did not commit never ran.
-    private static async Task<IReadOnlyList<LedgerViolation>> ExistsIffCommittedAsync(Trial trial, OutboxJournal journal)
+    // has one (committed: there; rolled back: not); a job whose transaction did not commit never ran. The transaction
+    // killed between its save and its commit never committed, though its writer recorded no outcome: neither row exists.
+    private static async Task<IReadOnlyList<LedgerViolation>> ExistsIffCommittedAsync(Trial trial, OutboxJournal journal, Guid? killedBeforeCommit)
     {
         var entries = await journal.ReadAsync();
         var orders = await OrdersAsync(trial, [.. entries.Select(x => x.OrderId)]);
@@ -157,6 +158,11 @@ public sealed class OutboxScenario : IScenario
             if (entry.Outcome == OutboxJournal.Committed && !order)
             {
                 violations.Add(new LedgerViolation("L1", entry.JobId, "outbox: the writer saw its commit succeed, but the order is absent"));
+            }
+
+            if (entry.OrderId == killedBeforeCommit && (order || job))
+            {
+                violations.Add(new LedgerViolation("L1", entry.JobId, "outbox: the writer was killed before its commit, but its rows exist"));
             }
 
             if (entry.Outcome == OutboxJournal.RolledBack && (order || job))
