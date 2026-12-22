@@ -19,6 +19,7 @@ public static class LedgerEventTypes
 {
     public const string Processing = "Processing";
     public const string Enqueued = "Enqueued";
+    public const string Scheduled = "Scheduled";
     public const string Requeued = "Requeued";
     public const string Completed = "Completed";
     public const string Failed = "Failed";

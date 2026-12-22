@@ -107,7 +107,7 @@ public sealed class LimitHolderScenario(HolderLimit limit, HolderFault fault) : 
 
         return new ScenarioRun(
             expected,
-            new TrialRules(Control: false, RecoveryExpected: true, ExplainedOverlapAllowed: fault != HolderFault.Kill),
+            new TrialRules(Control: false, RecoveryExpected: true, ExplainedOverlapAllowed: fault != HolderFault.Kill, PolicyRequeuesAllowed: true),
             stuck,
             await trial.LastTerminalAsync(held) - faultAt,
             AfterStop: () => CheckAsync(trial, held));

@@ -219,6 +219,27 @@ public abstract class LedgerCheckTestsBase : IAsyncLifetime
     }
 
     [TimedFact]
+    public async Task CheckAsync_RateLimitRescheduleInATrialThatAllowsPolicyRequeues_Passes()
+    {
+        await StageAsync(RescheduledStage());
+        var input = GoodInput() with { Rules = GoodInput().Rules with { PolicyRequeuesAllowed = true } };
+
+        var result = await LedgerCheck.CheckAsync(_fixture.CreateContext(), input);
+
+        result.Violations.ShouldBeEmpty();
+    }
+
+    [TimedFact]
+    public async Task CheckAsync_RateLimitRescheduleInATrialThatDoesNotAllowPolicyRequeues_FailsL13()
+    {
+        await StageAsync(RescheduledStage());
+
+        var result = await LedgerCheck.CheckAsync(_fixture.CreateContext(), GoodInput());
+
+        Codes(result).ShouldBe(["L13"]);
+    }
+
+    [TimedFact]
     public async Task CheckAsync_AttemptCountOtherThanTheScenarioExpects_FailsL10()
     {
         await StageAsync(GoodStage());
@@ -433,6 +454,19 @@ public abstract class LedgerCheckTestsBase : IAsyncLifetime
         stage.Statistics.Add(new Statistic { Key = LedgerStatKeys.Succeeded, Value = 1 });
         stage.Counters.Add(new Counter { Key = LedgerStatKeys.Requeued, Value = 1 });
         stage.Statistics.Add(new Statistic { Key = LedgerStatKeys.RequeuedRecovery, Value = 1 });
+
+        return stage;
+    }
+
+    // The recovered claim of the faulted job meets a Wait-mode rate limit: its worker reschedules it before the handler
+    // (a Processing and a Scheduled row, one more requeue counted), and a later claim runs it.
+    private Stage RescheduledStage()
+    {
+        var stage = GoodStage();
+        var limited = Guid.NewGuid();
+        stage.Logs.Add(Log(_faulted, LedgerEventTypes.Processing, 22, limited));
+        stage.Logs.Add(Log(_faulted, LedgerEventTypes.Scheduled, 22, limited));
+        stage.Counters.Add(new Counter { Key = LedgerStatKeys.Requeued, Value = 1 });
 
         return stage;
     }
