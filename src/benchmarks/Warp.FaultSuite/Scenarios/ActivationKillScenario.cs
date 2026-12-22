@@ -123,6 +123,7 @@ public sealed class ActivationKillScenario : IScenario
         var takeover = firstAfter - kill.KilledAt;
         trial.Measure("takeover", takeover);
 
-        return (after > 0 && before == 0, takeover);
+        // Landed only when every row being written at the kill was written again after it and none had committed before.
+        return (writing.Length > 0 && after == writing.Length && before == 0, takeover);
     }
 }
