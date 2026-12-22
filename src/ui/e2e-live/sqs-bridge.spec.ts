@@ -343,31 +343,41 @@ test.describe.serial('SQS bridge — live Aspire stack with Floci', () => {
     await completedJobs(request, seeded.reference, ['StockLevelChanged']);
   });
 
-  test('an unmappable message becomes a bridge issue and no job', async ({ request, page }) => {
+  test('an unmappable message adds an occurrence to its queue\'s bridge issue and creates no job', async ({ request, page }) => {
     const before = await stats(request, SUPPLIER);
-    const issueCount = async (): Promise<number> => {
+    // One issue per queue for every unknown type (the type name a sender chose is not part of its identity): the
+    // queue's address is the culprit, and the name is in each occurrence's message, so in the latest sample.
+    interface IssueSummary { fingerprint: string; source: number; exceptionType: string; culprit: string; count: number }
+    const queueIssue = async (): Promise<IssueSummary | undefined> => {
       const response = await request.get(`${PREFIX}/issues`);
       expect(response.ok()).toBeTruthy();
-      const body = (await response.json()) as { items: { source: number; culprit: string; count: number }[] };
-      return body.items.find((x) => x.source === 5 && x.culprit.endsWith(`/${SUPPLIER} · StockRecount`))?.count ?? 0;
+      const body = (await response.json()) as { items: IssueSummary[] };
+      return body.items.find((x) => x.source === 5 && x.exceptionType === 'UnmappableMessage' && x.culprit.endsWith(`/${SUPPLIER}`));
     };
-    const issuesBefore = await issueCount();
+    const countBefore = (await queueIssue())?.count ?? 0;
 
-    const seeded = await seed<{ reference: string }>(request, '/seed/bridge/unmappable');
+    const seeded = await seed<{ reference: string; typeName: string }>(request, '/seed/bridge/unmappable');
 
     await expect.poll(async () => (await stats(request, SUPPLIER)).unmapped - before.unmapped).toBeGreaterThanOrEqual(1);
 
-    // The issue is folded from its occurrence by the ErrorGroupAggregator server task, on its own cadence.
-    await expect.poll(issueCount).toBeGreaterThan(issuesBefore);
+    // The occurrence is folded into the issue by the ErrorGroupAggregator server task, on its own cadence.
+    await expect.poll(async () => (await queueIssue())?.count ?? 0).toBeGreaterThan(countBefore);
 
     expect(await jobsFor(request, seeded.reference), 'no job for an unmappable message').toEqual([]);
     expect((await stats(request, SUPPLIER)).received - before.received, 'nothing received into Warp').toBe(0);
 
+    const issue = (await queueIssue())!;
+    const detail = await request.get(`${PREFIX}/issues/${encodeURIComponent(issue.fingerprint)}`);
+    expect(detail.ok()).toBeTruthy();
+    expect(((await detail.json()) as { lastSample: string | null }).lastSample).toContain(`unknown type '${seeded.typeName}'`);
+
     await page.goto('/warp/issues');
     await page.getByRole('button', { name: 'Bridge', exact: true }).click();
-    const row = page.locator('tr', { hasText: 'StockRecount' });
+    const row = page.locator('tr', { hasText: 'UnmappableMessage' }).filter({ hasText: `/${SUPPLIER}` });
     await expect(row).toContainText('unknown type');
     await expect(row.getByText('bridge', { exact: true })).toBeVisible();
+    await row.getByRole('link').first().click();
+    await expect(page.getByText(`unknown type '${seeded.typeName}'`).first()).toBeVisible();
   });
 
   test('the queue page shows throughput, wait in the queue, the wait for a worker and the backlog', async ({ request, page }) => {
