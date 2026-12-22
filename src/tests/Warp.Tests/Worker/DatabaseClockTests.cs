@@ -146,6 +146,9 @@ public class DatabaseClockTests
         [
             "WarpWorker`1", "WarpWorkerService`1", "WarpDispatcher`1", "WarpDispatcherWorker`1", "RunningJobMonitor", "CompletionFlusher`1",
             "CompletionBatch", "BackgroundServiceLogCollector", "PerServerTaskLoop`1", "ClusterTaskScheduler`1",
+
+            // Built by CompletionBatch and the single worker from their own clock; reads only its monotonic timestamps.
+            "StopTime",
         ];
 
         // Act

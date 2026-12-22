@@ -48,6 +48,18 @@ internal static class FinalizingWriteRetry
         return false;
     }
 
+    // When a writer learned that its host is stopping (the first Mark), and how long ago that was: on the monotonic clock,
+    // never the database clock, which a correction can step back and so stretch StopBudget by as much. Shared by both
+    // worker modes (rule 8.33 lockstep).
+    internal sealed class StopTime(TimeProvider clock)
+    {
+        private long _since;
+
+        public TimeSpan? Elapsed => Interlocked.Read(ref _since) is var since and not 0 ? clock.GetElapsedTime(since) : null;
+
+        public void Mark() => Interlocked.CompareExchange(ref _since, clock.GetTimestamp(), 0);
+    }
+
     // 50, 100, 200 ms ... doubling, never more than MaxDelay.
     public static TimeSpan Backoff(int attempt)
     {
@@ -62,8 +74,10 @@ internal static class FinalizingWriteRetry
     public static DateTime RetryUntil(DateTime? lastKeepAlive, TimeSpan invisibilityTimeout) =>
         lastKeepAlive is { } keepAlive ? keepAlive + (invisibilityTimeout / 2) : DateTime.MinValue;
 
-    // Whether a write that failed transiently after `retries` retries is tried again at `now`. `stoppedAt` is when its
-    // worker first saw the host stopping, if it has.
-    public static bool ShouldRetry(int retries, DateTime now, DateTime retryUntil, DateTime? stoppedAt) =>
-        retries < MinRetries || (now < retryUntil && (stoppedAt is not { } stopped || now < stopped + StopBudget));
+    // Whether a write that failed transiently after `retries` retries is tried again at `now` (the database clock, as the
+    // lease it is compared with). `sinceStop` is how long ago its worker first saw the host stopping, if it has, measured
+    // on the monotonic clock (TimeProvider.GetElapsedTime): the database clock can be stepped back by a correction, which
+    // would stretch the budget by as much.
+    public static bool ShouldRetry(int retries, DateTime now, DateTime retryUntil, TimeSpan? sinceStop) =>
+        retries < MinRetries || (now < retryUntil && (sinceStop is not { } stopped || stopped < StopBudget));
 }

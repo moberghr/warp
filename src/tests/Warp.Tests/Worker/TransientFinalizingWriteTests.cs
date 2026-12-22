@@ -102,6 +102,9 @@ public abstract class TransientFinalizingWriteTestsBase : IntegrationTestBase
         events.ShouldNotContain("Completed");
         events.ShouldNotContain("Failed");
         (await CountedAsync(ctx, "stats:failed")).ShouldBe(0);
+
+        // Written when the host stopped: the next job's completion only, nothing for the stuck job's unwritten ending.
+        (await CountedAsync(ctx, "stats:succeeded")).ShouldBe(1);
     }
 
     // The write fails once and goes through at the retry: one handler run, so one execution on the meters, not one

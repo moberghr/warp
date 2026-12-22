@@ -80,13 +80,29 @@ public sealed class FinalizingWriteRetryTests
     [TimedFact]
     public void ShouldRetry_HostStopping_RetriesNoLongerThanTheStopBudgetPastThreeRetries()
     {
-        var stopped = new DateTime(2026, 12, 22, 10, 0, 0, DateTimeKind.Utc);
-        var until = stopped.AddHours(1);
-        var budgetEnds = stopped + FinalizingWriteRetry.StopBudget;
+        var now = new DateTime(2026, 12, 22, 10, 0, 0, DateTimeKind.Utc);
+        var until = now.AddHours(1);
+        var budget = FinalizingWriteRetry.StopBudget;
 
-        FinalizingWriteRetry.ShouldRetry(10, budgetEnds.AddTicks(-1), until, stopped).ShouldBeTrue();
-        FinalizingWriteRetry.ShouldRetry(10, budgetEnds, until, stopped).ShouldBeFalse();
-        FinalizingWriteRetry.ShouldRetry(2, budgetEnds.AddHours(2), until, stopped).ShouldBeTrue("the first three retries are always made");
+        FinalizingWriteRetry.ShouldRetry(10, now, until, budget - TimeSpan.FromTicks(1)).ShouldBeTrue();
+        FinalizingWriteRetry.ShouldRetry(10, now, until, budget).ShouldBeFalse();
+        FinalizingWriteRetry.ShouldRetry(2, now, until, budget + TimeSpan.FromHours(2)).ShouldBeTrue("the first three retries are always made");
+    }
+
+    [TimedFact]
+    public void StopTime_TheDatabaseClockIsCorrectedBackAfterTheStop_MeasuresTheTimeThatPassed()
+    {
+        // Both worker modes measure their stop budget with it. UTC goes back an hour, two seconds pass.
+        var clock = new BackoffClock(new DateTimeOffset(2026, 12, 22, 10, 0, 0, TimeSpan.Zero));
+        var stop = new FinalizingWriteRetry.StopTime(clock);
+        stop.Elapsed.ShouldBeNull();
+
+        stop.Mark();
+        clock.StepBack(TimeSpan.FromHours(1));
+        using var delay = clock.CreateTimer(_ => { }, null, TimeSpan.FromSeconds(2), Timeout.InfiniteTimeSpan);
+        stop.Mark();
+
+        stop.Elapsed.ShouldBe(TimeSpan.FromSeconds(2), "the first Mark counts, on the monotonic clock");
     }
 
     private sealed class ConnectionFailures : IDatabaseExceptionClassifier

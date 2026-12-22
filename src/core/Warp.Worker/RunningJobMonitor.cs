@@ -546,22 +546,10 @@ internal sealed class RunningJobMonitor
             ? new DateTime(ticks, DateTimeKind.Utc)
             : null;
 
-        // Written by the monitor's loop, read by the worker when it lets go: only ever moves forward.
-        public void KeepAliveRenewed(DateTime renewedAt)
-        {
-            var ticks = renewedAt.Ticks;
-            var seen = Interlocked.Read(ref _lastKeepAlive);
-            while (ticks > seen)
-            {
-                var was = Interlocked.CompareExchange(ref _lastKeepAlive, ticks, seen);
-                if (was == seen)
-                {
-                    return;
-                }
-
-                seen = was;
-            }
-        }
+        // Written by the monitor's loop, one renewal after another, and read by the worker when it lets go: the latest
+        // renewal the database accepted, which is what the row holds, also when a correction of the database clock made it
+        // earlier than the one before. Never the largest: that one could outlast the row's lease.
+        public void KeepAliveRenewed(DateTime renewedAt) => Interlocked.Exchange(ref _lastKeepAlive, renewedAt.Ticks);
 
         public bool IsReleased
         {

@@ -499,7 +499,7 @@ internal sealed class WarpWorkerService<TContext> : IWarpWorkerService
     {
         var ending = AttemptEnding.Of(job, CancellationModeOf(workerContext, job).OriginalValue);
         var attempt = 0;
-        DateTime? stoppedAt = null;
+        FinalizingWriteRetry.StopTime? stopTime = null;
         while (true)
         {
             try
@@ -512,8 +512,12 @@ internal sealed class WarpWorkerService<TContext> : IWarpWorkerService
             catch (Exception ex) when (FinalizingWriteRetry.IsTransient(_exceptionClassifier, ex))
             {
                 var now = _timeProvider.GetUtcNow().UtcDateTime;
-                stoppedAt ??= bound.Stopping.IsCancellationRequested ? now : null;
-                if (!FinalizingWriteRetry.ShouldRetry(attempt, now, bound.RetryUntil, stoppedAt))
+                if (bound.Stopping.IsCancellationRequested)
+                {
+                    (stopTime ??= new FinalizingWriteRetry.StopTime(_timeProvider)).Mark();
+                }
+
+                if (!FinalizingWriteRetry.ShouldRetry(attempt, now, bound.RetryUntil, stopTime?.Elapsed))
                 {
                     ClearStaged();
                     _logger.LogError(

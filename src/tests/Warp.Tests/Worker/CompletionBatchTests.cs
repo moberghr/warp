@@ -15,6 +15,7 @@ using Warp.Core.Notifications;
 using Warp.Core.Services;
 using Warp.Tests.Fixtures;
 using Warp.Tests.Helpers;
+using Warp.Tests.Observability;
 using Warp.Worker;
 
 namespace Warp.Tests.Worker;
@@ -1253,6 +1254,83 @@ public abstract class CompletionBatchTestsBase : IAsyncLifetime
     }
 
     [TimedFact]
+    public async Task FlushAsync_HostStoppingWhileTheDatabaseClockStepsBack_StillStopsAfterTheStopBudget()
+    {
+        // Arrange: as above, but the database clock is corrected back by an hour after the three retries. The stop
+        // budget is the time that passed since the stop, which the correction does not change: still 8 statements.
+        var clock = new BackoffClock(_time.GetUtcNow());
+        var statements = 0;
+        Task<IReadOnlyCollection<Guid>> Unreachable(DbContext context, IReadOnlyList<Job> jobs, IReadOnlyList<JobRunOwner> owners, IReadOnlyList<JobLog> logs, CancellationToken ct)
+        {
+            if (Interlocked.Increment(ref statements) == 5)
+            {
+                clock.StepBack(TimeSpan.FromHours(1));
+            }
+
+            throw new TransientDbException();
+        }
+
+        var batch = new CompletionBatch(CreateScopeFactory(), clock, NullLogger.Instance, NoDeadlocks, batchSize: 10, flushInterval: TimeSpan.FromSeconds(10), _counterBuffer, Unreachable);
+        var job = await InsertProcessingJob();
+        batch.Add(MakeEntry(job) with { RetryUntil = clock.GetUtcNow().UtcDateTime.AddHours(3) });
+        batch.Stopping();
+
+        // Act
+        await batch.FlushAsync();
+
+        // Assert
+        statements.ShouldBe(8);
+    }
+
+    [TimedFact]
+    public async Task FlushAsync_ABareTimeoutPastTheLeaseOnTheFirstStatement_StillWritesTheNextStatement()
+    {
+        // Arrange: one buffer of 1 makes 4 jobs per statement, so 5 jobs are two statements. The first one's jobs meet a
+        // timeout that is not a DbException (transient, IsUnreachableByDefault) on every try, and their leases give no
+        // time past the three retries.
+        var stuck = new HashSet<Guid>();
+        Task<IReadOnlyCollection<Guid>> TimesOutForTheFirstFour(DbContext context, IReadOnlyList<Job> jobs, IReadOnlyList<JobRunOwner> owners, IReadOnlyList<JobLog> logs, CancellationToken ct) =>
+            jobs.Any(x => stuck.Contains(x.Id))
+                ? throw new TimeoutException("Injected: the server did not answer")
+                : CompleteJobs(context, jobs, owners, logs, ct);
+        var logs = new CapturingLoggerProvider();
+        var batch = new CompletionBatch(CreateScopeFactory(), new BackoffClock(_time.GetUtcNow()), logs.CreateLogger("batch"), NoDeadlocks, batchSize: 1, flushInterval: TimeSpan.FromSeconds(10), _counterBuffer, TimesOutForTheFirstFour);
+        var jobs = new List<Job>();
+        for (var i = 0; i < 5; i++)
+        {
+            jobs.Add(await InsertProcessingJob());
+        }
+
+        foreach (var job in jobs.OrderBy(x => x.Id))
+        {
+            if (stuck.Count < 4)
+            {
+                stuck.Add(job.Id);
+            }
+
+            batch.Add(MakeEntry(job));
+        }
+
+        // Act
+        await batch.FlushAsync();
+
+        // Assert: the first statement's jobs are left for recovery, the second statement's job is written, and the
+        // give-up is the exhausted-retries line, not a poison completion.
+        var ctx = _fixture.CreateContext();
+        var states = await ctx.Set<Job>()
+            .AsNoTracking()
+            .Select(x => new { x.Id, x.CurrentState })
+            .ToListAsync(Xunit.TestContext.Current.CancellationToken);
+        states.Where(x => stuck.Contains(x.Id)).ShouldAllBe(x => x.CurrentState == State.Processing);
+        states.Where(x => !stuck.Contains(x.Id)).ShouldAllBe(x => x.CurrentState == State.Completed);
+
+        // Both lines are matched by the fault suite (CutCompletionScenario): keep their beginnings.
+        logs.Logs.Count(x => x.Message.StartsWith("Completion flush hit a transient failure", StringComparison.Ordinal)).ShouldBe(3);
+        logs.Logs.ShouldContain(x => x.Message.StartsWith("Could not write the completions of 4 jobs", StringComparison.Ordinal));
+        logs.Logs.ShouldNotContain(x => x.Message.Contains("poison", StringComparison.Ordinal));
+    }
+
+    [TimedFact]
     public async Task FlushAsync_WhenClassifierStopsReportingTransient_ExitsRetryAndSplitsOnFailure()
     {
         // The classifier is consulted on every throw, not once. When the first throw is
@@ -1282,11 +1360,11 @@ public abstract class CompletionBatchTestsBase : IAsyncLifetime
         await batch.FlushAsync();
         await TestTasks.FlushCountersAsync(_counterBuffer, _fixture.CreateContext());
 
-        // Assert — first throw reported transient (retry), second throw reported non-transient (into the
-        // DbUpdateException catch). Then once more to decide the isolated entry's ending (non-transient: written
-        // Failed, rule 6.13), and once on that write's own throw (FailingOn refuses the job in any state), after
-        // which the poison is dropped.
-        classifier.CallCount.ShouldBe(4);
+        // Assert — first throw reported transient (retry). The second is asked twice, by the retry arm and by the
+        // exhausted-transient arm, and is non-transient both times, so it reaches the DbUpdateException catch, where
+        // the isolated entry is written Failed (rule 6.13). That write's own throw (FailingOn refuses the job in any
+        // state) is asked twice more, after which the poison is dropped.
+        classifier.CallCount.ShouldBe(5);
 
         var ctx = _fixture.CreateContext();
         (await ctx.Set<Job>().AnyAsync(x => x.Id == phantomJob.Id, Xunit.TestContext.Current.CancellationToken))
@@ -1464,11 +1542,33 @@ internal sealed class BackoffClock(DateTimeOffset start) : TimeProvider
     private readonly Lock _gate = new();
     private DateTimeOffset _now = start;
 
+    // The monotonic clock: moves with every delay, as the time does, but never with StepBack.
+    private long _elapsed = 1;
+
+    public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+
     public override DateTimeOffset GetUtcNow()
     {
         lock (_gate)
         {
             return _now;
+        }
+    }
+
+    public override long GetTimestamp()
+    {
+        lock (_gate)
+        {
+            return _elapsed;
+        }
+    }
+
+    // A correction of the database clock: UTC goes back, the time that has passed does not.
+    public void StepBack(TimeSpan by)
+    {
+        lock (_gate)
+        {
+            _now -= by;
         }
     }
 
@@ -1479,6 +1579,7 @@ internal sealed class BackoffClock(DateTimeOffset start) : TimeProvider
             lock (_gate)
             {
                 _now += dueTime;
+                _elapsed += dueTime.Ticks;
             }
         }
 
