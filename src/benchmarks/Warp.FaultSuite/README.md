@@ -17,7 +17,9 @@ src/benchmarks/Warp.FaultSuite/bin/Release/net10.0/Warp.FaultSuite run --scenari
 
 Options: `--scenarios=control,kill-busy,kill-all` (names from the table below; default: all), `--repeat=N`,
 `--output=dir` (default `artifacts/fault-suite`), `--image=postgres:18`. Linux and macOS only (SIGKILL/SIGTERM). Docker is needed;
-the run starts one PostgreSQL container of its own and removes it at the end.
+the run starts one database container of its own and removes it at the end. An image whose name contains `mssql`
+(`--image=mcr.microsoft.com/mssql/server:2022-latest`) runs the suite on SQL Server; a scenario that does not apply
+there (the PostgreSQL push listener) says so and is reported as MISSED.
 
 Each trial gets one verdict:
 
