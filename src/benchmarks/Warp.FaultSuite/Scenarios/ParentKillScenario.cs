@@ -42,6 +42,10 @@ public sealed class ParentKillScenario(ParentFault fault) : IScenario
     private const int Messages = 1500;
     private const int Batches = 400;
     private const int ItemsPerBatch = 2;
+
+    private static readonly IReadOnlySet<string> FanOutHandlers = new HashSet<string>(
+        [typeof(FanOutFirstHandler).FullName!, typeof(FanOutSecondHandler).FullName!],
+        StringComparer.Ordinal);
     private const int FinalizeSignalIntervalMs = 5000;
     private static readonly TimeSpan AimDeadline = TimeSpan.FromSeconds(60);
 
@@ -75,7 +79,7 @@ public sealed class ParentKillScenario(ParentFault fault) : IScenario
         if (fault == ParentFault.FanOut)
         {
             var messages = await trial.PublishMessagesAsync<FanOutMessage>(Messages, "fan-out");
-            parents = [.. messages.Select(x => new ExpectedParent(x, JobKind.Message, State.Completed, JobChildren: 2))];
+            parents = [.. messages.Select(x => new ExpectedParent(x, JobKind.Message, State.Completed, JobChildren: 2, Handlers: FanOutHandlers))];
             kill = await trial.KillWhileWritingAsync("MessageRouting", JobKind.Message, State.Enqueued, AimDeadline);
         }
         else

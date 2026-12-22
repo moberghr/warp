@@ -7,9 +7,10 @@ namespace Warp.FaultSuite.Ledger;
 /// <summary>
 /// A parent the system accepted (a message or a batch, or a batch continuation), how it must end, and the children
 /// it must have: <paramref name="JobChildren"/> jobs (one per handler for a message, one per item for a batch) and
-/// <paramref name="BatchChildren"/> continuation batches.
+/// <paramref name="BatchChildren"/> continuation batches. For a message, <paramref name="Handlers"/> names the handler
+/// types (full names) its children must be, one each.
 /// </summary>
-public sealed record ExpectedParent(Guid Id, JobKind Kind, State ExpectedState, int JobChildren, int BatchChildren = 0);
+public sealed record ExpectedParent(Guid Id, JobKind Kind, State ExpectedState, int JobChildren, int BatchChildren = 0, IReadOnlySet<string>? Handlers = null);
 
 /// <summary>One row of a parent tree: a parent, or one of its descendants.</summary>
 public sealed record TreeRow(
@@ -186,6 +187,22 @@ public static class ParentLedger
         foreach (var twice in jobs.GroupBy(x => x.HandlerType ?? "-", StringComparer.Ordinal).Where(x => x.Count() > 1))
         {
             violations.Add(new LedgerViolation("L12", id, $"{twice.Count()} child jobs for one handler ({ShortName(twice.Key)})"));
+        }
+
+        if (expected.Handlers is { } handlers)
+        {
+            var actual = jobs
+                .Select(x => x.HandlerType is null ? "-" : ShortName(x.HandlerType))
+                .ToHashSet(StringComparer.Ordinal);
+            foreach (var missing in handlers.Where(x => !actual.Contains(x)))
+            {
+                violations.Add(new LedgerViolation("L12", id, $"no child job for handler {missing}"));
+            }
+
+            foreach (var stray in actual.Where(x => !handlers.Contains(x)))
+            {
+                violations.Add(new LedgerViolation("L12", id, $"a child job for handler {stray}, which the message does not route to"));
+            }
         }
 
         var routed = logs.Count(x => string.Equals(x.EventType, Routed, StringComparison.Ordinal));

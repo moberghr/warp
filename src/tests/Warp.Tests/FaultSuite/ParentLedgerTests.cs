@@ -42,6 +42,18 @@ public sealed class ParentLedgerTests
     }
 
     [TimedFact]
+    public void Evaluate_MessageRoutedToAnUnexpectedHandlerInsteadOfOne_FailsL12()
+    {
+        var (parents, rows, logs) = Good();
+        rows.RemoveAll(x => string.Equals(x.HandlerType, Second, StringComparison.Ordinal));
+        rows.Add(Child(_message, State.Completed, "OtherHandler, Suite"));
+
+        var violations = ParentLedger.Evaluate(parents, rows, logs);
+
+        Codes(violations).ShouldBe(["L12"]);
+    }
+
+    [TimedFact]
     public void Evaluate_MessageWithTwoRoutedRows_FailsL12()
     {
         var (parents, rows, logs) = Good();
@@ -116,7 +128,7 @@ public sealed class ParentLedgerTests
     {
         List<ExpectedParent> parents =
         [
-            new ExpectedParent(_message, JobKind.Message, State.Completed, JobChildren: 2),
+            new ExpectedParent(_message, JobKind.Message, State.Completed, JobChildren: 2, Handlers: new HashSet<string>(["FirstHandler", "SecondHandler"], StringComparer.Ordinal)),
             new ExpectedParent(_batch, JobKind.Batch, State.Completed, JobChildren: 2, BatchChildren: 1),
             new ExpectedParent(_continuation, JobKind.Batch, State.Completed, JobChildren: 1),
         ];
