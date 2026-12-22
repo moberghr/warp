@@ -14,7 +14,9 @@ namespace Warp.FaultSuite.Scenarios;
 /// Must hold: another server takes the service over within the lease TTL, one acquire poll and a heartbeat (plus a
 /// margin), and, killed, only after the old holder died. Paused and resumed, the old holder notices the lost lease at its
 /// next heartbeat and stops: the time both ran (from the resume to the old run's end) is at most one
-/// <c>HealthCheckInterval</c> plus a margin. Reported: the takeover time and that overlap.
+/// <c>HealthCheckInterval</c> plus a margin. After the stop every recorded run is checked against every other: no two
+/// may overlap (a run without an end lasts to its last beat plus one beat interval), except the paused holder's run beside
+/// a successor, which the bound above judges. Reported: the takeover time and that overlap.
 /// </para>
 /// </summary>
 public sealed class SingletonScenario(bool pause) : IScenario
@@ -49,7 +51,10 @@ public sealed class SingletonScenario(bool pause) : IScenario
             TimeSpan.FromSeconds(60),
             async () =>
             {
-                first = (await runs.ReadAsync()).SingleOrDefault(x => x.EndedAt is null);
+                // Two runs here are judged with every other pair after the stop; the earlier one is the holder.
+                first = (await runs.ReadAsync())
+                    .Where(x => x.EndedAt is null)
+                    .MinBy(x => x.StartedAt);
 
                 return first is not null;
             });
@@ -66,7 +71,7 @@ public sealed class SingletonScenario(bool pause) : IScenario
         }
 
         var takeoverBound = LeaseTtl + TimeSpan.FromMilliseconds(AcquirePollMs) + SuiteTimings.HealthCheckInterval + Margin;
-        SingletonRun? next = null;
+        DateTime? next = null;
         try
         {
             await trial.WaitUntilAsync(
@@ -74,7 +79,10 @@ public sealed class SingletonScenario(bool pause) : IScenario
                 takeoverBound,
                 async () =>
                 {
-                    next = (await runs.ReadAsync()).FirstOrDefault(x => x.ProcessId != holder.Pid && x.StartedAt > first!.StartedAt);
+                    next = (await runs.ReadAsync())
+                        .Where(x => x.ProcessId != holder.Pid)
+                        .Where(x => x.StartedAt > first!.StartedAt)
+                        .Min(x => (DateTime?)x.StartedAt);
 
                     return next is not null;
                 });
@@ -84,13 +92,9 @@ public sealed class SingletonScenario(bool pause) : IScenario
             findings.Add(new LedgerViolation("S1", null, $"no other server took the singleton over within {takeoverBound.TotalSeconds:F0} s of the {(pause ? "pause" : "kill")}"));
         }
 
-        if (next is not null)
+        if (next is { } takenOverAt)
         {
-            trial.Measure("takeover", next.StartedAt - faultAt);
-            if (!pause && trial.Deaths.Single(x => x.ProcessId == holder.Pid).DiedAt > next.StartedAt)
-            {
-                findings.Add(new LedgerViolation("S1", null, $"{next.ProcessId} started the singleton at {next.StartedAt:HH:mm:ss.fff}, before its holder died"));
-            }
+            trial.Measure("takeover", takenOverAt - faultAt);
         }
 
         if (pause)
@@ -102,10 +106,48 @@ public sealed class SingletonScenario(bool pause) : IScenario
             [],
             new TrialRules(Control: false, RecoveryExpected: false, ExplainedOverlapAllowed: false),
             [],
-            next is null ? null : next.StartedAt - faultAt,
+            next - faultAt,
             next is not null,
-            AfterStop: () => Task.FromResult<IReadOnlyList<LedgerViolation>>(findings));
+            AfterStop: async () => [.. findings, .. await OverlapsAsync(trial, runs, holder, first!)]);
     }
+
+    // Every pair of runs, every successor included: two may never overlap. Killed, no other run may start before the
+    // holder died; paused, the holder's own run beside a successor is the one overlap allowed, and S2 bounds it.
+    private async Task<IReadOnlyList<LedgerViolation>> OverlapsAsync(Trial trial, SingletonRuns runs, WorkerProcess holder, SingletonRun first)
+    {
+        var all = (await runs.ReadAsync())
+            .OrderBy(x => x.StartedAt)
+            .ToList();
+        var findings = new List<LedgerViolation>();
+        var diedAt = pause ? (DateTime?)null : trial.Deaths.Single(x => x.ProcessId == holder.Pid).DiedAt;
+        foreach (var run in all.Where(x => x.RunId != first.RunId && x.StartedAt < diedAt))
+        {
+            findings.Add(new LedgerViolation("S1", null, $"{run.ProcessId} started the singleton at {run.StartedAt:HH:mm:ss.fff}, before its holder died"));
+        }
+
+        for (var i = 0; i < all.Count; i++)
+        {
+            for (var j = i + 1; j < all.Count; j++)
+            {
+                var (a, b) = (all[i], all[j]);
+                if (pause && (a.RunId == first.RunId || b.RunId == first.RunId))
+                {
+                    continue;
+                }
+
+                if (b.StartedAt < EndOf(a))
+                {
+                    findings.Add(new LedgerViolation("S1", null, $"two singleton runs at once: {a.ProcessId} from {a.StartedAt:HH:mm:ss.fff} and {b.ProcessId} from {b.StartedAt:HH:mm:ss.fff}"));
+                }
+            }
+        }
+
+        trial.Measure("singleton runs", all.Count);
+
+        return findings;
+    }
+
+    private static DateTime EndOf(SingletonRun run) => run.EndedAt ?? run.LastBeat + SingletonProbeService.BeatInterval;
 
     // Resumed, the old holder runs again until its heartbeat finds the lease gone and cancels it; that run's end, from the
     // resume, is the time two holders ran at once.
