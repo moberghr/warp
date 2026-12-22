@@ -1,4 +1,5 @@
 using System.Data.Common;
+using System.Diagnostics;
 using DotNet.Testcontainers.Containers;
 using Microsoft.Data.SqlClient;
 using Npgsql;
@@ -63,6 +64,28 @@ public sealed class SuiteDatabase : IAsyncDisposable
             ? $"IF DB_ID('{name}') IS NOT NULL BEGIN ALTER DATABASE [{name}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE [{name}]; END"
             : $"DROP DATABASE IF EXISTS \"{name}\" WITH (FORCE)");
     }
+
+    /// <summary>
+    /// Kills the container's processes with SIGKILL (a crash: no shutdown checkpoint, every connection gone without a
+    /// goodbye) and returns once Docker reports it done. Docker's CLI, since Testcontainers stops only cleanly.
+    /// </summary>
+    public async Task KillAsync()
+    {
+        using var docker = Process.Start(new ProcessStartInfo("docker", ["kill", "--signal", "KILL", _container.Id])
+        {
+            UseShellExecute = false,
+            RedirectStandardError = true,
+        }) ?? throw new InvalidOperationException("docker kill: the process did not start");
+        var error = await docker.StandardError.ReadToEndAsync();
+        await docker.WaitForExitAsync();
+        if (docker.ExitCode != 0)
+        {
+            throw new InvalidOperationException($"docker kill exited {docker.ExitCode}: {error.Trim()}");
+        }
+    }
+
+    /// <summary>Starts the killed container again and returns once it accepts connections.</summary>
+    public async Task StartAgainAsync() => await _container.StartAsync();
 
     public async ValueTask DisposeAsync() => await _container.DisposeAsync();
 

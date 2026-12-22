@@ -57,6 +57,7 @@ job itself never fails, so a finding never blocks a release.
 | `outbox` | an application process saving an order and enqueueing its job in one transaction is killed between the save and the commit; another has its commit's reply dropped | a job exists exactly when its order does, every journalled commit left both and every rollback neither |
 | `recurring-kill-scheduler` | SIGKILL of the recurring scheduler's lease holder while its pass fires definitions | never two runs of one definition alive, no occurrence fired twice; occurrences passed over are reported |
 | `recurring-kill-run` | SIGKILL of the worker running a recurring job's handler | as above, and the killed run is recovered once |
+| `db-crash` / `db-crash-long` | the database container is killed (SIGKILL) under load and started again, down for 5 s or past `InvisibilityTimeout` | every job ends once, no process exits, every server beats again; the short outage keeps running jobs' claims |
 | `kill-busy-no-restart` | as `kill-busy`, for `[NoRestart]` jobs | each ends Failed once, never requeued or run again |
 | `holder-{mutex,semaphore,rate}-{kill,pause,cut}` | the worker running every slot of a limit is killed, paused, or has everything it sends to the database discarded | never more live attempts under a key than its limit; no job ends Deleted or Failed because the gone holder still held the key; whether the slot came back and how long the recovered job waited are reported |
 
@@ -109,7 +110,7 @@ against staged ledgers on every provider. Hard invariants (any one fails the tri
 - **L16** never more live attempts under a concurrency key than its limit; no held job ends Deleted or Failed
 - **D1** no database deadlock in the control trial (every trial reports its count)
 - **F1** after `reply-lost` and `cut-claim`, the faulted worker runs a new job and stops clean on SIGTERM
-- each scenario's own: R1/R2 (recurring)
+- each scenario's own: R1/R2 (recurring), P1/P2 (database crash)
 
 Re-runs, recovery time, the `stats:succeeded` deficit and each scenario's own measurements (the report's
 last column) are reported, never failed: a handler killed mid-run is run again by design, and worker-path

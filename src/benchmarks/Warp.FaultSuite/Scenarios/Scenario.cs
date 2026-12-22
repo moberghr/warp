@@ -67,5 +67,7 @@ public static class ScenarioCatalog
         new OutboxScenario(),
         new RecurringScenario(RecurringFault.Scheduler),
         new RecurringScenario(RecurringFault.Run),
+        new DatabaseRestartScenario(longer: false),
+        new DatabaseRestartScenario(longer: true),
     ];
 }

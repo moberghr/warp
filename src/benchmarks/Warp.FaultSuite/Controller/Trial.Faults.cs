@@ -125,6 +125,49 @@ public sealed partial class Trial
         Note("recurring definitions disabled");
     }
 
+    /// <summary>The run's database container, which a database fault restarts; set by the runner.</summary>
+    public SuiteDatabase? Database { get; set; }
+
+    /// <summary>
+    /// Kills the database container (SIGKILL: a crash, so what survives is what was committed to disk), keeps it down
+    /// until <paramref name="down"/> has passed since the kill, starts it again and returns once the controller's own
+    /// queries answer. Returns the time the database was unreachable to the controller (from the kill to its first
+    /// answer), on the controller's clock: the database's is not there to read.
+    /// </summary>
+    public async Task<TimeSpan> RestartDatabaseAsync(TimeSpan down)
+    {
+        var database = Database ?? throw new InvalidOperationException("The trial has no database container to restart.");
+        var watch = Stopwatch.StartNew();
+        await database.KillAsync();
+        Note($"database container: killed ({watch.Elapsed.TotalSeconds:F1} s)");
+        await WaitUntilAsync($"the database down for {down.TotalSeconds:F0} s", down + TimeSpan.FromSeconds(30), () => Task.FromResult(watch.Elapsed >= down));
+        await database.StartAgainAsync();
+        Note($"database container: started ({watch.Elapsed.TotalSeconds:F1} s)");
+        await WaitUntilAsync("the database answers the controller again", TimeSpan.FromSeconds(60), AnswersAsync);
+        var outage = watch.Elapsed;
+        Measure("database down", outage);
+
+        return outage;
+    }
+
+    // The controller's pooled connections died with the database; a failed open or a dead pooled connection is cleared
+    // and tried again.
+    private async Task<bool> AnswersAsync()
+    {
+        try
+        {
+            await DatabaseNowAsync();
+
+            return true;
+        }
+        catch (Exception ex) when (ex is System.Data.Common.DbException or InvalidOperationException or TimeoutException)
+        {
+            SuiteProvider.ClearPools();
+
+            return false;
+        }
+    }
+
     /// <summary>Every worker process the trial started, live or not.</summary>
     public IReadOnlyList<WorkerProcess> Workers => _workers;
 
