@@ -463,6 +463,44 @@ public abstract class RunningJobMonitorFailureTestsBase : IAsyncLifetime
         olderCts.IsCancellationRequested.ShouldBe(runLevel);
     }
 
+    // A claim that stamps no run id (an outside provider) gives two runs of one job the same key, (JobId, null): the
+    // monitor then holds one watch per job, as main did by job id. The later registration replaces the earlier, and
+    // the earlier one's dispose leaves it watched.
+    [TimedFact]
+    public async Task Tick_TwoRegistrationsOfAJobWithNoRunId_TheLaterReplacesTheEarlierAsWithOneWatchPerJob()
+    {
+        // Arrange
+        var ct = Xunit.TestContext.Current.CancellationToken;
+        var jobId = await InsertProcessingJobAsync();
+        var older = Run(jobId);
+        var newer = Run(jobId);
+        var sent = new System.Collections.Concurrent.ConcurrentQueue<JobRunOwner[]>();
+        using var ticks = new TickCounter();
+        var monitor = CreateMonitor(
+            ticks.Renew((_, runs, _, _) =>
+            {
+                sent.Enqueue([.. runs.Where(x => x.JobId == jobId)]);
+
+                return Task.FromResult(Renewal([]));
+            }),
+            new RecordingLogger());
+        using var olderCts = new CancellationTokenSource();
+        using var newerCts = new CancellationTokenSource();
+
+        // Act
+        var olderWatch = monitor.Register(older, new JobLogCollector { JobId = jobId }, new JobProgressCollector { JobId = jobId }, new DeferredJobLog(), olderCts, CancellationToken.None);
+        using var newerWatch = monitor.Register(newer, new JobLogCollector { JobId = jobId }, new JobProgressCollector { JobId = jobId }, new DeferredJobLog(), newerCts, CancellationToken.None);
+        olderWatch.Dispose();
+        sent.Clear();
+        await ticks.WaitForTickAfterNowAsync(ct);
+
+        // Assert — every renewal since carries the later run alone, and nothing is cancelled.
+        sent.ShouldNotBeEmpty();
+        sent.ShouldAllBe(x => x.Length == 1 && x[0] == newer);
+        olderCts.IsCancellationRequested.ShouldBeFalse();
+        newerCts.IsCancellationRequested.ShouldBeFalse();
+    }
+
     // Which of two runs of one job registered LATER is decided by the order of registration, never by a clock reading:
     // a frozen (or coarse) clock gives both the same one. From a job-level report, the later registration is the lost one.
     [TimedFact]
