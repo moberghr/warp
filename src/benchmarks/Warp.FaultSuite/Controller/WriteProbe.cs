@@ -15,9 +15,10 @@ namespace Warp.FaultSuite.Controller;
 /// the library. On PostgreSQL a row an open transaction updated or locked still shows its old version to other
 /// sessions, with that transaction's id in <c>xmax</c>; a row whose <c>xmax</c> transaction is still in progress is
 /// being written right now. On SQL Server a row another transaction holds is the one a read that skips locked rows
-/// (<c>READPAST</c>) does not see and a read that ignores locks (<c>NOLOCK</c>) does; its committed state cannot be read
-/// without row versioning, which would change the system under test, so there the rows are matched by kind alone and
-/// the scenario's judgement afterwards decides whether the kill landed.
+/// (<c>READPAST</c>) does not see and a read that ignores locks (<c>NOLOCK</c>) does. A job row there is matched by kind
+/// alone, and the scenario's judgement afterwards decides whether the kill landed. A recurring definition's committed
+/// next run is read under snapshot isolation, which the trial database allows (Warp's own sessions never ask for it):
+/// what <c>NOLOCK</c> sees of a row being written is the pass's new value, not the occurrence it is firing.
 /// </summary>
 public sealed class WriteProbe : IAsyncDisposable
 {
@@ -149,11 +150,22 @@ public sealed class WriteProbe : IAsyncDisposable
             SELECT x."{job.Column(nameof(Job.Id))}" FROM {job.Name} x WITH (READCOMMITTEDLOCK, READPAST)
             WHERE x."{job.Column(nameof(Job.Kind))}" = @kind
             """;
+        // The rows being written are found as for jobs; their committed next run is then read in a snapshot transaction.
+        // A pass that commits between the two reads shows its new value: that instant is the only window.
         var definitions = $"""
-            SELECT x."{recurring.Column(nameof(RecurringJob.Id))}", x."{recurring.Column(nameof(RecurringJob.NextExecution))}"
-            FROM {recurring.Name} x WITH (NOLOCK)
+            SET NOCOUNT ON;
+            DECLARE @written TABLE (id int PRIMARY KEY);
+            INSERT INTO @written
+            SELECT x."{recurring.Column(nameof(RecurringJob.Id))}" FROM {recurring.Name} x WITH (NOLOCK)
             WHERE x."{recurring.Column(nameof(RecurringJob.Id))}" NOT IN
-              (SELECT y."{recurring.Column(nameof(RecurringJob.Id))}" FROM {recurring.Name} y WITH (READCOMMITTEDLOCK, READPAST))
+              (SELECT y."{recurring.Column(nameof(RecurringJob.Id))}" FROM {recurring.Name} y WITH (READCOMMITTEDLOCK, READPAST));
+            SET TRANSACTION ISOLATION LEVEL SNAPSHOT;
+            BEGIN TRANSACTION;
+            SELECT x."{recurring.Column(nameof(RecurringJob.Id))}", x."{recurring.Column(nameof(RecurringJob.NextExecution))}"
+            FROM {recurring.Name} x
+            JOIN @written w ON w.id = x."{recurring.Column(nameof(RecurringJob.Id))}";
+            COMMIT TRANSACTION;
+            SET TRANSACTION ISOLATION LEVEL READ COMMITTED
             """;
 
         // NOLOCK: the scheduler holds the lease row while it renews it, and who holds it is all this needs.
