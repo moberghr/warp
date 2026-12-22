@@ -1,12 +1,13 @@
-using System.Data.Common;
 using System.Diagnostics;
 using System.Diagnostics.Metrics;
+using System.Reflection;
+using System.Runtime.ExceptionServices;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Shouldly;
 using Warp.Core.Data.Entities;
+using Warp.Core.Data.Queries;
 using Warp.Core.Entities;
 using Warp.Core.Enums;
 using Warp.Core.Logging;
@@ -86,7 +87,7 @@ public abstract class TakenOverHandlerIntegrationTestsBase : IntegrationTestBase
         var signal = new TakenOverSignal();
         var gate = new RenewalGate();
         Guid jobId;
-        await using (var server = await StartAsync(signal, useDispatcher, services => services.AddServerContextInterceptor(gate)))
+        await using (var server = await StartAsync(signal, useDispatcher, gate.Install))
         {
             var publisher = server.CreatePublisher();
             jobId = await publisher.Enqueue(new TakenOverRequest { Label = "reclaimed" });
@@ -565,9 +566,10 @@ public abstract class TakenOverHandlerIntegrationTestsBase : IntegrationTestBase
 
     private sealed record TakenOverRow(Job Job, List<string> Events);
 
-    // Once closed for a job, fails every keep-alive renewal (the statement aliasing its rows "beat") that sends it, until
-    // one also carries the run it was opened for.
-    private sealed class RenewalGate : DbCommandInterceptor
+    // Once closed for a job, fails every keep-alive renewal that sends it, until one also sends the run it was opened for.
+    // Installed on the provider's queries (forwarding everything else), not as an EF interceptor: an interceptor is part
+    // of the context's options, so each host would add an EF internal service provider to the process's cached count.
+    internal sealed class RenewalGate
     {
         private readonly Lock _lock = new();
         private Guid? _jobId;
@@ -589,41 +591,68 @@ public abstract class TakenOverHandlerIntegrationTestsBase : IntegrationTestBase
             }
         }
 
-        public override ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(
-            DbCommand command,
-            CommandEventData eventData,
-            InterceptionResult<DbDataReader> result,
-            CancellationToken cancellationToken = default)
+        public void Install(IServiceCollection services)
         {
-            Guid? jobId;
-            Guid? openFor;
-            lock (_lock)
-            {
-                jobId = _jobId;
-                openFor = _openFor;
-            }
-
-            if (jobId is { } job
-                && command.CommandText.Contains("AS beat", StringComparison.OrdinalIgnoreCase)
-                && Carries(command, job)
-                && !(openFor is { } runId && Carries(command, runId)))
-            {
-                throw new InvalidOperationException("Injected failure: the job's renewal is held until its second run is registered");
-            }
-
-            return ValueTask.FromResult(result);
+            var queries = services.Last(x => x.ServiceType == typeof(IWarpSqlQueries<TestContext>));
+            services.Remove(queries);
+            services.Add(new ServiceDescriptor(
+                typeof(IWarpSqlQueries<TestContext>),
+                x => RenewalGateProxy.Wrap((IWarpSqlQueries<TestContext>)Resolve(queries, x), this),
+                queries.Lifetime));
         }
 
-        // Whether a command carries the id: in an array of ids (PostgreSQL) or in a JSON document of them.
-        private static bool Carries(DbCommand command, Guid id) =>
-            command.Parameters
-                .Cast<DbParameter>()
-                .Any(x => x.Value switch
-                {
-                    Guid[] ids => ids.Contains(id),
-                    Guid?[] ids => ids.Contains(id),
-                    string text => text.Contains(id.ToString(), StringComparison.OrdinalIgnoreCase),
-                    _ => false,
-                });
+        public bool Refuses(IReadOnlyList<JobRunOwner> runs)
+        {
+            lock (_lock)
+            {
+                return _jobId is { } jobId
+                    && runs.Any(x => x.JobId == jobId)
+                    && !(_openFor is { } runId && runs.Any(x => x.RunId == runId));
+            }
+        }
+
+        private static object Resolve(ServiceDescriptor descriptor, IServiceProvider services) =>
+            descriptor.ImplementationInstance
+                ?? descriptor.ImplementationFactory?.Invoke(services)
+                ?? ActivatorUtilities.CreateInstance(services, descriptor.ImplementationType!);
+    }
+
+    // Forwards every query to the provider's, failing the renewals the gate refuses. Not sealed: DispatchProxy.Create
+    // derives from it.
+    internal class RenewalGateProxy : DispatchProxy
+    {
+        private IWarpSqlQueries<TestContext> _target = null!;
+        private RenewalGate _gate = null!;
+
+        public static IWarpSqlQueries<TestContext> Wrap(IWarpSqlQueries<TestContext> target, RenewalGate gate)
+        {
+            var proxy = Create<IWarpSqlQueries<TestContext>, RenewalGateProxy>();
+            var self = (RenewalGateProxy)(object)proxy;
+            self._target = target;
+            self._gate = gate;
+
+            return proxy;
+        }
+
+        protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
+        {
+            ArgumentNullException.ThrowIfNull(targetMethod);
+            if (string.Equals(targetMethod.Name, nameof(IWarpSqlQueries<TestContext>.RenewRunningJobsAndReportAsync), StringComparison.Ordinal)
+                && args?[1] is IReadOnlyList<JobRunOwner> runs
+                && _gate.Refuses(runs))
+            {
+                return Task.FromException<RunningJobRenewal>(new InvalidOperationException("Injected failure: the job's renewal is held until its second run is registered"));
+            }
+
+            try
+            {
+                return targetMethod.Invoke(_target, args);
+            }
+            catch (TargetInvocationException ex) when (ex.InnerException != null)
+            {
+                ExceptionDispatchInfo.Capture(ex.InnerException).Throw();
+                throw;
+            }
+        }
     }
 }
