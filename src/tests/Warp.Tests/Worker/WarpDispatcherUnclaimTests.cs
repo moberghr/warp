@@ -34,8 +34,10 @@ public abstract class WarpDispatcherUnclaimTestsBase : IAsyncLifetime
     {
         var ct = Xunit.TestContext.Current.CancellationToken;
 
-        // Three rows as a claim leaves them. The group has room for one (one worker, no prefetch) and
-        // no worker is reading, so the dispatcher hands over the first and blocks on the second.
+        // Three rows as a claim leaves them: Processing under the dispatcher's worker id. The group has room for one
+        // (one worker, no prefetch) and no worker is reading, so the dispatcher hands over the first and blocks on the
+        // second.
+        var workerGroupId = Guid.NewGuid();
         var claimed = new List<Job>();
         await using (var arrange = _fixture.CreateContext())
         {
@@ -51,7 +53,7 @@ public abstract class WarpDispatcherUnclaimTestsBase : IAsyncLifetime
                     CreateTime = DateTime.UtcNow,
                     ScheduleTime = DateTime.UtcNow,
                     Queue = "default",
-                    CurrentWorkerId = Guid.NewGuid(),
+                    CurrentWorkerId = workerGroupId,
                     LastKeepAlive = DateTime.UtcNow,
                 });
             }
@@ -94,7 +96,7 @@ public abstract class WarpDispatcherUnclaimTestsBase : IAsyncLifetime
             },
             TimeProvider.System,
             new PauseStateHolder(),
-            Guid.NewGuid(),
+            workerGroupId,
             new DispatcherRegistry(),
             new ServerTaskSignals<TestContext>());
 
