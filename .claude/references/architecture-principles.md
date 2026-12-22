@@ -48,7 +48,7 @@ claims-delta: +66 ~0 -0
 - [EXTRACTED] `IServerTask` lives in `Warp.Worker`, not Core. Core-side wake-ups use `ServerTaskSignals<TContext>` (31 files). Evidence: `src/core/Warp.Core/Events/ServerTaskSignals.cs`.
 
 ### 7. Server tasks: one scheduler per server, claimed by lease
-- [EXTRACTED] `ClusterWide` tasks (until 11.0 decided by the obsolete `LockKey`: non-null) are claimed by `ClusterTaskScheduler` through a `ClusterTask` row; the others (heartbeat) run on `PerServerTaskLoop`; both execute through `ServerTaskRunner`, driven by `ServerTaskHost`. Evidence: `src/core/Warp.Worker/Services/ClusterTaskScheduler.cs`, `PerServerTaskLoop.cs`, `ServerTaskRunner.cs`, `ServerTaskHost.cs`, `src/core/Warp.Core/Data/Entities/ClusterTask.cs`.
+- [EXTRACTED] `ClusterWide` tasks (default `true`) are claimed by `ClusterTaskScheduler` through a `ClusterTask` row; the others (heartbeat) run on `PerServerTaskLoop`; both execute through `ServerTaskRunner`, driven by `ServerTaskHost`. Evidence: `src/core/Warp.Worker/Services/ClusterTaskScheduler.cs`, `PerServerTaskLoop.cs`, `ServerTaskRunner.cs`, `ServerTaskHost.cs`, `src/core/Warp.Core/Data/Entities/ClusterTask.cs`.
 
 ### 18. Internal server work runs on a separate `WarpServerContext`
 - [EXTRACTED] Autonomous server-internal DB work (worker claim/complete, server tasks, addon stores) uses `IWarpServerContext` / `WarpServerContext<TContext>`, a runtime-only mirror of the Warp model with names read from `TContext`; the user's `TContext` stays the schema owner and is used for outbox publishing, handler scopes, dashboard queries. Evidence: `src/core/Warp.Core/WarpServerContext.cs`, `IWarpServerContext.cs` (35 files), `WarpServerModel.cs:21` (`ExcludeFromMigrations`), `DeferredWarpContext` (8 files).
