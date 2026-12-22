@@ -231,20 +231,33 @@ internal sealed class WarpDispatcherWorker<TContext> : BackgroundService
             (totalDeadlineUtc, incomingAttempts) = JobAttempt.ReadAttempt(jobContext, activity);
 
             handlerStopwatch = Stopwatch.StartNew();
+            JobOutcome? successOutcome;
             try
             {
                 await JobAttempt.ExecuteAsync(job, handlerScope.ServiceProvider, jobCts.Token);
+                handlerStopwatch.Stop();
+                handlerReturned = true;
+
+                // The handler owns its DbContext and commits its own work (rule 6.17): the worker never
+                // resolves or saves it.
+
+                // Read metadata and outcome from handler scope before disposing. Disposed while the job is still
+                // watched, so the monitor renews it through the scope's cleanup.
+                JobSpanTags.SetMaxAttempts(activity, jobContext.Metadata);
+                job.Metadata = JsonSerializer.Serialize(jobContext.Metadata);
+                successOutcome = jobContext.Outcome;
+                jobContext.ProgressCollector = null;
+                handlerScope.Dispose();
+                handlerScope = null;
             }
             catch
             {
-                // Let go of the watch before any catch below reads it: the monitor never marks a released watch, so
-                // TakenOver is final from here on (#576). Not a finally: the catches' filters run before it would.
+                // Let go of the watch before any catch below reads it, whether the handler or the scope's cleanup
+                // threw: the monitor never marks a released watch, so TakenOver is final from here on (#576). Not a
+                // finally: the catches' filters run before it would.
                 monitoring.Dispose();
                 throw;
             }
-
-            handlerStopwatch.Stop();
-            handlerReturned = true;
 
             // Released before TakenOver is read, so a takeover the monitor finds from now on cannot change the decision
             // below; its write is refused by the run id, as any write of a run no longer holding its row.
@@ -255,17 +268,6 @@ internal sealed class WarpDispatcherWorker<TContext> : BackgroundService
 
                 return;
             }
-
-            // The handler owns its DbContext and commits its own work (rule 6.17): the worker never
-            // resolves or saves it.
-
-            // Read metadata and outcome from handler scope before disposing
-            JobSpanTags.SetMaxAttempts(activity, jobContext.Metadata);
-            job.Metadata = JsonSerializer.Serialize(jobContext.Metadata);
-            var successOutcome = jobContext.Outcome;
-            jobContext.ProgressCollector = null;
-            handlerScope.Dispose();
-            handlerScope = null;
 
             var durationMs = handlerStopwatch.Elapsed.TotalMilliseconds;
             JobAttempt.RecordSucceeded(activity, job, jobTypeName, successOutcome, durationMs);
@@ -285,9 +287,11 @@ internal sealed class WarpDispatcherWorker<TContext> : BackgroundService
             var logs = CollectLogs(finalLogs, logCollector, progressCollector, processingLog).ToArray();
             await AddCompletionAsync(new PendingCompletion(job, owner, counters, logs, Stats: stats, IfCancelled: ifCancelled), cancellationToken);
         }
-        catch (Exception) when (!handlerReturned && monitoring.TakenOver)
+        catch (Exception) when (monitoring.TakenOver)
         {
-            // Whatever the handler threw and whatever the host token says: the job is another run's (#576).
+            // Whatever threw, the handler or its scope's cleanup, and whatever the host token says: the job is another run's
+            // (#576). Either throw reaches here with the watch released; one after a decision that it was not taken over
+            // finds it false, as the decision did.
             EndTakenOver(monitoring, activity);
 
             return;

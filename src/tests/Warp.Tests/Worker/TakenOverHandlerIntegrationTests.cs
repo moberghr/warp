@@ -230,6 +230,66 @@ public abstract class TakenOverHandlerIntegrationTestsBase : IntegrationTestBase
         await AssertRowAndLogAsync(takenOver, secondRun);
     }
 
+    // The handler has returned and its scope is being disposed when the job is taken over: the job is still watched
+    // during the scope's cleanup (renewed, so a slow cleanup does not let recovery take back a job that succeeded), so the
+    // takeover is seen and the attempt ends with no write, also when the cleanup then throws (no failure, no occurrence).
+    [TimedTheory]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    public async Task Renewal_JobTakenOverWhileItsHandlerScopeIsDisposed_EndsWithoutAWrite(bool useDispatcher, bool cleanupThrows)
+    {
+        // Arrange
+        var signal = new ScopeCleanupSignal();
+        var recorder = new StatementRecorder();
+        var mark = -1;
+        signal.OnCancelled = () => Volatile.Write(ref mark, recorder.Statements.Count);
+        var server = await StartAsync(
+            new TakenOverSignal(),
+            useDispatcher,
+            services =>
+            {
+                services.AddServerContextInterceptor(recorder);
+                services.AddSingleton(signal);
+                services.AddScoped<SlowScopedResource>();
+            });
+        Guid takenOver;
+        TakenOverRow secondRun;
+        try
+        {
+            try
+            {
+                var publisher = server.CreatePublisher();
+                takenOver = await publisher.Enqueue(new SlowCleanupRequest { CleanupThrows = cleanupThrows });
+                await publisher.SaveChangesAsync(Ct);
+                (await signal.InCleanup.WaitAsync(TimeSpan.FromSeconds(5), Ct)).ShouldBeTrue("the handler scope's cleanup never started");
+
+                // Act
+                secondRun = await TakeOverAsync(server, takenOver);
+                (await signal.Cancelled.WaitAsync(TimeSpan.FromSeconds(5), Ct)).ShouldBeTrue("the job was not watched during its scope's cleanup");
+            }
+            finally
+            {
+                signal.CanFinishCleanup.Release();
+            }
+        }
+        finally
+        {
+            await server.DisposeAsync();
+        }
+
+        (await server.WaitForWorkToEndAsync(TimeSpan.FromSeconds(5))).ShouldBeTrue("the worker did not finish");
+
+        // Assert
+        var statements = recorder.Statements;
+        var at = Volatile.Read(ref mark);
+        at.ShouldBeGreaterThan(0);
+        statements.Take(at).ShouldContain(x => Names(x, takenOver), "no renewal of the job was recognised");
+        statements.Skip(at).Where(x => Names(x, takenOver) && !IsMonitorLogSave(x)).Select(x => x.Sql).ShouldBeEmpty();
+        await AssertRowAndLogAsync(takenOver, secondRun);
+    }
+
     private static async Task WaitForBothHandlersAsync(TakenOverSignal signal)
     {
         (await signal.Running.WaitAsync(TimeSpan.FromSeconds(5), Ct)).ShouldBeTrue("the first handler never started");
