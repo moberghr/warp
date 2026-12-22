@@ -29,6 +29,9 @@ public static class WorkerHost
                 });
                 logging.SetMinimumLevel(LogLevel.Warning);
                 logging.AddFilter("Warp", LogLevel.Information);
+
+                // The line a run taken over while its handler ran ends with (scenario 3 reads it).
+                logging.AddFilter("Warp.Worker.RunningJobMonitor", LogLevel.Debug);
             })
             .ConfigureServices(services =>
             {

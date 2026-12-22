@@ -10,7 +10,8 @@ namespace Warp.FaultSuite.Scenarios;
 /// Scenario 3. The target holds two pinned jobs and is paused (SIGSTOP) past its keep-alive. Once recovery has
 /// requeued both jobs and a second worker has started them, the second attempts are released and complete. Then
 /// the target resumes and its first attempts are released too, late. The jobs must keep the outcome of the
-/// attempts that held the claim; the late completions must be refused and counted nowhere. Two attempts at once
+/// attempts that held the claim; a late attempt is ended as taken over, or its completion is refused, and counted
+/// nowhere. Two attempts at once
 /// are allowed here, because a recovery row explains them.
 /// </summary>
 public sealed class PauseLateAttemptScenario(bool dispatcher = true) : IScenario
@@ -56,22 +57,29 @@ public sealed class PauseLateAttemptScenario(bool dispatcher = true) : IScenario
             TimeSpan.FromSeconds(30),
             async () => await trial.Effects.CountRunningAsync(AttemptKinds.Pinned, w1.Pid) == 0);
 
-        // The late completions are written, and refused, by w1 right after its handlers return. The fault landed only
-        // when w1 says so for each job: a finished handler proves its effect was recorded, not that its completion
-        // was tried and refused.
+        // A late attempt ends one of two ways, and either leaves the job as the second attempt left it: its worker
+        // saw the run taken over first and ended it without a write (it says so at Debug), or it wrote the late
+        // completion and the run id refused it. The fault landed only when w1 says one or the other for each job: a
+        // finished handler proves its effect was recorded, not what became of its completion.
+        bool Ended(Guid job) =>
+            trial.CountLogLines(w1, $"Discarding the completion of job {job}") > 0
+            || trial.CountLogLines(w1, $"Job {job} is no longer this run's") > 0;
         var refused = false;
         try
         {
             await trial.WaitUntilAsync(
-                "w1 refused the late completion of each job",
+                "w1 ended the late attempt of each job without changing it",
                 TimeSpan.FromSeconds(15),
-                () => Task.FromResult(pinned.All(x => trial.CountLogLines(w1, $"Discarding the completion of job {x}") > 0)));
+                () => Task.FromResult(pinned.All(Ended)));
             refused = true;
         }
         catch (TimeoutException)
         {
-            trial.Note("w1 did not log a refused late completion for each job: the fault missed");
+            trial.Note("w1 neither refused a late completion nor ended a taken-over run for each job: the fault missed");
         }
+
+        trial.Measure("late completions refused", pinned.Count(x => trial.CountLogLines(w1, $"Discarding the completion of job {x}") > 0));
+        trial.Measure("late attempts ended as taken over", pinned.Count(x => trial.CountLogLines(w1, $"Job {x} is no longer this run's") > 0));
 
         var stuck = await trial.QuiesceAsync(TimeSpan.FromSeconds(10));
         var expected = pinned
