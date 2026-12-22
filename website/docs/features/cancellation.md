@@ -48,7 +48,7 @@ In 9.1 and earlier only an `OperationCanceledException` was recognised, so a wra
 
 A host shutdown is not a cancellation: Warp does not cancel a running handler's token when the host stops. The handler runs on until `HostOptions.ShutdownTimeout`, and a job that is still running then stays `Processing` for [crash recovery](../operations/crash-recovery.md) to requeue.
 
-The token is also cancelled when the job is no longer this attempt's: [crash recovery](../operations/crash-recovery.md) requeued it after its worker missed its keep-alives, and another worker may already run it again. That attempt ends without writing anything (no state, log row, counter or issue), since the job belongs to the new attempt; it is not retried either.
+The token is also cancelled when the job is no longer this attempt's: [crash recovery](../operations/crash-recovery.md) requeued it after its worker missed its keep-alives, and another worker may already run it again. That attempt ends without writing anything (no state, log row, counter or issue), since the job belongs to the new attempt; it is not retried either. This is best effort: a takeover noticed only after the worker has checked ends with the attempt's write sent and refused, so it still cannot change the new attempt's job.
 
 ### What Cancel does to a job that is not running
 

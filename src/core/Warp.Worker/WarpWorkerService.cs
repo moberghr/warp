@@ -228,37 +228,24 @@ internal sealed class WarpWorkerService<TContext> : IWarpWorkerService
             (totalDeadlineUtc, incomingAttempts) = JobAttempt.ReadAttempt(jobContext, activity);
 
             handlerStopwatch = Stopwatch.StartNew();
-            JobOutcome? successOutcome;
-            try
-            {
-                await JobAttempt.ExecuteAsync(job, handlerScope.ServiceProvider, jobCts.Token);
-                handlerStopwatch.Stop();
-                handlerReturned = true;
+            await JobAttempt.ExecuteAsync(job, handlerScope.ServiceProvider, jobCts.Token);
+            handlerStopwatch.Stop();
+            handlerReturned = true;
 
-                // The handler owns its DbContext and commits its own work (rule 6.17): the worker never
-                // resolves or saves it.
+            // The handler owns its DbContext and commits its own work (rule 6.17): the worker never
+            // resolves or saves it.
 
-                // Read metadata and outcome from handler scope before disposing. Disposed while the job is still
-                // watched, so the monitor renews it through the scope's cleanup.
-                JobSpanTags.SetMaxAttempts(activity, jobContext.Metadata);
-                job.Metadata = JsonSerializer.Serialize(jobContext.Metadata);
-                successOutcome = jobContext.Outcome;
-                jobContext.ProgressCollector = null;
-                handlerScope.Dispose();
-                handlerScope = null;
-            }
-            catch
-            {
-                // Let go of the watch before any catch below reads it, whether the handler or the scope's cleanup
-                // threw: the monitor never marks a released watch, so TakenOver is final from here on (#576). Not a
-                // finally: the catches' filters run before it would.
-                monitoring.Dispose();
-                throw;
-            }
+            // Read metadata and outcome from handler scope before disposing
+            JobSpanTags.SetMaxAttempts(activity, jobContext.Metadata);
+            job.Metadata = JsonSerializer.Serialize(jobContext.Metadata);
+            var successOutcome = jobContext.Outcome;
+            jobContext.ProgressCollector = null;
+            handlerScope.Dispose();
+            handlerScope = null;
 
-            // Released before TakenOver is read, so a takeover the monitor finds from now on cannot change the decision
-            // below; its write is refused by the run id, as any write of a run no longer holding its row.
-            monitoring.Dispose();
+            // Best effort (#576): a takeover the monitor has marked by now, also during the scope's cleanup (the job
+            // is still watched, so renewed), ends the attempt with no write. One marked after this read ends as any
+            // write of a run no longer holding its row: refused by the run id.
             if (monitoring.TakenOver)
             {
                 EndTakenOver(monitoring, activity);
@@ -273,6 +260,8 @@ internal sealed class WarpWorkerService<TContext> : IWarpWorkerService
             JobExecutionContext.Current = null;
 
             WorkerLog.CompletedJob(_logger, _workerId, job.Id);
+
+            monitoring.Dispose();
 
             // As the attempt leaves them, before its outcome plans a next one (PendingCancellation).
             var ifCancelled = successOutcome != null && PendingCancellation.CanBeOverridden(successOutcome.State)
@@ -300,8 +289,8 @@ internal sealed class WarpWorkerService<TContext> : IWarpWorkerService
         catch (Exception) when (monitoring.TakenOver)
         {
             // Whatever threw, the handler or its scope's cleanup, and whatever the host token says: the job is another run's
-            // (#576). Either throw reaches here with the watch released; one after a decision that it was not taken over
-            // finds it false, as the decision did.
+            // (#576). Best effort, read as the flag is now: a takeover marked after this read ends as a write refused by
+            // the run id.
             EndTakenOver(monitoring, activity);
 
             return true;
