@@ -399,7 +399,8 @@ public static partial class PerfCompare
                 PerSecond: perSecond,
                 Calibrated: scenario?.Calibrated ?? true,
                 ClockBound: scenario?.ClockBound == true,
-                StatementTolerancePct: scenario?.StatementTolerancePct ?? 0);
+                StatementTolerancePct: scenario?.StatementTolerancePct ?? 0,
+                CommandAllowancePerJob: scenario?.CommandAllowancePerJob ?? 0);
             var baseRate = RateOf(b, benchmark);
             var headRate = RateOf(h, benchmark);
             double? rateChange = baseRate is null || headRate is null ? null : (headRate.Value - baseRate.Value) / baseRate.Value * 100;
@@ -419,7 +420,7 @@ public static partial class PerfCompare
                 new GateSide(h.StatementsPerJob, h.RoundTripsPerJob, h.WalBytesPerJob, h.BuffersPerJob, headRate));
             foreach (var breach in breaches)
             {
-                var (cell, failure) = Describe(breach, benchmark, b, h, rateChange);
+                var (cell, failure) = Describe(breach, gateCase, benchmark, b, h, rateChange);
                 if (!reportOnly)
                 {
                     gate = "❌ " + cell;
@@ -545,15 +546,15 @@ public static partial class PerfCompare
     }
 
     /// <summary>The Gate cell and the failure line for one crossed line.</summary>
-    private static (string Cell, string Failure) Describe(GateBreach breach, BdnCase benchmark, BdnResult b, BdnResult h, double? rateChange) =>
+    private static (string Cell, string Failure) Describe(GateBreach breach, GateCase gateCase, BdnCase benchmark, BdnResult b, BdnResult h, double? rateChange) =>
         breach.Metric switch
         {
             GateMetric.Statements => (
                 string.Create(CultureInfo.InvariantCulture, $"stmt {breach.Change:+0.0;−0.0;0.0}% (limit +{breach.Limit:0}%)"),
                 string.Create(CultureInfo.InvariantCulture, $"{benchmark.Short}: statements/job {b.StatementsPerJob:N2} -> {h.StatementsPerJob:N2} ({breach.Change:+0.0;-0.0;0.0}%)")),
             GateMetric.Commands => (
-                string.Create(CultureInfo.InvariantCulture, $"cmd {breach.Change:+0.0;−0.0;0.0}% (limit +{breach.Limit:0}%)"),
-                string.Create(CultureInfo.InvariantCulture, $"{benchmark.Short}: commands/job {b.RoundTripsPerJob:N2} -> {h.RoundTripsPerJob:N2} ({breach.Change:+0.0;-0.0;0.0}%)")),
+                string.Create(CultureInfo.InvariantCulture, $"cmd {breach.Change:+0.0;−0.0;0.0}% (limit +{breach.Limit:0}%{(gateCase.CommandAllowancePerJob > 0 ? $" and +{gateCase.CommandAllowancePerJob:0.00}/job" : string.Empty)})"),
+                string.Create(CultureInfo.InvariantCulture, $"{benchmark.Short}: commands/job {b.RoundTripsPerJob:N2} -> {h.RoundTripsPerJob:N2} ({breach.Change:+0.0;-0.0;0.0}%, {h.RoundTripsPerJob - b.RoundTripsPerJob:+0.00;-0.00;0.00} per job)")),
             GateMetric.Wal => (
                 string.Create(CultureInfo.InvariantCulture, $"WAL {breach.Change:+0.0;−0.0;0.0}% (limit +{breach.Limit:0}%)"),
                 string.Create(CultureInfo.InvariantCulture, $"{benchmark.Short}: WAL/job {b.WalBytesPerJob:N0} -> {h.WalBytesPerJob:N0} bytes ({breach.Change:+0.0;-0.0;0.0}%)")),

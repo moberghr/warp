@@ -128,6 +128,8 @@ internal sealed class WarpWorkerService<TContext> : IWarpWorkerService
         // FOR UPDATE SKIP LOCKED / ROWLOCK+UPDLOCK+READPAST baked into the SQL. No SELECT→UPDATE
         // window, no dependency on a regex-rewriting interceptor. Concurrent workers across
         // servers get distinct rows or nothing at all — never the same row.
+        // A stop ends the claim only where nothing it committed is lost (the provider's contract, rule 6.9): a job it
+        // returns as the host stops runs, as one claimed a moment earlier does.
         var claimed = await _sqlQueries.ClaimEnqueuedJobsAsync(
             workerContext,
             _groupConfiguration.Queues,

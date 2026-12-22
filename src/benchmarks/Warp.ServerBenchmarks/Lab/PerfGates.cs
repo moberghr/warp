@@ -20,7 +20,10 @@ internal static class PerfGates
 
     /// <summary>
     /// Commands per job (sent at the driver), PostgreSQL. Identical builds moved up to +7.4% (long-running
-    /// jobs) and +5.8% (rate limit).
+    /// jobs) and +5.8% (rate limit). A scenario may add an absolute allowance on top
+    /// (<see cref="GateCase.CommandAllowancePerJob"/>): long-running jobs, whose count moves by about a tenth of
+    /// a command per job between identical builds in both worker modes, which is 3% of single-worker's count
+    /// and 11% of the dispatcher's.
     /// </summary>
     public const double CommandTolerancePct = 10.0;
 
@@ -77,7 +80,8 @@ internal static class PerfGates
         }
 
         var commands = PercentChange(baseSide.CommandsPerJob, headSide.CommandsPerJob);
-        if (commands > CommandTolerancePct)
+        if (commands > CommandTolerancePct
+            && headSide.CommandsPerJob - baseSide.CommandsPerJob > gateCase.CommandAllowancePerJob)
         {
             breaches.Add(new GateBreach(GateMetric.Commands, commands.Value, CommandTolerancePct));
         }
@@ -133,7 +137,10 @@ internal static class PerfGates
 /// <param name="Calibrated">The scenario's gates have been calibrated by no-op runs.</param>
 /// <param name="ClockBound">A clock sets the scenario's duration, so its rate is not gated.</param>
 /// <param name="StatementTolerancePct">The scenario's own statement line, or 0 for the default.</param>
-internal sealed record GateCase(bool SqlServer, bool PerSecond, bool Calibrated, bool ClockBound, double StatementTolerancePct);
+/// <param name="CommandAllowancePerJob">
+/// Commands per job the head may add before the commands line counts as crossed, besides the percentage; 0 for none.
+/// </param>
+internal sealed record GateCase(bool SqlServer, bool PerSecond, bool Calibrated, bool ClockBound, double StatementTolerancePct, double CommandAllowancePerJob = 0);
 
 /// <summary>One side's measurements, per job (or per second on an idle scenario).</summary>
 internal sealed record GateSide(double? StatementsPerJob, double? CommandsPerJob, double? WalBytesPerJob, double? BuffersPerJob, double? JobsPerSecond);

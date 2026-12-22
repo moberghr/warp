@@ -1,5 +1,8 @@
+using System.Data.Common;
+using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Logging;
@@ -19,6 +22,10 @@ namespace Warp.Provider.SqlServer;
 /// </summary>
 public static class SqlServerServiceConfiguration
 {
+    private const string PoolBlockingPeriodKeyword = "Pool Blocking Period";
+    private const string PoolBlockingPeriodSynonym = "PoolBlockingPeriod";
+    private const string NamedConnectionSection = "ConnectionStrings:";
+
     public static IWarpBuilder<TContext> UseSqlServer<TContext>(this IWarpBuilder<TContext> builder)
         where TContext : DbContext
     {
@@ -58,6 +65,78 @@ public static class SqlServerServiceConfiguration
         return builder;
     }
 
+    /// <summary>
+    /// The connection string Warp's own contexts open on: the DbContext's, with <c>Pool Blocking Period</c> set to
+    /// <c>NeverBlock</c> unless the application's string sets that keyword itself. With SqlClient's default (outside
+    /// Azure SQL), an open that failed puts the pool in a blocking period (five seconds, doubling on each further
+    /// failure up to a minute) in which every open fails from cache with the same error, the database back or not; a job's finalizing write retried in that window fails each time,
+    /// and the job is left <c>Processing</c> for stale recovery and runs again. Warp's writes retry a transient
+    /// failure themselves (<c>FinalizingWriteRetry</c>), so each attempt should reach the database. Like the
+    /// PostgreSQL server pool (rule 6.22), a different string is a pool of its own, apart from the application's.
+    /// <para>
+    /// A string that names one (<c>Name=ConnectionStrings:Warp</c>) is resolved as EF resolves it, from
+    /// <paramref name="configuration"/>, and the keyword is added to what it names. A string this cannot read (a name
+    /// with no configuration or no entry, a malformed string, a keyword SqlClient does not know) is returned as it is,
+    /// so EF opens it, or refuses it, exactly as it did before.
+    /// </para>
+    /// </summary>
+    internal static string BuildServerConnectionString(string connectionString, IConfiguration? configuration = null)
+    {
+        if (Parse(connectionString) is not { } given)
+        {
+            return connectionString;
+        }
+
+        if (NameIn(given) is { } name)
+        {
+            // As EF's NamedConnectionStringResolver: the key itself, then under ConnectionStrings.
+            var named = configuration?[name] ?? configuration?[NamedConnectionSection + name];
+
+            return named is null || Parse(named) is not { } resolved || NameIn(resolved) is not null
+                ? connectionString
+                : WithoutBlockingPeriod(named, resolved);
+        }
+
+        return WithoutBlockingPeriod(connectionString, given);
+    }
+
+    // SqlConnectionStringBuilder reports every keyword it knows as present, so read what the string itself says.
+    private static string WithoutBlockingPeriod(string connectionString, DbConnectionStringBuilder given)
+    {
+        if (given.ContainsKey(PoolBlockingPeriodKeyword) || given.ContainsKey(PoolBlockingPeriodSynonym))
+        {
+            return connectionString;
+        }
+
+        try
+        {
+            return new SqlConnectionStringBuilder(connectionString)
+            {
+                PoolBlockingPeriod = PoolBlockingPeriod.NeverBlock,
+            }.ConnectionString;
+        }
+        catch (ArgumentException)
+        {
+            return connectionString;
+        }
+    }
+
+    private static DbConnectionStringBuilder? Parse(string connectionString)
+    {
+        try
+        {
+            return new DbConnectionStringBuilder { ConnectionString = connectionString };
+        }
+        catch (ArgumentException)
+        {
+            return null;
+        }
+    }
+
+    // The configuration key a string names, when it is nothing but "Name=...", as EF reads it.
+    private static string? NameIn(DbConnectionStringBuilder given) =>
+        given.Count == 1 && given.TryGetValue("name", out var name) ? name as string : null;
+
     // Read from the connection AddWarp stores, never by rebuilding TContext's options (#322).
     internal static string ResolveConnectionString<TContext>(IServiceProvider sp)
         where TContext : DbContext
@@ -86,7 +165,9 @@ internal sealed class SqlServerServerContextConfigurator<TContext> : IWarpServer
     {
         lock (_resolveLock)
         {
-            _connectionString ??= SqlServerServiceConfiguration.ResolveConnectionString<TContext>(applicationServices);
+            _connectionString ??= SqlServerServiceConfiguration.BuildServerConnectionString(
+                SqlServerServiceConfiguration.ResolveConnectionString<TContext>(applicationServices),
+                applicationServices.GetService<IConfiguration>());
         }
 
 #if NET11_0_OR_GREATER
