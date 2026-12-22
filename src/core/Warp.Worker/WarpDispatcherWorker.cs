@@ -246,6 +246,16 @@ internal sealed class WarpDispatcherWorker<TContext> : BackgroundService
             handlerScope.Dispose();
             handlerScope = null;
 
+            // Best effort (#576): a takeover the monitor has marked by now, also during the scope's cleanup (the job
+            // is still watched, so renewed), ends the attempt with no write. One marked after this read ends as any
+            // write of a run no longer holding its row: refused by the run id.
+            if (monitoring.TakenOver)
+            {
+                EndTakenOver(monitoring, activity);
+
+                return;
+            }
+
             var durationMs = handlerStopwatch.Elapsed.TotalMilliseconds;
             JobAttempt.RecordSucceeded(activity, job, jobTypeName, successOutcome, durationMs);
 
@@ -265,6 +275,15 @@ internal sealed class WarpDispatcherWorker<TContext> : BackgroundService
             var (counters, finalLogs, stats) = BuildFinalization(job, null, durationMs, successOutcome, totalDeadlineUtc, incomingAttempts);
             var logs = CollectLogs(finalLogs, logCollector, progressCollector, processingLog).ToArray();
             await AddCompletionAsync(new PendingCompletion(job, owner, counters, logs, Stats: stats, IfCancelled: ifCancelled), cancellationToken);
+        }
+        catch (Exception) when (monitoring.TakenOver)
+        {
+            // Whatever threw, the handler or its scope's cleanup, and whatever the host token says: the job is another run's
+            // (#576). Best effort, read as the flag is now: a takeover marked after this read ends as a write refused by
+            // the run id.
+            EndTakenOver(monitoring, activity);
+
+            return;
         }
         catch (ObjectDisposedException) when (NeverRunDecision.HandsBack(handlerReturned, cancellationToken.IsCancellationRequested, execution, jobContext?.Outcome))
         {
@@ -646,5 +665,16 @@ internal sealed class WarpDispatcherWorker<TContext> : BackgroundService
         {
             yield return drained;
         }
+    }
+
+    // The monitor found the row no longer this run's: StaleJobRecovery took the job back while the handler ran, and it
+    // may be running again elsewhere (#576). The job is that run's, so the attempt ends without a write, however its
+    // handler ended (returned, threw, cancelled, host stopping): no state, no log row, no counter, no error occurrence,
+    // no outcome recorded. Checked once the handler has ended, before anything of an outcome is composed (lockstep
+    // with WarpWorkerService, rule 8.33). The finally block disposes the handler scope and clears the contexts.
+    private static void EndTakenOver(RunningJobMonitor.IWatchedJob monitoring, Activity? activity)
+    {
+        monitoring.Dispose();
+        JobAttempt.RecordTakenOver(activity);
     }
 }

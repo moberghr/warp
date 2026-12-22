@@ -185,6 +185,14 @@ internal static class JobAttempt
         RecordCompleted(job, jobTypeName, "succeeded", durationMs);
     }
 
+    // A run whose job was taken back while its handler ran (#576): the job is another run's, so this attempt counts
+    // nowhere, the jobs-completed meter included; only its span says how it ended.
+    public static void RecordTakenOver(Activity? activity)
+    {
+        activity?.SetTag(WarpTelemetryAttributes.WarpJobStatus, "taken-over");
+        activity?.AddEvent(new ActivityEvent("warp.job.taken_over"));
+    }
+
     public static void RecordCancelled(Activity? activity, Job job, string jobTypeName)
     {
         activity?.SetTag(WarpTelemetryAttributes.WarpJobStatus, "cancelled");
