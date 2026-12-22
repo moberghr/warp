@@ -40,7 +40,8 @@ internal sealed class TableDrainedBeforeTheDelete : DbCommandInterceptor
 
     private async Task DrainAsync(DbCommand command, CancellationToken ct)
     {
-        if (!command.CommandText.TrimStart().StartsWith("DELETE ", StringComparison.OrdinalIgnoreCase) || Interlocked.Exchange(ref _done, 1) == 1)
+        // Not "starts with": EF 11 on SQL Server sends "SET NOCOUNT OFF; DELETE FROM ...".
+        if (!command.CommandText.Contains("DELETE FROM", StringComparison.OrdinalIgnoreCase) || Interlocked.Exchange(ref _done, 1) == 1)
         {
             return;
         }
