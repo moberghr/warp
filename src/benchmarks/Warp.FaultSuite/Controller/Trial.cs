@@ -381,10 +381,14 @@ public sealed partial class Trial : IAsyncDisposable
     }
 
     /// <summary>The database's own clock, the one Warp stamps job logs with.</summary>
-    public Task<DateTime> DatabaseNowAsync() =>
-        QueryAsync(context => context.Database
-            .SqlQueryRaw<DateTime>(SuiteProvider.NowSql(ConnectionString))
-            .SingleAsync());
+    // UTC on both providers. SQL Server's datetime2 reads back unspecified, and Warp's UTC converter takes an
+    // unspecified parameter for local time, so a comparison with a Warp time column was off by the local offset.
+    public async Task<DateTime> DatabaseNowAsync() =>
+        DateTime.SpecifyKind(
+            await QueryAsync(context => context.Database
+                .SqlQueryRaw<DateTime>(SuiteProvider.NowSql(ConnectionString))
+                .SingleAsync()),
+            DateTimeKind.Utc);
 
     public Task<int> CountAsync(IReadOnlyCollection<Guid> ids, State state) =>
         QueryAsync(context => context.Set<Job>()
