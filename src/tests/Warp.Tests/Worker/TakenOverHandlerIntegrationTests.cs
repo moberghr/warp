@@ -90,12 +90,13 @@ public abstract class TakenOverHandlerIntegrationTestsBase : IntegrationTestBase
         Guid jobId;
         await using (var server = await StartAsync(signal, useDispatcher, gate.Install))
         {
-            var publisher = server.CreatePublisher();
-            jobId = await publisher.Enqueue(new TakenOverRequest { Label = "reclaimed" });
-            await publisher.SaveChangesAsync(Ct);
-            (await signal.Running.WaitAsync(TimeSpan.FromSeconds(5), Ct)).ShouldBeTrue("the first run never started");
             try
             {
+                var publisher = server.CreatePublisher();
+                jobId = await publisher.Enqueue(new TakenOverRequest { Label = "reclaimed" });
+                await publisher.SaveChangesAsync(Ct);
+                (await signal.Running.WaitAsync(TimeSpan.FromSeconds(5), Ct)).ShouldBeTrue("the first run never started");
+
                 // Act
                 gate.Close(jobId);
                 await TakeBackAsync(server, jobId);
