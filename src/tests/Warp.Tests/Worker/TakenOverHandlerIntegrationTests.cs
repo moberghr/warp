@@ -83,7 +83,8 @@ public abstract class TakenOverHandlerIntegrationTestsBase : IntegrationTestBase
     public async Task Renewal_TheGroupClaimsTheJobAgainWhileItsLostRunStillRuns_CancelsTheLostRunAndTheNewOneCompletes(bool useDispatcher)
     {
         // Arrange — from the take-back until the second run is registered, the job's renewals fail (reporting nothing),
-        // so the first run is found lost only by a renewal sent for both runs, never by one still holding it alone.
+        // those already sent included (their results are held too), so the first run is found lost only by a renewal
+        // sent for both runs, never by one still holding it alone.
         var signal = new TakenOverSignal();
         var gate = new RenewalGate();
         Guid jobId;
@@ -106,7 +107,8 @@ public abstract class TakenOverHandlerIntegrationTestsBase : IntegrationTestBase
             }
             finally
             {
-                signal.CanFinish.Release();
+                // Two: when the lost run was not cancelled both handlers still wait, and the host must still stop.
+                signal.CanFinish.Release(2);
             }
 
             await server.WaitForJobState(jobId, State.Completed);
@@ -638,12 +640,32 @@ public abstract class TakenOverHandlerIntegrationTestsBase : IntegrationTestBase
         {
             ArgumentNullException.ThrowIfNull(targetMethod);
             if (string.Equals(targetMethod.Name, nameof(IWarpSqlQueries<TestContext>.RenewRunningJobsAndReportAsync), StringComparison.Ordinal)
-                && args?[1] is IReadOnlyList<JobRunOwner> runs
-                && _gate.Refuses(runs))
+                && args?[1] is IReadOnlyList<JobRunOwner> runs)
             {
-                return Task.FromException<RunningJobRenewal>(new InvalidOperationException("Injected failure: the job's renewal is held until its second run is registered"));
+                return _gate.Refuses(runs) ? Task.FromException<RunningJobRenewal>(Held()) : GatedAsync((Task<RunningJobRenewal>)Forward(targetMethod, args)!, runs);
             }
 
+            return Forward(targetMethod, args);
+        }
+
+        private static InvalidOperationException Held() => new("Injected failure: the job's renewal is held until its second run is registered");
+
+        // A renewal let through before the gate closed can still run its statement after the take-back (on a server
+        // database it may wait behind the take-back's row lock) and find the first run lost while it is the job's only
+        // watch. Its result is held too, so only a renewal sent for the second run reports anything about the job.
+        private async Task<RunningJobRenewal> GatedAsync(Task<RunningJobRenewal> renewal, IReadOnlyList<JobRunOwner> runs)
+        {
+            var result = await renewal;
+            if (_gate.Refuses(runs))
+            {
+                throw Held();
+            }
+
+            return result;
+        }
+
+        private object? Forward(MethodInfo targetMethod, object?[]? args)
+        {
             try
             {
                 return targetMethod.Invoke(_target, args);
