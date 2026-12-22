@@ -234,10 +234,9 @@ internal sealed class WarpDispatcher<TContext> : BackgroundService
         // in the claim subquery.
         // Mutex enforcement runs inside the handler pipeline (MutexPipelineBehavior) — same
         // as before; it short-circuits to Deleted if the concurrency key is held.
-        // Not the stopping token: a claim commits its rows as Processing (one statement per queue, rule 6.9), and one
-        // cancelled partway through (between two queues' statements, or while its rows were being read) left the rows
-        // it had committed Processing with nobody knowing them, until stale recovery. Run to the end, the rows are
-        // known, and a stop is handled below: the hand-over is cancelled and the undelivered rows are unclaimed.
+        // A stop ends the claim only where nothing it committed is lost (the provider's contract, rule 6.9): the rows it
+        // returns are known, and the stop is handled below, where the hand-over is cancelled and the undelivered rows
+        // are unclaimed.
         var jobs = await sqlQueries.ClaimEnqueuedJobsAsync(
             context,
             _groupConfiguration.Queues,
@@ -245,7 +244,7 @@ internal sealed class WarpDispatcher<TContext> : BackgroundService
             now,
             available,
             _claimWatermark,
-            CancellationToken.None);
+            ct);
 
         if (timed)
         {
@@ -351,8 +350,12 @@ internal sealed class WarpDispatcher<TContext> : BackgroundService
             using var cleanupScope = _scopeFactory.CreateScope();
             var cleanupContext = cleanupScope.ServiceProvider.GetRequiredService<IWarpServerContext>().Context;
 
+            // Only rows this claim still holds: one taken back by stale recovery (and maybe claimed again) has another
+            // run id, or none, and is left as it is. A row that matches nothing is not an error.
+            var undeliveredRuns = jobs.Skip(delivered).Select(j => j.RunId).ToArray();
             await cleanupContext.Set<Job>()
                 .Where(x => undeliveredIds.Contains(x.Id))
+                .Where(x => undeliveredRuns.Contains(x.RunId))
                 .ExecuteUpdateAsync(
                     x => x
                         .SetProperty(p => p.CurrentState, State.Enqueued)

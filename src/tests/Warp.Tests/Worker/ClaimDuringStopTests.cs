@@ -2,6 +2,7 @@ using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Moq;
@@ -17,17 +18,18 @@ using Warp.Core.Handlers.Generated;
 using Warp.Core.Services;
 using Warp.Tests.Fixtures;
 using Warp.Tests.Helpers;
+using Warp.Tests.Observability;
 using Warp.Tests.TestData.Handlers;
 using Warp.Worker;
 
 namespace Warp.Tests.Worker;
 
-// A claim commits its rows as Processing, one statement per queue (rule 6.9). The host stopping while a claim is under
-// way must not leave rows the claim committed Processing with nobody knowing them, waiting for stale recovery: the claim
-// runs to its end, and the rows it took are then unclaimed (dispatcher) or run (single worker). The stop is pinned
-// between the claim's statements by a claim that runs the provider's own statements and stops the host in between, as
-// the provider's loop over the queues would see it: between two queues' statements, or after its one statement
-// committed while its rows were being read.
+// A claim commits its rows as Processing, one statement per queue (rule 6.9). A stop during a claim ends it only where
+// nothing committed is lost (the provider's contract, ClaimCancellationTestsBase): between two queues' statements it
+// returns what it took so far, and a statement and the read of its rows run to their end. The workers must then not
+// leave what the claim returned Processing with nobody knowing it: the dispatcher unclaims the rows no worker received,
+// and only rows this claim still holds; the single worker runs its job. The stop is pinned by a claim that runs the
+// provider's own statements, queue by queue, and stops the host after the first, as the provider's loop sees it.
 [GenerateDatabaseTests]
 public abstract class ClaimDuringStopTestsBase : IAsyncLifetime
 {
@@ -54,7 +56,7 @@ public abstract class ClaimDuringStopTestsBase : IAsyncLifetime
     public ValueTask DisposeAsync() => ValueTask.CompletedTask;
 
     [TimedFact]
-    public async Task ExecuteAsync_StoppedBetweenTwoQueuesClaims_PutsEveryClaimedJobBack()
+    public async Task ExecuteAsync_StoppedBetweenTwoQueuesClaims_PutsTheClaimedJobBack()
     {
         var first = await SeedJobAsync("a");
         var second = await SeedJobAsync("b");
@@ -68,8 +70,8 @@ public abstract class ClaimDuringStopTestsBase : IAsyncLifetime
         await dispatcher.StartAsync(CancellationToken.None);
         await stop.Stopped.WaitAsync(Ct);
 
-        // Assert: both queues' statements ran, and neither job is left Processing.
-        stop.QueuesClaimed.ShouldBe(["a", "b"]);
+        // Assert: the claim ended after the first queue's statement, and neither job is left Processing.
+        stop.QueuesClaimed.ShouldBe(["a"]);
         await AssertEnqueuedAsync(first);
         await AssertEnqueuedAsync(second);
         dispatcher.Availability.Outstanding.ShouldBe(0);
@@ -91,6 +93,35 @@ public abstract class ClaimDuringStopTestsBase : IAsyncLifetime
 
         // Assert
         await AssertEnqueuedAsync(job);
+        dispatcher.Availability.Outstanding.ShouldBe(0);
+    }
+
+    [TimedFact]
+    public async Task ExecuteAsync_StoppedAfterAnotherRunTookTheClaimedJob_LeavesItToThatRun()
+    {
+        var job = await SeedJobAsync("a");
+        var otherRun = Guid.NewGuid();
+        var stop = new StopDuringClaim(betweenQueues: false)
+        {
+            // As stale recovery and another server's claim would leave it, between this claim and its unclaim.
+            AfterClaim = id => TakeOverAsync(id, otherRun),
+        };
+        var logs = new CapturingLoggerProvider();
+
+        await using var provider = BuildDispatcherServices(stop);
+        using var dispatcher = CreateDispatcher(provider, ["a"], new CapturingLoggerFactory(logs).CreateLogger<WarpDispatcher<TestContext>>());
+        stop.Stops(() => dispatcher.StopAsync(CancellationToken.None));
+
+        // Act
+        await dispatcher.StartAsync(CancellationToken.None);
+        await stop.Stopped.WaitAsync(Ct);
+
+        // Assert: the other run's row is untouched, and an unclaim that matched nothing is not an error.
+        await using var assert = _fixture.CreateContext();
+        var row = await assert.Set<Job>().AsNoTracking().SingleAsync(x => x.Id == job, Ct);
+        row.CurrentState.ShouldBe(State.Processing);
+        row.RunId.ShouldBe(otherRun);
+        logs.Logs.ShouldNotContain(x => x.Level >= LogLevel.Warning);
         dispatcher.Availability.Outstanding.ShouldBe(0);
     }
 
@@ -133,6 +164,14 @@ public abstract class ClaimDuringStopTestsBase : IAsyncLifetime
         await ctx.SaveChangesAsync(Ct);
 
         return id;
+    }
+
+    private async Task TakeOverAsync(Guid jobId, Guid runId)
+    {
+        await using var ctx = _fixture.CreateContext();
+        await ctx.Set<Job>()
+            .Where(x => x.Id == jobId)
+            .ExecuteUpdateAsync(x => x.SetProperty(p => p.RunId, runId), Ct);
     }
 
     private async Task AssertEnqueuedAsync(Guid jobId)
@@ -183,10 +222,10 @@ public abstract class ClaimDuringStopTestsBase : IAsyncLifetime
         return services.BuildServiceProvider();
     }
 
-    private static WarpDispatcher<TestContext> CreateDispatcher(ServiceProvider provider, string[] queues) =>
+    private static WarpDispatcher<TestContext> CreateDispatcher(ServiceProvider provider, string[] queues, ILogger<WarpDispatcher<TestContext>>? logger = null) =>
         new(
             provider.GetRequiredService<IServiceScopeFactory>(),
-            NullLogger<WarpDispatcher<TestContext>>.Instance,
+            logger ?? NullLogger<WarpDispatcher<TestContext>>.Instance,
             Options.Create(new WarpServerConfiguration()),
             new WorkerGroupConfiguration
             {
@@ -241,9 +280,9 @@ public abstract class ClaimDuringStopTestsBase : IAsyncLifetime
             new WarpCounterBuffer());
     }
 
-    // Runs the claim as the provider does, one queue's statement after another under the caller's token, and stops the
-    // host after the first statement has committed: before the next queue's statement, or (one queue) before its rows
-    // are handed back, which is where a cancelled read throws. The first claim only.
+    // Runs the claim as the provider does: one queue's statement after another, the token looked at only between them
+    // (a cancelled claim returns what it took), and stops the host after the first statement has committed: before the
+    // next queue's statement, or (one queue) before its rows are handed back. The first claim only.
     private sealed class StopDuringClaim(bool betweenQueues)
     {
         private readonly TaskCompletionSource _stopped = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -253,6 +292,8 @@ public abstract class ClaimDuringStopTestsBase : IAsyncLifetime
         public List<string> QueuesClaimed { get; } = [];
 
         public Task Stopped => _stopped.Task;
+
+        public Func<Guid, Task>? AfterClaim { get; init; }
 
         public void Stops(Func<Task> stop) => _stop = stop;
 
@@ -266,19 +307,27 @@ public abstract class ClaimDuringStopTestsBase : IAsyncLifetime
             var claimed = new List<Job>();
             foreach (var queue in queues.Order(StringComparer.Ordinal))
             {
-                if (QueuesClaimed.Count > 0 && betweenQueues)
+                if (ct.IsCancellationRequested)
                 {
-                    Stop();
+                    break;
                 }
 
                 claimed.AddRange(await real.ClaimEnqueuedJobsAsync(context, [queue], workerId, now, limit - claimed.Count, watermark, ct));
                 QueuesClaimed.Add(queue);
+                if (betweenQueues && QueuesClaimed.Count == 1)
+                {
+                    Stop();
+                }
+            }
+
+            foreach (var job in claimed)
+            {
+                await (AfterClaim?.Invoke(job.Id) ?? Task.CompletedTask);
             }
 
             if (!betweenQueues)
             {
                 Stop();
-                ct.ThrowIfCancellationRequested();
             }
 
             return claimed;
