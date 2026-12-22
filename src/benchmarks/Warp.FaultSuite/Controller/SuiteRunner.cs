@@ -99,6 +99,8 @@ public static class SuiteRunner
         TrialOutcome outcome;
         await using (var trial = await Trial.CreateAsync(folder, connectionString))
         {
+            trial.Database = database;
+            await trial.MarkDeadlocksAsync();
             outcome = await ExecuteAsync(trial, scenario, repetition, folder, databaseName);
         }
 
@@ -130,7 +132,7 @@ public static class SuiteRunner
         LedgerResult? ledger = null;
         if (run is not null)
         {
-            var (snapshot, result) = await trial.CheckAsync(run.Expected, run.Rules);
+            var (snapshot, result) = await trial.CheckAsync(run);
             ledger = result;
             await WriteEvidenceAsync(folder, result, snapshot, run);
         }

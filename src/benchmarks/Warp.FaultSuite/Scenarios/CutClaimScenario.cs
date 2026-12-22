@@ -60,6 +60,7 @@ public sealed class CutClaimScenario : IScenario
         trial.SetRelay(w1, RelayMode.Pass);
 
         var stuck = await trial.QuiesceAsync(SuiteTimings.RecoveryBound + TimeSpan.FromSeconds(30));
+        var (probe, health) = await trial.ProveHealthyAsync(w1);
         var attempts = await trial.Effects.ReadAttemptsAsync();
         var claimed = candidates
             .Where(x => attempts
@@ -72,6 +73,7 @@ public sealed class CutClaimScenario : IScenario
             .Select(x => claimed.Contains(x)
                 ? new ExpectedJob(x, State.Completed, JobExposure.Faulted, ExactRequeues: 1, ExactAttempts: 1)
                 : new ExpectedJob(x, State.Completed, JobExposure.Faulted))
+            .Append(new ExpectedJob(probe, State.Completed, JobExposure.Untouched))
             .ToList();
 
         return new ScenarioRun(
@@ -79,7 +81,8 @@ public sealed class CutClaimScenario : IScenario
             new TrialRules(Control: false, RecoveryExpected: true, ExplainedOverlapAllowed: false),
             stuck,
             claimed.Count == 0 ? null : await trial.LastTerminalAsync([.. claimed]) - cutAt,
-            claimed.Count > 0);
+            claimed.Count > 0,
+            AfterStop: () => Task.FromResult(health));
     }
 
     private static async Task<IReadOnlyList<Guid>> NeverStartedAsync(Trial trial, WorkerProcess worker)

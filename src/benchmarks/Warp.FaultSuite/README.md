@@ -17,7 +17,9 @@ src/benchmarks/Warp.FaultSuite/bin/Release/net10.0/Warp.FaultSuite run --scenari
 
 Options: `--scenarios=control,kill-busy,kill-all` (names from the table below; default: all), `--repeat=N`,
 `--output=dir` (default `artifacts/fault-suite`), `--image=postgres:18`. Linux and macOS only (SIGKILL/SIGTERM). Docker is needed;
-the run starts one PostgreSQL container of its own and removes it at the end.
+the run starts one database container of its own and removes it at the end. An image whose name contains `mssql`
+(`--image=mcr.microsoft.com/mssql/server:2022-latest`) runs the suite on SQL Server; a scenario that does not apply
+there (the PostgreSQL push listener) says so and is reported as MISSED.
 
 Each trial gets one verdict:
 
@@ -43,8 +45,8 @@ job itself never fails, so a finding never blocks a release.
 | `control` | none | every job runs exactly once, `stats:succeeded` equals the job count |
 | `kill-busy` | SIGKILL of a worker holding two pinned jobs, while two other workers run a load | the two jobs are recovered once and complete elsewhere; no other job is requeued or run twice |
 | `kill-all` | SIGKILL of every worker, each holding two pinned jobs, with a backlog waiting; fresh workers then start | the four jobs are recovered once by servers that never saw them; the backlog runs exactly once |
-| `pause-late` | SIGSTOP of a worker holding two pinned jobs until they were recovered and completed elsewhere; then SIGCONT and its handlers return | the jobs keep the second attempts' outcome; the late completions change nothing (MISSED unless the worker logged each late completion as refused) |
-| `reply-lost` | the database's replies to one worker are dropped while its completions are written, then its connections are reset | each job ends once, with no recovery when the write landed (MISSED when it provably did not) |
+| `pause-late` | SIGSTOP of a worker holding two pinned jobs until they were recovered and completed elsewhere; then SIGCONT and its handlers return | the jobs keep the second attempts' outcome; the late attempts change nothing (MISSED unless the worker logged, for each job, the run as taken over or the late completion as refused) |
+| `reply-lost` | the database's replies on the worker connection that sends the completion are dropped (on SQL Server from its COMMIT on), then its connections are reset | each job ends once, with no recovery when the write landed (MISSED when it provably did not) |
 | `cut-completion` | a worker's completion writes never reach the database, then its database link is down until recovery has run | the two jobs are recovered once and complete once |
 | `cut-claim` | the database's replies to one worker are dropped while it claims, then its connections are reset | the claimed jobs are recovered once and run once |
 | `outage-long` | every worker's database link is down for longer than `InvisibilityTimeout`, under load | every job ends once; work resumes after the link is back |
@@ -53,6 +55,18 @@ job itself never fails, so a finding never blocks a release.
 | `prefetch-kill-N` | SIGKILL of a worker at prefetch N (0 or 8) once it is seen full (every worker running, the prefetch taken) | every job ends once; reports how many claimed jobs never started and how long they waited |
 | `prefetch-share-N` | none: two idle workers at prefetch N get a burst, then a trickle | every job ends once; reports jobs per worker and the longest claimed-but-not-started wait while the other worker had a free slot |
 | `prefetch-stop-N` | SIGTERM of a worker at prefetch N once it is seen full | every job ends once; reports whether claimed jobs that never started ran while stopping, were handed back or were recovered, and how long until they ran |
+| `kill-fan-out` | SIGKILL of the server routing messages while its transaction holds the claimed messages (seen from outside: rows an open transaction is writing, and the lease holder) | each message gets one set of children (one job per handler), one Routed row, and ends once; MISSED unless every row being written was written again after the kill |
+| `kill-finalize` | SIGKILL of the server ending batches while its pass holds them | each batch ends once, consistent with its items, and releases its continuation once; MISSED as above |
+| `kill-activation` | SIGKILL of the server activating scheduled jobs while its pass holds them | another server takes the lease over; each job is activated once and ends once; the takeover time is reported |
+| `outbox` | an application process saving an order and enqueueing its job in one transaction is killed between the save and the commit; another has its commit's reply dropped | a job exists exactly when its order does, every journalled commit left both and every rollback neither |
+| `recurring-kill-scheduler` | SIGKILL of the recurring scheduler's lease holder while its pass fires definitions | never two runs of one definition alive, no occurrence fired twice; occurrences passed over are reported |
+| `recurring-kill-run` | SIGKILL of the worker running a recurring job's handler | as above, and the killed run is recovered once |
+| `db-crash` / `db-crash-long` | the database container is killed (SIGKILL) under load and started again, down for 5 s or past `InvisibilityTimeout` | every job ends once, no process exits, every server beats again; the short outage keeps running jobs' claims (MISSED when the short outage was too long to prove it, or the long one did not pass the timeout) |
+| `singleton-kill` / `singleton-pause` | the process running a cluster-singleton background service is killed, or paused until another server took it over | another server takes it over within the lease bound; a resumed holder stops within one heartbeat |
+| `push-reset` / `push-silent` | the database ends a push listener's backend, or freezes it (SIGSTOP inside the container) so its connection carries nothing | no work lost; wake latency before, during and after is reported (push-reset is MISSED unless a probe was saved before the new listener appeared) |
+| `bridge-kill-before-ack` | SIGKILL of an SQS listener (on a Floci emulator) after its save committed a batch's jobs and inbox rows and before the acknowledge reached the queue | one job per message, the queue empty at the end; MISSED unless committed messages came back from the queue |
+| `kill-busy-no-restart` | as `kill-busy`, for `[NoRestart]` jobs | each ends Failed once, never requeued or run again |
+| `holder-{mutex,semaphore,rate}-{kill,pause,cut}` | the worker running every slot of a limit is killed, paused, or has everything it sends to the database discarded | never more live attempts under a key than its limit; no job ends Deleted or Failed because the gone holder still held the key; whether the slot came back and how long the recovered job waited are reported (MISSED unless a same-key contender was refused while the holder ran every slot) |
 
 `kill-busy`, `pause-late`, `cut-completion` and `kill-after-complete` also run in single-worker mode under the
 name with `-single` appended (dispatcher off on every worker). A lost commit reply in single-worker mode is not
@@ -86,18 +100,26 @@ against staged ledgers on every provider. Hard invariants (any one fails the tri
 - **L2** the job ended in its expected state
 - **L3** exactly one terminal log row, naming that state
 - **L4** the row is clean: no run id, worker, keep-alive or pending cancellation left
-- **L5** handler attempts (from the effect store) never exceed claims (one, plus one per recovery requeue or hand-back)
+- **L5** handler attempts (from the effect store) never exceed one plus one per recovery requeue (a hand-back or a Wait-mode reschedule comes before the handler)
 - **L6** a completed job has a finished attempt; an unfinished attempt was on a process that died
 - **L7** two attempts of one job never ran at the same time, unless a recovery row written before the later
   attempt started explains it, in a scenario that allows that (a paused worker's late attempt)
-- **L8** `Processing` log rows never exceed claims
+- **L8** `Processing` log rows never exceed claims (one, plus one per recovery requeue, hand-back or Wait-mode reschedule)
 - **L9** recovery requeues only on jobs the fault could reach, hand-backs only there or where the scenario
   allows them (a graceful stop), and no cancellation rows
 - **L10** a job the fault could not reach ran exactly once, with one `Processing` row (one more per hand-back
   where the scenario allows them); an exact requeue or attempt count holds where the scenario sets one
+- **L11** a message or batch ended once, in its expected state, never terminal while a child of its own is not
+  (also looked for during scenario 9's run), its continuation released exactly when its outcome releases it
+- **L12** a message or batch has exactly its children: one job per handler and one Routed row for a message,
+  the item count and the continuation batches for a batch
 - **L13** `stats:requeued` and `stats:requeued-recovery` equal the recovery log rows
 - **L14** outcome stats never count more jobs than ended that way
 - **L15** the control trial is perfect, its success count included
+- **L16** never more live attempts under a concurrency key than its limit; no held job ends Deleted or Failed
+- **D1** no database deadlock in the control trial (every trial reports its count)
+- **F1** after `reply-lost` and `cut-claim`, the faulted worker runs a new job and stops clean on SIGTERM
+- each scenario's own: R1/R2 (recurring), S1/S2 (singleton), W1 (push), B1 (bridge), P1/P2 (database crash)
 
 Re-runs, recovery time, the `stats:succeeded` deficit and each scenario's own measurements (the report's
 last column) are reported, never failed: a handler killed mid-run is run again by design, and worker-path

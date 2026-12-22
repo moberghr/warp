@@ -13,11 +13,15 @@
     <ProjectReference Include="../../core/Warp.Core/Warp.Core.csproj" />
     <ProjectReference Include="../../core/Warp.Worker/Warp.Worker.csproj" />
     <ProjectReference Include="../../core/providers/Warp.Provider.PostgreSql/Warp.Provider.PostgreSql.csproj" />
+    <ProjectReference Include="../../core/providers/Warp.Provider.SqlServer/Warp.Provider.SqlServer.csproj" />
+    <!-- Scenario 13: the SQS listener, against an emulator (Floci) the scenario starts. -->
+    <ProjectReference Include="../../core/Warp.Bridge.Aws/Warp.Bridge.Aws.csproj" />
     <ProjectReference Include="../../core/Warp.SourceGenerator/Warp.SourceGenerator.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
   </ItemGroup>
 
   <ItemGroup>
     <PackageReference Include="Testcontainers.PostgreSql" Version="4.17.0" />
+    <PackageReference Include="Testcontainers.MsSql" Version="4.17.0" />
     <!-- Override the vulnerable SSH.NET 2025.1.0 (GHSA-q939-rpr3-3284) that Testcontainers pulls
          transitively; 2026.0.0 is patched. Same pin as Warp.Tests — see the comment there. -->
     <PackageReference Include="SSH.NET" Version="2026.0.0" />

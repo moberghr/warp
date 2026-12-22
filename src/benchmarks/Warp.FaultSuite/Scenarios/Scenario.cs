@@ -7,14 +7,18 @@ namespace Warp.FaultSuite.Scenarios;
 /// What a scenario hands back once its jobs have quiesced (or its deadline passed): how each accepted job must
 /// end, what the trial allows, the jobs still active at the deadline, and the measured recovery time.
 /// <paramref name="Landed"/> is false when the fault provably missed the moment it aims at (the trial is then
-/// inconclusive, not passed), and null for a scenario whose fault always lands.
+/// inconclusive, not passed), and null for a scenario whose fault always lands. <paramref name="Parents"/>: the
+/// messages and batches it accepted, checked by <see cref="ParentLedger"/>, their children by the job rules.
+/// <paramref name="AfterStop"/>: a scenario's own hard checks, run once every worker has stopped.
 /// </summary>
 public sealed record ScenarioRun(
     IReadOnlyList<ExpectedJob> Expected,
     TrialRules Rules,
     IReadOnlyList<Guid> Stuck,
     TimeSpan? Recovery,
-    bool? Landed = null);
+    bool? Landed = null,
+    ParentPlan? Parents = null,
+    Func<Task<IReadOnlyList<LedgerViolation>>>? AfterStop = null);
 
 public interface IScenario
 {
@@ -52,8 +56,23 @@ public static class ScenarioCatalog
         new RollingStopScenario(),
         new KillAfterCompletionScenario(),
         new KillAfterCompletionScenario(dispatcher: false),
+        new KillBusyNoRestartScenario(),
+        .. Enum.GetValues<HolderLimit>().SelectMany(x => Enum.GetValues<HolderFault>().Select(y => new LimitHolderScenario(x, y))),
         .. PrefetchMeasures.Depths.Select(x => new PrefetchKillScenario(x)),
         .. PrefetchMeasures.Depths.Select(x => new PrefetchShareScenario(x)),
         .. PrefetchMeasures.Depths.Select(x => new PrefetchStopScenario(x)),
+        new ParentKillScenario(ParentFault.FanOut),
+        new ParentKillScenario(ParentFault.Finalize),
+        new ActivationKillScenario(),
+        new OutboxScenario(),
+        new RecurringScenario(RecurringFault.Scheduler),
+        new RecurringScenario(RecurringFault.Run),
+        new DatabaseRestartScenario(longer: false),
+        new DatabaseRestartScenario(longer: true),
+        new SingletonScenario(pause: false),
+        new SingletonScenario(pause: true),
+        new PushListenerScenario(silent: false),
+        new PushListenerScenario(silent: true),
+        new BridgeKillScenario(),
     ];
 }
