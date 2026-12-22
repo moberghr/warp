@@ -75,6 +75,10 @@ public sealed class BridgeKillScenario : IScenario
         });
         await trial.KillAsync(w1);
         var killedAt = await trial.DatabaseNowAsync();
+
+        // A job the killed worker had claimed before the kill is the fault's too, also when its handler had not started.
+        var held = (await trial.HeldByAsync(w1)).ToHashSet();
+        trial.Measure("claimed by w1 at the kill", held.Count);
         trial.Measure("committed, not acknowledged", committed.Count);
 
         // Nothing listens now: whatever the killed worker left in flight comes back after the visibility timeout.
@@ -117,6 +121,7 @@ public sealed class BridgeKillScenario : IScenario
             .Where(x => x.ProcessId == w1.Pid)
             .Select(x => x.JobId)
             .ToHashSet();
+        ranOnDead.UnionWith(held);
         var expected = jobs.ConvertAll(x => new ExpectedJob(x, State.Completed, ranOnDead.Contains(x) ? JobExposure.Faulted : JobExposure.Untouched));
 
         return new ScenarioRun(
