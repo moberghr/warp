@@ -20,6 +20,7 @@ public sealed partial class Trial
     private static readonly TimeSpan ProbeInterval = TimeSpan.FromMilliseconds(5);
 
     private long _deadlocksAtStart;
+    private long _deadlocksBeforeRestarts;
 
     /// <summary>Publishes messages in one committed save; only then are their ids accepted.</summary>
     public async Task<IReadOnlyList<Guid>> PublishMessagesAsync<T>(int count, string kind)
@@ -137,6 +138,9 @@ public sealed partial class Trial
     public async Task<TimeSpan> RestartDatabaseAsync(TimeSpan down)
     {
         var database = Database ?? throw new InvalidOperationException("The trial has no database container to restart.");
+        // A restart resets the database's deadlock count (PostgreSQL's statistics too, after a crash): keep what this
+        // trial counted so far and count again from the restart. A deadlock in the instant before the kill is lost.
+        _deadlocksBeforeRestarts += await DeadlocksAsync() - _deadlocksAtStart;
         var watch = Stopwatch.StartNew();
         await database.KillAsync();
         Note($"database container: killed ({watch.Elapsed.TotalSeconds:F1} s)");
@@ -145,6 +149,7 @@ public sealed partial class Trial
         Note($"database container: started ({watch.Elapsed.TotalSeconds:F1} s)");
         await WaitUntilAsync("the database answers the controller again", TimeSpan.FromSeconds(60), AnswersAsync);
         var outage = watch.Elapsed;
+        _deadlocksAtStart = await DeadlocksAsync();
         Measure("database down", outage);
 
         return outage;
@@ -379,7 +384,7 @@ public sealed partial class Trial
 
         // A deadlock the deadlock retry absorbed changes no outcome, so only this count shows a lock-order regression.
         // A trial's database is fresh, and every worker has stopped and flushed its statistics by now.
-        var deadlocks = await DeadlocksAsync() - _deadlocksAtStart;
+        var deadlocks = _deadlocksBeforeRestarts + await DeadlocksAsync() - _deadlocksAtStart;
         Measure("deadlocks", deadlocks);
         if (run.Rules.Control && deadlocks > 0)
         {
