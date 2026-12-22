@@ -1,4 +1,7 @@
+using System.Data.Common;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
+using Microsoft.EntityFrameworkCore.Infrastructure;
 using Shouldly;
 using Warp.Core.Data.Entities;
 using Warp.Tests.Fixtures;
@@ -75,6 +78,46 @@ public abstract class AggregatorDrainBoundTestsBase : IAsyncLifetime
         (await _fixture.CreateContext().Set<Counter>().CountAsync(Ct)).ShouldBe(0);
     }
 
+    /// <summary>
+    /// A batch is deleted by one statement with its ids as one parameter: removed through the change tracker, every
+    /// counter row was a DELETE of its own.
+    /// </summary>
+    [TimedFact]
+    public async Task AggregateCounters_ABatch_IsDeletedByOneStatement()
+    {
+        await SeedCountersAsync(3);
+        var deletes = new DeleteStatementCounter();
+        var options = (DbContextOptions<TestContext>)_fixture.CreateContext().GetService<IDbContextOptions>();
+        await using var counted = new TestContext(new DbContextOptionsBuilder<TestContext>(options).AddInterceptors(deletes).Options);
+        var aggregator = TestTasks.CreateCounterAggregator(counted);
+
+        var drained = await aggregator.AggregateCountersAsync(Ct);
+
+        drained.ShouldBe(3);
+        deletes.Count.ShouldBe(1);
+        (await _fixture.CreateContext().Set<Counter>().CountAsync(Ct)).ShouldBe(0);
+    }
+
+    [TimedFact]
+    public async Task AggregateCounters_BatchDrainedByAnotherPassBeforeItsDelete_FailsAndFoldsNothing()
+    {
+        await SeedCountersAsync(3);
+        var options = (DbContextOptions<TestContext>)_fixture.CreateContext().GetService<IDbContextOptions>();
+        var drained = TableDrainedBeforeTheDelete.For<Counter>(_fixture.CreateContext());
+        await using var racing = new TestContext(new DbContextOptionsBuilder<TestContext>(options).AddInterceptors(drained).Options);
+
+        // In one transaction, as the task runner runs a pass. Two passes overlapping after a lease takeover: the other
+        // one deleted the batch after this one read it. A tracked delete failed the save; this must fail the pass too.
+        await using (await racing.Database.BeginTransactionAsync(Ct))
+        {
+            await Should.ThrowAsync<DbUpdateConcurrencyException>(() => TestTasks.CreateCounterAggregator(racing).AggregateCountersAsync(Ct));
+        }
+
+        // Rolled back: nothing folded, and the counters are still there for the next pass.
+        (await _fixture.CreateContext().Set<Statistic>().AnyAsync(Ct)).ShouldBeFalse();
+        (await _fixture.CreateContext().Set<Counter>().CountAsync(Ct)).ShouldBe(3);
+    }
+
     [Fact]
     public void CounterAggregator_AsksToBeRerunImmediately()
     {
@@ -98,5 +141,36 @@ public abstract class AggregatorDrainBoundTestsBase : IAsyncLifetime
         }
 
         await context.SaveChangesAsync(Ct);
+    }
+
+    // Counts DELETE statements, not commands: a batched save sends many statements in one command.
+    private sealed class DeleteStatementCounter : DbCommandInterceptor
+    {
+        private int _count;
+
+        public int Count => Volatile.Read(ref _count);
+
+        public override ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(DbCommand command, CommandEventData eventData, InterceptionResult<DbDataReader> result, CancellationToken cancellationToken = default)
+        {
+            Record(command);
+
+            return base.ReaderExecutingAsync(command, eventData, result, cancellationToken);
+        }
+
+        public override ValueTask<InterceptionResult<int>> NonQueryExecutingAsync(DbCommand command, CommandEventData eventData, InterceptionResult<int> result, CancellationToken cancellationToken = default)
+        {
+            Record(command);
+
+            return base.NonQueryExecutingAsync(command, eventData, result, cancellationToken);
+        }
+
+        private void Record(DbCommand command)
+        {
+            var text = command.CommandText;
+            for (var at = text.IndexOf("DELETE ", StringComparison.OrdinalIgnoreCase); at >= 0; at = text.IndexOf("DELETE ", at + 1, StringComparison.OrdinalIgnoreCase))
+            {
+                Interlocked.Increment(ref _count);
+            }
+        }
     }
 }

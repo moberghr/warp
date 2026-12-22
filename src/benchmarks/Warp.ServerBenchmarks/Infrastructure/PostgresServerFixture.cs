@@ -3,6 +3,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Console;
 using Npgsql;
 using Testcontainers.MsSql;
 using Testcontainers.PostgreSql;
@@ -579,11 +580,17 @@ public class PostgresServerFixture : IAsyncDisposable
         // failed in IterationCleanup - where BenchmarkDotNet reports the fallout as NA rather than as
         // an error, so every SQL Server arm looked like a benchmark that would not run.
         //
-        // Order matters: job_log and counter reference nothing, but job is the parent of job_log.
+        // Order matters: job_log, counter and error_occurrence reference nothing, but job is the parent of job_log.
         //
         // Harness work: it runs inside the measured window (IterationCleanup) and is not Warp's (Harness).
         await ctx.Set<JobLog>().TagWith(Harness.Tag).ExecuteDeleteAsync();
         await ctx.Set<Counter>().TagWith(Harness.Tag).ExecuteDeleteAsync();
+
+        // The error-grouping inbox: a failed attempt writes one row, and the aggregator folds what has gathered
+        // once a minute, on the minute (cluster-task grid). Left behind, a fold that fell inside a window folded every
+        // earlier iteration's rows too, so a failure scenario's count depended on where the minute fell. Cleared, a
+        // fold sees at most the current iteration's rows.
+        await ctx.Set<ErrorOccurrence>().TagWith(Harness.Tag).ExecuteDeleteAsync();
         if (createdAfter is { } since)
         {
             await ctx.Set<Job>().TagWith(Harness.Tag).Where(x => x.CreateTime > since).ExecuteDeleteAsync();
@@ -809,6 +816,16 @@ public class PostgresServerFixture : IAsyncDisposable
                     // Filters match by prefix, so the rule above also caught WarpWorkerService, which logs
                     // every job it runs. The longer prefix wins.
                     .AddFilter("Warp.Worker.WarpWorkerService", Microsoft.Extensions.Logging.LogLevel.Warning);
+
+                // The worker writes a line for every failed attempt: since #532 a Warning in both modes, on 10.1.0 an
+                // Information line in single-worker mode and an Error with the whole exception in dispatcher mode. A
+                // failure scenario then wrote one console line per attempt (9,000 per iteration in the retry scenario)
+                // on one side of the comparison and not the other, and measured console writes beside the worker. The
+                // console takes these two categories at Critical only, on both sides; the rules above still decide every
+                // other provider (JobLoggerProvider stores what it stored), and the job's log rows record each failure.
+                logging
+                    .AddFilter<ConsoleLoggerProvider>("Warp.Worker.WarpWorkerService", Microsoft.Extensions.Logging.LogLevel.Critical)
+                    .AddFilter<ConsoleLoggerProvider>("Warp.Worker.WarpDispatcherWorker", Microsoft.Extensions.Logging.LogLevel.Critical);
 
                 // Handler log lines are stored as JobLog rows by JobLoggerProvider, which only sees what the
                 // minimum level above lets through. A scenario measuring the log flush lowers it for that

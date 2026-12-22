@@ -118,6 +118,7 @@ internal sealed class ErrorGroupAggregator<TContext> : IServerTask
         for (var drained = 0; drained < MaxBatchesPerTick; drained++)
         {
             var batch = await _context.Set<ErrorOccurrence>()
+                .AsNoTracking()
                 .OrderBy(x => x.Timestamp)
                 .Take(DrainBatchSize)
                 .ToListAsync(ct);
@@ -128,9 +129,22 @@ internal sealed class ErrorGroupAggregator<TContext> : IServerTask
             }
 
             await FoldBatchAsync(batch, sourceCounts, now, ct);
-
-            _context.Set<ErrorOccurrence>().RemoveRange(batch);
             await _context.SaveChangesAsync(ct);
+
+            // One statement for the batch, the ids as one parameter. Removed through the change tracker, every
+            // occurrence was a DELETE of its own, so a pass over a burst of failures sent one statement per failure.
+            var ids = batch.ConvertAll(x => x.Id);
+            var deleted = await _context.Set<ErrorOccurrence>()
+                .Where(x => EF.Parameter(ids).Contains(x.Id))
+                .ExecuteDeleteAsync(ct);
+
+            // Fewer rows than were read: another pass (two overlapping after a lease takeover) drained some of them
+            // and folded them too. The tracked delete failed the save there; this fails the pass the same way, so its
+            // transaction rolls back and nothing is counted twice.
+            if (deleted != batch.Count)
+            {
+                throw new DbUpdateConcurrencyException($"Error grouping read {batch.Count} occurrence(s) but deleted {deleted}: another pass drained them.");
+            }
 
             total += batch.Count;
         }

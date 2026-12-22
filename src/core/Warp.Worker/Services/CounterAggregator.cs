@@ -127,6 +127,7 @@ internal sealed class CounterAggregator<TContext> : IServerTask
         for (var drained = 0; drained < MaxBatchesPerTick; drained++)
         {
             var batch = await _context.Set<Counter>()
+                .AsNoTracking()
                 .OrderBy(x => x.Id)
                 .Take(AggregationBatchSize)
                 .ToListAsync(ct);
@@ -144,8 +145,6 @@ internal sealed class CounterAggregator<TContext> : IServerTask
             // (the old N+1 that, at adapter cardinality, meant thousands of round-trips per tick).
             await StatisticFold.StageAsync(_context, sums, ct);
 
-            _context.Set<Counter>().RemoveRange(batch);
-
             try
             {
                 await _context.SaveChangesAsync(ct);
@@ -159,11 +158,27 @@ internal sealed class CounterAggregator<TContext> : IServerTask
                 await FoldKeyByKeyAsync(batch, sums, ex, ct);
             }
 
+            // The batch's counters go either way (a key still refused on its own would fail every later tick too), in
+            // one statement with the ids as one parameter: removed through the change tracker, each was a DELETE of
+            // its own.
+            var ids = batch.ConvertAll(x => x.Id);
+            var deleted = await _context.Set<Counter>()
+                .Where(x => EF.Parameter(ids).Contains(x.Id))
+                .ExecuteDeleteAsync(ct);
+
+            // Fewer rows than were read: another pass (two overlapping after a lease takeover) drained some of them
+            // and folded them too. The tracked delete failed the save there; this fails the pass the same way, so its
+            // transaction rolls back and nothing is counted twice. Ids are the rows read, refold or not.
+            if (deleted != batch.Count)
+            {
+                throw new DbUpdateConcurrencyException($"Counter aggregation read {batch.Count} counter row(s) but deleted {deleted}: another pass drained them.");
+            }
+
             total += batch.Count;
 
-            // Drop the batch's entities from the tracker. They are already flushed, and holding every
-            // Counter and Statistic drained this tick would make change detection on each subsequent
-            // SaveChanges proportional to everything drained before it.
+            // Drop the batch's Statistic entities from the tracker. They are already flushed, and holding every
+            // Statistic drained this tick would make change detection on each subsequent SaveChanges proportional
+            // to everything drained before it.
             _context.ChangeTracker.Clear();
         }
 
@@ -174,10 +189,6 @@ internal sealed class CounterAggregator<TContext> : IServerTask
     {
         var refused = await StatisticFold.RefoldAsync(_context, sums, IsCollision, ct);
         _refused += refused;
-
-        // The batch's counters go either way: a key that still failed on its own would fail every later tick too.
-        _context.Set<Counter>().RemoveRange(batch);
-        await _context.SaveChangesAsync(ct);
 
         // Neither the keys nor the database's message: both can carry values a client sent (§1.2).
         _logger.LogWarning(
