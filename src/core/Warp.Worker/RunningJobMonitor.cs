@@ -412,7 +412,10 @@ internal sealed class RunningJobMonitor
         }
 
         // By run (NotRenewedRuns): of two runs of one job, the one the renewal left alone is not stamped, the other is.
-        foreach (var entry in watched.Where(x => !lost.Contains(x)))
+        // Without run results, no watch of a job NotRenewed names is stamped: no run of it was renewed, though only the
+        // latest is taken as lost (NotRenewed above), and a finalizing write's retry bound must rest on an accepted one.
+        var unrenewedJobs = renewal.NotRenewedRuns is null ? renewal.NotRenewed : null;
+        foreach (var entry in watched.Where(x => !lost.Contains(x) && unrenewedJobs?.Contains(x.JobId) != true))
         {
             entry.KeepAliveRenewed(renewedAt);
         }
