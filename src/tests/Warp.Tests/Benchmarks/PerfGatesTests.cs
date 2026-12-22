@@ -57,6 +57,38 @@ public class PerfGatesTests
     }
 
     [TimedTheory]
+    [InlineData(1.01, false)]
+    [InlineData(1.07, false)]
+    [InlineData(1.14, false)]
+    [InlineData(1.16, true)]
+    [InlineData(1.90, true)]
+    public void Breaches_ScenarioWithACommandAllowance_FailsOnlyPastTheAllowanceAndTheShare(double headCommands, bool breached)
+    {
+        // Long-running jobs' dispatcher row: about one command per job, moving by a tenth of one between
+        // identical builds; one command more per job is far past both lines.
+        var allowance = PostgresDraining with { ClockBound = true, CommandAllowancePerJob = 0.25 };
+        var baseSide = Base with { CommandsPerJob = 0.90 };
+
+        var breaches = PerfGates.Breaches(allowance, baseSide, baseSide with { CommandsPerJob = headCommands });
+
+        breaches.Any(x => x.Metric == GateMetric.Commands).ShouldBe(breached);
+    }
+
+    [TimedTheory]
+    [InlineData(3.40, false)]
+    [InlineData(3.53, true)]
+    public void Breaches_CommandAllowanceUnderTheShare_TheShareDecides(double headCommands, bool breached)
+    {
+        // Long-running jobs' single-worker row: 10% of 3.2 commands per job is past the allowance.
+        var allowance = PostgresDraining with { ClockBound = true, CommandAllowancePerJob = 0.25 };
+        var baseSide = Base with { CommandsPerJob = 3.20 };
+
+        var breaches = PerfGates.Breaches(allowance, baseSide, baseSide with { CommandsPerJob = headCommands });
+
+        breaches.Any(x => x.Metric == GateMetric.Commands).ShouldBe(breached);
+    }
+
+    [TimedTheory]
     [InlineData(1059, false)]
     [InlineData(1061, true)]
     public void Breaches_Wal_FailPastSixPercent(double headWal, bool breached)
