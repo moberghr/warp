@@ -75,6 +75,12 @@ public abstract class DispatcherPrefetchTestsBase : IntegrationTestBase
                 config.PrefetchCount = 1;
                 config.InvisibilityTimeout = TimeSpan.FromSeconds(1);
                 config.StaleJobRecoveryInterval = TimeSpan.FromMilliseconds(250);
+
+                // Only the prefetched job may go stale, so the pinned one is renewed well inside the timeout. With a
+                // renewal once per timeout, one late renewal let recovery take the pinned job back. Its run was then
+                // cancelled as taken over, the worker ran the prefetched job at once, and the test kept waiting for a
+                // recovery of that job which never came.
+                config.CancellationCheckInterval = TimeSpan.FromMilliseconds(250);
             },
             services =>
             {
