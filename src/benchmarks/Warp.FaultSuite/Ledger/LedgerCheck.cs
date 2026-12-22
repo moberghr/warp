@@ -275,7 +275,9 @@ public static class LedgerCheck
     {
         var requeuedTotal = snapshot.Stats.GetValueOrDefault(LedgerStatKeys.Requeued);
         var requeuedRecovery = snapshot.Stats.GetValueOrDefault(LedgerStatKeys.RequeuedRecovery);
-        var policyRequeues = input.Rules.PolicyRequeuesAllowed ? snapshot.Logs.Count(x => IsHandBack(x) || IsReschedule(x)) : 0;
+
+        // A stopping worker's hand-back counts nothing; a Wait-mode limit's requeue counts one.
+        var policyRequeues = input.Rules.PolicyRequeuesAllowed ? snapshot.Logs.Count(x => (IsHandBack(x) && !x.StopHandBack) || IsReschedule(x)) : 0;
         if (requeuedTotal != recoveryRequeues + policyRequeues)
         {
             var policy = input.Rules.PolicyRequeuesAllowed ? $" and {policyRequeues} policy requeue rows" : string.Empty;

@@ -240,6 +240,24 @@ public abstract class LedgerCheckTestsBase : IAsyncLifetime
     }
 
     [TimedFact]
+    public async Task CheckAsync_StoppingWorkersHandBackInATrialThatAllowsPolicyRequeues_Passes()
+    {
+        // A stopping worker's hand-back counts no requeue, so it must not be taken for a Wait-mode limit's.
+        var stage = GoodStage();
+        var stopping = Guid.NewGuid();
+        stage.Logs.Add(Log(_untouched, LedgerEventTypes.Processing, 0, stopping));
+        var handBack = Log(_untouched, LedgerEventTypes.Enqueued, 0, stopping);
+        handBack.Message = LedgerEventTypes.StopHandBackMessage;
+        stage.Logs.Add(handBack);
+        await StageAsync(stage);
+        var input = GoodInput() with { Rules = GoodInput().Rules with { HandBacksAllowed = true, PolicyRequeuesAllowed = true } };
+
+        var result = await LedgerCheck.CheckAsync(_fixture.CreateContext(), input);
+
+        result.Violations.ShouldBeEmpty();
+    }
+
+    [TimedFact]
     public async Task CheckAsync_AttemptCountOtherThanTheScenarioExpects_FailsL10()
     {
         await StageAsync(GoodStage());

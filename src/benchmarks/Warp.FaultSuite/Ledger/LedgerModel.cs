@@ -49,7 +49,7 @@ public sealed record JobRow(
     DateTime? LastKeepAlive,
     CancellationMode CancellationMode);
 
-public sealed record LogRow(Guid JobId, string EventType, DateTime Timestamp, Guid? WorkerId);
+public sealed record LogRow(Guid JobId, string EventType, DateTime Timestamp, Guid? WorkerId, bool StopHandBack = false);
 
 /// <summary>Warp's tables after quiesce, as the ledger needs them.</summary>
 public sealed record LedgerSnapshot(

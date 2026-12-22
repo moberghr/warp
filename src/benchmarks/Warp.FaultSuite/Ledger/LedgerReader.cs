@@ -26,7 +26,7 @@ public static class LedgerReader
             .Where(x => x.EventType != "Log")
             .Where(x => x.EventType != "Progress")
             .Select(x =>
-                new LogRow(x.JobId, x.EventType, x.Timestamp, x.WorkerId))
+                new LogRow(x.JobId, x.EventType, x.Timestamp, x.WorkerId, x.Message == LedgerEventTypes.StopHandBackMessage))
             .ToListAsync(cancellationToken);
 
         var keys = LedgerStatKeys.All;
