@@ -105,20 +105,6 @@ public abstract class CompletionBatchTestsBase : IAsyncLifetime
         public bool IsTransientDeadlock(Exception ex) => false;
     }
 
-    private sealed class AlwaysTransientClassifier : IDatabaseExceptionClassifier
-    {
-        public int CallCount { get; private set; }
-
-        public bool IsUniqueConstraintViolation(DbUpdateException ex) => false;
-
-        public bool IsTransientDeadlock(Exception ex)
-        {
-            CallCount++;
-
-            return true;
-        }
-    }
-
     private sealed class OnceTransientClassifier : IDatabaseExceptionClassifier
     {
         public int CallCount { get; private set; }
@@ -1152,50 +1138,118 @@ public abstract class CompletionBatchTestsBase : IAsyncLifetime
     }
 
     [TimedFact]
-    public async Task FlushAsync_WhenClassifierReportsTransient_RetriesUntilBudgetExhaustedThenSplitsOnFailure()
+    public async Task FlushAsync_TransientFailurePastTheLease_LeavesTheBatchForRecoveryWithoutSplitting()
     {
-        // A classifier that always reports "transient deadlock" forces the retry loop to spin
-        // through its full budget (3 attempts, 50/100/200 ms backoff) before falling through
-        // to the existing split-on-failure path. Setup mirrors WithPoisonEntry: one real job
-        // and one phantom. After the budget exhausts, split-on-failure isolates the phantom
-        // and commits the good entry.
-        var classifier = new AlwaysTransientClassifier();
-        var poisonId = Guid.NewGuid();
-        var scopeFactory = CreateScopeFactory();
-        var batch = new CompletionBatch(scopeFactory, _time, NullLogger.Instance, classifier, batchSize: 10, flushInterval: TimeSpan.FromSeconds(10), _counterBuffer, FailingOn(poisonId));
-
-        var realJob = await InsertProcessingJob();
-        batch.Add(MakeEntry(realJob));
-
-        var phantomJob = new Job
+        // Arrange: the database stays unreachable, and the completions' leases give no time past the first three
+        // retries. Halves of the statement would fail the same way, each after retries of its own.
+        var statements = 0;
+        Task<IReadOnlyCollection<Guid>> Unreachable(DbContext context, IReadOnlyList<Job> jobs, IReadOnlyList<JobRunOwner> owners, IReadOnlyList<JobLog> logs, CancellationToken ct)
         {
-            Id = poisonId,
-            Kind = JobKind.Job,
-            CurrentState = State.Completed,
-            Type = "test",
-            Message = "{}",
-            CreateTime = _time.GetUtcNow().UtcDateTime,
-            ScheduleTime = _time.GetUtcNow().UtcDateTime,
-            Queue = "default",
-        };
-        batch.Add(new PendingCompletion(phantomJob, OwnerOf(phantomJob), [], []));
+            Interlocked.Increment(ref statements);
+
+            throw new TransientDbException();
+        }
+
+        var clock = new BackoffClock(_time.GetUtcNow());
+        var batch = new CompletionBatch(CreateScopeFactory(), clock, NullLogger.Instance, NoDeadlocks, batchSize: 10, flushInterval: TimeSpan.FromSeconds(10), _counterBuffer, Unreachable);
+        var first = await InsertProcessingJob();
+        var second = await InsertProcessingJob();
+        batch.Add(MakeEntry(first));
+        batch.Add(MakeEntry(second));
 
         // Act
         await batch.FlushAsync();
-        await TestTasks.FlushCountersAsync(_counterBuffer, _fixture.CreateContext());
 
-        // Assert — at least one full budget exhaustion (3 calls in the initial pass; more
-        // during the recursive phantom split). Lower-bound rather than exact so the
-        // assertion stays stable across implementation tweaks to the split recursion.
-        classifier.CallCount.ShouldBeGreaterThanOrEqualTo(3);
-
+        // Assert: the first statement and its three retries, no split; both jobs are still the claim's.
+        statements.ShouldBe(4);
         var ctx = _fixture.CreateContext();
-        (await ctx.Set<Job>().FirstAsync(x => x.Id == realJob.Id, Xunit.TestContext.Current.CancellationToken))
-            .CurrentState.ShouldBe(State.Completed);
-        (await ctx.Set<Job>().AnyAsync(x => x.Id == phantomJob.Id, Xunit.TestContext.Current.CancellationToken))
-            .ShouldBeFalse();
-
+        (await ctx.Set<Job>()
+            .Where(x => x.Id == first.Id || x.Id == second.Id)
+            .CountAsync(x => x.CurrentState == State.Processing && x.RunId == null, Xunit.TestContext.Current.CancellationToken))
+            .ShouldBe(2);
         batch.Count.ShouldBe(0);
+    }
+
+    [TimedFact]
+    public async Task FlushAsync_TransientFailuresWhileTheLeaseHolds_KeepsRetryingAndWritesTheJobs()
+    {
+        // Arrange: six failures, more than the three retries every write gets; the lease lasts a minute.
+        var clock = new BackoffClock(_time.GetUtcNow());
+        var statements = 0;
+        Task<IReadOnlyCollection<Guid>> FailSixTimes(DbContext context, IReadOnlyList<Job> jobs, IReadOnlyList<JobRunOwner> owners, IReadOnlyList<JobLog> logs, CancellationToken ct) =>
+            Interlocked.Increment(ref statements) <= 6
+                ? throw new TransientDbException()
+                : CompleteJobs(context, jobs, owners, logs, ct);
+        var batch = new CompletionBatch(CreateScopeFactory(), clock, NullLogger.Instance, NoDeadlocks, batchSize: 10, flushInterval: TimeSpan.FromSeconds(10), _counterBuffer, FailSixTimes);
+        var job = await InsertProcessingJob();
+        batch.Add(MakeEntry(job) with { RetryUntil = clock.GetUtcNow().UtcDateTime.AddMinutes(1) });
+
+        // Act
+        await batch.FlushAsync();
+
+        // Assert
+        statements.ShouldBe(7);
+        var ctx = _fixture.CreateContext();
+        (await ctx.Set<Job>().SingleAsync(x => x.Id == job.Id, Xunit.TestContext.Current.CancellationToken))
+            .CurrentState.ShouldBe(State.Completed);
+    }
+
+    [TimedFact]
+    public async Task FlushAsync_TransientFailuresUntilTheLeaseEnds_StopsRetryingAtTheLease()
+    {
+        // Arrange: the lease ends one second from now. Retries wait 50, 100, 200 (the three always made), 400 and
+        // 800 ms on the clock: the write at 750 ms is still inside the lease, the one at 1,550 ms is not retried.
+        var clock = new BackoffClock(_time.GetUtcNow());
+        var statements = 0;
+        Task<IReadOnlyCollection<Guid>> Unreachable(DbContext context, IReadOnlyList<Job> jobs, IReadOnlyList<JobRunOwner> owners, IReadOnlyList<JobLog> logs, CancellationToken ct)
+        {
+            Interlocked.Increment(ref statements);
+
+            throw new TransientDbException();
+        }
+
+        var batch = new CompletionBatch(CreateScopeFactory(), clock, NullLogger.Instance, NoDeadlocks, batchSize: 10, flushInterval: TimeSpan.FromSeconds(10), _counterBuffer, Unreachable);
+        var job = await InsertProcessingJob();
+        batch.Add(MakeEntry(job) with { RetryUntil = clock.GetUtcNow().UtcDateTime.AddSeconds(1) });
+
+        // Act
+        await batch.FlushAsync();
+
+        // Assert
+        statements.ShouldBe(6);
+        var ctx = _fixture.CreateContext();
+        (await ctx.Set<Job>().SingleAsync(x => x.Id == job.Id, Xunit.TestContext.Current.CancellationToken))
+            .CurrentState.ShouldBe(State.Processing);
+    }
+
+    [TimedFact]
+    public async Task FlushAsync_HostStoppingDuringAnOutage_StopsRetryingAfterTheStopBudget()
+    {
+        // Arrange: the lease lasts an hour, but the host is stopping. Past the three retries every write gets (350 ms
+        // of backoff), retries wait 400, 800, 1,600 and 2,000 ms: the write at 3,150 ms is inside the 5 s stop budget,
+        // the one at 5,150 ms is not retried.
+        var clock = new BackoffClock(_time.GetUtcNow());
+        var statements = 0;
+        Task<IReadOnlyCollection<Guid>> Unreachable(DbContext context, IReadOnlyList<Job> jobs, IReadOnlyList<JobRunOwner> owners, IReadOnlyList<JobLog> logs, CancellationToken ct)
+        {
+            Interlocked.Increment(ref statements);
+
+            throw new TransientDbException();
+        }
+
+        var batch = new CompletionBatch(CreateScopeFactory(), clock, NullLogger.Instance, NoDeadlocks, batchSize: 10, flushInterval: TimeSpan.FromSeconds(10), _counterBuffer, Unreachable);
+        var job = await InsertProcessingJob();
+        batch.Add(MakeEntry(job) with { RetryUntil = clock.GetUtcNow().UtcDateTime.AddHours(1) });
+        batch.Stopping();
+
+        // Act
+        await batch.FlushAsync();
+
+        // Assert
+        statements.ShouldBe(8);
+        var ctx = _fixture.CreateContext();
+        (await ctx.Set<Job>().SingleAsync(x => x.Id == job.Id, Xunit.TestContext.Current.CancellationToken))
+            .CurrentState.ShouldBe(State.Processing);
     }
 
     [TimedFact]
@@ -1400,6 +1454,35 @@ public abstract class CompletionBatchTestsBase : IAsyncLifetime
                 }
             }
         }
+    }
+}
+
+// A clock that only moves when something waits on it: a timer fires at once and moves the clock by its due time. A
+// retry's backoff therefore takes no real time, and how far the clock has moved is exactly the backoff waited.
+internal sealed class BackoffClock(DateTimeOffset start) : TimeProvider
+{
+    private readonly Lock _gate = new();
+    private DateTimeOffset _now = start;
+
+    public override DateTimeOffset GetUtcNow()
+    {
+        lock (_gate)
+        {
+            return _now;
+        }
+    }
+
+    public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+    {
+        if (dueTime > TimeSpan.Zero && dueTime != Timeout.InfiniteTimeSpan)
+        {
+            lock (_gate)
+            {
+                _now += dueTime;
+            }
+        }
+
+        return System.CreateTimer(callback, state, dueTime == Timeout.InfiniteTimeSpan ? dueTime : TimeSpan.Zero, period);
     }
 }
 

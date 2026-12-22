@@ -509,6 +509,73 @@ public abstract class RunningJobMonitorFailureTestsBase : IAsyncLifetime
         return logs;
     }
 
+    [TimedFact]
+    public async Task Tick_ARenewalGoesThrough_TheWatchKnowsTheNewKeepAlive()
+    {
+        // Arrange
+        var ct = Xunit.TestContext.Current.CancellationToken;
+        var jobId = await InsertProcessingJobAsync();
+        var claimed = DateTime.UtcNow.AddMinutes(-1);
+        var renewedAt = new List<DateTime>();
+        using var renewals = new SemaphoreSlim(0);
+        var monitor = CreateMonitor(
+            (_, _, now, _) =>
+            {
+                lock (renewedAt)
+                {
+                    renewedAt.Add(now);
+                }
+
+                renewals.Release();
+
+                return Task.FromResult(Renewal([]));
+            },
+            new RecordingLogger());
+        using var cts = new CancellationTokenSource();
+
+        // Act
+        using var entry = monitor.Register(new JobRunOwner(jobId, Guid.NewGuid(), null, claimed), new JobLogCollector { JobId = jobId }, new JobProgressCollector { JobId = jobId }, new DeferredJobLog(), cts, CancellationToken.None);
+
+        // Assert: by the second renewal, the first one's keep-alive is on the watch.
+        (await renewals.WaitAsync(TimeSpan.FromSeconds(3), ct)).ShouldBeTrue("the first renewal never ran");
+        (await renewals.WaitAsync(TimeSpan.FromSeconds(3), ct)).ShouldBeTrue("the second renewal never ran");
+        DateTime first;
+        lock (renewedAt)
+        {
+            first = renewedAt[0];
+        }
+
+        entry.LastKeepAlive.ShouldNotBeNull();
+        entry.LastKeepAlive.Value.ShouldBeGreaterThanOrEqualTo(first);
+    }
+
+    [TimedFact]
+    public async Task Tick_TheRenewalFails_TheWatchKeepsTheClaimsKeepAlive()
+    {
+        // Arrange: every renewal throws, so the row keeps the claim's keep-alive.
+        var ct = Xunit.TestContext.Current.CancellationToken;
+        var jobId = await InsertProcessingJobAsync();
+        var claimed = DateTime.UtcNow.AddMinutes(-1);
+        using var renewals = new SemaphoreSlim(0);
+        var monitor = CreateMonitor(
+            (_, _, _, _) =>
+            {
+                renewals.Release();
+
+                throw new InjectedTransientDbException("Injected: the renewal could not reach the database");
+            },
+            new RecordingLogger());
+        using var cts = new CancellationTokenSource();
+
+        // Act
+        using var entry = monitor.Register(new JobRunOwner(jobId, Guid.NewGuid(), null, claimed), new JobLogCollector { JobId = jobId }, new JobProgressCollector { JobId = jobId }, new DeferredJobLog(), cts, CancellationToken.None);
+
+        // Assert: the first renewal has ended once the second starts.
+        (await renewals.WaitAsync(TimeSpan.FromSeconds(3), ct)).ShouldBeTrue("the first renewal never ran");
+        (await renewals.WaitAsync(TimeSpan.FromSeconds(3), ct)).ShouldBeTrue("the second renewal never ran");
+        entry.LastKeepAlive.ShouldBe(claimed);
+    }
+
     private static Task<RunningJobRenewal> NoCancellations(DbContext context, IReadOnlyList<JobRunOwner> runs, DateTime now, CancellationToken ct) =>
         Task.FromResult(Renewal([]));
 

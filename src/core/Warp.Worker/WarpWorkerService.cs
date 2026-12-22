@@ -273,7 +273,7 @@ internal sealed class WarpWorkerService<TContext> : IWarpWorkerService
             // Processing for StaleJobRecovery: it never reaches the failure arm below, which would end a handler
             // that returned as Failed (#547). Any other failure of the write still does.
             var finalDurationMs = handlerStopwatch.Elapsed.TotalMilliseconds;
-            written = await WriteFinalizationAsync(workerContext, job, async () =>
+            written = await WriteFinalizationAsync(workerContext, job, Bound(monitoring, cancellationToken), async () =>
             {
                 FinalizeJobState(workerContext, job, null, finalDurationMs, successOutcome, totalDeadlineUtc, incomingAttempts);
                 if (_configuration.EnableHandlerLogging)
@@ -355,7 +355,7 @@ internal sealed class WarpWorkerService<TContext> : IWarpWorkerService
                 job.Metadata = JsonSerializer.Serialize(jobContext.Metadata);
             }
 
-            written = await WriteFinalizationAsync(workerContext, job, async () =>
+            written = await WriteFinalizationAsync(workerContext, job, Bound(monitoring, cancellationToken), async () =>
             {
                 ClearCancellationMode(workerContext, job);
 
@@ -416,7 +416,7 @@ internal sealed class WarpWorkerService<TContext> : IWarpWorkerService
             WorkerLog.AttemptFailed(_logger, job.Id, e.GetType().Name, e.Message);
             monitoring.Dispose();
 
-            written = await WriteFinalizationAsync(workerContext, job, async () =>
+            written = await WriteFinalizationAsync(workerContext, job, Bound(monitoring, cancellationToken), async () =>
             {
                 FinalizeJobState(workerContext, job, e, errorDurationMs, outcome, totalDeadlineUtc, incomingAttempts);
                 if (_configuration.EnableHandlerLogging)
@@ -489,14 +489,17 @@ internal sealed class WarpWorkerService<TContext> : IWarpWorkerService
     /// is retried as the dispatcher retries its completion flush (rule 8.33 lockstep), the same ending staged again
     /// from the job as the attempt left it. A COMMIT whose reply was lost did reach the row: the retry then finds the
     /// run id gone and is discarded (CommitFinalizationAsync), so the job ends once; that job's counters are not
-    /// counted, as in dispatcher mode. A transient failure that outlasts the retries leaves the job Processing for
-    /// StaleJobRecovery, as the dispatcher leaves a completion it could not write. Any other failure is thrown.
+    /// counted, as in dispatcher mode. Retries go on while the job's lease holds (<paramref name="bound"/>, at least
+    /// three, and no longer than FinalizingWriteRetry.StopBudget once the host's stopping token has fired); a
+    /// transient failure past that leaves the job Processing for StaleJobRecovery, as the dispatcher leaves a
+    /// completion it could not write. Any other failure is thrown.
     /// </para>
     /// </summary>
-    private async Task<bool> WriteFinalizationAsync(DbContext workerContext, Job job, Func<Task<PendingCancellation?>> stage)
+    private async Task<bool> WriteFinalizationAsync(DbContext workerContext, Job job, (DateTime RetryUntil, CancellationToken Stopping) bound, Func<Task<PendingCancellation?>> stage)
     {
         var ending = AttemptEnding.Of(job, CancellationModeOf(workerContext, job).OriginalValue);
         var attempt = 0;
+        DateTime? stoppedAt = null;
         while (true)
         {
             try
@@ -508,32 +511,38 @@ internal sealed class WarpWorkerService<TContext> : IWarpWorkerService
             }
             catch (Exception ex) when (FinalizingWriteRetry.IsTransient(_exceptionClassifier, ex))
             {
-                if (attempt == FinalizingWriteRetry.MaxRetries)
+                var now = _timeProvider.GetUtcNow().UtcDateTime;
+                stoppedAt ??= bound.Stopping.IsCancellationRequested ? now : null;
+                if (!FinalizingWriteRetry.ShouldRetry(attempt, now, bound.RetryUntil, stoppedAt))
                 {
                     ClearStaged();
                     _logger.LogError(
                         ex,
                         "Could not write the finalization of job {jobId} after {retries} retries; it stays Processing and StaleJobRecovery takes it over",
                         job.Id,
-                        FinalizingWriteRetry.MaxRetries);
+                        attempt);
 
                     return false;
                 }
 
                 _logger.LogWarning(
                     ex,
-                    "The finalizing write of job {jobId} hit a transient failure (attempt {attempt}/{max}); retrying after backoff",
+                    "The finalizing write of job {jobId} hit a transient failure (attempt {attempt}); retrying after backoff",
                     job.Id,
-                    attempt + 1,
-                    FinalizingWriteRetry.MaxRetries);
+                    attempt + 1);
 
-                // Not the stopping token: the job has run, and its ending is written while the host stops too.
-                await Task.Delay(FinalizingWriteRetry.Backoff(attempt), CancellationToken.None);
+                // Not the stopping token: the job has run, and its ending is written while the host stops too (within
+                // FinalizingWriteRetry.StopBudget). On the database clock, as the lease it is bounded by.
+                await Task.Delay(FinalizingWriteRetry.Backoff(attempt), _timeProvider, CancellationToken.None);
                 ending.Restore(job, CancellationModeOf(workerContext, job));
                 attempt++;
             }
         }
     }
+
+    // How long a finalizing write may be retried: read once the watch is disposed, when its last renewal is final.
+    private (DateTime RetryUntil, CancellationToken Stopping) Bound(RunningJobMonitor.IWatchedJob monitoring, CancellationToken stoppingToken) =>
+        (FinalizingWriteRetry.RetryUntil(monitoring.LastKeepAlive, _configuration.InvisibilityTimeout), stoppingToken);
 
     /// <summary>
     /// Saves and commits a finalization; false when the row is no longer this run's (#347). The update is
