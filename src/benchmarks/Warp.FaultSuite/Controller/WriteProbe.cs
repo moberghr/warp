@@ -15,10 +15,9 @@ namespace Warp.FaultSuite.Controller;
 /// the library. On PostgreSQL a row an open transaction updated or locked still shows its old version to other
 /// sessions, with that transaction's id in <c>xmax</c>; a row whose <c>xmax</c> transaction is still in progress is
 /// being written right now. On SQL Server a row another transaction holds is the one a read that skips locked rows
-/// (<c>READPAST</c>) does not see and a read that ignores locks (<c>NOLOCK</c>) does. A job row there is matched by kind
-/// alone, and the scenario's judgement afterwards decides whether the kill landed. A recurring definition's committed
-/// next run is read under snapshot isolation, which the trial database allows (Warp's own sessions never ask for it):
-/// what <c>NOLOCK</c> sees of a row being written is the pass's new value, not the occurrence it is firing.
+/// (<c>READPAST</c>) does not see and a read that ignores locks (<c>NOLOCK</c>) does. A held job row's committed state, and a
+/// recurring definition's committed next run, are read under snapshot isolation, which the trial database allows (Warp's
+/// own sessions never ask for it): what <c>NOLOCK</c> sees of a row being written is the pass's new value.
 /// </summary>
 public sealed class WriteProbe : IAsyncDisposable
 {
@@ -143,18 +142,32 @@ public sealed class WriteProbe : IAsyncDisposable
         (string Name, Func<string, string> Column) task,
         (string Name, Func<string, string> Column) server)
     {
+        // NOLOCK shows a row being written with its new state, so the held rows are found by kind and their committed
+        // state is then read in a snapshot transaction, as for definitions below. NOLOCK can read a row twice while a
+        // page splits: the table variables have no key and are read through IN.
         var jobs = $"""
+            SET NOCOUNT ON;
+            DECLARE @held TABLE (id uniqueidentifier);
+            INSERT INTO @held
             SELECT x."{job.Column(nameof(Job.Id))}" FROM {job.Name} x WITH (NOLOCK)
             WHERE x."{job.Column(nameof(Job.Kind))}" = @kind
             EXCEPT
             SELECT x."{job.Column(nameof(Job.Id))}" FROM {job.Name} x WITH (READCOMMITTEDLOCK, READPAST)
-            WHERE x."{job.Column(nameof(Job.Kind))}" = @kind
+            WHERE x."{job.Column(nameof(Job.Kind))}" = @kind;
+            SET TRANSACTION ISOLATION LEVEL SNAPSHOT;
+            BEGIN TRANSACTION;
+            SELECT x."{job.Column(nameof(Job.Id))}"
+            FROM {job.Name} x
+            WHERE x."{job.Column(nameof(Job.Id))}" IN (SELECT id FROM @held)
+              AND x."{job.Column(nameof(Job.CurrentState))}" = @state;
+            COMMIT TRANSACTION;
+            SET TRANSACTION ISOLATION LEVEL READ COMMITTED
             """;
         // The rows being written are found as for jobs; their committed next run is then read in a snapshot transaction.
         // A pass that commits between the two reads shows its new value: that instant is the only window.
         var definitions = $"""
             SET NOCOUNT ON;
-            DECLARE @written TABLE (id int PRIMARY KEY);
+            DECLARE @written TABLE (id int);
             INSERT INTO @written
             SELECT x."{recurring.Column(nameof(RecurringJob.Id))}" FROM {recurring.Name} x WITH (NOLOCK)
             WHERE x."{recurring.Column(nameof(RecurringJob.Id))}" NOT IN
@@ -163,7 +176,7 @@ public sealed class WriteProbe : IAsyncDisposable
             BEGIN TRANSACTION;
             SELECT x."{recurring.Column(nameof(RecurringJob.Id))}", x."{recurring.Column(nameof(RecurringJob.NextExecution))}"
             FROM {recurring.Name} x
-            JOIN @written w ON w.id = x."{recurring.Column(nameof(RecurringJob.Id))}";
+            WHERE x."{recurring.Column(nameof(RecurringJob.Id))}" IN (SELECT id FROM @written);
             COMMIT TRANSACTION;
             SET TRANSACTION ISOLATION LEVEL READ COMMITTED
             """;
