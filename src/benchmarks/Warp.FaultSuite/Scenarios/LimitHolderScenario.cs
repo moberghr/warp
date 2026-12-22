@@ -44,13 +44,16 @@ public enum HolderFault
 /// semaphore jobs, one rate-limited job), held at the gate; two more workers wait. The holder is killed, paused or cut
 /// off; once recovery has taken its jobs back the other workers' gates open, and the fault lasts until each held job
 /// has ended or run elsewhere, or a bound has passed (then the paused one resumes, the cut one's relay passes, and every
-/// gate opens).
+/// gate opens). Before the fault, one more job under the same key (the contender) is published for the other workers:
+/// it must be refused while the holder runs every slot (a mutex deletes it, a semaphore hands it back, a rate limit
+/// reschedules it), which proves the limit was live; the trial is MISSED otherwise.
 /// <para>
 /// Must hold: L16, never more live attempts under one key than its limit (a paused attempt is live; a killed one ends
 /// when its process died); every held job ends Completed, none Deleted or Failed because the gone holder still held
 /// the key. Reported per variant: whether the slot came back while the fault lasted, when recovery took the jobs
-/// back, how long each recovered job waited for its slot, and how the jobs ended. A rate limit's starts per window
-/// are reported only. The fault always lands: the holder ran every slot when it struck.
+/// back, how long each recovered job waited for its slot, and how the jobs ended. The contender counts towards the
+/// limit like the held jobs, and ends as its limit's policy ends a refused job (a mutex's Deleted, the others
+/// Completed once a slot is free).
 /// </para>
 /// </summary>
 public sealed class LimitHolderScenario(HolderLimit limit, HolderFault fault) : IScenario
@@ -77,14 +80,20 @@ public sealed class LimitHolderScenario(HolderLimit limit, HolderFault fault) : 
     {
         var extras = new WorkerExtras { Limits = true };
         var holder = await trial.StartWorkerAsync("w1", Slots, relayed: fault == HolderFault.Cut, configure: x => x with { Extras = extras });
-        var held = await PublishHeldAsync(trial);
+        var held = await PublishAsync(trial, Slots);
         await trial.WaitUntilAsync(
             $"{Slots} held attempts running on w1",
             TimeSpan.FromSeconds(30),
             async () => await trial.Effects.CountRunningAsync(Kind, holder.Pid) == Slots
                 && await trial.CountAsync(held, State.Processing) == Slots);
+
+        // Published before the other workers start, so their first claim takes it: an idle worker's polling backs off
+        // (up to 30 s), which could carry a rate limit's contender into the next window. w1 has no free worker to take it.
+        var contender = (await PublishAsync(trial, 1))[0];
         var w2 = await trial.StartWorkerAsync("w2", 2, configure: x => x with { Extras = extras });
         var w3 = await trial.StartWorkerAsync("w3", 2, configure: x => x with { Extras = extras });
+        var limitLive = await ContenderRefusedAsync(trial, contender);
+        trial.Measure("contender refused while w1 held every slot", limitLive ? "yes" : "no");
 
         var faultAt = await trial.DatabaseNowAsync();
         await StrikeAsync(trial, holder);
@@ -103,14 +112,18 @@ public sealed class LimitHolderScenario(HolderLimit limit, HolderFault fault) : 
 
         var stuck = await trial.QuiesceAsync(SuiteTimings.RecoveryBound + TimeSpan.FromSeconds(30));
         await MeasureAsync(trial, held, holder, faultAt, endedAt);
-        var expected = held.Select(x => new ExpectedJob(x, State.Completed, JobExposure.Faulted)).ToList();
+        var expected = held
+            .Select(x => new ExpectedJob(x, State.Completed, JobExposure.Faulted))
+            .Append(new ExpectedJob(contender, limit == HolderLimit.Mutex ? State.Deleted : State.Completed, JobExposure.Faulted))
+            .ToList();
 
         return new ScenarioRun(
             expected,
             new TrialRules(Control: false, RecoveryExpected: true, ExplainedOverlapAllowed: fault != HolderFault.Kill, PolicyRequeuesAllowed: true),
             stuck,
             await trial.LastTerminalAsync(held) - faultAt,
-            AfterStop: () => CheckAsync(trial, held));
+            limitLive,
+            AfterStop: () => CheckAsync(trial, held, [.. held, contender]));
     }
 
     private string Kind => limit switch
@@ -120,12 +133,54 @@ public sealed class LimitHolderScenario(HolderLimit limit, HolderFault fault) : 
         _ => LimitKeys.Rate,
     };
 
-    private Task<IReadOnlyList<Guid>> PublishHeldAsync(Trial trial) => limit switch
+    private Task<IReadOnlyList<Guid>> PublishAsync(Trial trial, int count) => limit switch
     {
-        HolderLimit.Mutex => trial.PublishAsync<MutexHeldJob>(Slots, Kind),
-        HolderLimit.Semaphore => trial.PublishAsync<SemaphoreHeldJob>(Slots, Kind),
-        _ => trial.PublishAsync<RateHeldJob>(Slots, Kind),
+        HolderLimit.Mutex => trial.PublishAsync<MutexHeldJob>(count, Kind),
+        HolderLimit.Semaphore => trial.PublishAsync<SemaphoreHeldJob>(count, Kind),
+        _ => trial.PublishAsync<RateHeldJob>(count, Kind),
     };
+
+    // The limit is live when the contender is refused without its handler starting: Deleted (a mutex's Skip), or put
+    // back by the worker that claimed it (Enqueued by a semaphore's Wait, Scheduled by a rate limit's). A start is a
+    // limit breach, which L16 reports; either way the wait ends.
+    private static async Task<bool> ContenderRefusedAsync(Trial trial, Guid contender)
+    {
+        var started = false;
+        var refused = false;
+        try
+        {
+            await trial.WaitUntilAsync(
+                "the contender refused while w1 held every slot",
+                TimeSpan.FromSeconds(30),
+                async () =>
+                {
+                    started = (await trial.Effects.ReadAttemptsAsync()).Any(x => x.JobId == contender);
+                    refused = await trial.QueryAsync(context => context.Set<JobLog>()
+                        .AsNoTracking()
+                        .Where(x => x.JobId == contender)
+                        .Where(x => x.WorkerId != null)
+                        .Where(x => x.EventType == LedgerEventTypes.Deleted
+                            || x.EventType == LedgerEventTypes.Enqueued
+                            || x.EventType == LedgerEventTypes.Scheduled)
+                        .AnyAsync());
+
+                    return started || refused;
+                });
+        }
+        catch (TimeoutException ex)
+        {
+            trial.Note($"{ex.Message}: the limit was not shown live, the fault missed");
+
+            return false;
+        }
+
+        if (started)
+        {
+            trial.Note("the contender started while w1 held every slot");
+        }
+
+        return refused && !started;
+    }
 
     private async Task StrikeAsync(Trial trial, WorkerProcess holder)
     {
@@ -264,7 +319,8 @@ public sealed class LimitHolderScenario(HolderLimit limit, HolderFault fault) : 
         return starts.Count == 0 ? null : starts.Min(x => x.StartedAt) - since;
     }
 
-    private async Task<IReadOnlyList<LedgerViolation>> CheckAsync(Trial trial, IReadOnlyList<Guid> held)
+    // The held jobs must not be refused for good; every job under the key, the contender too, counts towards the limit.
+    private async Task<IReadOnlyList<LedgerViolation>> CheckAsync(Trial trial, IReadOnlyList<Guid> held, IReadOnlyList<Guid> underKey)
     {
         var violations = new List<LedgerViolation>();
         var states = await trial.QueryAsync(context => context.Set<Warp.Core.Entities.Job>()
@@ -287,7 +343,7 @@ public sealed class LimitHolderScenario(HolderLimit limit, HolderFault fault) : 
             // Starts on the attempt clock, the limiter's on the host's: same machine, so a start within a few
             // milliseconds of a window's edge could be counted in its neighbour. None has been seen near one.
             var crowded = (await trial.Effects.ReadAttemptsAsync())
-                .Where(x => held.Contains(x.JobId))
+                .Where(x => underKey.Contains(x.JobId))
                 .GroupBy(x => RateWindowOf(x.StartedAt))
                 .Where(x => x.Count() > Slots);
             foreach (var window in crowded)
@@ -303,7 +359,7 @@ public sealed class LimitHolderScenario(HolderLimit limit, HolderFault fault) : 
             .GroupBy(x => x.ProcessId)
             .ToDictionary(x => x.Key, x => x.Min(y => y.DiedAt));
         var windows = (await trial.Effects.ReadAttemptsAsync())
-            .Where(x => held.Contains(x.JobId))
+            .Where(x => underKey.Contains(x.JobId))
             .Select(x => (x.JobId, x.StartedAt, End: x.FinishedAt ?? deaths.GetValueOrDefault(x.ProcessId, DateTime.MaxValue)))
             .ToList();
         foreach (var start in windows)
