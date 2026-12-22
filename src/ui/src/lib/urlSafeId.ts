@@ -22,3 +22,20 @@ export function decodeUrlSafeId(id: string): string {
 
   return new TextDecoder().decode(Uint8Array.from(atob(padded), (c) => c.charCodeAt(0)));
 }
+
+/**
+ * decodeUrlSafeId for a route segment someone may have typed or mangled: null when the segment is missing or not
+ * URL-safe base64, which atob refuses with a throw. A detail page shows its own not-found state for null rather than
+ * letting the throw reach the error boundary.
+ */
+export function tryDecodeUrlSafeId(id: string | undefined): string | null {
+  if (!id) {
+    return null;
+  }
+
+  try {
+    return decodeUrlSafeId(id);
+  } catch {
+    return null;
+  }
+}

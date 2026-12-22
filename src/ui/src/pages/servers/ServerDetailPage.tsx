@@ -221,7 +221,7 @@ function WorkerGroupSection({ queues, pollingMs, workers, activeCount, groupId, 
               </span>
             )}
             <span className="text-xs text-muted-foreground">·</span>
-            <span className="text-xs text-muted-foreground">Polling: {formatMs(pollingMs)}</span>
+            <span className="text-xs text-muted-foreground">Polling: {formatInterval(pollingMs / 1000)}</span>
           </div>
           <div className="ml-7 mt-1 text-xs text-muted-foreground">
             Queues: <span className="font-mono">{queues}</span>

@@ -52,4 +52,11 @@ describe('ServerDetailPage rows', () => {
 
     expect(await screen.findByText('every 5m')).toBeTruthy();
   });
+
+  // A worker group's polling interval is configured (1000 ms in the demo data), not measured: "1s", not "1.0s".
+  it('shows a worker group polling interval in the configured-interval format', async () => {
+    renderPage();
+
+    expect((await screen.findAllByText('Polling: 1s')).length).toBeGreaterThan(0);
+  });
 });

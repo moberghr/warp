@@ -12,16 +12,17 @@ import { usePersistedPageSize } from '@/hooks/usePersistedPageSize';
 import { shortType, formatDateTimeMinute, shortId } from '@/utils/format';
 import { describeCron, endedReason, endLabel, isUtcZone, lastRunTime, runsLabel } from './recurringModel';
 import { Hint } from '@/components/ui/tooltip';
-import { decodeUrlSafeId } from '@/lib/urlSafeId';
+import { tryDecodeUrlSafeId } from '@/lib/urlSafeId';
 import type { RecurringJobDetailModel, RecurringJobHistoryModel, PagedList } from '@/types';
 import * as api from '@/api';
 import { useTriggerRecurringJob } from '@/api/hooks/useRecurring';
 
 export default function RecurringDetailPage() {
   // The route segment is the URL-safe base64 of the definition's NAME (the identity the API keys
-  // on — see lib/urlSafeId). A hand-mangled segment decodes to garbage and the API answers 404.
+  // on — see lib/urlSafeId). A hand-mangled segment either decodes to garbage, and the API answers 404, or is not
+  // base64 at all (null here); both show the not-found state below.
   const { id } = useParams<{ id: string }>();
-  const name = id ? decodeUrlSafeId(id) : undefined;
+  const name = tryDecodeUrlSafeId(id);
   const navigate = useNavigate();
   const [detail, setDetail] = useState<RecurringJobDetailModel | null>(null);
   const [jobs, setJobs] = useState<PagedList<RecurringJobHistoryModel> | null>(null);
@@ -50,7 +51,7 @@ export default function RecurringDetailPage() {
 
   useEffect(() => { fetchJobs(); }, [fetchJobs]);
 
-  if (error) return <ErrorState message={error} />;
+  if (error || name === null) return <ErrorState message={error ?? 'Unable to load recurring job'} />;
   if (!detail) return <LoadingState />;
 
   const cronDescription = describeCron(detail.cron, detail.timeZone);
