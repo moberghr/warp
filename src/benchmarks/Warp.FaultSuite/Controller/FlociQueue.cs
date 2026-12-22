@@ -106,21 +106,32 @@ public sealed class FlociQueue : IAsyncDisposable
     {
         var seen = new Dictionary<string, string>(StringComparer.Ordinal);
         using var timeout = new CancellationTokenSource(deadline);
-        while (seen.Count < expected && !timeout.IsCancellationRequested)
+        try
         {
-            var received = await _sqs.ReceiveMessageAsync(
-                new ReceiveMessageRequest { QueueUrl = QueueUrl, MaxNumberOfMessages = 10, WaitTimeSeconds = 1, VisibilityTimeout = 60 });
-            foreach (var message in received.Messages ?? [])
+            while (seen.Count < expected)
             {
-                seen[message.MessageId] = message.ReceiptHandle;
+                var received = await _sqs.ReceiveMessageAsync(
+                    new ReceiveMessageRequest { QueueUrl = QueueUrl, MaxNumberOfMessages = 10, WaitTimeSeconds = 1, VisibilityTimeout = 60 },
+                    timeout.Token);
+                foreach (var message in received.Messages ?? [])
+                {
+                    seen[message.MessageId] = message.ReceiptHandle;
+                }
             }
         }
+        catch (OperationCanceledException) when (timeout.IsCancellationRequested)
+        {
+            // The deadline: what was received so far is the answer.
+        }
 
+        // Made visible again whatever ended the peek, on a budget of its own.
+        using var restore = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         foreach (var chunk in seen.Chunk(10))
         {
             await _sqs.ChangeMessageVisibilityBatchAsync(
                 QueueUrl,
-                [.. chunk.Select((x, i) => new ChangeMessageVisibilityBatchRequestEntry(i.ToString(System.Globalization.CultureInfo.InvariantCulture), x.Value) { VisibilityTimeout = 0 })]);
+                [.. chunk.Select((x, i) => new ChangeMessageVisibilityBatchRequestEntry(i.ToString(System.Globalization.CultureInfo.InvariantCulture), x.Value) { VisibilityTimeout = 0 })],
+                restore.Token);
         }
 
         return [.. seen.Keys];
