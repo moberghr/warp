@@ -1,6 +1,8 @@
+using System.Data.Common;
 using System.Diagnostics;
 using System.Diagnostics.Metrics;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Shouldly;
@@ -69,6 +71,60 @@ public abstract class TakenOverHandlerIntegrationTestsBase : IntegrationTestBase
         // The host has stopped: the old attempt has ended and the counter buffer is flushed.
         signal.CancelledLabels.ShouldBe(["taken over"]);
         await AssertBelongsToTheSecondRunAsync(takenOver, secondRun);
+    }
+
+    // StaleJobRecovery takes the job back and the SAME group claims it again while the first run's handler still runs:
+    // two runs of one job in one group's monitor. The first run's watch is not replaced by the second's: its handler is
+    // cancelled as taken over, and the second run is renewed and completes the job, counted once.
+    [TimedTheory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Renewal_TheGroupClaimsTheJobAgainWhileItsLostRunStillRuns_CancelsTheLostRunAndTheNewOneCompletes(bool useDispatcher)
+    {
+        // Arrange — from the take-back until the second run is registered, the job's renewals fail (reporting nothing),
+        // so the first run is found lost only by a renewal sent for both runs, never by one still holding it alone.
+        var signal = new TakenOverSignal();
+        var gate = new RenewalGate();
+        Guid jobId;
+        await using (var server = await StartAsync(signal, useDispatcher, services => services.AddServerContextInterceptor(gate)))
+        {
+            var publisher = server.CreatePublisher();
+            jobId = await publisher.Enqueue(new TakenOverRequest { Label = "reclaimed" });
+            await publisher.SaveChangesAsync(Ct);
+            (await signal.Running.WaitAsync(TimeSpan.FromSeconds(5), Ct)).ShouldBeTrue("the first run never started");
+            try
+            {
+                // Act
+                gate.Close(jobId);
+                await TakeBackAsync(server, jobId);
+                (await signal.Running.WaitAsync(TimeSpan.FromSeconds(5), Ct)).ShouldBeTrue("the group never claimed the job again");
+                gate.OpenFor((await server.GetJob(jobId)).RunId.ShouldNotBeNull());
+
+                // Assert: the lost run is cancelled while the second one still runs.
+                (await signal.Cancelled.WaitAsync(TimeSpan.FromSeconds(5), Ct)).ShouldBeTrue("the lost run's handler was never cancelled");
+            }
+            finally
+            {
+                signal.CanFinish.Release();
+            }
+
+            await server.WaitForJobState(jobId, State.Completed);
+        }
+
+        // The host has stopped: both attempts have ended and the counter buffer is flushed.
+        signal.CancelledLabels.ShouldBe(["reclaimed"]);
+        await using var context = Fixture.CreateContext();
+        (await context.Set<Job>().AsNoTracking().Where(x => x.Id == jobId).Select(x => x.CurrentState).SingleAsync(Ct)).ShouldBe(State.Completed);
+        (await context.Set<ErrorOccurrence>().AsNoTracking().Where(x => x.JobId == jobId).CountAsync(Ct)).ShouldBe(0);
+        var succeeded = await context.Set<Counter>()
+            .AsNoTracking()
+            .Where(x => x.Key == OutcomeStatKeys.Succeeded)
+            .SumAsync(x => (long)x.Value, Ct);
+        succeeded += await context.Set<Statistic>()
+            .AsNoTracking()
+            .Where(x => x.Key == OutcomeStatKeys.Succeeded)
+            .SumAsync(x => x.Value, Ct);
+        succeeded.ShouldBe(1);
     }
 
     // A handler that never looks at its token runs to its end; its return then sends nothing for the job, not even a
@@ -392,6 +448,22 @@ public abstract class TakenOverHandlerIntegrationTestsBase : IntegrationTestBase
         return new TakenOverRow(await server.GetJob(jobId), await EventsAsync(server.CreateContext(), jobId));
     }
 
+    // What StaleJobRecovery leaves on a job it takes back: Enqueued, run id, worker and keep-alive cleared, so a claim
+    // (here the same group's) can take it again.
+    private static async Task TakeBackAsync(WarpTestServer server, Guid jobId)
+    {
+        await using var context = server.CreateContext();
+        await context.Set<Job>()
+            .Where(x => x.Id == jobId)
+            .ExecuteUpdateAsync(
+                x => x
+                    .SetProperty(p => p.CurrentState, State.Enqueued)
+                    .SetProperty(p => p.RunId, (Guid?)null)
+                    .SetProperty(p => p.CurrentWorkerId, (Guid?)null)
+                    .SetProperty(p => p.LastKeepAlive, (DateTime?)null),
+                Ct);
+    }
+
     // The job's log events other than the "Processing" row, which the monitor writes whenever its tick comes round.
     private static async Task<List<string>> EventsAsync(TestContext context, Guid jobId)
     {
@@ -407,8 +479,8 @@ public abstract class TakenOverHandlerIntegrationTestsBase : IntegrationTestBase
         }
     }
 
-    // The monitor's save of log rows it had taken before it found the takeover: the tick that cancels the handler still
-    // saves them after the cancel (a lost run's taken rows are saved, rule 6.14), so it can follow the mark. It inserts
+    // The monitor's save of log rows it had taken from the group's other job, or from this one before a tick it was
+    // found taken over in (that tick drops this run's rows, rule 6.14): it can follow the mark. It inserts
     // log rows and nothing else; any write of the attempt's end touches the job row in the same command (the single
     // worker's finalizing save) or reads it (dispatcher mode, after a refused completion), and is still caught.
     private static bool IsMonitorLogSave(RecordedStatement statement) =>
@@ -492,4 +564,66 @@ public abstract class TakenOverHandlerIntegrationTestsBase : IntegrationTestBase
     }
 
     private sealed record TakenOverRow(Job Job, List<string> Events);
+
+    // Once closed for a job, fails every keep-alive renewal (the statement aliasing its rows "beat") that sends it, until
+    // one also carries the run it was opened for.
+    private sealed class RenewalGate : DbCommandInterceptor
+    {
+        private readonly Lock _lock = new();
+        private Guid? _jobId;
+        private Guid? _openFor;
+
+        public void Close(Guid jobId)
+        {
+            lock (_lock)
+            {
+                _jobId = jobId;
+            }
+        }
+
+        public void OpenFor(Guid runId)
+        {
+            lock (_lock)
+            {
+                _openFor = runId;
+            }
+        }
+
+        public override ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(
+            DbCommand command,
+            CommandEventData eventData,
+            InterceptionResult<DbDataReader> result,
+            CancellationToken cancellationToken = default)
+        {
+            Guid? jobId;
+            Guid? openFor;
+            lock (_lock)
+            {
+                jobId = _jobId;
+                openFor = _openFor;
+            }
+
+            if (jobId is { } job
+                && command.CommandText.Contains("AS beat", StringComparison.OrdinalIgnoreCase)
+                && Carries(command, job)
+                && !(openFor is { } runId && Carries(command, runId)))
+            {
+                throw new InvalidOperationException("Injected failure: the job's renewal is held until its second run is registered");
+            }
+
+            return ValueTask.FromResult(result);
+        }
+
+        // Whether a command carries the id: in an array of ids (PostgreSQL) or in a JSON document of them.
+        private static bool Carries(DbCommand command, Guid id) =>
+            command.Parameters
+                .Cast<DbParameter>()
+                .Any(x => x.Value switch
+                {
+                    Guid[] ids => ids.Contains(id),
+                    Guid?[] ids => ids.Contains(id),
+                    string text => text.Contains(id.ToString(), StringComparison.OrdinalIgnoreCase),
+                    _ => false,
+                });
+    }
 }

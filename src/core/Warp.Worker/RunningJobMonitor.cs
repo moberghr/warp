@@ -27,7 +27,9 @@ namespace Warp.Worker;
 /// A row a tick has taken is the monitor's to write, for good. It never goes back to the job: a save that
 /// threw may still have committed, and a completion that carried such a row again failed on its key, which
 /// left a job whose handler had succeeded to be recovered and run twice. So later ticks try a failed save
-/// again, and the host waits for the tick in flight when it stops (<see cref="StopAsync"/>).
+/// again, and the host waits for the tick in flight when it stops (<see cref="StopAsync"/>). The one exception is a
+/// run the renewal finds taken over (<see cref="IWatchedJob.TakenOver"/>): its job is another run's now, and what
+/// was taken from it and not yet written is dropped.
 /// </para>
 /// </summary>
 internal sealed class RunningJobMonitor
@@ -47,7 +49,10 @@ internal sealed class RunningJobMonitor
     private readonly TimeSpan _tick;
     private readonly TimeSpan _renewEvery;
     private readonly Lock _gate = new();
-    private readonly Dictionary<Guid, Entry> _entries = [];
+
+    // Per run, not per job: a group can run a job again (taken back by StaleJobRecovery, claimed again) while the
+    // earlier run's handler still runs, and each run is renewed, flushed and cancelled on its own.
+    private readonly Dictionary<(Guid JobId, Guid? RunId), Entry> _entries = [];
 
     // Rows whose save failed, one element per job. Only the loop touches them.
     private readonly List<UnwrittenLogs> _unwritten = [];
@@ -144,7 +149,7 @@ internal sealed class RunningJobMonitor
         Interlocked.Increment(ref _running);
         lock (_gate)
         {
-            _entries[run.JobId] = entry;
+            _entries[entry.Key] = entry;
             if (_loop == null && !_stopping.Task.IsCompleted)
             {
                 _sinceRenewal = TimeSpan.Zero;
@@ -187,9 +192,9 @@ internal sealed class RunningJobMonitor
     {
         lock (_gate)
         {
-            if (_entries.TryGetValue(entry.JobId, out var current) && ReferenceEquals(current, entry))
+            if (_entries.TryGetValue(entry.Key, out var current) && ReferenceEquals(current, entry))
             {
-                _entries.Remove(entry.JobId);
+                _entries.Remove(entry.Key);
             }
         }
     }
@@ -272,6 +277,7 @@ internal sealed class RunningJobMonitor
         }
 
         RunningJobRenewal? renewal = null;
+        List<Entry> lost = [];
         try
         {
             using var scope = _scopeFactory.CreateScope();
@@ -279,9 +285,14 @@ internal sealed class RunningJobMonitor
             if (renew)
             {
                 renewal = await RenewAsync(context, watched).ConfigureAwait(false);
-                if (renewal?.NotRenewed is { Count: > 0 } notRenewed)
+                lost = NotRenewed(renewal, watched);
+                CancelTakenOver(lost);
+
+                // A run marked taken over is another run's job now: what was taken from it is not written. One its
+                // worker let go of first is not marked, and its rows are (rule 6.14).
+                if (taken.RemoveAll(x => x.Entry.TakenOver) > 0)
                 {
-                    CancelTakenOver(watched.FindAll(x => notRenewed.Contains(x.JobId)));
+                    logs = [.. taken.SelectMany(x => x.Rows)];
                 }
             }
 
@@ -308,11 +319,12 @@ internal sealed class RunningJobMonitor
 
         // Whether or not the logs were saved. Not awaited: CancelAsync returns only once the job token's
         // callbacks have run, and a handler's callback that blocks would hold the whole group's tick. Only an
-        // entry this renewal was sent for: a job of the same id registered since is another run. One whose worker
-        // let go in the meantime is not cancelled (Entry.CancelAsync).
+        // entry this renewal was sent for, and the run of it that was renewed: a job of the same id registered since,
+        // or one whose row it no longer holds, is another run. One whose worker let go in the meantime is not
+        // cancelled (Entry.CancelAsync).
         foreach (var cancellation in renewal.Cancellations)
         {
-            if (watched.Find(x => x.JobId == cancellation.JobId) is not { } entry)
+            if (watched.Find(x => x.JobId == cancellation.JobId && !lost.Contains(x)) is not { } entry)
             {
                 continue;
             }
@@ -322,12 +334,25 @@ internal sealed class RunningJobMonitor
         }
     }
 
+    // The entries this renewal was sent for whose row it left alone. By run when the provider names runs, so of two
+    // runs of one job only the one no longer holding the row; by job id from a provider that names jobs only.
+    private static List<Entry> NotRenewed(RunningJobRenewal? renewal, List<Entry> watched)
+    {
+        if (renewal?.NotRenewedRuns is { } runs)
+        {
+            return runs.Count == 0 ? [] : watched.FindAll(x => runs.Contains(x.Run));
+        }
+
+        return renewal?.NotRenewed is { Count: > 0 } ids ? watched.FindAll(x => ids.Contains(x.JobId)) : [];
+    }
+
     // Entries whose row the renewal left alone because it is no longer the run's: StaleJobRecovery took the job
-    // back while its handler ran, and its writes would be refused anyway (#576). The handler is stopped at once,
-    // before the tick's save, which a slow database would otherwise hold up; not awaited, and a throwing token
-    // callback ends in CancelAsync's catch. Only entries this renewal was sent for: a job of the same id registered
-    // since is another run. One whose worker let go meanwhile is not cancelled (Entry.CancelAsync), and nothing taken
-    // from any of them is dropped: those rows are written as any taken rows are (rule 6.14).
+    // back while its handler ran (and maybe this group claimed it again, as another run), and its writes would be
+    // refused anyway (#576). The handler is stopped at once, before the tick's save, which a slow database would
+    // otherwise hold up; not awaited, and a throwing token callback ends in CancelAsync's catch. Only entries this
+    // renewal was sent for: a job of the same id registered since is another run. One whose worker let go meanwhile is
+    // not cancelled (Entry.CancelAsync): its rows are written as any taken rows are (rule 6.14). The others are marked
+    // before this returns (Entry.CancelAsync marks before its first await), so the tick drops their rows.
     private void CancelTakenOver(List<Entry> lost)
     {
         foreach (var entry in lost)
@@ -377,6 +402,13 @@ internal sealed class RunningJobMonitor
         {
             var logs = _unwritten[0];
             _unwritten.RemoveAt(0);
+
+            // Its run was found taken over since: the job is another run's now, and these rows are not written.
+            if (logs.Entry.TakenOver)
+            {
+                continue;
+            }
+
             try
             {
                 await WriteMissingAsync(logs).ConfigureAwait(false);
@@ -483,6 +515,8 @@ internal sealed class RunningJobMonitor
         public JobRunOwner Run { get; }
 
         public Guid JobId => Run.JobId;
+
+        public (Guid JobId, Guid? RunId) Key => (Run.JobId, Run.RunId);
 
         public JobLogCollector Logs { get; }
 

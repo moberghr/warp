@@ -228,7 +228,7 @@ internal sealed class PostgresWarpSqlQueries<TContext> : IWarpSqlQueries<TContex
               AND t.""{_n.RunId}"" IS NOT DISTINCT FROM beat.run
               AND (t.""{_n.CurrentWorkerId}"" = beat.worker
                    OR (t.""{_n.CurrentWorkerId}"" = beat.claimer AND t.""{_n.LastKeepAlive}"" = beat.claimed_keepalive))
-            RETURNING t.""{_n.Id}"" AS ""Id"", t.""{_n.CancellationMode}"" AS ""Mode""";
+            RETURNING t.""{_n.Id}"" AS ""Id"", t.""{_n.CancellationMode}"" AS ""Mode"", t.""{_n.RunId}"" AS ""Run""";
 
         _lockStaleProcessingJobsSql = $@"
             SELECT * FROM {table}
@@ -714,9 +714,10 @@ internal sealed class PostgresWarpSqlQueries<TContext> : IWarpSqlQueries<TContex
                 new NpgsqlParameter<DateTime>("now", DateTime.SpecifyKind(now, DateTimeKind.Utc)))
             .ToListAsync(ct);
 
-        // The statement returns every row it renewed, whatever its mode: the jobs it did not return are no longer
-        // the run's (rule 6.14), read from the same statement.
-        var renewedIds = renewed.Select(x => x.Id).ToHashSet();
+        // The statement returns every row it renewed, with its run id, whatever its mode: the runs it did not return
+        // no longer hold their row (rule 6.14), read from the same statement. By run, as two runs of one job can be sent.
+        var renewedRuns = renewed.Select(x => (x.Id, x.Run)).ToHashSet();
+        var notRenewed = runs.Where(x => !renewedRuns.Contains((x.JobId, x.RunId))).ToList();
 
         return new RunningJobRenewal(
             [
@@ -724,7 +725,10 @@ internal sealed class PostgresWarpSqlQueries<TContext> : IWarpSqlQueries<TContex
                     .Where(x => x.Mode != (int)CancellationMode.None)
                     .Select(x => new RunningJobCancellation(x.Id, (CancellationMode)x.Mode)),
             ],
-            [.. runs.Where(x => !renewedIds.Contains(x.JobId)).Select(x => x.JobId)]);
+            [.. notRenewed.Select(x => x.JobId)])
+        {
+            NotRenewedRuns = notRenewed,
+        };
     }
 
     public async Task<ClusterTaskClaims> ClaimClusterTasksAsync(
@@ -871,6 +875,8 @@ internal sealed class PostgresWarpSqlQueries<TContext> : IWarpSqlQueries<TContex
         public Guid Id { get; set; }
 
         public int Mode { get; set; }
+
+        public Guid? Run { get; set; }
     }
 
     // No name: a positional parameter ($n), bound by its place in the command's parameter list.
