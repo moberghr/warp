@@ -204,6 +204,20 @@ public sealed partial class Trial : IAsyncDisposable
         Note($"relay of {worker.Options.Name}: {mode}");
     }
 
+    /// <summary>
+    /// From now on the database's answers are discarded on each of the worker's connections that sends a statement
+    /// containing <paramref name="marker"/>; its other connections pass.
+    /// </summary>
+    public void DropRepliesAfter(WorkerProcess worker, string marker, int passTdsReplies = 0)
+    {
+        _relays[worker].SetMarker(marker, passTdsReplies);
+        _relays[worker].Set(RelayMode.DropRepliesAfterMarker);
+        Note($"relay of {worker.Options.Name}: answers dropped on a connection once it sends the marked statement");
+    }
+
+    /// <summary>The worker's connections that sent the marked statement (<see cref="DropRepliesAfter"/>).</summary>
+    public long MarkedConnections(WorkerProcess worker) => _relays[worker].MarkedConnections;
+
     public void ResetRelay(WorkerProcess worker)
     {
         _relays[worker].ResetAll();

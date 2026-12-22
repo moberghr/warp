@@ -59,10 +59,12 @@ public static class SuiteProvider
     }
 
     /// <summary>The connection string pointed at a relay on the loopback port <paramref name="port"/>.</summary>
+    // On SQL Server the relayed connection is not encrypted after the login, so the relay can find a statement's text
+    // (RelayMode.DropRepliesAfterMarker); the PostgreSQL container uses no TLS.
     public static string ThroughRelay(string connectionString, int port) =>
         Of(connectionString) == SuiteProviderKind.PostgreSql
             ? new NpgsqlConnectionStringBuilder(connectionString) { Host = "127.0.0.1", Port = port }.ConnectionString
-            : new SqlConnectionStringBuilder(connectionString) { DataSource = $"127.0.0.1,{port}" }.ConnectionString;
+            : new SqlConnectionStringBuilder(connectionString) { DataSource = $"127.0.0.1,{port}", Encrypt = SqlConnectionEncryptOption.Optional }.ConnectionString;
 
     /// <summary>Forgets every pooled connection, after the database went away under them.</summary>
     public static void ClearPools()

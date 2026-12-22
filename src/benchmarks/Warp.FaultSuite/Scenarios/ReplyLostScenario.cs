@@ -8,16 +8,19 @@ using Warp.FaultSuite.Processes;
 namespace Warp.FaultSuite.Scenarios;
 
 /// <summary>
-/// Scenario 4. The target holds two pinned jobs and reaches the database through a relay. The relay starts
-/// discarding what the database answers, the jobs are released, and the controller waits on its own connection
-/// until a job reads Completed: its completion committed and the reply is lost. Then the target's connections are
-/// reset. Every job must be Completed once; one whose completion committed while replies were lost must never be
-/// requeued and its handler must have run once. The other may be completed by a retried write or recovered.
+/// Scenario 4. The target holds two pinned jobs and reaches the database through a relay. The relay is set to
+/// discard what the database answers on a connection once that connection sends the completion statement, the
+/// jobs are released, and the controller waits on its own connection until a job reads Completed: its completion
+/// committed and the reply is lost. Then the target's connections are reset. Every job must be Completed once; one
+/// whose completion committed while its reply was lost must never be requeued and its handler must have run once.
+/// The other may be completed by a retried write or recovered.
 /// <para>
-/// The relay cannot tell one statement's reply from another's. A completion that needs a second round trip to
-/// commit (an explicit transaction) never commits while replies are lost; the trial then reports the fault as
-/// MISSED when it passes, and checks the jobs as a cut connection leaves them. Completions written one after the
-/// other wait behind the first one's lost reply, so usually only one job lands.
+/// Aimed at the completion statement (found by its text, <see cref="CompletionMarker"/>) because dropping every
+/// answer at once also starved the flush of a connection: the pooled ones were stuck behind lost replies to other
+/// statements, and opening a new one waits for the database's handshake, so the completion was never sent. On SQL
+/// Server the completion commits in a second round trip; the relay lets the statement's reply through and drops the
+/// COMMIT's. A completion that still does not commit while its reply is lost is reported as MISSED when the trial
+/// passes.
 /// </para>
 /// </summary>
 public sealed class ReplyLostScenario : IScenario
@@ -38,7 +41,9 @@ public sealed class ReplyLostScenario : IScenario
             async () => await trial.Effects.CountRunningAsync(AttemptKinds.Pinned, w1.Pid) == 2
                 && await trial.CountAsync(pinned, State.Processing) == 2);
 
-        trial.SetRelay(w1, RelayMode.DropToClient);
+        // On SQL Server the completion commits in a round trip of its own after the statement (the provider's own
+        // transaction): the statement's reply is let through, so the COMMIT is sent and its reply is the one lost.
+        trial.DropRepliesAfter(w1, CompletionMarker(trial), SuiteProvider.Of(trial.ConnectionString) == SuiteProviderKind.SqlServer ? 1 : 0);
         trial.Gate.Open();
         trial.Note("gate opened");
         try
@@ -59,8 +64,11 @@ public sealed class ReplyLostScenario : IScenario
                 .Select(x => x.Id)
                 .ToListAsync()))
             .ToHashSet();
-        var landed = landedJobs.Count > 0;
-        trial.Measure("landed", landedJobs.Count);
+        // A completion that committed on a connection the relay never marked had its reply delivered: not the fault.
+        var marked = trial.MarkedConnections(w1);
+        var landed = landedJobs.Count > 0 && marked > 0;
+        trial.Measure("landed", landed ? landedJobs.Count : 0);
+        trial.Measure("connections that sent the completion", marked);
         trial.ResetRelay(w1);
         trial.SetRelay(w1, RelayMode.Pass);
 
@@ -68,7 +76,7 @@ public sealed class ReplyLostScenario : IScenario
         var (probe, health) = await trial.ProveHealthyAsync(w1);
         trial.Measure("completions discarded", trial.CountLogLines(w1, "Discarding the completion"));
         var expected = pinned
-            .Select(x => landedJobs.Contains(x)
+            .Select(x => landed && landedJobs.Contains(x)
                 ? new ExpectedJob(x, State.Completed, JobExposure.Faulted, ExactRequeues: 0, ExactAttempts: 1)
                 : new ExpectedJob(x, State.Completed, JobExposure.Faulted))
             .Append(new ExpectedJob(probe, State.Completed, JobExposure.Untouched))
@@ -82,4 +90,8 @@ public sealed class ReplyLostScenario : IScenario
             landed,
             AfterStop: () => Task.FromResult(health));
     }
+
+    // Text only the batched completion statement carries (the providers' CompleteJobsAsync).
+    private static string CompletionMarker(Trial trial) =>
+        SuiteProvider.Of(trial.ConnectionString) == SuiteProviderKind.PostgreSql ? "WITH done AS (" : "] INTO @done";
 }
