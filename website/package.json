@@ -46,7 +46,7 @@
     ]
   },
   "engines": {
-    "node": ">=20.19"
+    "node": "^20.19.0 || >=22.12.0"
   },
   "overrides": {
     "serialize-javascript": "^7.0.5",
@@ -54,6 +54,7 @@
     "joi": "^18.2.1",
     "tinypool": "^2.1.2",
     "websocket-driver": "^0.8.3",
-    "css-what": "^8.1.0"
+    "css-what": "^8.1.0",
+    "parse5": "^8.1.1"
   }
 }

@@ -14,6 +14,8 @@
   <ItemGroup>
     <PackageReference Include="Aspire.Hosting.AppHost" Version="13.6.5" />
     <PackageReference Include="Aspire.Hosting.PostgreSQL" Version="13.6.5" />
+    <!-- Transitive via Aspire.Hosting 13.6.5 (and KubernetesClient), which resolves 18.1.0 — vulnerable to GHSA-r5w3-c3gf-w53h; 18.1.2 is patched. Aspire.Hosting 17.0.2 still references 18.1.0. -->
+    <PackageReference Include="YamlDotNet" Version="18.1.2" />
   </ItemGroup>
 
   <ItemGroup>
