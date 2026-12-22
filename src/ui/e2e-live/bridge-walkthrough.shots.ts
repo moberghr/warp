@@ -223,7 +223,8 @@ test('bridge walkthrough screenshots', async ({ request, page }) => {
   // === 09–10 Issues ===
   await page.goto('/warp/issues');
   await page.getByRole('button', { name: 'Bridge', exact: true }).click();
-  const issue = page.locator('tr', { hasText: 'StockRecount' });
+  // One issue per queue for every unknown type name (#531): the row names the queue, the type name is in its samples.
+  const issue = page.locator('tr', { hasText: 'UnmappableMessage' }).filter({ hasText: '/supplier-stock' });
   await expect(issue).toBeVisible();
   await shot(page, '09-issues-bridge');
   await issue.getByRole('link').first().click();

@@ -226,6 +226,50 @@ public abstract class JobQueryServiceTestsBase : IAsyncLifetime
     }
 
     [TimedFact]
+    public async Task GetJobDetailById_BatchWithADeletedChild_CountsTheDeletedChild()
+    {
+        // Arrange — a batch with one completed, one failed and one deleted child job
+        var ctx = _fixture.CreateContext();
+        var batchId = Guid.NewGuid();
+        ctx.Set<Job>().Add(new Job
+        {
+            Id = batchId,
+            Kind = JobKind.Batch,
+            CurrentState = State.Completed,
+            CreateTime = DateTime.UtcNow,
+            ScheduleTime = DateTime.UtcNow,
+            Queue = "default",
+        });
+
+        foreach (var state in new[] { State.Completed, State.Failed, State.Deleted })
+        {
+            ctx.Set<Job>().Add(new Job
+            {
+                Id = Guid.NewGuid(),
+                Kind = JobKind.Job,
+                CurrentState = state,
+                CreateTime = DateTime.UtcNow,
+                ScheduleTime = DateTime.UtcNow,
+                Queue = "default",
+                ParentJobId = batchId,
+            });
+        }
+
+        await ctx.SaveChangesAsync(Xunit.TestContext.Current.CancellationToken);
+
+        // Act
+        var svc = new JobQueryService<TestContext>(_fixture.CreateContext(), TimeProvider.System);
+        var detail = await svc.GetJobDetailById(batchId);
+
+        // Assert
+        detail.ShouldNotBeNull();
+        detail.TotalJobs.ShouldBe(3);
+        detail.CompletedJobs.ShouldBe(1);
+        detail.FailedJobs.ShouldBe(1);
+        detail.DeletedJobs.ShouldBe(1);
+    }
+
+    [TimedFact]
     public async Task GetTraceJobs_ReturnsJobsWithSameTraceId()
     {
         // Arrange

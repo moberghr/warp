@@ -154,6 +154,7 @@ export interface JobGroupModel {
   totalJobs: number;
   completedJobs: number;
   failedJobs: number;
+  deletedJobs: number;
   continuationOptions: number | null;
 }
 
@@ -192,6 +193,7 @@ export interface UnifiedJobDetailModel {
   totalJobs: number;
   completedJobs: number;
   failedJobs: number;
+  deletedJobs: number;
   continuationOptions: number | null;
   queue: string | null;
   traceId: string | null;

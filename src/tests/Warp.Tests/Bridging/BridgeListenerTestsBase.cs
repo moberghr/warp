@@ -20,6 +20,8 @@ using Warp.Provider.Sqlite;
 using Warp.Provider.SqlServer;
 using Warp.Tests.Fixtures;
 using Warp.Tests.Helpers;
+using Warp.Worker;
+using Warp.Worker.Services;
 
 namespace Warp.Tests.Bridging;
 
@@ -556,6 +558,29 @@ public abstract class BridgeListenerTestsBase : IAsyncLifetime
     }
 
     [TimedFact]
+    public async Task PollOnceAsync_UnknownTypesOnOneQueue_FoldIntoOneIssueWhoseCountGrows()
+    {
+        // The path the live dashboard shows: occurrences from the listener, folded by the aggregator into one issue
+        // per queue whatever the type name; a later unknown type adds to its count, the name is in its latest sample.
+        _broker.Add(Address, "{}", new() { ["Type"] = "NobodyKnowsMe" });
+        var listener = CreateListener();
+        await listener.PollOnceAsync(CT);
+        await Aggregator().ExecuteAsync(CT);
+        _broker.Add(Address, "{}", new() { ["Type"] = "StockRecount" });
+
+        await listener.PollOnceAsync(CT);
+        await Aggregator().ExecuteAsync(CT);
+
+        var group = await _fixture.CreateContext().Set<ErrorGroup>().AsNoTracking().SingleAsync(CT);
+        group.Source.ShouldBe(ErrorSource.Bridge);
+        group.Culprit.ShouldBe(Address);
+        group.Count.ShouldBe(2);
+        group.Title.ShouldBe("unknown type <str>");
+        group.LastSample.ShouldNotBeNull().ShouldContain("unknown type 'StockRecount'");
+        (await _fixture.CreateContext().Set<Job>().CountAsync(CT)).ShouldBe(0);
+    }
+
+    [TimedFact]
     public async Task PollOnceAsync_MapperThrows_RecordsItsTypeAndFramesButNotItsMessage()
     {
         _broker.Add(Address, "{\"card\":\"4111111111111111\"}", new() { ["Type"] = "PurchaseEvent" });
@@ -1057,6 +1082,15 @@ public abstract class BridgeListenerTestsBase : IAsyncLifetime
         // camelCase, as a non-.NET sender would write it.
         return _broker.Add(Address, $"{{\"orderId\":\"{orderId}\",\"amount\":12.5}}", attributes, traceParent, sentAt);
     }
+
+    private ErrorGroupAggregator<TestContext> Aggregator() =>
+        new(
+            new TestServerContext(_fixture.CreateContext()),
+            Options.Create(new WarpServerConfiguration { CaptureErrorSamples = true }),
+            TimeProvider.System,
+            TestNotifiers.EmptyDispatcher(),
+            new ClientIssueAdmissions(),
+            NullLogger<ErrorGroupAggregator<TestContext>>.Instance);
 
     private BridgeListenerService<TestContext> CreateListener(Action<BridgeListenerOptions>? configure = null, Action<WarpConfiguration>? warp = null, TimeProvider? time = null)
     {

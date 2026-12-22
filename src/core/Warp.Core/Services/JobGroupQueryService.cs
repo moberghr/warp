@@ -73,6 +73,7 @@ internal sealed class JobGroupQueryService<TContext> : IJobGroupQueryService
                 TotalJobs = x.ChildJobs.Count(c => c.Kind == JobKind.Job),
                 CompletedJobs = x.ChildJobs.Count(c => c.Kind == JobKind.Job && c.CurrentState == State.Completed),
                 FailedJobs = x.ChildJobs.Count(c => c.Kind == JobKind.Job && c.CurrentState == State.Failed),
+                DeletedJobs = x.ChildJobs.Count(c => c.Kind == JobKind.Job && c.CurrentState == State.Deleted),
             })
             .ToPagedListAsync(request);
     }

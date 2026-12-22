@@ -57,4 +57,19 @@ describe('BackgroundServiceDetail logs', () => {
     expect(consoleError.mock.calls.some(c => String(c[0]).includes('same key'))).toBe(false);
     consoleError.mockRestore();
   });
+
+  // lastSeenAt is written only when an instance registers (BackgroundServiceStateService), never by a heartbeat,
+  // so the label says what it is rather than reading as liveness next to the instances' heartbeats.
+  it('labels the definition time as the last registration', async () => {
+    render(
+      <MemoryRouter initialEntries={['/services/Mailer']}>
+        <Routes>
+          <Route path="/services/:name" element={<BackgroundServiceDetailPage />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+
+    expect(await screen.findByText('Last registered:')).toBeTruthy();
+    expect(screen.queryByText('Last seen:')).toBeNull();
+  });
 });

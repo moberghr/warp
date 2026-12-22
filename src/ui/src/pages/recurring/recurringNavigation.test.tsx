@@ -500,4 +500,20 @@ describe('recurring detail', () => {
     expect(screen.getByText(/^Next Execution:/).parentElement?.textContent).toBe('Next Execution: Ended after 3 of 3 runs');
     expect(screen.getByText('Ended')).toBeTruthy();
   });
+
+  // A typed or mangled link: '.' is not URL-safe base64, so decoding the segment throws. The page must show its
+  // not-found state, not let the throw reach the error boundary (which, without one here, fails the render).
+  it('a segment that is not URL-safe base64 shows the not-found state', async () => {
+    renderAt('/recurring/nightly.report');
+
+    expect(await screen.findByText('Unable to load recurring job')).toBeTruthy();
+  });
+
+  // atob skips whitespace, so a whitespace-only segment decodes to an empty name: the page fetched nothing and
+  // stayed on its loading state for good.
+  it('a whitespace-only segment shows the not-found state', async () => {
+    renderAt('/recurring/%20%20%20%20');
+
+    expect(await screen.findByText('Unable to load recurring job')).toBeTruthy();
+  });
 });

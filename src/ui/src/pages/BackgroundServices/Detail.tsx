@@ -169,7 +169,7 @@ export default function BackgroundServiceDetail() {
             <RelativeTime date={detail.firstSeenAt} />
           </div>
           <div>
-            <span className="text-muted-foreground mr-2">Last seen:</span>
+            <span className="text-muted-foreground mr-2">Last registered:</span>
             <RelativeTime date={detail.lastSeenAt} />
           </div>
           <div>

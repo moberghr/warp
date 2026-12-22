@@ -589,6 +589,33 @@ public abstract class JobGroupQueryServiceTestsBase : IAsyncLifetime
         result.ShouldBe(new Dictionary<string, int> { ["completed"] = 1 });
     }
 
+    [TimedFact]
+    public async Task GetJobGroups_BatchWithADeletedChild_CountsTheDeletedChild()
+    {
+        // Arrange — an ended batch: 2 completed, 1 failed and 1 deleted child job; a deleted child group is left out.
+        var batch = NewJob(JobKind.Batch, State.Completed, Now);
+        var ctx = _fixture.CreateContext();
+        ctx.Set<Job>().Add(batch);
+        ctx.Set<Job>().AddRange(
+            Child(batch.Id, JobKind.Job, State.Completed),
+            Child(batch.Id, JobKind.Job, State.Completed),
+            Child(batch.Id, JobKind.Job, State.Failed),
+            Child(batch.Id, JobKind.Job, State.Deleted),
+            Child(batch.Id, JobKind.Batch, State.Deleted));
+        await ctx.SaveChangesAsync(Ct);
+
+        // Act
+        var svc = new JobGroupQueryService<TestContext>(_fixture.CreateContext());
+        var result = await svc.GetJobGroups(JobKind.Batch, Page);
+
+        // Assert
+        var group = result.Items.Single(x => x.Id == batch.Id);
+        group.TotalJobs.ShouldBe(4);
+        group.CompletedJobs.ShouldBe(2);
+        group.FailedJobs.ShouldBe(1);
+        group.DeletedJobs.ShouldBe(1);
+    }
+
     private static readonly DateTime Now = new(2026, 11, 30, 12, 0, 0, DateTimeKind.Utc);
 
     private static BaseListRequest Page => new() { Page = 0, PageSize = 20 };

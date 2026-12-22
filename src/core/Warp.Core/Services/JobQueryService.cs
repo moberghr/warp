@@ -522,7 +522,7 @@ internal sealed class JobQueryService<TContext> : IJobQueryService
             })
             .ToListAsync();
 
-        // Batch: compute completed/failed from children
+        // Batch: compute completed/failed/deleted from children
         if (job.Kind == JobKind.Batch)
         {
             var childCounts = await _context.Set<Job>()
@@ -534,6 +534,7 @@ internal sealed class JobQueryService<TContext> : IJobQueryService
             job.TotalJobs = childCounts.Sum(c => c.Count);
             job.CompletedJobs = childCounts.Where(c => c.State == State.Completed).Sum(c => c.Count);
             job.FailedJobs = childCounts.Where(c => c.State == State.Failed).Sum(c => c.Count);
+            job.DeletedJobs = childCounts.Where(c => c.State == State.Deleted).Sum(c => c.Count);
         }
 
         return job;

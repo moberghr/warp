@@ -22,3 +22,23 @@ export function decodeUrlSafeId(id: string): string {
 
   return new TextDecoder().decode(Uint8Array.from(atob(padded), (c) => c.charCodeAt(0)));
 }
+
+/**
+ * decodeUrlSafeId for a route segment someone may have typed or mangled: null when the segment is missing, not
+ * URL-safe base64 (atob refuses it with a throw), or decodes to nothing (atob skips whitespace, so "%20%20%20%20"
+ * decodes to ""; no recurring job or metric has an empty name). A detail page shows its own not-found state for null
+ * rather than letting the throw reach the error boundary, or waiting forever on a name it never fetches.
+ */
+export function tryDecodeUrlSafeId(id: string | undefined): string | null {
+  if (!id) {
+    return null;
+  }
+
+  try {
+    const decoded = decodeUrlSafeId(id);
+
+    return decoded === '' ? null : decoded;
+  } catch {
+    return null;
+  }
+}

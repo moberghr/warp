@@ -22,6 +22,8 @@ import * as api from '@/api';
 import { Hint } from '@/components/ui/tooltip';
 import { Pagination } from '@/components/Pagination';
 import { DELETE_ONE_DESCRIPTION } from '@/pages/jobs/jobsModel';
+import { childProgress } from '@/lib/childProgress';
+import { ProgressSegments } from '@/components/ProgressSegments';
 
 // cancel and deleteRunning both stop a running job: a cancel leaves it Failed, a delete leaves it Deleted.
 type DetailPendingAction = 'cancel' | 'requeue' | 'delete' | 'deleteRunning' | 'cancelBatch';
@@ -309,7 +311,8 @@ export default function DetailPage() {
   const { id } = useParams<{ id: string }>();
   const [job, setJob] = useState<UnifiedJobDetailModel | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [jobCounts, setJobCounts] = useState<Record<string, number>>({});
+  // Null until the child counts' first answer: an empty answer ({} — no children left) is zero children, not "not loaded".
+  const [jobCounts, setJobCounts] = useState<Record<string, number> | null>(null);
   const [pending, setPending] = useState<DetailPendingAction | null>(null);
 
   useEffect(() => {
@@ -340,16 +343,14 @@ export default function DetailPage() {
 
   const systemEvents = [...job.logs].reverse();
 
-  // Batch progress
-  const totalJobs = Object.keys(jobCounts).length > 0
-    ? Object.values(jobCounts).reduce((a, b) => a + b, 0)
-    : job.totalJobs;
-  const completedJobs = jobCounts['completed'] ?? job.completedJobs;
-  const failedJobs = jobCounts['failed'] ?? job.failedJobs;
-  const done = completedJobs + failedJobs;
-  const pct = totalJobs > 0 ? Math.round((done / totalJobs) * 100) : 0;
-  const greenPct = totalJobs > 0 ? (completedJobs / totalJobs) * 100 : 0;
-  const redPct = totalJobs > 0 ? (failedJobs / totalJobs) * 100 : 0;
+  // Batch/message progress. Once the child counts have loaded they are the only source: the endpoint lists only the
+  // states that have children, so a missing state is 0, not the detail's own (separately read) count, which mixed
+  // two reads into a done count above the total.
+  const totalJobs = jobCounts ? Object.values(jobCounts).reduce((a, b) => a + b, 0) : job.totalJobs;
+  const completedJobs = jobCounts ? (jobCounts['completed'] ?? 0) : job.completedJobs;
+  const failedJobs = jobCounts ? (jobCounts['failed'] ?? 0) : job.failedJobs;
+  const deletedJobs = jobCounts ? (jobCounts['deleted'] ?? 0) : job.deletedJobs;
+  const { done, pct, completedPct, failedPct, deletedPct } = childProgress(totalJobs, completedJobs, failedJobs, deletedJobs);
 
   // Is this a container (batch/message) with child jobs?
   const hasChildJobs = job.kind === JobKind.Message || job.kind === JobKind.Batch;
@@ -404,8 +405,7 @@ export default function DetailPage() {
                 <CardContent>
                   <div className="flex items-center gap-4">
                     <div className="flex-1 h-4 bg-muted rounded-full overflow-hidden flex">
-                      {greenPct > 0 && <div className="h-full bg-green-500 transition-all" style={{ width: `${greenPct}%` }} />}
-                      {redPct > 0 && <div className="h-full bg-red-500 transition-all" style={{ width: `${redPct}%` }} />}
+                      <ProgressSegments completedPct={completedPct} failedPct={failedPct} deletedPct={deletedPct} />
                     </div>
                     <span className="text-sm font-medium">{done}/{totalJobs} ({pct}%)</span>
                   </div>
