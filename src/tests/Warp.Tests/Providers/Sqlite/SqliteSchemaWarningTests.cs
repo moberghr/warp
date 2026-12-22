@@ -6,6 +6,7 @@ using Microsoft.Extensions.Logging;
 using Shouldly;
 using Warp.Core;
 using Warp.Provider.Sqlite;
+using Warp.Tests.Helpers;
 using Warp.Tests.Observability;
 using Warp.Worker;
 
@@ -81,7 +82,8 @@ public sealed class SqliteSchemaWarningTests : IAsyncLifetime
         // model too to read its names; muted here so only Warp's own contexts can log it.
         services.AddDbContext<SchemaWarningContext>(x => x
             .UseSqlite(ConnectionString)
-            .ConfigureWarnings(y => y.Ignore(SqliteEventId.SchemaConfiguredWarning)));
+            .ConfigureWarnings(y => y.Ignore(SqliteEventId.SchemaConfiguredWarning))
+            .Uncached());
         services.AddWarpServer<SchemaWarningContext>(x => x.UseSqlite());
 
         return services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true });

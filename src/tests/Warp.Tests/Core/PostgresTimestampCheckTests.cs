@@ -5,6 +5,7 @@ using Shouldly;
 using Warp.Core;
 using Warp.Core.Entities;
 using Warp.Provider.PostgreSql;
+using Warp.Tests.Helpers;
 
 namespace Warp.Tests.Core;
 
@@ -33,6 +34,7 @@ public class PostgresTimestampCheckTests
     {
         var options = new DbContextOptionsBuilder<LegacyTimestampContext>()
             .UseNpgsql("Host=dummy")
+            .Uncached()
             .Options;
         using var context = new LegacyTimestampContext(options);
 

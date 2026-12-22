@@ -392,6 +392,7 @@ public sealed class PublisherContractTests
     {
         return new DbContextOptionsBuilder<FinalizingConventionContext>()
             .UseNpgsql("Host=dummy;Database=warp")
+            .Uncached()
             .Options;
     }
 

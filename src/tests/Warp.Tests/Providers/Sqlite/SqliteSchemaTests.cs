@@ -14,6 +14,7 @@ using Warp.Core.Entities;
 using Warp.Core.Enums;
 using Warp.Provider.Sqlite;
 using Warp.Tests.Fixtures;
+using Warp.Tests.Helpers;
 using Warp.Tests.TestData.Handlers;
 
 namespace Warp.Tests.Providers.Sqlite;
@@ -191,7 +192,8 @@ public sealed class SqliteSchemaTests : IntegrationTestBase, IClassFixture<Sqlit
         var builder = new DbContextOptionsBuilder<TestContext>()
             .UseSqlite($"Data Source={Path.Combine(_directory, snakeCase ? "snake.db" : "default.db")}");
 
-        return snakeCase ? builder.UseSnakeCaseNamingConvention().Options : builder.Options;
+        // The snake-case shape is this test's own (Uncached()); the default one is the SQLite fixture's.
+        return snakeCase ? builder.UseSnakeCaseNamingConvention().Uncached().Options : builder.Options;
     }
 
     private async Task<TestContext> CreatedAsync(bool snakeCase)
