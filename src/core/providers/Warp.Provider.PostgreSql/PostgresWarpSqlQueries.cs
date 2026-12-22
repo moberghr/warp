@@ -731,8 +731,9 @@ internal sealed class PostgresWarpSqlQueries<TContext> : IWarpSqlQueries<TContex
 
         // The statement returns every row it renewed, with its run id, whatever its mode: the runs it did not return
         // no longer hold their row (rule 6.14), read from the same statement. By run, as two runs of one job can be sent.
+        // NotRenewed keeps its job-level meaning: a job none of whose runs was renewed.
         var renewedRuns = renewed.Select(x => (x.Id, x.Run)).ToHashSet();
-        var notRenewed = runs.Where(x => !renewedRuns.Contains((x.JobId, x.RunId))).ToList();
+        var renewedIds = renewed.Select(x => x.Id).ToHashSet();
 
         return new RunningJobRenewal(
             [
@@ -740,9 +741,9 @@ internal sealed class PostgresWarpSqlQueries<TContext> : IWarpSqlQueries<TContex
                     .Where(x => x.Mode != (int)CancellationMode.None)
                     .Select(x => new RunningJobCancellation(x.Id, (CancellationMode)x.Mode)),
             ],
-            [.. notRenewed.Select(x => x.JobId)])
+            [.. runs.Where(x => !renewedIds.Contains(x.JobId)).Select(x => x.JobId)])
         {
-            NotRenewedRuns = notRenewed,
+            NotRenewedRuns = [.. runs.Where(x => !renewedRuns.Contains((x.JobId, x.RunId)))],
         };
     }
 

@@ -276,6 +276,9 @@ public abstract class JobRunOwnershipTestsBase : IAsyncLifetime
 
         // Assert
         renewal.NotRenewedRuns.ShouldNotBeNull().ShouldBe([older]);
+
+        // Job level: a job one of whose runs was renewed is not named.
+        renewal.NotRenewed.ShouldNotBeNull().ShouldBeEmpty();
         renewal.Cancellations.ShouldBe([new RunningJobCancellation(older.JobId, CancellationMode.Graceful)]);
         var row = await ReadAsync(older.JobId);
         row.LastKeepAlive.ShouldBe(now);
