@@ -157,7 +157,9 @@ public sealed class RecurringScenario(RecurringFault fault) : IScenario
         var takeover = firstAfter - killedAt;
         trial.Measure("takeover", takeover);
 
-        return (after > 0 && before == 0, takeover);
+        // Landed only when every definition the killed pass was firing was fired again after the kill and none had
+        // committed before it.
+        return (firing.Count > 0 && after == firing.Count && before == 0, takeover);
     }
 
     private static async Task<(int? Dead, HashSet<Guid> Held, Func<Task<(bool Landed, TimeSpan? Takeover)>> Judge)> KillRunAsync(Trial trial)
