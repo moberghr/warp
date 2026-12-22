@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Diagnostics.Metrics;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -288,6 +289,79 @@ public abstract class TakenOverHandlerIntegrationTestsBase : IntegrationTestBase
         statements.Take(at).ShouldContain(x => Names(x, takenOver), "no renewal of the job was recognised");
         statements.Skip(at).Where(x => Names(x, takenOver) && !IsMonitorLogSave(x)).Select(x => x.Sql).ShouldBeEmpty();
         await AssertRowAndLogAsync(takenOver, secondRun);
+    }
+
+    // A taken-over attempt leaves through the first catch with its handler scope still alive, so the outer finally
+    // disposes it. A scoped service that throws from Dispose must not skip the bookkeeping after it: the job's span
+    // ends and the active-jobs count goes back down. The exception itself still leaves the job method (logged by the
+    // worker's loop).
+    [TimedTheory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Renewal_TakenOverAndItsScopeDisposalThrows_StillEndsItsSpanAndActiveCount(bool useDispatcher)
+    {
+        // Arrange — a queue of its own, so the process-wide active-jobs count read here is this test's alone.
+        var queue = $"cleanup-throws-{Guid.NewGuid():N}";
+        var active = 0L;
+        using var meter = new MeterListener
+        {
+            InstrumentPublished = (x, y) =>
+            {
+                if (string.Equals(x.Meter.Name, WarpTelemetry.ServiceName, StringComparison.Ordinal) && string.Equals(x.Name, "warp.job.active", StringComparison.Ordinal))
+                {
+                    y.EnableMeasurementEvents(x);
+                }
+            },
+        };
+        meter.SetMeasurementEventCallback<long>((_, value, tags, _) =>
+        {
+            foreach (var tag in tags)
+            {
+                if (string.Equals(tag.Key, "queue", StringComparison.Ordinal) && string.Equals(tag.Value as string, queue, StringComparison.Ordinal))
+                {
+                    Interlocked.Add(ref active, value);
+                }
+            }
+        });
+        meter.Start();
+        using var spans = new ActivityListenerHarness();
+        var signal = new ScopeCleanupSignal();
+        var server = await WarpTestServer.StartAsync(
+            Fixture,
+            config =>
+            {
+                // The single-worker half is the point of the false case.
+                config.UseDispatcher = useDispatcher;
+                config.Queues = [queue];
+                config.CancellationCheckInterval = TimeSpan.FromMilliseconds(200);
+            },
+            services =>
+            {
+                services.AddSingleton(signal);
+                services.AddScoped<ThrowingScopedResource>();
+            });
+        Guid takenOver;
+        await using (server)
+        {
+            var publisher = server.CreatePublisher();
+            takenOver = await publisher.Enqueue(new CleanupThrowsAfterTakeoverRequest(), queue: queue);
+            await publisher.SaveChangesAsync(Ct);
+            (await signal.Started.WaitAsync(TimeSpan.FromSeconds(5), Ct)).ShouldBeTrue("the handler never started");
+
+            // Act
+            await TakeOverAsync(server, takenOver);
+
+            // Assert — the span ends, as taken over.
+            var id = takenOver.ToString();
+            bool OfJob(Activity x) => string.Equals(x.GetTagItem(WarpTelemetryAttributes.MessagingMessageId)?.ToString(), id, StringComparison.Ordinal);
+            using var wait = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+            wait.CancelAfter(TimeSpan.FromSeconds(5));
+            var ended = await spans.WaitForAsync($"process {queue}", x => x.Any(OfJob), wait.Token);
+            ended.Where(OfJob).ShouldHaveSingleItem().GetTagItem(WarpTelemetryAttributes.WarpJobStatus).ShouldBe("taken-over");
+        }
+
+        // The active-jobs count is back down: the job was counted once and released once.
+        Interlocked.Read(ref active).ShouldBe(0);
     }
 
     private static async Task WaitForBothHandlersAsync(TakenOverSignal signal)

@@ -5,6 +5,8 @@ namespace Warp.Tests.TestData.Handlers;
 /// <summary>Pins the handler scope's cleanup of <see cref="SlowCleanupRequest"/> and reports the job's token being cancelled.</summary>
 public class ScopeCleanupSignal
 {
+    public SemaphoreSlim Started { get; } = new(0);
+
     public SemaphoreSlim InCleanup { get; } = new(0);
 
     public SemaphoreSlim CanFinishCleanup { get; } = new(0);
@@ -70,5 +72,34 @@ public class SlowCleanupCommand : IJobHandler<SlowCleanupRequest>
         });
 
         return Task.CompletedTask;
+    }
+}
+
+public class CleanupThrowsAfterTakeoverRequest : IJob;
+
+/// <summary>Scoped: always throws from Dispose.</summary>
+public sealed class ThrowingScopedResource : IDisposable
+{
+    // A cleanup that throws is what the test is about: the worker's own bookkeeping must still run after it.
+#pragma warning disable S3877
+    public void Dispose() => throw new InvalidOperationException("scope cleanup failed");
+#pragma warning restore S3877
+}
+
+/// <summary>Runs until its token is cancelled, then throws; its scope holds a resource that throws from Dispose.</summary>
+public class CleanupThrowsAfterTakeoverCommand : IJobHandler<CleanupThrowsAfterTakeoverRequest>
+{
+    private readonly ScopeCleanupSignal _signal;
+
+    public CleanupThrowsAfterTakeoverCommand(ThrowingScopedResource resource, ScopeCleanupSignal signal)
+    {
+        _ = resource;
+        _signal = signal;
+    }
+
+    public async Task HandleAsync(CleanupThrowsAfterTakeoverRequest message, CancellationToken cancellationToken)
+    {
+        _signal.Started.Release();
+        await Task.Delay(Timeout.Infinite, cancellationToken);
     }
 }

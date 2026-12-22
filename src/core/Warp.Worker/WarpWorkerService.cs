@@ -431,13 +431,21 @@ internal sealed class WarpWorkerService<TContext> : IWarpWorkerService
         }
         finally
         {
-            handlerScope?.Dispose();
-            RecordStagedMeters();
-            WarpTelemetry.JobsActive.Add(-1, new KeyValuePair<string, object?>("queue", job.Queue));
-            activity?.Stop();
-            activity?.Dispose();
-            JobLogContext.Current = null;
-            JobExecutionContext.Current = null;
+            // A scoped service whose Dispose throws must not skip the bookkeeping below: the exception still leaves
+            // this method as before, after it.
+            try
+            {
+                handlerScope?.Dispose();
+            }
+            finally
+            {
+                RecordStagedMeters();
+                WarpTelemetry.JobsActive.Add(-1, new KeyValuePair<string, object?>("queue", job.Queue));
+                activity?.Stop();
+                activity?.Dispose();
+                JobLogContext.Current = null;
+                JobExecutionContext.Current = null;
+            }
         }
 
         if (!written)
