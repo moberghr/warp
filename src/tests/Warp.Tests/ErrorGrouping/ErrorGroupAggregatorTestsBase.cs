@@ -185,7 +185,7 @@ public abstract class ErrorGroupAggregatorTestsBase : IAsyncLifetime
     }
 
     [TimedFact]
-    public async Task Aggregator_ABatchOfOccurrences_IsDeletedByOneStatement()
+    public async Task Aggregator_ABatchOfOccurrences_IsDeletedByOneStatementAndReportsNoBacklog()
     {
         var basis = new DateTime(2026, 7, 28, 10, 0, 0, DateTimeKind.Utc);
         var ctx = _fixture.CreateContext();
@@ -199,10 +199,14 @@ public abstract class ErrorGroupAggregatorTestsBase : IAsyncLifetime
         var options = (DbContextOptions<TestContext>)_fixture.CreateContext().GetService<IDbContextOptions>();
         await using var counted = new TestContext(new DbContextOptionsBuilder<TestContext>(options).AddInterceptors(deletes).Options);
 
-        await Aggregator(context: counted).ExecuteAsync(Ct);
+        var aggregator = Aggregator(context: counted);
+        await aggregator.ExecuteAsync(Ct);
 
         // Removed through the change tracker, each occurrence was a DELETE of its own (one per failure in a pass).
         deletes.Count.ShouldBe(1);
+
+        // A short batch emptied the inbox: the host does not rerun the task at once, and reads no second batch.
+        aggregator.BacklogRemains.ShouldBeFalse();
         (await _fixture.CreateContext().Set<ErrorOccurrence>().AnyAsync(Ct)).ShouldBeFalse();
         (await _fixture.CreateContext().Set<ErrorGroup>().AsNoTracking().ToListAsync(Ct)).ShouldHaveSingleItem().Count.ShouldBe(3);
     }

@@ -1,4 +1,7 @@
+using System.Data.Common;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
+using Microsoft.EntityFrameworkCore.Infrastructure;
 using Shouldly;
 using Warp.Core.Data.Entities;
 using Warp.Tests.Fixtures;
@@ -48,10 +51,11 @@ public abstract class AggregatorDrainBoundTestsBase : IAsyncLifetime
     {
         await SeedCountersAsync(Seeded);
 
-        var drained = await TestTasks.CreateCounterAggregator(_fixture.CreateContext())
-            .AggregateCountersAsync(Ct);
+        var aggregator = TestTasks.CreateCounterAggregator(_fixture.CreateContext());
+        var drained = await aggregator.AggregateCountersAsync(Ct);
 
         drained.ShouldBe(OneTickCapacity, "one tick must stop at the cap, not drain the whole backlog");
+        aggregator.BacklogRemains.ShouldBeTrue("the host reruns a capped tick at once");
 
         var remaining = await _fixture.CreateContext().Set<Counter>().CountAsync(Ct);
         remaining.ShouldBe(Seeded - OneTickCapacity);
@@ -72,6 +76,27 @@ public abstract class AggregatorDrainBoundTestsBase : IAsyncLifetime
         var second = await TestTasks.CreateCounterAggregator(_fixture.CreateContext()).AggregateCountersAsync(Ct);
 
         second.ShouldBe(Seeded - OneTickCapacity);
+        (await _fixture.CreateContext().Set<Counter>().CountAsync(Ct)).ShouldBe(0);
+    }
+
+    /// <summary>
+    /// A tick that read a short batch emptied the table: it reports no backlog, so the host does not rerun it at once
+    /// (a steady trickle of new counters had it running back to back), and it deletes the batch in one statement.
+    /// </summary>
+    [TimedFact]
+    public async Task AggregateCounters_FewerRowsThanABatch_ReportsNoBacklogAndDeletesThemInOneStatement()
+    {
+        await SeedCountersAsync(3);
+        var deletes = new DeleteStatementCounter();
+        var options = (DbContextOptions<TestContext>)_fixture.CreateContext().GetService<IDbContextOptions>();
+        await using var counted = new TestContext(new DbContextOptionsBuilder<TestContext>(options).AddInterceptors(deletes).Options);
+        var aggregator = TestTasks.CreateCounterAggregator(counted);
+
+        var drained = await aggregator.AggregateCountersAsync(Ct);
+
+        drained.ShouldBe(3);
+        aggregator.BacklogRemains.ShouldBeFalse();
+        deletes.Count.ShouldBe(1);
         (await _fixture.CreateContext().Set<Counter>().CountAsync(Ct)).ShouldBe(0);
     }
 
@@ -98,5 +123,36 @@ public abstract class AggregatorDrainBoundTestsBase : IAsyncLifetime
         }
 
         await context.SaveChangesAsync(Ct);
+    }
+
+    // Counts DELETE statements, not commands: a batched save sends many statements in one command.
+    private sealed class DeleteStatementCounter : DbCommandInterceptor
+    {
+        private int _count;
+
+        public int Count => Volatile.Read(ref _count);
+
+        public override ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(DbCommand command, CommandEventData eventData, InterceptionResult<DbDataReader> result, CancellationToken cancellationToken = default)
+        {
+            Record(command);
+
+            return base.ReaderExecutingAsync(command, eventData, result, cancellationToken);
+        }
+
+        public override ValueTask<InterceptionResult<int>> NonQueryExecutingAsync(DbCommand command, CommandEventData eventData, InterceptionResult<int> result, CancellationToken cancellationToken = default)
+        {
+            Record(command);
+
+            return base.NonQueryExecutingAsync(command, eventData, result, cancellationToken);
+        }
+
+        private void Record(DbCommand command)
+        {
+            var text = command.CommandText;
+            for (var at = text.IndexOf("DELETE ", StringComparison.OrdinalIgnoreCase); at >= 0; at = text.IndexOf("DELETE ", at + 1, StringComparison.OrdinalIgnoreCase))
+            {
+                Interlocked.Increment(ref _count);
+            }
+        }
     }
 }

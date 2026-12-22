@@ -14,13 +14,14 @@ namespace Warp.Worker.Services;
 /// table. Counter writes happen on the hot path (every completed / failed job); this task
 /// folds them into the Statistic totals on a short interval and clears the Counter rows.
 /// </summary>
-internal sealed class CounterAggregator<TContext> : IServerTask
+internal sealed class CounterAggregator<TContext> : IServerTask, IReportsBacklog
     where TContext : DbContext
 {
     private readonly DbContext _context;
     private readonly WarpServerConfiguration _configuration;
     private readonly ILogger<CounterAggregator<TContext>> _logger;
     private readonly IDatabaseExceptionClassifier? _classifier;
+    private bool _backlogRemains;
 
     // Keys refused this pass, published to DroppedRecordCounters from OnCommittedAsync: a pass that rolls back
     // keeps its counters, so it dropped nothing.
@@ -61,8 +62,11 @@ internal sealed class CounterAggregator<TContext> : IServerTask
 
     // Re-run back-to-back while there is still a backlog. MaxBatchesPerTick caps how much ONE tick
     // drains, so without this a backlog would only shrink by that cap once per CounterAggregationInterval
-    // (a minute by default) and could never catch up with a busy worker pool.
+    // (a minute by default) and could never catch up with a busy worker pool. Only a tick that stopped at the cap
+    // reruns (BacklogRemains): one that emptied the table waits for its next due time even though it did work.
     public bool RerunImmediately => true;
+
+    public bool BacklogRemains => _backlogRemains;
 
     // Re-ticking means this runs far more often than its interval, and every logged run costs a
     // ServerTask UPDATE plus a ServerLog INSERT. ExpirationCleanup sizes ServerLog retention as
@@ -127,12 +131,15 @@ internal sealed class CounterAggregator<TContext> : IServerTask
         for (var drained = 0; drained < MaxBatchesPerTick; drained++)
         {
             var batch = await _context.Set<Counter>()
+                .AsNoTracking()
                 .OrderBy(x => x.Id)
                 .Take(AggregationBatchSize)
                 .ToListAsync(ct);
 
             if (batch.Count == 0)
             {
+                _backlogRemains = false;
+
                 break;
             }
 
@@ -143,8 +150,6 @@ internal sealed class CounterAggregator<TContext> : IServerTask
             // One query for every existing Statistic in this batch instead of a FindAsync per distinct key
             // (the old N+1 that, at adapter cardinality, meant thousands of round-trips per tick).
             await StatisticFold.StageAsync(_context, sums, ct);
-
-            _context.Set<Counter>().RemoveRange(batch);
 
             try
             {
@@ -159,12 +164,27 @@ internal sealed class CounterAggregator<TContext> : IServerTask
                 await FoldKeyByKeyAsync(batch, sums, ex, ct);
             }
 
+            // The batch's counters go either way (a key still refused on its own would fail every later tick too), in
+            // one statement with the ids as one parameter: removed through the change tracker, each was a DELETE of
+            // its own.
+            var ids = batch.ConvertAll(x => x.Id);
+            await _context.Set<Counter>()
+                .Where(x => EF.Parameter(ids).Contains(x.Id))
+                .ExecuteDeleteAsync(ct);
+
             total += batch.Count;
 
-            // Drop the batch's entities from the tracker. They are already flushed, and holding every
-            // Counter and Statistic drained this tick would make change detection on each subsequent
-            // SaveChanges proportional to everything drained before it.
+            // Drop the batch's Statistic entities from the tracker. They are already flushed, and holding every
+            // Statistic drained this tick would make change detection on each subsequent SaveChanges proportional
+            // to everything drained before it.
             _context.ChangeTracker.Clear();
+
+            // A short batch read the whole table: rows written since then are the next tick's.
+            _backlogRemains = batch.Count == AggregationBatchSize;
+            if (!_backlogRemains)
+            {
+                break;
+            }
         }
 
         return total;
@@ -174,10 +194,6 @@ internal sealed class CounterAggregator<TContext> : IServerTask
     {
         var refused = await StatisticFold.RefoldAsync(_context, sums, IsCollision, ct);
         _refused += refused;
-
-        // The batch's counters go either way: a key that still failed on its own would fail every later tick too.
-        _context.Set<Counter>().RemoveRange(batch);
-        await _context.SaveChangesAsync(ct);
 
         // Neither the keys nor the database's message: both can carry values a client sent (§1.2).
         _logger.LogWarning(

@@ -63,7 +63,14 @@ internal sealed class ServerTaskRunner<TContext>
     /// (<see cref="IScheduledRunAware"/>) that its schedule, not a signal, started the run. Exceptions from the
     /// task propagate, and the hook is then not called.
     /// </summary>
-    public async Task<string?> RunAsync(ServerTaskInfo info, CancellationToken ct, bool scheduledRun = false)
+    public async Task<string?> RunAsync(ServerTaskInfo info, CancellationToken ct, bool scheduledRun = false) =>
+        (await RunForOutcomeAsync(info, ct, scheduledRun)).Message;
+
+    /// <summary>
+    /// Runs the task once, as <see cref="RunAsync"/>, and also says whether more is known to wait
+    /// (<see cref="IReportsBacklog"/>; true for a task that does not say, so it reruns after work as before).
+    /// </summary>
+    public async Task<ServerTaskOutcome> RunForOutcomeAsync(ServerTaskInfo info, CancellationToken ct, bool scheduledRun = false)
     {
         await using var scope = _scopes.CreateAsyncScope();
         var task = scope.ServiceProvider
@@ -79,7 +86,7 @@ internal sealed class ServerTaskRunner<TContext>
             var message = await task.ExecuteAsync(ct);
             await task.OnCommittedAsync(ct);
 
-            return message;
+            return new ServerTaskOutcome(message, BacklogRemains(task));
         }
 
         // One transaction: every statement of a pass commits together.
@@ -93,6 +100,11 @@ internal sealed class ServerTaskRunner<TContext>
 
         await task.OnCommittedAsync(ct);
 
-        return result;
+        return new ServerTaskOutcome(result, BacklogRemains(task));
     }
+
+    private static bool BacklogRemains(IServerTask task) => task is not IReportsBacklog backlog || backlog.BacklogRemains;
 }
+
+/// <summary>What one run of a server task returned: its message, and whether more is known to wait.</summary>
+internal sealed record ServerTaskOutcome(string? Message, bool BacklogRemains);
