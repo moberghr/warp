@@ -9,7 +9,7 @@ import { PageHeading } from '@/components/PageHeading';
 import * as api from '@/api';
 import { parseFilterChip } from '@/lib/metricPattern';
 import { queryKeys, queryScopes } from '@/lib/queryClient';
-import { decodeUrlSafeId } from '@/lib/urlSafeId';
+import { tryDecodeUrlSafeId } from '@/lib/urlSafeId';
 import { useTickingValue } from '@/hooks/useTicking';
 import { ANNOTATION_COLOR, DEPLOY_COLOR } from '@/lib/deployMarkerPlugin';
 import { MetricChart } from './MetricChart';
@@ -79,21 +79,9 @@ const inputClass = 'h-8 rounded-md border border-border bg-background px-2 text-
 const toggleClass = (on: boolean) =>
   `h-8 rounded-md border px-3 text-sm ${on ? 'border-primary bg-primary/10 text-primary' : 'border-border text-muted-foreground hover:bg-muted'}`;
 
-function tryDecode(id: string | undefined): string | null {
-  if (!id) {
-    return null;
-  }
-
-  try {
-    return decodeUrlSafeId(id);
-  } catch {
-    return null;
-  }
-}
-
 export default function MetricDetailPage() {
   const { id } = useParams<{ id: string }>();
-  const name = tryDecode(id);
+  const name = tryDecodeUrlSafeId(id);
   const [chipDraft, setChipDraft] = useState({ key: '', value: '' });
   const [patternDraft, setPatternDraft] = useState('');
   const [customDraft, setCustomDraft] = useState<{ from: string; to: string } | null>(null);

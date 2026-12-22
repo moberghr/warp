@@ -10,6 +10,8 @@ import { usePersistedPageSize } from '@/hooks/usePersistedPageSize';
 import { useBatchesList } from '@/api/hooks/useBatches';
 import type { JobGroupModel } from '@/types';
 import { PageHeading } from '@/components/PageHeading';
+import { childProgress } from '@/lib/childProgress';
+import { ProgressSegments } from '@/components/ProgressSegments';
 
 export default function BatchesPage() {
   const { state } = useParams<{ state?: string }>();
@@ -59,16 +61,13 @@ export default function BatchesPage() {
         header: 'Progress',
         cell: ({ row }) => {
           const batch = row.original;
-          const done = batch.completedJobs + batch.failedJobs;
-          const pct = batch.totalJobs > 0 ? Math.round((done / batch.totalJobs) * 100) : 0;
-          const greenPct = batch.totalJobs > 0 ? (batch.completedJobs / batch.totalJobs) * 100 : 0;
-          const redPct = batch.totalJobs > 0 ? (batch.failedJobs / batch.totalJobs) * 100 : 0;
+          const { done, pct, completedPct, failedPct, deletedPct } = childProgress(
+            batch.totalJobs, batch.completedJobs, batch.failedJobs, batch.deletedJobs);
 
           return (
             <div className="flex items-center gap-2">
               <div className="flex-1 h-2 bg-muted rounded-full overflow-hidden flex">
-                {greenPct > 0 && <div className="h-full bg-green-500 transition-all" style={{ width: `${greenPct}%` }} />}
-                {redPct > 0 && <div className="h-full bg-red-500 transition-all" style={{ width: `${redPct}%` }} />}
+                <ProgressSegments completedPct={completedPct} failedPct={failedPct} deletedPct={deletedPct} />
               </div>
               <span className="text-xs text-muted-foreground w-28 text-right shrink-0">
                 {done}/{batch.totalJobs} ({pct}%)

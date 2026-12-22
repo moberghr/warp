@@ -40,6 +40,9 @@ public sealed class UnifiedJobDetailModel
 
     public int FailedJobs { get; set; }
 
+    // Deleted children are settled, as the Orchestrator counts them, so progress counts them as done.
+    public int DeletedJobs { get; set; }
+
     public ContinuationOptions? ContinuationOptions { get; set; }
 
     // Message-specific

@@ -29,6 +29,9 @@ public class JobGroupModel
     public int CompletedJobs { get; set; }
 
     public int FailedJobs { get; set; }
+
+    // Deleted children are settled, as the Orchestrator counts them, so progress counts them as done.
+    public int DeletedJobs { get; set; }
 }
 
 public sealed class JobGroupDetailModel : JobGroupModel
