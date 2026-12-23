@@ -186,7 +186,8 @@ public class WarpDispatcherResilienceTests
             pauseState,
             groupId,
             new DispatcherRegistry(),
-            new ServerTaskSignals<TestContext>());
+            new ServerTaskSignals<TestContext>(),
+            TestTasks.NullTransport);
 
     // Releases PausedChecks each time a check answers "paused".
     private sealed class CountingPauseStateHolder : PauseStateHolder, IDisposable

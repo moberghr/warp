@@ -85,7 +85,8 @@ public class WarpDispatcherSignalWakeupTests
             new PauseStateHolder(),
             Guid.NewGuid(),
             new DispatcherRegistry(),
-            signals);
+            signals,
+            TestTasks.NullTransport);
 
         await dispatcher.StartAsync(CancellationToken.None);
         try
@@ -142,7 +143,8 @@ public class WarpDispatcherSignalWakeupTests
             new PauseStateHolder(),
             Guid.NewGuid(),
             new DispatcherRegistry(),
-            new ServerTaskSignals<TestContext>());
+            new ServerTaskSignals<TestContext>(),
+            TestTasks.NullTransport);
 
         // The empty claim reports the group idle as its last step before the backoff wait. The dispose can still land just
         // before the wait: the dispatcher then found its semaphore disposed and logged the failure, which the test also
