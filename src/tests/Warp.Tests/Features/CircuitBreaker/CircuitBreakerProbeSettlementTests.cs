@@ -239,36 +239,32 @@ public abstract class CircuitBreakerProbeSettlementTestsBase : IAsyncLifetime
         await AssertReleasedAsync();
     }
 
-    // A run that asks to run again is no answer about the dependency (rule 8.8): neither a failure nor a success,
-    // at its limit (Failed/RunAgainLimitReached) or below it, in either registration order. With the breaker inner,
-    // the request is still pending when it settles; with it outer, run-again has already turned it into an outcome.
+    // AddCircuitBreaker() before AddRunAgain(), the supported order (rule 8.8): a run that asks to run again is no
+    // answer about the dependency, neither a failure nor a success, at its limit (Failed/RunAgainLimitReached) or
+    // below it.
     [TimedTheory]
-    [InlineData(true, true)]
-    [InlineData(true, false)]
-    [InlineData(false, true)]
-    [InlineData(false, false)]
-    public async Task HandleAsync_ProbeAsksToRunAgain_ReleasesTheSlot(bool breakerOuter, bool atTheLimit)
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task HandleAsync_ProbeAsksToRunAgain_ReleasesTheSlot(bool atTheLimit)
     {
         await SeedAsync(CircuitState.Open, Now.AddSeconds(-1));
         var context = RunAgainContext(atTheLimit);
 
-        await RunWithRunAgainAsync(context, breakerOuter);
+        await RunWithRunAgainAsync(context);
 
         context.Outcome!.Reason.ShouldBe(atTheLimit ? OutcomeReason.RunAgainLimitReached : OutcomeReason.RunAgain);
         await AssertReleasedAsync();
     }
 
     [TimedTheory]
-    [InlineData(true, true)]
-    [InlineData(true, false)]
-    [InlineData(false, true)]
-    [InlineData(false, false)]
-    public async Task HandleAsync_ClosedCircuitJobAsksToRunAgain_KeepsTheCount(bool breakerOuter, bool atTheLimit)
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task HandleAsync_ClosedCircuitJobAsksToRunAgain_KeepsTheCount(bool atTheLimit)
     {
         await SeedAsync(CircuitState.Closed, Now.AddMinutes(-5));
         var context = RunAgainContext(atTheLimit);
 
-        await RunWithRunAgainAsync(context, breakerOuter);
+        await RunWithRunAgainAsync(context);
 
         context.Outcome!.Reason.ShouldBe(atTheLimit ? OutcomeReason.RunAgainLimitReached : OutcomeReason.RunAgain);
         var state = await ReadAsync();
@@ -408,21 +404,20 @@ public abstract class CircuitBreakerProbeSettlementTestsBase : IAsyncLifetime
         return context;
     }
 
-    // The real run-again behaviour beside the breaker, in either registration order, around a handler that asks to
-    // run again.
-    private Task<Unit> RunWithRunAgainAsync(JobContext context, bool breakerOuter)
+    // The real run-again behaviour inside the breaker, around a handler that asks to run again.
+    private Task<Unit> RunWithRunAgainAsync(JobContext context)
     {
         var runAgain = new RunAgainPipelineBehavior<UnitRequest, Unit>(context, new RunAgainSettings(1), _time, NullLogger.Instance);
-        RequestHandlerDelegate<UnitRequest, Unit> handler = (_, _) =>
-        {
-            context.RunAgainIn(TimeSpan.FromMinutes(1));
 
-            return Task.FromResult(Unit.Value);
-        };
+        return RunAsync(context, (request, ct) => runAgain.HandleAsync(
+            request,
+            (_, _) =>
+            {
+                context.RunAgainIn(TimeSpan.FromMinutes(1));
 
-        return breakerOuter
-            ? RunAsync(context, (request, ct) => runAgain.HandleAsync(request, handler, ct))
-            : runAgain.HandleAsync(new UnitRequest(), (_, ct) => RunAsync(context, handler, ct), CancellationToken.None);
+                return Task.FromResult(Unit.Value);
+            },
+            ct));
     }
 
     private CircuitBreakerStore CreateStore()
