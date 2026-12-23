@@ -196,6 +196,18 @@ jobs:
             --report-trx --report-trx-filename refit11-test-results.trx \
             --results-directory "$GITHUB_WORKSPACE/test-results"
 
+      # Moberg.Warp.Mediator on its own: this project references nothing else of Warp, so a dependency on Warp.Core
+      # that slips into the mediator fails here. No database; runs in the NoDb row of each target framework.
+      - name: Test mediator package (NoDb, ${{ matrix.framework }})
+        if: matrix.database == 'NoDb'
+        working-directory: src
+        env:
+          FRAMEWORK: ${{ matrix.framework }}
+        run: |
+          dotnet test --project tests/Warp.Mediator.Tests/Warp.Mediator.Tests.csproj --configuration Debug --framework "$FRAMEWORK" -- \
+            --report-trx --report-trx-filename mediator-test-results.trx \
+            --results-directory "$GITHUB_WORKSPACE/test-results"
+
       # The mutation project's plain test pass (its SQLite runners over Warp.Tests bases, a temporary SQLite file, no
       # container), so a base change that breaks it fails here and not first in the weekly Stryker run, whose
       # initial test run must be green. The project targets net10.0 only: once per run, in the net11.0 SQLite row.
