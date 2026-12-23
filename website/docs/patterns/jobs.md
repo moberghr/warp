@@ -170,8 +170,8 @@ public class CheckRenderHandler : IJobHandler<CheckRender>
 ```
 
 - **The same job runs again**: the row goes back to `Scheduled` for that time, with the same id and trace. No new
-  job is created. Scheduled activation brings it back when it is due, so it runs within `ScheduledActivationInterval`
-  of its time.
+  job is created. Scheduled activation, which runs every `ScheduledActivationInterval`, makes it `Enqueued` once it is
+  due, and a worker then picks it up.
 - **It is neither a failure nor a retry.** The retry count is untouched and the retry budget is not spent. Each run
   again is counted as `stats:requeued` and `stats:requeued-run-again`, so the Counters page tells "still waiting"
   from "failing".

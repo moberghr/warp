@@ -60,7 +60,7 @@ A job that takes its process down each time it runs would otherwise be requeued 
 
 **What comes first.** A pending cancel or delete ends the job as requested, and a job that does not restart (`[NoRestart]`, `.WithRestart(false)` or `RestartStaleJobsByDefault = false`) ends `Failed` as opted out, whatever its count. The limit applies only to a job that would otherwise be requeued, and never to the jobs that send webhook deliveries: those are recovered as before, because each delivery keeps its own attempt count and retry schedule. A delivery whose attempts keep losing their worker ends `Exhausted` once it has used its schedule and one resend ([webhooks](../features/webhooks.md#stuck-delivery-recovery)).
 
-**Settings.** `null` means no limit, the behaviour before this setting. A value below 1 stops `AddWarpServer` at startup; to never restart a stale job, set `RestartStaleJobsByDefault = false`.
+**Settings.** `null` means no limit, the behaviour before this setting. A value below 1 stops `AddWarpServer` at startup; to not restart stale jobs by default, set `RestartStaleJobsByDefault = false` (`[Restart]` or `.WithRestart(true)` still restart a job).
 
 **Cost.** One read per recovery pass, for all the jobs it would requeue, on the job log's `(JobId, EventType, Timestamp)` index: one index seek per job, returning only its `Requeued` rows. It does not grow with the size of the log table.
 
