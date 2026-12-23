@@ -37,7 +37,7 @@ public class JobPartialIndexTests
     public void JobLogIndexes_TheModel_HasNoWorkerIndex()
     {
         // Every job writes job log rows: a (WorkerId, Timestamp) index in the model cost every job write work for one
-        // dashboard read (rule 6.15). It is an optional, documented index; JobLogWorkerIndexDocsTestsBase runs it.
+        // dashboard read (rule 6.15; the measurements are in its design note).
         var options = new DbContextOptionsBuilder<TestContext>()
             .UseSqlServer("Server=dummy")
             .Options;
