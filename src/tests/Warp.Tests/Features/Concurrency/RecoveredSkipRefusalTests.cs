@@ -1,10 +1,17 @@
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Time.Testing;
+using Moq;
 using Shouldly;
 using Warp.Core;
 using Warp.Core.Concurrency;
+using Warp.Core.Data;
+using Warp.Core.Data.Queries;
 using Warp.Core.Enums;
 using Warp.Core.Handlers;
+using Warp.Provider.Sqlite;
 using Warp.Tests.Fixtures;
+using Warp.Tests.Helpers;
+using Warp.Tests.TestData;
 using Warp.Tests.TestData.Handlers;
 
 namespace Warp.Tests.Features.Concurrency;
@@ -158,6 +165,37 @@ public class RecoveredSkipRefusalTests
         next.Outcome.State.ShouldBe(State.Deleted);
     }
 
+    // The behaviours AddConcurrency registers (the job and the message shim) compare and reschedule on the database
+    // clock, which crash recovery wrote the end of the wait on, not on the process's own clock.
+    [TimedFact]
+    public async Task HandleAsync_RegisteredJobShimRecoveredAttemptKeyHeld_ReschedulesOnTheDatabaseClock()
+    {
+        var semaphore = new FakeSemaphoreProvider();
+        await using var held = await HoldAsync(semaphore, "job-shim", 1);
+        var ctx = StampedContext("job-shim", waitUntil: Now.AddHours(2));
+
+        await RunThroughRegisteredShimAsync<UnitRequest>(ctx, semaphore);
+
+        ctx.Outcome.ShouldNotBeNull();
+        ctx.Outcome.State.ShouldBe(State.Scheduled);
+        ctx.Outcome.ScheduleTime.ShouldBe(Now.AddHours(1).AddSeconds(30));
+    }
+
+    [TimedFact]
+    public async Task HandleAsync_RegisteredMessageShimRecoveredAttemptPastItsWaitOnTheDatabaseClock_Fails()
+    {
+        // The wait ends 30 minutes after the process's own now, which is already past on the database's clock.
+        var semaphore = new FakeSemaphoreProvider();
+        await using var held = await HoldAsync(semaphore, "message-shim", 1);
+        var ctx = StampedContext("message-shim", waitUntil: Now.AddMinutes(30));
+
+        await RunThroughRegisteredShimAsync<FanInMessage>(ctx, semaphore);
+
+        ctx.Outcome.ShouldNotBeNull();
+        ctx.Outcome.State.ShouldBe(State.Failed);
+        ctx.Outcome.Reason.ShouldBe(OutcomeReason.RecoveryLimitReached);
+    }
+
     [TimedFact]
     public void Stamp_WrittenAndReadBack_KeepsTheDeadline()
     {
@@ -224,6 +262,39 @@ public class RecoveredSkipRefusalTests
         handle.ShouldNotBeNull();
 
         return handle;
+    }
+
+    // Resolves the concurrency behaviour AddConcurrency registers for TRequest, with a database clock an hour ahead of
+    // the process's own clock, and runs it with a handler that must not be reached.
+    private static async Task RunThroughRegisteredShimAsync<TRequest>(JobContext ctx, FakeSemaphoreProvider semaphore)
+        where TRequest : IRequest<Unit>, new()
+    {
+        var local = new FakeTimeProvider(new DateTimeOffset(Now));
+        var clock = new DatabaseClock(local);
+        clock.Record(local.GetUtcNow(), local.GetUtcNow(), Now.AddHours(1));
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton<TimeProvider>(local);
+        services.AddSingleton(clock);
+        services.AddSqliteMemoryDbContext<TestContext>();
+        services.AddSingleton(Mock.Of<IWarpSqlQueries<TestContext>>());
+        services.AddSingleton(Mock.Of<IWarpLockProvider>());
+        services.AddSingleton<IWarpSemaphoreProvider>(semaphore);
+        services.AddSingleton(Mock.Of<IDatabaseExceptionClassifier>());
+        services.AddWarp<TestContext>(x =>
+        {
+            x.UseSqlite();
+            x.AddConcurrency();
+        });
+        services.AddScoped<IJobContext>(_ => ctx);
+        services.AddScoped(_ => new ConcurrencyLimitResolver((_, _) => Task.FromResult<int?>(null)));
+        await using var provider = services.BuildServiceProvider();
+        await using var scope = provider.CreateAsyncScope();
+        var behavior = scope.ServiceProvider.GetServices<IPipelineBehavior<TRequest, Unit>>()
+            .OfType<ConcurrencyPipelineBehavior<TRequest, Unit>>()
+            .ShouldHaveSingleItem();
+
+        await behavior.HandleAsync(new TRequest(), (_, _) => throw new InvalidOperationException("the key is held"), CancellationToken.None);
     }
 
     private static async Task<bool> RunAsync<TRequest>(JobContext ctx, FakeSemaphoreProvider semaphore)
