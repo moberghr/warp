@@ -11,6 +11,7 @@
 
   <ItemGroup>
     <ProjectReference Include="../../core/Warp.Core/Warp.Core.csproj" />
+    <ProjectReference Include="../../core/Warp.Mediator/Warp.Mediator.csproj" />
     <ProjectReference Include="../../core/Warp.SourceGenerator/Warp.SourceGenerator.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
   </ItemGroup>
 

@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+	<PropertyGroup>
+		<TargetFrameworks>net10.0;net11.0</TargetFrameworks>
+		<ImplicitUsings>enable</ImplicitUsings>
+		<Nullable>enable</Nullable>
+		<!-- The types keep the namespace they had in Warp.Core, which forwards them, so application source and
+		     libraries compiled against an earlier Warp.Core work unchanged. -->
+		<RootNamespace>Warp.Core.Handlers</RootNamespace>
+		<PackageId>Moberg.Warp.Mediator</PackageId>
+		<Description>In-memory mediator for .NET: requests, streams and pipeline behaviours, with source-generated handler registration. No database.</Description>
+	</PropertyGroup>
+
+	<!-- The only dependency this package may have. Guard: Warp.Mediator.Tests. -->
+	<ItemGroup Condition="'$(TargetFramework)' == 'net10.0'">
+		<PackageReference Include="Microsoft.Extensions.DependencyInjection.Abstractions" Version="10.0.5" />
+	</ItemGroup>
+
+	<ItemGroup Condition="'$(TargetFramework)' == 'net11.0'">
+		<PackageReference Include="Microsoft.Extensions.DependencyInjection.Abstractions" Version="11.0.0" />
+	</ItemGroup>
+
+</Project>

@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Diagnostics.Metrics;
+using Warp.Core.Handlers;
 
 namespace Warp.Core.Logging;
 
@@ -16,8 +17,8 @@ public static class WarpTelemetry
     /// </summary>
     internal static string? ApplicationName { get; set; }
 
-    public static readonly ActivitySource ActivitySource = new(ServiceName);
-    public static readonly Meter Meter = new(ServiceName);
+    public static readonly ActivitySource ActivitySource = WarpMediatorTelemetry.ActivitySource;
+    public static readonly Meter Meter = WarpMediatorTelemetry.Meter;
 
     public static readonly Histogram<double> JobDuration = Meter.CreateHistogram<double>(
         "warp.job.duration",
@@ -54,10 +55,7 @@ public static class WarpTelemetry
         unit: "{notification}",
         description: "Enqueue notifications dropped before publishing because the relay's queue was full. Each costs at most one poll interval of pickup latency on another server.");
 
-    public static readonly Histogram<double> MediatorDuration = Meter.CreateHistogram<double>(
-        "warp.mediator.duration",
-        unit: "ms",
-        description: "Duration of in-memory IRequest/IStreamRequest execution through IMediator");
+    public static readonly Histogram<double> MediatorDuration = WarpMediatorTelemetry.Duration;
 
     public static readonly Counter<long> DashboardEventsBroadcast = Meter.CreateCounter<long>(
         "warp.dashboard.events.broadcast",
@@ -69,10 +67,7 @@ public static class WarpTelemetry
         unit: "{connection}",
         description: "Number of dashboard SignalR connections currently active");
 
-    public static readonly UpDownCounter<long> MediatorInFlight = Meter.CreateUpDownCounter<long>(
-        "warp.mediator.in_flight",
-        unit: "{request}",
-        description: "Number of in-memory mediator requests currently executing");
+    public static readonly UpDownCounter<long> MediatorInFlight = WarpMediatorTelemetry.InFlight;
 
     public static readonly Counter<long> SagasStarted = Meter.CreateCounter<long>(
         "warp.sagas.started",
@@ -333,22 +328,7 @@ public static class WarpTelemetry
     /// consumers can filter on <c>messaging.destination.name</c> for in-process routing.
     /// </summary>
     public static Activity? StartMediatorActivity(string requestType, string responseType, string mediatorKind)
-    {
-        var activity = ActivitySource.StartActivity($"{WarpTelemetryAttributes.OperationProcess} {requestType}", ActivityKind.Internal);
-        if (activity == null)
-        {
-            return null;
-        }
-
-        activity.SetTag(WarpTelemetryAttributes.MessagingSystem, WarpTelemetryAttributes.MessagingSystemValue);
-        activity.SetTag(WarpTelemetryAttributes.MessagingOperationName, WarpTelemetryAttributes.OperationProcess);
-        activity.SetTag(WarpTelemetryAttributes.MessagingOperationType, WarpTelemetryAttributes.OperationProcess);
-        activity.SetTag(WarpTelemetryAttributes.MessagingDestinationName, requestType);
-        activity.SetTag(WarpTelemetryAttributes.WarpMediatorKind, mediatorKind);
-        activity.SetTag(WarpTelemetryAttributes.WarpMediatorResponseType, responseType);
-
-        return activity;
-    }
+        => WarpMediatorTelemetry.StartActivity(requestType, responseType, mediatorKind);
 
     /// <summary>
     /// Starts an Internal-kind span around a single server-task iteration.

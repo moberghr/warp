@@ -127,7 +127,10 @@ public static partial class ServiceConfiguration
 
         services.TryAddSingleton(TimeProvider.System);
 
-        WarpGeneratedHandlerRegistry.ApplyAll(services);
+        // The options come from the registered configuration when the mediator is first resolved, not from here: with
+        // the two-builder shape (AddWarp + AddWarpServer) they may be set on either builder, and the two are merged.
+        services.AddWarpMediator();
+        services.AddSingleton(x => x.GetRequiredService<IOptions<WarpConfiguration>>().Value.Mediator);
         RemoveExcludedHandlerRegistrations(services);
 
         AddWarpContext<TContext>(services);
@@ -139,13 +142,6 @@ public static partial class ServiceConfiguration
             x,
             x.GetRequiredService<IWarpNotificationTransport>(),
             x.GetRequiredService<ServerTaskSignals<TContext>>()));
-
-        // Decided per resolve from the registered configuration, not at registration: with the two-builder
-        // shape (AddWarp + AddWarpServer) the option may be set on either builder, and they are merged.
-        services.AddScoped<IMediator>(x =>
-            x.GetRequiredService<IOptions<WarpConfiguration>>().Value.Mediator.ScopePerSend
-                ? new ScopePerSendMediator(x, x.GetRequiredService<IServiceScopeFactory>(), x.GetServices<ISendScopeInitializer>())
-                : new Mediator(x));
 
         services.AddScoped<IRecurringJobPublisher>(x =>
             new RecurringJobPublisher<TContext>(x.GetRequiredService<TContext>(), x.GetRequiredService<TimeProvider>(), x.GetRequiredService<IWarpLockProvider>()));
@@ -505,7 +501,7 @@ public static partial class ServiceConfiguration
 
     // Strips IRequestHandler / IJobHandler / IMessageHandler / IStreamRequestHandler
     // registrations whose implementation type lives in an excluded assembly. Called once
-    // after WarpGeneratedHandlerRegistry.ApplyAll. No-op when no assemblies are excluded.
+    // after AddWarpMediator replayed the generated registrations. No-op when no assemblies are excluded.
     private static void RemoveExcludedHandlerRegistrations(IServiceCollection services)
     {
         var optionsDescriptor = services.LastOrDefault(d => d.ServiceType == typeof(IOptions<WarpConfiguration>));
