@@ -114,4 +114,4 @@ Each job of a cancelled batch follows the same path as a single `DeleteJob`, not
 
 `GracefulFail` is a new value of an existing column, so there is no migration. A worker of 9.1 or earlier treats every value other than `None` as a delete: while such workers are still running, a cancel of a job on one of them stops the handler and ends the job `Deleted`. Upgrade every server before relying on Cancel leaving the job `Failed`.
 
-A custom `IWarpSqlQueries<TContext>` implementation implements `RenewRunningJobsWithModeAsync` and `RenewRunningJobsAndReportAsync`, returning each job's stored mode. In 10.x the first had a default that reported every request as a delete; since 11.0 neither has a default (see [Upgrading to 11.0](../operations/upgrading-to-11.md)).
+A custom `IWarpSqlQueries<TContext>` implementation implements `RenewRunningJobsAndReportAsync`, returning each job's stored mode. In 10.x the renewal had a default that reported every request as a delete; since 11.0 it has none (see [Upgrading to 11.0](../operations/upgrading-to-11.md)).

@@ -11,8 +11,9 @@ This page covers the public API that 11.0 removes, makes internal or stops givin
 ## Removed
 
 - **`WarpConfiguration.BackgroundServiceShutdownTimeout`** never had an effect: nothing read it. A stopping host waits for each `WarpBackgroundService` for as long as its own `HostOptions.ShutdownTimeout` allows. Remove the setting, and set `HostOptions.ShutdownTimeout` if you need a longer drain.
-- **`IServerTask.LockKey`** was read only as null or not null: no lock was taken, and the lease is keyed by `Name`, so two tasks with the same key never excluded each other. Delete it from your task. **`IServerTask.ClusterWide`** decides instead, and its default is `true`: a task that returned a non-null `LockKey` needs nothing more (one server at a time runs it for the cluster, as before); a task that returned `null` (every server runs it for itself) must override `ClusterWide` to return `false`, or it becomes cluster-wide.
-- **`IWarpSqlQueries<TContext>.RenewRunningJobsAsync`** (a provider of your own only) was not called by Warp. Delete it; the worker calls `RenewRunningJobsAndReportAsync` (below).
+- **`IServerTask.LockKey`** was read only as null or not null: no lock was taken, and the lease is keyed by `Name`, so two tasks with the same key never excluded each other. Delete it from your task and implement **`IServerTask.ClusterWide`**, which has no default, so a task that does not state it stops compiling: return `true` where `LockKey` returned a key (one server at a time runs the task for the cluster, as before), `false` where it returned `null` (every server runs it for itself).
+- **`IWarpSqlQueries<TContext>.RenewRunningJobsAsync` and `RenewRunningJobsWithModeAsync`** (a provider of your own only) were not called by Warp. Delete them; the worker calls `RenewRunningJobsAndReportAsync` (below), the same statement.
+- **`RunningJobRenewal.NotRenewed`** (a provider of your own only): nothing read it. The record is now `RunningJobRenewal(Cancellations, NotRenewedRuns)`, both required.
 
 ## Made internal
 
@@ -23,11 +24,12 @@ These are Warp's own machinery. An application has no use for them, and code tha
 
 ## Members without a default implementation
 
-In 10.x these interface members had a default body, so an implementation written before the member existed still compiled. In 11.0 the defaults are gone, and the two members new in 11.0 (marked below) have none. Code that calls these members is not affected. **If you implement one of these interfaces yourself (a decorator, a test double, a provider of your own), implement each member listed here**, or that implementation stops compiling:
+In 10.x these interface members had a default body, so an implementation written before the member existed still compiled. In 11.0 the defaults are gone, and the members new in 11.0 (marked below) have none. Code that calls these members is not affected. **If you implement one of these interfaces yourself (a decorator, a test double, a provider of your own), implement each member listed here**, or that implementation stops compiling:
 
 - `IJobCommandService.CancelJob` (the default threw `NotSupportedException`).
 - `IJobQueryService.GetJobsByType(BaseListRequest, JobListFilter)` (the default threw).
 - `IWebhookCommandService.Redeliver(Guid, WebhookRedeliveryOptions, CancellationToken)` (the default forwarded to `Redeliver(Guid, CancellationToken)` without a secret and threw with one), `Cancel`, `CancelGroup` and `ProbeEndpoint` (the defaults threw).
 - `IRecurringJobPublisher.AddOrUpdateRecurringJob<T>(T, string, string, RecurringJobOptions?)`, new in 11.0 (see [Recurring jobs: time zone, end, no catch-up](../releases.md#recurring-jobs-time-zone-end-no-catch-up)).
 - `IDispatcherWake.Signal(string?)` (the default woke every dispatcher). Wake only the dispatchers that drain the queue named, every one for `null`.
-- **A provider of your own:** `IWarpSqlQueries<TContext>.RenewRunningJobsWithModeAsync` (the default reported every cancel as a delete) and `RenewRunningJobsAndReportAsync`, new in 11.0, which the worker calls: the same statement, also naming in the `RunningJobRenewal` it returns the runs it did not renew because their row is no longer theirs. `RunningJobRenewal.NotRenewedRuns` is `required`: name each run you were given and did not renew; only its `JobId` and `RunId` are read. The running-job monitor stops the handler of each run named there.
+- `IServerTask.ClusterWide`, new in 11.0 (see [Removed](#removed)).
+- **A provider of your own:** `IWarpSqlQueries<TContext>.RenewRunningJobsAndReportAsync`, new in 11.0, which the worker calls. It renews the keep-alive of the runs it is given that still hold their row, and returns a `RunningJobRenewal` with the jobs whose cancellation was requested (each with the `CancellationMode` its row carries) and, in `NotRenewedRuns`, each run it was given and did not renew; only a run's `JobId` and `RunId` are read. The running-job monitor stops the handler of each run named there. It takes the place of `RenewRunningJobsWithModeAsync`, whose default reported every cancel as a delete.
