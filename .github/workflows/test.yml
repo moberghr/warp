@@ -62,6 +62,42 @@ jobs:
         working-directory: src/ui
         run: npm test -- --coverage
 
+  # The packages as an application gets them: packed the way release.yml packs them, then the same script it runs before
+  # it publishes, so the script's first run on a runner is not the release. Both target frameworks, in either shape.
+  package-check:
+    name: Package check
+    runs-on: ubuntu-24.04
+    env:
+      # Never published. Above every release: .NET does not load an older Warp.Core for a library compiled against 10.1.0.
+      PACKAGE_VERSION: 99.0.0-check
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: ${{ env.DOTNET_VERSION }}
+
+      - name: Pack Moberg.Warp.Mediator
+        working-directory: src/core/Warp.Mediator
+        run: dotnet pack -c Release -p:Version="$PACKAGE_VERSION" -o "$GITHUB_WORKSPACE/nupkgs"
+
+      - name: Pack Moberg.Warp.Core
+        working-directory: src/core/Warp.Core
+        run: dotnet pack -c Release -p:Version="$PACKAGE_VERSION" -o "$GITHUB_WORKSPACE/nupkgs"
+
+      - name: Add local NuGet source
+        run: dotnet nuget add source "$GITHUB_WORKSPACE/nupkgs" --name local --configfile "$GITHUB_WORKSPACE/nuget.config"
+
+      - name: Pack Moberg.Warp.Worker
+        working-directory: src/core/Warp.Worker
+        run: dotnet pack -c Release -p:Version="$PACKAGE_VERSION" -o "$GITHUB_WORKSPACE/nupkgs"
+
+      - name: Check the packages in applications
+        run: .github/scripts/check-mediator-package.sh "$GITHUB_WORKSPACE/nupkgs"
+
   # Picks the rows for the run: FULL on a schedule or when asked (workflow_dispatch / workflow_call input), LATEST
   # otherwise. One job per row; each database image is pinned to an exact tag so a new upstream release never
   # changes what a run tested. The fixtures read it from WARP_TEST_POSTGRES_IMAGE / WARP_TEST_SQLSERVER_IMAGE.
