@@ -23,8 +23,8 @@ public static class LedgerReader
         // Handler log lines and progress rows say nothing about outcomes and can be many.
         var logs = await context.Set<JobLog>()
             .AsNoTracking()
-            .Where(x => x.EventType != "Log")
-            .Where(x => x.EventType != "Progress")
+            .Where(x => x.EventType != LedgerEventTypes.Log)
+            .Where(x => x.EventType != LedgerEventTypes.Progress)
             .Select(x =>
                 new LogRow(x.JobId, x.EventType, x.Timestamp, x.WorkerId, x.Message == LedgerEventTypes.StopHandBackMessage))
             .ToListAsync(cancellationToken);
