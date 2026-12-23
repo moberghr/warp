@@ -22,7 +22,7 @@ public sealed class WarpClientObservabilityOptions
     public string IngestPath { get; set; } = "/warp/ingest";
 
     /// <summary>Public write-only ingest keys and the application each one writes as. A key wins over the name the page sends.</summary>
-#pragma warning disable S1133 // Kept until the next major version: hosts with keys configured keep working.
+#pragma warning disable S1133 // Kept until a later major version: hosts with keys configured keep working.
     [Obsolete(IngestKeyObsoleteMessage)]
 #pragma warning restore S1133
     public IDictionary<string, string> IngestKeys { get; } = new Dictionary<string, string>(StringComparer.Ordinal);
@@ -125,7 +125,7 @@ public sealed class WarpClientObservabilityOptions
     }
 
     /// <summary>Registers a DSN: a public write-only <paramref name="key"/> that authorizes writes as <paramref name="application"/>.</summary>
-#pragma warning disable S1133 // Kept until the next major version: hosts with keys configured keep working.
+#pragma warning disable S1133 // Kept until a later major version: hosts with keys configured keep working.
     [Obsolete(IngestKeyObsoleteMessage)]
 #pragma warning restore S1133
     public WarpClientObservabilityOptions AddIngestKey(string application, string key)
