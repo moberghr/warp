@@ -6,6 +6,7 @@ using Shouldly;
 using Warp.Core;
 using Warp.Tests.Fixtures;
 using Warp.Tests.Helpers;
+using Warp.Worker;
 
 namespace Warp.Tests.Worker;
 
@@ -45,6 +46,18 @@ public abstract class StartupConnectionFailureTestsBase : IAsyncLifetime
         Gate().IsDatabaseUnavailable(error).ShouldBeFalse(error.ToString());
     }
 
+    // A login the server refuses (SQL Server 18456, PostgreSQL 28P01) is not retried by the finalizing write either:
+    // it does not fix itself.
+    [TimedFact]
+    public async Task FinalizingWriteIsTransient_WrongPassword_IsFalse()
+    {
+        SqliteSkip.When(_fixture, "a file database has no login");
+
+        var error = await OpenAsync(x => x.WithPassword("not-the-password"));
+
+        FinalizingWriteRetry.IsTransient(Classifier(), error).ShouldBeFalse(error.ToString());
+    }
+
     // SQLite's "cannot be reached": a real open, read-write, of a file whose directory does not exist (SQLITE_CANTOPEN).
     [TimedFact]
     public async Task IsDatabaseUnavailable_SqliteFileInAMissingDirectory_IsTrue()
@@ -75,17 +88,19 @@ public abstract class StartupConnectionFailureTestsBase : IAsyncLifetime
         return context.Database.IsNpgsql();
     }
 
-    private WarpStartupGate Gate()
+    private Warp.Core.Data.IDatabaseExceptionClassifier Classifier()
     {
         using var context = _fixture.CreateContext();
-        var classifier = TestTasks.ClassifierFor(context);
 
-        return new WarpStartupGate(
+        return TestTasks.ClassifierFor(context);
+    }
+
+    private WarpStartupGate Gate() =>
+        new(
             Microsoft.Extensions.Options.Options.Create(new WarpConfiguration { RequireDatabaseAtStartup = false }),
             TimeProvider.System,
             [],
-            classifier);
-    }
+            Classifier());
 
     // Opens a bare connection to the fixture's server with one setting changed, and returns what it threw.
     private async Task<Exception> OpenAsync(Func<ConnectionChange, ConnectionChange> change)

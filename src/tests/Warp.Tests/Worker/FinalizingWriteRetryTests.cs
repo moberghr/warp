@@ -2,6 +2,7 @@ using System.Net.Sockets;
 using Microsoft.EntityFrameworkCore;
 using Shouldly;
 using Warp.Core.Data;
+using Warp.Provider.SqlServer;
 using Warp.Tests.Helpers;
 using Warp.Worker;
 
@@ -33,6 +34,16 @@ public sealed class FinalizingWriteRetryTests
         var ex = new InvalidOperationException("op", new DbUpdateException("save"));
 
         FinalizingWriteRetry.IsTransient(new ConnectionFailures(), ex).ShouldBeTrue();
+    }
+
+    // The fault suite's SQL Server db-crash case: a completion written while the server restarts met a connection it
+    // closed during the pre-login handshake, and was written Failed although its handler had completed.
+    [TimedFact]
+    public async Task IsTransient_SqlServerClosesTheConnectionDuringThePreLogin_IsTrue()
+    {
+        var error = await ClosingTdsListener.OpenAndCaptureAsync();
+
+        FinalizingWriteRetry.IsTransient(new SqlServerExceptionClassifier(), new DbUpdateException("save", error)).ShouldBeTrue(error.ToString());
     }
 
     [TimedFact]
