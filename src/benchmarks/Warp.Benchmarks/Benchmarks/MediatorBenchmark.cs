@@ -33,16 +33,16 @@ public class MediatorBenchmark
         // Warp, as an application registers it. Every library here registers the assembly's behaviors by itself, so
         // they are removed and the wanted number is added back.
         var warpServices = new ServiceCollection();
-        warpServices.AddWarpMediator(_ => { });
+        warpServices.AddWarpMediator();
         RemoveAllWarpBehaviors(warpServices);
         RegisterWarpBehaviors(warpServices, PipelineDepth);
         var warpProvider = warpServices.BuildServiceProvider();
         _warpScope = warpProvider.CreateScope();
         _warpMediator = _warpScope.ServiceProvider.GetRequiredService<Warp.Core.Handlers.IMediator>();
 
-        // Warp (source-generated)
+        // The IMediator the generator emits per assembly, which AddWarpMediator replaces. Not what applications get.
         var warpSourceGenServices = new ServiceCollection();
-        warpSourceGenServices.AddWarpMediator();
+        warpSourceGenServices.AddGeneratedWarpHandlers();
         RemoveAllWarpBehaviors(warpSourceGenServices);
         RegisterWarpBehaviors(warpSourceGenServices, PipelineDepth);
         var warpSourceGenProvider = warpSourceGenServices.BuildServiceProvider();

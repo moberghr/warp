@@ -24,7 +24,7 @@ public sealed class SourceGenPingHandler : Mediator.IRequestHandler<SourceGenPin
 
 public sealed class SourceGenPassthroughBehavior1 : Mediator.IPipelineBehavior<SourceGenPingRequest, SourceGenPingResponse>
 {
-    public ValueTask<SourceGenPingResponse> Handle(SourceGenPingRequest message, CancellationToken cancellationToken, Mediator.MessageHandlerDelegate<SourceGenPingRequest, SourceGenPingResponse> next)
+    public ValueTask<SourceGenPingResponse> Handle(SourceGenPingRequest message, Mediator.MessageHandlerDelegate<SourceGenPingRequest, SourceGenPingResponse> next, CancellationToken cancellationToken)
     {
         return next(message, cancellationToken);
     }
@@ -32,7 +32,7 @@ public sealed class SourceGenPassthroughBehavior1 : Mediator.IPipelineBehavior<S
 
 public sealed class SourceGenPassthroughBehavior2 : Mediator.IPipelineBehavior<SourceGenPingRequest, SourceGenPingResponse>
 {
-    public ValueTask<SourceGenPingResponse> Handle(SourceGenPingRequest message, CancellationToken cancellationToken, Mediator.MessageHandlerDelegate<SourceGenPingRequest, SourceGenPingResponse> next)
+    public ValueTask<SourceGenPingResponse> Handle(SourceGenPingRequest message, Mediator.MessageHandlerDelegate<SourceGenPingRequest, SourceGenPingResponse> next, CancellationToken cancellationToken)
     {
         return next(message, cancellationToken);
     }
@@ -40,7 +40,7 @@ public sealed class SourceGenPassthroughBehavior2 : Mediator.IPipelineBehavior<S
 
 public sealed class SourceGenPassthroughBehavior3 : Mediator.IPipelineBehavior<SourceGenPingRequest, SourceGenPingResponse>
 {
-    public ValueTask<SourceGenPingResponse> Handle(SourceGenPingRequest message, CancellationToken cancellationToken, Mediator.MessageHandlerDelegate<SourceGenPingRequest, SourceGenPingResponse> next)
+    public ValueTask<SourceGenPingResponse> Handle(SourceGenPingRequest message, Mediator.MessageHandlerDelegate<SourceGenPingRequest, SourceGenPingResponse> next, CancellationToken cancellationToken)
     {
         return next(message, cancellationToken);
     }
@@ -48,7 +48,7 @@ public sealed class SourceGenPassthroughBehavior3 : Mediator.IPipelineBehavior<S
 
 public sealed class SourceGenPassthroughBehavior4 : Mediator.IPipelineBehavior<SourceGenPingRequest, SourceGenPingResponse>
 {
-    public ValueTask<SourceGenPingResponse> Handle(SourceGenPingRequest message, CancellationToken cancellationToken, Mediator.MessageHandlerDelegate<SourceGenPingRequest, SourceGenPingResponse> next)
+    public ValueTask<SourceGenPingResponse> Handle(SourceGenPingRequest message, Mediator.MessageHandlerDelegate<SourceGenPingRequest, SourceGenPingResponse> next, CancellationToken cancellationToken)
     {
         return next(message, cancellationToken);
     }
@@ -56,7 +56,7 @@ public sealed class SourceGenPassthroughBehavior4 : Mediator.IPipelineBehavior<S
 
 public sealed class SourceGenPassthroughBehavior5 : Mediator.IPipelineBehavior<SourceGenPingRequest, SourceGenPingResponse>
 {
-    public ValueTask<SourceGenPingResponse> Handle(SourceGenPingRequest message, CancellationToken cancellationToken, Mediator.MessageHandlerDelegate<SourceGenPingRequest, SourceGenPingResponse> next)
+    public ValueTask<SourceGenPingResponse> Handle(SourceGenPingRequest message, Mediator.MessageHandlerDelegate<SourceGenPingRequest, SourceGenPingResponse> next, CancellationToken cancellationToken)
     {
         return next(message, cancellationToken);
     }

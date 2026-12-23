@@ -56,6 +56,7 @@ internal static class GeneratorTestHarness
         // Warp.Http attributes). They are typically already in TPA as app dependencies; the dedup
         // above keeps this idempotent.
         AddReference(typeof(IRequest<>).Assembly.Location);
+        AddReference(typeof(IJob).Assembly.Location);
         AddReference(typeof(WarpHttpAttribute).Assembly.Location);
 
         var references = referencesBuilder.ToImmutable();
