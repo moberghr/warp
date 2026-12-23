@@ -98,7 +98,8 @@ public abstract class WarpDispatcherUnclaimTestsBase : IAsyncLifetime
             new PauseStateHolder(),
             workerGroupId,
             new DispatcherRegistry(),
-            new ServerTaskSignals<TestContext>());
+            new ServerTaskSignals<TestContext>(),
+            TestTasks.NullTransport);
 
         await dispatcher.StartAsync(CancellationToken.None);
 
