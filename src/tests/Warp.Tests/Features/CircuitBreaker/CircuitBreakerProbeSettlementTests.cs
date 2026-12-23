@@ -239,29 +239,38 @@ public abstract class CircuitBreakerProbeSettlementTestsBase : IAsyncLifetime
         await AssertReleasedAsync();
     }
 
-    // AddCircuitBreaker() before AddRunAgain(): a probe whose handler returned and asked to run again at its limit
-    // ends Failed/RunAgainLimitReached. A poll that never finished says nothing about the dependency (rule 8.8).
-    [TimedFact]
-    public async Task HandleAsync_ProbeRunsAgainPastItsLimit_ReleasesTheSlot()
+    // A run that asks to run again is no answer about the dependency (rule 8.8): neither a failure nor a success,
+    // at its limit (Failed/RunAgainLimitReached) or below it, in either registration order. With the breaker inner,
+    // the request is still pending when it settles; with it outer, run-again has already turned it into an outcome.
+    [TimedTheory]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    public async Task HandleAsync_ProbeAsksToRunAgain_ReleasesTheSlot(bool breakerOuter, bool atTheLimit)
     {
         await SeedAsync(CircuitState.Open, Now.AddSeconds(-1));
-        var context = AtItsRunAgainLimit();
+        var context = RunAgainContext(atTheLimit);
 
-        await RunUnderRunAgainAsync(context);
+        await RunWithRunAgainAsync(context, breakerOuter);
 
-        context.Outcome!.Reason.ShouldBe(OutcomeReason.RunAgainLimitReached);
+        context.Outcome!.Reason.ShouldBe(atTheLimit ? OutcomeReason.RunAgainLimitReached : OutcomeReason.RunAgain);
         await AssertReleasedAsync();
     }
 
-    [TimedFact]
-    public async Task HandleAsync_ClosedCircuitJobRunsAgainPastItsLimit_CountsNothing()
+    [TimedTheory]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    public async Task HandleAsync_ClosedCircuitJobAsksToRunAgain_KeepsTheCount(bool breakerOuter, bool atTheLimit)
     {
         await SeedAsync(CircuitState.Closed, Now.AddMinutes(-5));
-        var context = AtItsRunAgainLimit();
+        var context = RunAgainContext(atTheLimit);
 
-        await RunUnderRunAgainAsync(context);
+        await RunWithRunAgainAsync(context, breakerOuter);
 
-        context.Outcome!.Reason.ShouldBe(OutcomeReason.RunAgainLimitReached);
+        context.Outcome!.Reason.ShouldBe(atTheLimit ? OutcomeReason.RunAgainLimitReached : OutcomeReason.RunAgain);
         var state = await ReadAsync();
         state.State.ShouldBe(CircuitState.Closed);
         state.FailureCount.ShouldBe(3);
@@ -390,28 +399,30 @@ public abstract class CircuitBreakerProbeSettlementTestsBase : IAsyncLifetime
         return behavior.HandleAsync(new UnitRequest(), next, cancellationToken);
     }
 
-    private static JobContext AtItsRunAgainLimit()
+    // The run-again limit is one run (the default below); at it, the job has already run again once.
+    private static JobContext RunAgainContext(bool atTheLimit)
     {
         var context = new JobContext { JobId = Guid.NewGuid() };
-        context.Metadata["RunAgainCount"] = 1L;
+        context.Metadata["RunAgainCount"] = atTheLimit ? 1L : 0L;
 
         return context;
     }
 
-    // The real run-again behaviour inside the breaker, its default limit one run.
-    private Task<Unit> RunUnderRunAgainAsync(JobContext context)
+    // The real run-again behaviour beside the breaker, in either registration order, around a handler that asks to
+    // run again.
+    private Task<Unit> RunWithRunAgainAsync(JobContext context, bool breakerOuter)
     {
         var runAgain = new RunAgainPipelineBehavior<UnitRequest, Unit>(context, new RunAgainSettings(1), _time, NullLogger.Instance);
+        RequestHandlerDelegate<UnitRequest, Unit> handler = (_, _) =>
+        {
+            context.RunAgainIn(TimeSpan.FromMinutes(1));
 
-        return RunAsync(context, (request, ct) => runAgain.HandleAsync(
-            request,
-            (_, _) =>
-            {
-                context.RunAgainIn(TimeSpan.FromMinutes(1));
+            return Task.FromResult(Unit.Value);
+        };
 
-                return Task.FromResult(Unit.Value);
-            },
-            ct));
+        return breakerOuter
+            ? RunAsync(context, (request, ct) => runAgain.HandleAsync(request, handler, ct))
+            : runAgain.HandleAsync(new UnitRequest(), (_, ct) => RunAsync(context, handler, ct), CancellationToken.None);
     }
 
     private CircuitBreakerStore CreateStore()

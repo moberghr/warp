@@ -174,7 +174,7 @@ internal class CircuitBreakerPipelineBehavior<TRequest, TResponse> : IPipelineBe
         //   2. Reset after a concurrent failure (this one or the probe's): the concurrent failure is
         //      WIPED by the reset. Tolerated: the handler succeeded, so treating the circuit as healthy
         //      is acceptable; a fresh failure on the next request will count again.
-        if (_jobContext.Outcome is null && state?.FailureCount > 0)
+        if (_jobContext.Outcome is null && state?.FailureCount > 0 && !RunAgainRequested())
         {
             await ResetAsync(groupKey, cancellationToken);
         }
@@ -197,10 +197,21 @@ internal class CircuitBreakerPipelineBehavior<TRequest, TResponse> : IPipelineBe
         return _jobContext.Outcome is null or { State: State.Failed or State.Enqueued or State.Scheduled };
     }
 
+    // A pending run-again request (rule 8.8): a poll that never finished, neither a failure nor a success of the
+    // dependency, whichever order the two behaviours are registered in.
+    private bool RunAgainRequested() => _jobContext is JobContext { RunAgainDelay: not null };
+
     private async Task SettleReturnedProbeAsync(string groupKey, DateTime probeUntil, CircuitBreakerAttribute? attr, CircuitBreakerOptions options, CancellationToken cancellationToken)
     {
         switch (_jobContext.Outcome?.State)
         {
+            // Asked to run again with the run-again behaviour outer of this one: the request is still pending here and
+            // becomes a reschedule or the limit's Failed after this returns. No answer, as with the opposite order.
+            case null when RunAgainRequested():
+                await ReleaseProbeAsync(groupKey, probeUntil);
+
+                break;
+
             case null or State.Completed:
                 await ResetAsync(groupKey, CancellationToken.None);
 

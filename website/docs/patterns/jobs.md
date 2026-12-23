@@ -178,9 +178,10 @@ public class CheckRenderHandler : IJobHandler<CheckRender>
 - **The limit.** `[RunAgainLimit(n)]` on the job class or the handler (the handler's wins), else the default given to
   `AddRunAgain(defaultMaxRuns)`. The first run does not count: with `[RunAgainLimit(3)]` a job runs at most four
   times. A request past the limit ends the job `Failed` with the reason `run-again-limit` (`stats:failed-run-again-limit`).
-  Like any failed job it is kept until someone deletes or requeues it. It is not counted as a circuit-breaker
-  failure: a poll that never finished is not a failing dependency, and a run that asks to run again is a
-  successful run for the breaker.
+  Like any failed job it is kept until someone deletes or requeues it. For the circuit breaker a run that asks
+  to run again, at its limit or below it, is neither a failure nor a success: a poll that never finished says
+  nothing about the dependency. It counts no failure and resets no count, and a half-open circuit's probe is
+  handed to the next job. This holds in either registration order of `AddCircuitBreaker` and `AddRunAgain`.
   A `[RunAgainLimit]` value is resolved at the job's first run and written onto the row
   (`IRunAgainMetadata.RunAgainMaxRuns`), so it stays fixed for that job. The `AddRunAgain` default is not written:
   it is read at every run, so changing it also changes jobs that are already running again.
