@@ -316,7 +316,8 @@ public static partial class ServiceConfiguration
         jobLog.Metadata.SetSchema(schema);
 
         // No (WorkerId, Timestamp) index for the worker log page: every job would write to it, for one dashboard
-        // read that stays fast at the sizes measured (rule 6.15, design note).
+        // read. Measured on PostgreSQL, where the read stays under 100 ms up to about 4M job log rows; on SQLite it
+        // took seconds at 3M rows, and SQL Server was not measured (rule 6.15, design note 6.15).
     }
 
     private static void AddStatisticEntity(ModelBuilder modelBuilder, string? schema)

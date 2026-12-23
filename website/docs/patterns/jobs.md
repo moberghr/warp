@@ -170,17 +170,20 @@ public class CheckRenderHandler : IJobHandler<CheckRender>
 ```
 
 - **The same job runs again**: the row goes back to `Scheduled` for that time, with the same id and trace. No new
-  job is created. Scheduled activation brings it back when it is due, so it runs within `ScheduledActivationInterval`
-  of its time.
+  job is created. Scheduled activation, which runs every `ScheduledActivationInterval`, makes it `Enqueued` once it is
+  due, and a worker then picks it up.
 - **It is neither a failure nor a retry.** The retry count is untouched and the retry budget is not spent. Each run
   again is counted as `stats:requeued` and `stats:requeued-run-again`, so the Counters page tells "still waiting"
   from "failing".
 - **The limit.** `[RunAgainLimit(n)]` on the job class or the handler (the handler's wins), else the default given to
   `AddRunAgain(defaultMaxRuns)`. The first run does not count: with `[RunAgainLimit(3)]` a job runs at most four
   times. A request past the limit ends the job `Failed` with the reason `run-again-limit` (`stats:failed-run-again-limit`).
-  Like any failed job it is kept until someone deletes or requeues it. It is not counted as a circuit-breaker
-  failure: a poll that never finished is not a failing dependency, and a run that asks to run again is a
-  successful run for the breaker.
+  Like any failed job it is kept until someone deletes or requeues it. With a circuit breaker, register
+  `AddCircuitBreaker()` before `AddRunAgain()`: then a run that asks to run again, at its limit or below it, is
+  neither a failure nor a success, since a poll that never finished says nothing about the dependency. It counts
+  no failure and resets no count, and a half-open circuit's probe is handed to the next job. In the other order
+  the breaker settles before the request becomes an outcome and reads such a run as a successful one: it closes
+  a half-open circuit and resets a closed circuit's count.
   A `[RunAgainLimit]` value is resolved at the job's first run and written onto the row
   (`IRunAgainMetadata.RunAgainMaxRuns`), so it stays fixed for that job. The `AddRunAgain` default is not written:
   it is read at every run, so changing it also changes jobs that are already running again.

@@ -255,7 +255,7 @@ builder.Services.AddWarpServer<AppDbContext>(opt =>
 });
 ```
 
-All addon opt-ins (`AddRetry`, `AddTimeout`, `AddConcurrency`, `AddCircuitBreaker`, `AddRateLimit`, `AddNoRestart`, `AddSagas`, `UseDatabasePush`, `AddDashboardPush`) are extension methods on the `IWarpBuilder<TContext>` lambda parameter (`opt`), not service-collection extensions.
+All addon opt-ins (`AddRetry`, `AddTimeout`, `AddConcurrency`, `AddCircuitBreaker`, `AddRateLimit`, `AddNoRestart`, `AddRunAgain`, `AddSagas`, `UseDatabasePush`, `AddDashboardPush`) are extension methods on the `IWarpBuilder<TContext>` lambda parameter (`opt`), not service-collection extensions.
 
 Priority: per-enqueue metadata > handler attribute > job attribute > global RetryOptions — resolved once at the job's first execution and written onto the row (see [Addon Policy Placement](#addon-policy-placement-contract-vs-handler)). A retry policy is **atomic per rung**: the winning rung supplies both `MaxRetries` and `Delays`, never merged across rungs. Failed jobs are retried automatically. Crash requeues do NOT count against the retry limit, and a graceful cancel mid-attempt is not a spent retry.
 
@@ -270,6 +270,39 @@ opt.AddRetry(o =>
     o.Decide = ctx => ctx.Exception is ValidationException ? RetryDecision.Fail : RetryDecision.Retry;
 });
 ```
+
+### Run again later
+
+Opt-in addon: `opt.AddRunAgain()` (default limit: 20 runs again per job). A handler that waits for something outside itself (a render, a report, a payment settling) ends its run with "not yet, run me again later" instead of failing or sleeping:
+
+```csharp
+[RunAgainLimit(30)]
+public class CheckRenderHandler : IJobHandler<CheckRender>
+{
+    private readonly IJobContext _context;
+
+    public CheckRenderHandler(IJobContext context) => _context = context;
+
+    public async Task HandleAsync(CheckRender job, CancellationToken ct)
+    {
+        if (!await IsRenderDone(job, ct))
+        {
+            _context.RunAgainIn(TimeSpan.FromMinutes(2));
+
+            return;
+        }
+
+        // ... the render is done
+    }
+}
+```
+
+- The same row goes back to `Scheduled` for that time (same id and trace, no new job); scheduled activation, which runs every `ScheduledActivationInterval`, makes it `Enqueued` once due, and a worker then picks it up.
+- Neither a failure nor a retry: the retry budget is untouched. Each run again counts as `stats:requeued` + `stats:requeued-run-again`. `RunAgainCount()` reads how many times the job has run again.
+- The limit: `[RunAgainLimit(n)]` on the job class or the handler (the handler's wins), else `AddRunAgain(defaultMaxRuns)`. The first run does not count: with `[RunAgainLimit(3)]` a job runs at most four times. A request past the limit ends the job `Failed` with reason `run-again-limit` (`stats:failed-run-again-limit`), kept like any failed job. With a circuit breaker, register `AddCircuitBreaker()` before `AddRunAgain()`: a run that asks to run again (at its limit or below) is then neither a failure nor a success (no failure counted, no count reset, a half-open probe handed to the next job). In the other order the breaker reads such a run as a successful one. A `[RunAgainLimit]` value is written onto the row at the first run; the `AddRunAgain` default is read at every run.
+- The delay must be positive (`ArgumentOutOfRangeException` otherwise); called twice, the last delay wins. A throw after `RunAgainIn` drops the request (retry decides), and an outcome another behaviour set (a timeout, a mutex) wins over it.
+- A job cancelled while it runs ends `Failed` as cancelled instead of running again; a deleted one ends `Deleted`. Past a `Total` timeout deadline the job is not run again (it ends as a timed-out run), in either registration order of `AddTimeout` and `AddRunAgain`.
+- Without `opt.AddRunAgain()`, or outside a job run by a worker (an in-memory `Send`), `RunAgainIn` throws `InvalidOperationException`.
 
 ### Named queues
 
@@ -690,9 +723,37 @@ The trigger stages one extra job at `ScheduleTime = now` and fires the JobEnqueu
 await recurringJobService.DeleteRecurringJob("session-cleanup");
 ```
 
-### Deduplication
+### Time zone, an end, a run limit
 
-Before creating a new job, the scheduler checks if the most recent execution is still Enqueued or Processing. If so, it skips — no duplicate jobs.
+An overload of `AddOrUpdateRecurringJob` takes `RecurringJobOptions`:
+
+```csharp
+await recurringPublisher.AddOrUpdateRecurringJob(
+    new SendDailyReport(),
+    name: "daily-report",
+    cron: "0 9 * * 1-5",
+    new RecurringJobOptions
+    {
+        TimeZone = TimeZoneInfo.FindSystemTimeZoneById("Europe/Zagreb"),
+        EndAt = new DateTimeOffset(2027, 6, 30, 0, 0, 0, TimeSpan.FromHours(2)),
+        MaxRuns = 10,
+    });
+```
+
+- `TimeZone` reads the cron in that zone (a system time zone: the scheduler finds it again by its id; registration refuses one it cannot find). Clocks going forward: a time in the gap runs at the end of the gap; clocks going back: a fixed time runs once, at the first occurrence. A server that cannot find the zone logs an error and leaves the definition due.
+- `EndAt`: no occurrence after this instant runs; one exactly at it does.
+- `MaxRuns`: how many scheduled runs the definition makes (manual triggers and skipped occurrences do not count; `RunCount` holds the count).
+- Past its end the definition stops by itself (`NextExecution` cleared; the dashboard reads **Ended**). The definition and its history stay; a manual trigger still runs it. Registering again keeps `RunCount`, and keeps a pending `NextExecution` when cron and zone are unchanged.
+- `RecurringJobModel` reports `TimeZone`, `EndAt`, `MaxRuns`, `RunCount`; times are stored and reported in UTC.
+- Rolling upgrade: a server on an earlier version can take the scheduler and ignores these options. Register definitions that use them only once every server runs the new version.
+
+### After downtime (missed runs)
+
+An occurrence runs only when the scheduler finds it on time: at most twice `RecurringJobSchedulerInterval` late, never less than one minute. A pass starts at most one run of a recurring job; occurrences it missed are not made up, and there is no catch-up setting. So a restart or deploy across a due time loses that run only when the first pass comes later than the window. The skipped occurrences of one pass leave one **Skipped** history entry and one Warning naming the recurring job and the count. A cron tighter than the scheduler's interval runs once per pass. Keep `RecurringJobSchedulerInterval` the same on every server.
+
+### One run at a time
+
+A recurring job never has two runs alive at once (a run is alive while its job is `Enqueued`, `Scheduled` or `Processing`, every run checked, not only the newest). The scheduler starts no run while one is alive (the occurrence waits, and is skipped once past the on-time window), `TriggerRecurringJob` throws `RecurringJobRunInProgressException` (dashboard: 409), and so does requeueing one of its runs while another is alive. Two concurrent starts cannot both succeed: each saves the definition with the version it read. A run is known by its job's creation log entry, so this holds also for an old failed run whose history entry the cleanup removed: its requeue is refused while another run is alive, and once requeued it gets a history entry again, so the scheduler sees it alive. A run of a deleted recurring job is requeued like any job. During a rolling upgrade a server on an earlier release checks less.
 
 ---
 
@@ -740,8 +801,13 @@ Warp uses a sliding invisibility timeout to detect and recover from worker crash
 1. When a worker picks up a job, it sets `LastKeepAlive = now`
 2. During execution, the worker group's `RunningJobMonitor` renews the keep-alive every `CancellationCheckInterval` (default 5s)
 3. If the worker crashes, the keep-alive stops
-4. After `InvisibilityTimeout` (default 5 minutes), the job is requeued automatically
+4. After `InvisibilityTimeout` (default 5 minutes), the job is requeued automatically, announced like any enqueue so a worker picks it up at once
 5. Crash requeues do NOT count against `MaxRetries`
+6. Recovery requeues one job at most `MaxJobRecoveries` times (`WarpServerConfiguration`, default `3`; `null` = no limit; below 1 refused at startup — `RestartStaleJobsByDefault = false` makes not restarting the default; `[Restart]` or `.WithRestart(true)` still restart a job). With 3, the fourth lost run ends the job `Failed` with reason `recovery-limit` (`OutcomeReason.RecoveryLimitReached`, `stats:failed-recovery-limit`), one Error log row, no issue entry and no notification. The count is the job's recovery `Requeued` log rows since its last manual requeue (which starts it again); retries and a shutdown hand-back do not count. A pending cancel/delete and `[NoRestart]` come first; webhook delivery jobs are outside the limit. During a rolling upgrade an earlier server requeues without a limit.
+7. A recovered Skip-mode `[Mutex]`/`[Semaphore]` job is not deleted as a duplicate of its lost run: while its key is held it is rescheduled every 30 seconds, and it runs normally as soon as it gets the key. It ends `Failed` (`recovery-limit`) only if the key is still held at the end of the wait, `InvisibilityTimeout × MaxJobRecoveries` after the recovery; with `MaxJobRecoveries = null` there is no end to the wait.
+8. A handler that outlived its claim (its job was recovered and claimed again, by another group or its own) is cancelled at its next keep-alive and its attempt writes nothing. Best effort: a takeover noticed too late ends at a write refused by the run id.
+
+**Renamed or removed job types.** A job of a type a server cannot run fails with `Unknown type` when claimed. Each server with a worker checks once after it starts. The read is bounded across the whole table: for each kind and state (`Enqueued`, `Scheduled`, `Awaiting`, `Processing`, and messages not yet routed) it reads the oldest 5,000 unfinished rows on any queue, and only then keeps the jobs on the queues it drains (messages on any queue). So older jobs on other queues can fill the sample and hide a type; when a state holds more rows than it read, the counts read "at least". It reports a type that is not in the application, a job type with no registered handler, and a routed job whose stored handler class is gone. A routed job whose stored handler class still exists but is no longer registered is not reported. It logs one Warning listing each type with its job count, and the dashboard shows a line naming each type and the server that cannot run it (`DashboardStatistics.UnhandledJobTypes`). No job is changed; the line is not updated until that server restarts.
 
 ---
 
@@ -1089,6 +1155,10 @@ builder.Services.AddWarpServer<AppDbContext>(options =>
     options.HealthCheckInterval = TimeSpan.FromSeconds(5);     // Heartbeat; also how fast pause propagates (default: 5s)
     options.HealthCheckTimeout = TimeSpan.FromMinutes(5);      // Server considered dead after this (default: 5m)
     options.InvisibilityTimeout = TimeSpan.FromMinutes(5);     // Stale job requeue threshold (default: 5m)
+    options.MaxJobRecoveries = 3;                              // Recovery requeues per job before it ends Failed (default: 3; null = no limit)
+
+    // Memory
+    options.CollectWhenIdleAfter = null;                       // One compacting GC after the worker has been idle this long (default: null = off; pauses the whole process)
 
     // Job retention
     options.JobExpirationTimeout = TimeSpan.FromDays(1);       // default: 1 day
@@ -1104,6 +1174,7 @@ builder.Services.AddWarpServer<AppDbContext>(options =>
     options.ServerCleanupInterval = TimeSpan.FromSeconds(30);
     options.StaleJobRecoveryInterval = TimeSpan.FromSeconds(30);
     options.ExpirationCleanupInterval = TimeSpan.FromMinutes(5);
+    options.ServerTaskBatchSize = 1000;                        // Max rows one scheduled-activation pass flips; reruns at once while more are due (default: 1000, at least 1)
 
     // Inherited from WarpConfiguration
     options.DefaultQueue = "default";

@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Microsoft.Extensions.Time.Testing;
 using Shouldly;
@@ -8,6 +9,7 @@ using Warp.Core.Data;
 using Warp.Core.Data.Entities;
 using Warp.Core.Enums;
 using Warp.Core.Handlers;
+using Warp.Core.RunAgain;
 using Warp.Tests.Fixtures;
 using Warp.Tests.Helpers;
 using Warp.Tests.TestData.Handlers;
@@ -237,6 +239,39 @@ public abstract class CircuitBreakerProbeSettlementTestsBase : IAsyncLifetime
         await AssertReleasedAsync();
     }
 
+    // AddCircuitBreaker() before AddRunAgain(), the supported order (rule 8.8): a run that asks to run again is no
+    // answer about the dependency, neither a failure nor a success, at its limit (Failed/RunAgainLimitReached) or
+    // below it.
+    [TimedTheory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task HandleAsync_ProbeAsksToRunAgain_ReleasesTheSlot(bool atTheLimit)
+    {
+        await SeedAsync(CircuitState.Open, Now.AddSeconds(-1));
+        var context = RunAgainContext(atTheLimit);
+
+        await RunWithRunAgainAsync(context);
+
+        context.Outcome!.Reason.ShouldBe(atTheLimit ? OutcomeReason.RunAgainLimitReached : OutcomeReason.RunAgain);
+        await AssertReleasedAsync();
+    }
+
+    [TimedTheory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task HandleAsync_ClosedCircuitJobAsksToRunAgain_KeepsTheCount(bool atTheLimit)
+    {
+        await SeedAsync(CircuitState.Closed, Now.AddMinutes(-5));
+        var context = RunAgainContext(atTheLimit);
+
+        await RunWithRunAgainAsync(context);
+
+        context.Outcome!.Reason.ShouldBe(atTheLimit ? OutcomeReason.RunAgainLimitReached : OutcomeReason.RunAgain);
+        var state = await ReadAsync();
+        state.State.ShouldBe(CircuitState.Closed);
+        state.FailureCount.ShouldBe(3);
+    }
+
     // A circuit opened by hand has no counted failures; the reset used to be skipped for it.
     [TimedFact]
     public async Task HandleAsync_ProbeSucceedsWithNoCountedFailures_Closes()
@@ -358,6 +393,31 @@ public abstract class CircuitBreakerProbeSettlementTestsBase : IAsyncLifetime
             CreateStore());
 
         return behavior.HandleAsync(new UnitRequest(), next, cancellationToken);
+    }
+
+    // The run-again limit is one run (the default below); at it, the job has already run again once.
+    private static JobContext RunAgainContext(bool atTheLimit)
+    {
+        var context = new JobContext { JobId = Guid.NewGuid() };
+        context.Metadata["RunAgainCount"] = atTheLimit ? 1L : 0L;
+
+        return context;
+    }
+
+    // The real run-again behaviour inside the breaker, around a handler that asks to run again.
+    private Task<Unit> RunWithRunAgainAsync(JobContext context)
+    {
+        var runAgain = new RunAgainPipelineBehavior<UnitRequest, Unit>(context, new RunAgainSettings(1), _time, NullLogger.Instance);
+
+        return RunAsync(context, (request, ct) => runAgain.HandleAsync(
+            request,
+            (_, _) =>
+            {
+                context.RunAgainIn(TimeSpan.FromMinutes(1));
+
+                return Task.FromResult(Unit.Value);
+            },
+            ct));
     }
 
     private CircuitBreakerStore CreateStore()

@@ -288,8 +288,8 @@ internal sealed class ExpirationCleanup<TContext> : IServerTask
         context.Set<Job>()
             .Where(x => x.ExpireAt != null)
             .Where(x => !context.Set<Job>()
-                .Any(p => p.Id == x.ParentJobId
-                    && (p.CurrentState == State.Awaiting || p.CurrentState == State.Processing)));
+                .Any(y => y.Id == x.ParentJobId
+                    && (y.CurrentState == State.Awaiting || y.CurrentState == State.Processing)));
 
     // The rows both delete paths may take: an expiry, no children left (the self-FK, see RunCleanupAsync), and no
     // parent that has not ended (#578). A child gets its expiry when it finishes, while its batch or message may

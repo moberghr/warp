@@ -564,7 +564,12 @@ public abstract class RecurringJobScheduleOptionsTestsBase : IAsyncLifetime
         result.Skipped.ShouldBe(0);
         (await StateOfAsync(failed)).ShouldBe(State.Enqueued);
         (await ReadAsync("hourly")).Version.ShouldNotBe(before);
-        (await _fixture.CreateContext().Set<JobLog>().CountAsync(x => x.JobId == failed, Ct)).ShouldBe(1);
+
+        // One requeue row: the chunk's lost save wrote none. The seeded Created row is the run's own (#612).
+        (await _fixture.CreateContext()
+            .Set<JobLog>()
+            .Where(x => x.JobId == failed)
+            .CountAsync(x => x.EventType == "Requeued", Ct)).ShouldBe(1);
     }
 
     [TimedFact]
