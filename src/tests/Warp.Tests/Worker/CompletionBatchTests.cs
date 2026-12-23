@@ -1247,6 +1247,44 @@ public abstract class CompletionBatchTestsBase : IAsyncLifetime
         (await ctx.Set<JobLog>().Where(x => x.JobId == failed.Id).Select(x => x.EventType).ToListAsync(ct)).ShouldBe(["Failed"]);
     }
 
+    // The same lost reply for a batch's child: the retried statement writes nothing, and the flush still names the
+    // child's parent and the child itself for the finalized wake, as it does for every job it flushed (written or not).
+    // Pins the dispatcher half of the lockstep with the single worker, which sends the wake for a refused retry
+    // (TransientFinalizingWriteTests.GetAndProcessJob_*ReplyLost_Still*).
+    [TimedFact]
+    public async Task FlushAsync_CommitReplyLostForABatchChild_StillNamesItsParentForTheWake()
+    {
+        var child = await InsertProcessingJob();
+        var parentId = Guid.NewGuid();
+        var entry = MakeEntry(child);
+        child.ParentJobId = parentId;
+
+        var statements = 0;
+        async Task<IReadOnlyCollection<Guid>> ReplyLostOnce(DbContext context, IReadOnlyList<Job> jobs, IReadOnlyList<JobRunOwner> owners, IReadOnlyList<JobLog> logs, CancellationToken token)
+        {
+            var written = await CompleteJobs(context, jobs, owners, logs, token);
+            if (Interlocked.Increment(ref statements) > 1)
+            {
+                written.ShouldBeEmpty("the earlier attempt committed");
+
+                return written;
+            }
+
+            // No occurrence, so no transaction of the flush's own: the statement committed by itself.
+            throw new TransientDbException("Injected: the reply to the statement was lost");
+        }
+
+        var batch = new CompletionBatch(CreateScopeFactory(), new BackoffClock(_time.GetUtcNow()), NullLogger.Instance, TestTasks.ClassifierFor(_fixture.CreateContext()), batchSize: 10, flushInterval: TimeSpan.FromSeconds(10), _counterBuffer, ReplyLostOnce);
+        batch.Add(entry);
+
+        var flushed = await batch.FlushAsync();
+
+        statements.ShouldBe(2);
+        flushed.Parents.ShouldBe([parentId]);
+        flushed.Settled.ShouldBe([child.Id]);
+        _counterBuffer.Drain().ShouldBeEmpty();
+    }
+
     // The same lost reply, and ErrorGroupAggregator drains the inbox before the retry: the occurrence the first attempt
     // committed is folded into its group and deleted. The retry's statement writes nothing, so it saves nothing either:
     // the error is not counted a second time.

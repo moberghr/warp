@@ -193,8 +193,8 @@ internal sealed class WarpWorkerService<TContext> : IWarpWorkerService
         Stopwatch? handlerStopwatch = null;
         IServiceScope? handlerScope = null;
 
-        // False when the finalizing write found the row no longer this run's (#347): nothing to announce.
-        var written = false;
+        // NotWritten when the finalizing write found the row no longer this run's (#347): nothing to announce.
+        var written = FinalizingWrite.NotWritten;
         JobContext? jobContext = null;
         JobExecutionInfo? execution = null;
         DateTime? totalDeadlineUtc = null;
@@ -304,7 +304,7 @@ internal sealed class WarpWorkerService<TContext> : IWarpWorkerService
             // mutex's requeue): the failure arm writes that, as on a running host. Retry's answer to this exception is no such decision.
             _logger.LogInformation("Not running job {id}: the host has stopped; it goes back to the queue", job.Id);
             monitoring.Dispose();
-            written = await HandBackAsync(workerContext, job, logCollector, progressCollector);
+            written = await HandBackAsync(workerContext, job, logCollector, progressCollector) ? FinalizingWrite.Written : FinalizingWrite.NotWritten;
         }
         catch (Exception e) when (!handlerReturned && jobCts.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
         {
@@ -447,7 +447,10 @@ internal sealed class WarpWorkerService<TContext> : IWarpWorkerService
             }
         }
 
-        if (!written)
+        // A refusal on a RETRY still announces: the earlier attempt's COMMIT may have reached the database with its
+        // reply lost, so the ending may be stored (the dispatcher wakes for every job it flushes, rule 8.33). A wake
+        // with nothing to do costs one Orchestrator pass; nothing is counted for it.
+        if (written == FinalizingWrite.NotWritten)
         {
             return true;
         }
@@ -482,7 +485,8 @@ internal sealed class WarpWorkerService<TContext> : IWarpWorkerService
     /// <summary>
     /// Writes a finalization: opens the finalizing transaction, lets <paramref name="stage"/> put the attempt's
     /// ending on the context (it returns the attempt's <see cref="PendingCancellation"/>), saves and commits.
-    /// False when nothing was written: the row is no longer this run's, or the write failed for good.
+    /// NotWritten when nothing was written: the row is no longer this run's, or the write failed for good;
+    /// RefusedOnRetry when a retried write was refused, whose earlier attempt may have committed with its reply lost.
     /// <para>
     /// A transient failure of the write (FinalizingWriteRetry: a deadlock, a command timeout, a dropped connection)
     /// is retried as the dispatcher retries its completion flush (rule 8.33 lockstep), the same ending staged again
@@ -494,7 +498,7 @@ internal sealed class WarpWorkerService<TContext> : IWarpWorkerService
     /// completion it could not write. Any other failure is thrown.
     /// </para>
     /// </summary>
-    private async Task<bool> WriteFinalizationAsync(DbContext workerContext, Job job, (DateTime RetryUntil, CancellationToken Stopping) bound, Func<Task<PendingCancellation?>> stage)
+    private async Task<FinalizingWrite> WriteFinalizationAsync(DbContext workerContext, Job job, (DateTime RetryUntil, CancellationToken Stopping) bound, Func<Task<PendingCancellation?>> stage)
     {
         var ending = AttemptEnding.Of(job, CancellationModeOf(workerContext, job).OriginalValue);
         var attempt = 0;
@@ -508,7 +512,12 @@ internal sealed class WarpWorkerService<TContext> : IWarpWorkerService
                     await using var transaction = await BeginFinalizingTransactionAsync(workerContext, job);
                     var ifCancelled = await stage();
 
-                    return await CommitFinalizationAsync(workerContext, transaction, job, ifCancelled);
+                    if (await CommitFinalizationAsync(workerContext, transaction, job, ifCancelled))
+                    {
+                        return FinalizingWrite.Written;
+                    }
+
+                    return attempt > 0 ? FinalizingWrite.RefusedOnRetry : FinalizingWrite.NotWritten;
                 }
                 catch (DbUpdateException ex) when (attempt > 0 && _exceptionClassifier.IsUniqueConstraintViolation(ex))
                 {
@@ -524,7 +533,7 @@ internal sealed class WarpWorkerService<TContext> : IWarpWorkerService
 
                     DiscardRefused(job);
 
-                    return false;
+                    return FinalizingWrite.RefusedOnRetry;
                 }
             }
             catch (Exception ex) when (FinalizingWriteRetry.IsTransient(_exceptionClassifier, ex))
@@ -544,7 +553,7 @@ internal sealed class WarpWorkerService<TContext> : IWarpWorkerService
                         job.Id,
                         attempt);
 
-                    return false;
+                    return FinalizingWrite.NotWritten;
                 }
 
                 _logger.LogWarning(
@@ -1091,5 +1100,13 @@ internal sealed class WarpWorkerService<TContext> : IWarpWorkerService
         monitoring.Dispose();
         ClearStaged();
         JobAttempt.RecordTakenOver(activity);
+    }
+
+    // What a finalizing write did, for the wake that follows it.
+    private enum FinalizingWrite
+    {
+        NotWritten = 1,
+        Written = 2,
+        RefusedOnRetry = 3,
     }
 }

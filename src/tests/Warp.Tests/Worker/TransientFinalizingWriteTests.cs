@@ -7,6 +7,7 @@ using Shouldly;
 using Warp.Core.Data.Entities;
 using Warp.Core.Entities;
 using Warp.Core.Enums;
+using Warp.Core.Events;
 using Warp.Core.Logging;
 using Warp.Tests.Fixtures;
 using Warp.Tests.Helpers;
@@ -145,6 +146,102 @@ public abstract class TransientFinalizingWriteTestsBase : IntegrationTestBase
         var events = await EventsOf(ctx, jobId);
         events.Count(x => x is "Completed" or "Failed" or "Deleted").ShouldBe(1);
         (await CountedAsync(ctx, "stats:failed")).ShouldBe(0);
+    }
+
+    // A batch's child whose completion COMMIT went through with its reply lost: the retry is refused (PostgreSQL by the
+    // duplicate key, SQL Server and SQLite by the run id) and discarded, yet the job's ending is stored, so the run still
+    // names the batch to the Orchestrator. Without the wake a parent waits for the sweep, and with
+    // OrchestrationInterval = null for good. The dispatcher wakes for every job it flushes (rule 8.33 lockstep).
+    [TimedFact]
+    public async Task GetAndProcessJob_ChildCompletionReplyLost_StillSignalsItsParent()
+    {
+        var ct = Xunit.TestContext.Current.CancellationToken;
+        var serverId = Guid.NewGuid();
+        var workerId = Guid.NewGuid();
+        await TestWorkerHarness.SeedServerAndWorkerAsync(Fixture, serverId, workerId, ct);
+        var parentId = Guid.NewGuid();
+        Guid childId;
+        await using (var ctx = Fixture.CreateContext())
+        {
+            ctx.Set<Job>().Add(new Job
+            {
+                Id = parentId,
+                Kind = JobKind.Batch,
+                CurrentState = State.Processing,
+                Type = "batch",
+                Message = "{}",
+                CreateTime = DateTime.UtcNow,
+                ScheduleTime = DateTime.UtcNow,
+                Queue = "default",
+            });
+            var child = new Job
+            {
+                Id = Guid.NewGuid(),
+                Kind = JobKind.Job,
+                CurrentState = State.Enqueued,
+                Type = typeof(UnitRequest).AssemblyQualifiedName,
+                Message = "{}",
+                CreateTime = DateTime.UtcNow,
+                ScheduleTime = DateTime.UtcNow,
+                Queue = "default",
+                ParentJobId = parentId,
+            };
+            ctx.Set<Job>().Add(child);
+            await ctx.SaveChangesAsync(ct);
+            childId = child.Id;
+        }
+
+        var signals = new ServerTaskSignals<TestContext>();
+        var replyLost = new ReplyLostAfterTheCompletionCommits();
+        var (worker, _) = TestWorkerHarness.Create(
+            Fixture,
+            new Warp.Core.Services.WarpCounterBuffer(),
+            serverId,
+            workerId,
+            signals: signals,
+            clock: new BackoffClock(DateTimeOffset.UtcNow),
+            interceptor: replyLost,
+            classifyErrors: true);
+
+        (await worker.GetAndProcessJob(CancellationToken.None)).ShouldBeTrue();
+
+        replyLost.Fired.Task.IsCompleted.ShouldBeTrue("the COMMIT went through and its reply was lost");
+        await using (var read = Fixture.CreateContext())
+        {
+            (await read.Set<Job>().AsNoTracking().SingleAsync(x => x.Id == childId, ct)).CurrentState.ShouldBe(State.Completed);
+        }
+
+        signals.TakeFinalizedParents(sweepEvery: null).Parents.ShouldContain(parentId);
+    }
+
+    // The same lost reply through a real server, where SQL Server and SQLite refuse the retry by the run id (a
+    // concurrency conflict) and PostgreSQL by the duplicate key: on either path the job's finalized wake is sent once
+    // the retry is discarded, naming the job itself (a continuation may wait on it).
+    [TimedFact]
+    public async Task GetAndProcessJob_CompletionReplyLost_StillSendsTheFinalizedWake()
+    {
+        var ct = Xunit.TestContext.Current.CancellationToken;
+        var replyLost = new ReplyLostAfterTheCompletionCommits();
+        var wakesAfterTheLostReply = 0;
+        await using var server = await StartSingleWorkerAsync(replyLost);
+        using var subscription = server.Signals.Subscribe(ServerTaskSignal.JobFinalized, () =>
+        {
+            if (replyLost.Fired.Task.IsCompleted)
+            {
+                Interlocked.Increment(ref wakesAfterTheLostReply);
+            }
+        });
+
+        var publisher = server.CreatePublisher();
+        await publisher.Enqueue(new UnitRequest());
+        await publisher.SaveChangesAsync(ct);
+        await replyLost.Fired.Task.WaitAsync(ct);
+
+        await WarpTestServer.WaitUntil(
+            "the finalized wake after the refused retry",
+            () => Task.FromResult(Volatile.Read(ref wakesAfterTheLostReply) > 0),
+            TimeSpan.FromSeconds(3),
+            ct: ct);
     }
 
     // The write fails every time. The worker retries past the three retries every write gets, for as long as the job's

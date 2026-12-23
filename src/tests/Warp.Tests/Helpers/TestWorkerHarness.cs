@@ -52,13 +52,21 @@ internal static class TestWorkerHarness
         ServerTaskSignals<TestContext>? signals = null,
         TimeProvider? clock = null,
         IInterceptor? interceptor = null,
-        Action<WarpServerConfiguration>? configure = null)
+        Action<WarpServerConfiguration>? configure = null,
+        bool classifyErrors = false)
     {
         var services = new ServiceCollection();
         services.AddWarpMediator();
         services.AddLogging();
         services.AddScoped<TestContext>(_ => interceptor is null ? fixture.CreateContext() : Intercepted(fixture, interceptor));
         services.AddTestServerContext<TestContext>();
+        if (classifyErrors)
+        {
+            // The provider's classifier, as a server registers it: a duplicate key is recognised (rule 6.13).
+            using var probe = fixture.CreateContext();
+            services.AddSingleton(TestTasks.ClassifierFor(probe));
+        }
+
         services.AddSingleton<CounterService>();
         services.AddSingleton<MultiHandlerCounter>();
         services.AddScoped<Warp.Core.Handlers.JobContext>();

@@ -13,6 +13,7 @@ using Warp.Core.Concurrency;
 using Warp.Core.Data.Entities;
 using Warp.Core.Entities;
 using Warp.Core.Enums;
+using Warp.Core.Events;
 using Warp.Core.Handlers;
 using Warp.Core.NoRestart;
 using Warp.Core.Notifications;
@@ -93,6 +94,9 @@ public class WarpTestServer : IAsyncDisposable
 
     /// <summary>The worker's process-wide counter accumulator, before any flush has written rows.</summary>
     internal WarpCounterBuffer CounterBuffer => _host.Services.GetRequiredService<WarpCounterBuffer>();
+
+    // The host's in-process server-task signals: a test subscribes to see a wake it cannot see in the database.
+    internal ServerTaskSignals<TestContext> Signals => _host.Services.GetRequiredService<ServerTaskSignals<TestContext>>();
 
     /// <summary>
     /// Writes the worker's buffered counter increments out as <c>Counter</c> rows immediately rather
