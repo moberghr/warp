@@ -11,14 +11,17 @@
 
   <ItemGroup>
     <ProjectReference Include="../../core/Warp.Core/Warp.Core.csproj" />
+    <ProjectReference Include="../../core/Warp.Mediator/Warp.Mediator.csproj" />
     <ProjectReference Include="../../core/Warp.SourceGenerator/Warp.SourceGenerator.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
   </ItemGroup>
 
   <ItemGroup>
     <PackageReference Include="BenchmarkDotNet" Version="0.14.0" />
+    <!-- The versions src/core/Warp.Mediator/README.md compares with; change both together. MediatR stays on 12.5.0,
+         the last one under Apache-2.0. -->
     <PackageReference Include="MediatR" Version="12.5.0" />
-    <PackageReference Include="Mediator.Abstractions" Version="2.1.7" />
-    <PackageReference Include="Mediator.SourceGenerator" Version="2.1.7" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
+    <PackageReference Include="Mediator.Abstractions" Version="3.0.2" />
+    <PackageReference Include="Mediator.SourceGenerator" Version="3.0.2" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
   </ItemGroup>
 
 </Project>

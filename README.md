@@ -147,7 +147,8 @@ Use the same version for all of them. Package ids are `Moberg.Warp.*`; namespace
 
 | Package | Purpose |
 |---|---|
-| `Moberg.Warp.Core` | Publishing, the mediator, durable webhooks. Always required. |
+| `Moberg.Warp.Core` | Publishing, the mediator, durable webhooks. Required for jobs and messages. |
+| `Moberg.Warp.Mediator` | The in-memory mediator alone: requests, streams and pipeline behaviors, with no EF Core and no database. Part of `Moberg.Warp.Core`. |
 | `Moberg.Warp.Worker` | The server: workers and background tasks. |
 | `Moberg.Warp.Provider.PostgreSql` | PostgreSQL provider. |
 | `Moberg.Warp.Provider.SqlServer` | SQL Server provider. |

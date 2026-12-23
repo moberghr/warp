@@ -6,6 +6,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Warp.Benchmarks.MediatRLib;
 using Warp.Benchmarks.SourceGenMediator;
 using Warp.Benchmarks.WarpLib;
+using Warp.Core.Handlers;
 using Warp.Core.Handlers.Generated;
 
 namespace Warp.Benchmarks.Benchmarks;
@@ -29,18 +30,20 @@ public class MediatorBenchmark
     [GlobalSetup]
     public void Setup()
     {
-        // Warp
+        // Warp, as an application registers it. Every library here registers the assembly's behaviors by itself, so
+        // they are removed and the wanted number is added back.
         var warpServices = new ServiceCollection();
-        warpServices.AddTransient<Warp.Core.Handlers.IRequestHandler<WarpPingRequest, WarpPingResponse>, WarpPingHandler>();
+        warpServices.AddWarpMediator();
+        RemoveAllWarpBehaviors(warpServices);
         RegisterWarpBehaviors(warpServices, PipelineDepth);
-        warpServices.AddScoped<Warp.Core.Handlers.IMediator>(x => new Warp.Core.Handlers.Mediator(x));
         var warpProvider = warpServices.BuildServiceProvider();
         _warpScope = warpProvider.CreateScope();
         _warpMediator = _warpScope.ServiceProvider.GetRequiredService<Warp.Core.Handlers.IMediator>();
 
-        // Warp (source-generated)
+        // The IMediator the generator emits per assembly, which AddWarpMediator replaces. Not what applications get.
         var warpSourceGenServices = new ServiceCollection();
-        warpSourceGenServices.AddWarpMediator();
+        warpSourceGenServices.AddGeneratedWarpHandlers();
+        RemoveAllWarpBehaviors(warpSourceGenServices);
         RegisterWarpBehaviors(warpSourceGenServices, PipelineDepth);
         var warpSourceGenProvider = warpSourceGenServices.BuildServiceProvider();
         _warpSourceGenScope = warpSourceGenProvider.CreateScope();
@@ -89,6 +92,18 @@ public class MediatorBenchmark
     [Benchmark]
     public ValueTask<SourceGenPingResponse> Mediator_SourceGen()
         => _sourceGenMediator.Send(SourceGenPingRequest.Instance);
+
+    private static void RemoveAllWarpBehaviors(ServiceCollection services)
+    {
+        for (var i = services.Count - 1; i >= 0; i--)
+        {
+            if (services[i].ServiceType.IsGenericType &&
+                services[i].ServiceType.GetGenericTypeDefinition() == typeof(Warp.Core.Handlers.IPipelineBehavior<,>))
+            {
+                services.RemoveAt(i);
+            }
+        }
+    }
 
     private static void RegisterWarpBehaviors(IServiceCollection services, int depth)
     {

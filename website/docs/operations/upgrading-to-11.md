@@ -21,6 +21,12 @@ These are Warp's own machinery. An application has no use for them, and code tha
 - **Background services:** `IBackgroundServiceLogStore`, `IBackgroundServiceStateService`, `RegistrationOutcome`, `IBackgroundServiceLeaseCoordinator` and `IBackgroundServiceLogCollector`. Register a service with `opt.AddBackgroundService<T>()` and read the state of every service through `IBackgroundServiceQueryService`. A replacement or decorator of one of them registered in DI is no longer possible.
 - **`IWarpWorkerService`**, the worker's own loop. Configure workers through `AddWarpServer` and `AddWorkerGroup`.
 
+## Generated code
+
+- **`GeneratedMediator` and `GeneratedJobDispatcher`**, the classes the source generator emits into your project, are internal. Nothing outside your project could use them sensibly; inject `IMediator`.
+- **The generated `AddWarpMediator()` is gone from `Warp.Core.Handlers.Generated`.** Call the public method of the same name, with `using Warp.Core.Handlers;`. It registers the handlers and behaviors of every assembly whose code has run, where the generated one registered those of its own project. An application that calls `AddWarp` or `AddWarpServer` needs neither.
+- **The in-memory mediator's types moved to the package `Moberg.Warp.Mediator`**, which `Moberg.Warp.Core` brings along. Their namespace is unchanged. Code that looks one up by assembly, such as `typeof(IMediator).Assembly`, now gets `Warp.Mediator`.
+
 ## Members without a default implementation
 
 In 10.x these interface members had a default body, so an implementation written before the member existed still compiled. In 11.0 the defaults are gone, and the members new in 11.0 (marked below) have none. Code that calls these members is not affected. **If you implement one of these interfaces yourself (a decorator, a test double, a provider of your own), implement each member listed here**, or that implementation stops compiling:

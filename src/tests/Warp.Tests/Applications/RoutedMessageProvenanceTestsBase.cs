@@ -5,7 +5,7 @@ using Shouldly;
 using Warp.Core;
 using Warp.Core.Entities;
 using Warp.Core.Enums;
-using Warp.Core.Handlers.Generated;
+using Warp.Core.Handlers;
 using Warp.Tests.Fixtures;
 using Warp.Tests.Helpers;
 using Warp.Tests.TestData.Handlers;

@@ -21,6 +21,8 @@ dotnet add package Moberg.Warp.Dashboard             # Dashboard
 dotnet add package Moberg.Warp.Http                  # HTTP exposure for IRequest/IStreamRequest (optional)
 ```
 
+Only need requests and streams, with no jobs and no database? Install `Moberg.Warp.Mediator` alone and call `AddWarpMediator()`; see [Requests](./patterns/requests.md#install). `Moberg.Warp.Core` already includes it.
+
 Use the same version for every Warp package. The packages depend on each other, so mixing versions can resolve to an incompatible set.
 
 Package ids are `Moberg.Warp.*`; namespaces are `Warp.*`:
@@ -28,6 +30,7 @@ Package ids are `Moberg.Warp.*`; namespaces are `Warp.*`:
 | You want | Types and methods | `using` |
 |---|---|---|
 | Register Warp or a server | `AddWarp`, `AddWarpServer`, `IPublisher`, `IBatchPublisher`, `IRecurringJobPublisher` | `Warp.Core` |
+| The mediator alone (`Moberg.Warp.Mediator`) | `AddWarpMediator`, `IRequest<T>`, `IStreamRequest<T>`, `IPipelineBehavior<,>`, `IMediator` | `Warp.Core.Handlers` |
 | Define and handle work | `IJob`, `IMessage`, `IRequest<T>`, `IStreamRequest<T>`, the handler interfaces, `IPipelineBehavior<,>`, `IJobContext`, `IMediator` | `Warp.Core.Handlers` |
 | Addon builder methods | `AddRetry`, `AddConcurrency`, `AddTimeout`, `AddRateLimit`, `AddSagas` | `Warp.Core.Retry`, `.Concurrency`, `.Timeout`, `.RateLimit`, `.Sagas` |
 | Dashboard | `MapWarpDashboard`, `AddWarpDashboard` | `Warp.Dashboard` |

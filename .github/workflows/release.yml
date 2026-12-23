@@ -103,7 +103,11 @@ jobs:
       working-directory: src/ui
       run: npm ci
 
-    # Pack Core first — UI and Worker depend on it
+    # Pack the mediator, then Core — Core depends on the mediator, UI and Worker depend on Core
+    - name: Pack Moberg.Warp.Mediator
+      working-directory: src/core/Warp.Mediator
+      run: dotnet pack -c Release -p:Version="$PACKAGE_VERSION" -o "$GITHUB_WORKSPACE/nupkgs"
+
     - name: Pack Moberg.Warp.Core
       working-directory: src/core/Warp.Core
       run: dotnet pack -c Release -p:Version="$PACKAGE_VERSION" -o "$GITHUB_WORKSPACE/nupkgs"
@@ -182,6 +186,11 @@ jobs:
       working-directory: src/core/Warp.Bridge.Aws
       run: dotnet pack -c Release -p:Version="$PACKAGE_VERSION" -o "$GITHUB_WORKSPACE/nupkgs"
 
+    # The source generator ships in Moberg.Warp.Mediator and reaches the other packages' users through it. Build and run
+    # small applications against the packages, since no project reference in the solution covers that.
+    - name: Check the mediator package in applications
+      run: .github/scripts/check-mediator-package.sh "$GITHUB_WORKSPACE/nupkgs"
+
     # Get short-lived API key via trusted publishing (OIDC, no stored secrets)
     - name: NuGet login
       uses: NuGet/login@8d196754b4036150537f80ac539e15c2f1028841 # v1.2.0
@@ -189,7 +198,15 @@ jobs:
       with:
         user: ${{ secrets.NUGET_USER }}
 
-    # Push all packages to nuget.org
+    # The mediator goes first, in a step of its own: Core depends on it, so with Core published and the mediator refused
+    # nobody could install Core. A failure here ends the job before any other package is pushed. A glob, since NuGet
+    # normalizes the version in the file name (11.0.0.0 -> 11.0.0).
+    - name: Push Moberg.Warp.Mediator to NuGet
+      env:
+        NUGET_API_KEY: ${{ steps.nuget-login.outputs.NUGET_API_KEY }}
+      run: dotnet nuget push "$GITHUB_WORKSPACE/nupkgs/Moberg.Warp.Mediator.*.nupkg" --source https://api.nuget.org/v3/index.json --api-key "$NUGET_API_KEY" --skip-duplicate
+
+    # Push the rest (the mediator again is a duplicate, which is skipped)
     - name: Push to NuGet
       env:
         NUGET_API_KEY: ${{ steps.nuget-login.outputs.NUGET_API_KEY }}

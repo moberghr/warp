@@ -1,0 +1,35 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+	<PropertyGroup>
+		<TargetFrameworks>net10.0;net11.0</TargetFrameworks>
+		<ImplicitUsings>enable</ImplicitUsings>
+		<Nullable>enable</Nullable>
+		<OutputType>Exe</OutputType>
+		<IsPackable>false</IsPackable>
+		<UseMicrosoftTestingPlatformRunner>true</UseMicrosoftTestingPlatformRunner>
+	</PropertyGroup>
+
+	<!-- An application that uses Moberg.Warp.Mediator alone: public API only, and never a reference that brings
+	     Warp.Core or EF Core (guard: MediatorPackageBoundaryTests). -->
+	<ItemGroup>
+		<PackageReference Include="Microsoft.Extensions.DependencyInjection" Version="11.0.0" />
+		<PackageReference Include="Shouldly" Version="4.3.0" />
+		<PackageReference Include="xunit.v3.mtp-v2" Version="3.2.2" />
+	</ItemGroup>
+
+	<ItemGroup>
+		<ProjectReference Include="..\..\core\Warp.Mediator\Warp.Mediator.csproj" />
+		<ProjectReference Include="..\..\core\Warp.SourceGenerator\Warp.SourceGenerator.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
+		<ProjectReference Include="..\Warp.Mediator.Tests.Library\Warp.Mediator.Tests.Library.csproj" />
+	</ItemGroup>
+
+	<ItemGroup>
+		<Compile Include="..\Warp.Tests\TestData\TimedFactAttribute.cs" Link="TestData\TimedFactAttribute.cs" />
+	</ItemGroup>
+
+	<ItemGroup>
+		<Using Include="Xunit" />
+		<Using Include="Warp.Tests.TestData" />
+	</ItemGroup>
+
+</Project>

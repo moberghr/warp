@@ -7,7 +7,7 @@ using Microsoft.Extensions.Options;
 using Warp.Core;
 using Warp.Core.Data.Entities;
 using Warp.Core.Events;
-using Warp.Core.Handlers.Generated;
+using Warp.Core.Handlers;
 using Warp.Core.Services;
 using Warp.Tests.Fixtures;
 using Warp.Tests.TestData.Handlers;

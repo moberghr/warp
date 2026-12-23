@@ -4,26 +4,21 @@ using Microsoft.Extensions.DependencyInjection;
 namespace Warp.Core.Handlers;
 
 /// <summary>
-/// Drop-off point for the Warp source generator. Each consumer assembly with
-/// <c>Warp.SourceGenerator</c> referenced emits a <c>[ModuleInitializer]</c> that
-/// pushes its handler/behavior DI registrations here at assembly load, and
-/// <c>AddWarp</c> replays them onto the user's <see cref="IServiceCollection"/>.
+/// Drop-off point for the job side of Warp's source generator: each assembly built with it hands over the
+/// dispatch of its job and message types, and its job contracts, when it loads.
 /// </summary>
 public static class WarpGeneratedHandlerRegistry
 {
-    private static readonly Lock _gate = new();
-    private static readonly List<Action<IServiceCollection>> _registrations = [];
     private static readonly ConcurrentDictionary<Type, GeneratedJobDispatch> _jobDispatches = new();
     private static readonly ConcurrentDictionary<Type, byte> _jobContracts = new();
 
+    /// <summary>
+    /// Hands one assembly's handler and behaviour registrations to <see cref="WarpGeneratedMediatorRegistry"/>.
+    /// Assemblies compiled against Warp 10 or earlier call it.
+    /// </summary>
     public static void Add(Action<IServiceCollection> register)
     {
-        ArgumentNullException.ThrowIfNull(register);
-
-        lock (_gate)
-        {
-            _registrations.Add(register);
-        }
+        WarpGeneratedMediatorRegistry.Add(register);
     }
 
     /// <summary>
@@ -57,18 +52,4 @@ public static class WarpGeneratedHandlerRegistry
 
     internal static bool TryGetJobDispatch(Type messageType, out GeneratedJobDispatch dispatch) =>
         _jobDispatches.TryGetValue(messageType, out dispatch!);
-
-    internal static void ApplyAll(IServiceCollection services)
-    {
-        Action<IServiceCollection>[] snapshot;
-        lock (_gate)
-        {
-            snapshot = [.. _registrations];
-        }
-
-        foreach (var register in snapshot)
-        {
-            register(services);
-        }
-    }
 }

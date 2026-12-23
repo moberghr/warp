@@ -1,9 +1,9 @@
 namespace Warp.Core.Handlers;
 
 /// <summary>
-/// Settings for the in-memory mediator, set through <c>opt.Mediator</c> in <c>AddWarp</c> /
-/// <c>AddWarpServer</c>. A record, so two builders that configure it the same way compare equal when
-/// their settings are merged.
+/// Settings for the in-memory mediator, set through <c>AddWarpMediator</c>, or through
+/// <c>opt.Mediator</c> in <c>AddWarp</c> / <c>AddWarpServer</c>. A record, so two builders that configure it the
+/// same way compare equal when their settings are merged.
 /// </summary>
 public sealed record WarpMediatorOptions
 {

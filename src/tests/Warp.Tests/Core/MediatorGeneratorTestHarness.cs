@@ -70,6 +70,61 @@ internal static class MediatorGeneratorTestHarness
         return [.. updated.GetDiagnostics().Where(x => x.Severity == DiagnosticSeverity.Error)];
     }
 
+    /// <summary>
+    /// Runs the generator over <paramref name="source"/> with <c>Warp.Mediator</c> referenced and nothing else of Warp,
+    /// as in an application that uses the mediator package alone.
+    /// </summary>
+    public static (string Generated, IReadOnlyList<Diagnostic> Diagnostics) RunWithoutCore(string source)
+    {
+        var mediatorAssembly = typeof(IRequest<>).Assembly;
+        var references = BuildBaseReferences()
+            .Where(x => !Path.GetFileName(x.Display!).StartsWith("Warp.", StringComparison.OrdinalIgnoreCase))
+            .Append(ReferenceCache.GetOrAdd(mediatorAssembly.Location, static y => MetadataReference.CreateFromFile(y)));
+
+        var updated = RunGenerator(CreateLibrary("Worker", source, references), out var generated);
+
+        return (generated, WarningsAndErrors(updated));
+    }
+
+    /// <summary>
+    /// Compiles <paramref name="librarySource"/> and <paramref name="hostSource"/> as two assemblies that BOTH use the
+    /// generator, the host referencing the library, and returns the host's warnings and errors.
+    /// </summary>
+    public static IReadOnlyList<Diagnostic> CompileHostAndLibrary(string hostSource, string librarySource)
+    {
+        var references = BuildBaseReferences();
+        var library = RunGenerator(CreateLibrary("Library", librarySource, references), out _);
+        using var stream = new MemoryStream();
+        var emitted = library.Emit(stream);
+        if (!emitted.Success)
+        {
+            throw new InvalidOperationException($"The library did not compile:\n{string.Join("\n", emitted.Diagnostics)}");
+        }
+
+        var host = CreateLibrary("Host", hostSource, [.. references, MetadataReference.CreateFromImage(stream.ToArray())]);
+
+        return WarningsAndErrors(RunGenerator(host, out _));
+    }
+
+    private static CSharpCompilation CreateLibrary(string assemblyName, string source, IEnumerable<MetadataReference> references) =>
+        CSharpCompilation.Create(
+            assemblyName,
+            [CSharpSyntaxTree.ParseText(source)],
+            references,
+            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+
+    private static Compilation RunGenerator(CSharpCompilation compilation, out string generated)
+    {
+        var driver = CSharpGeneratorDriver.Create(new WarpMediatorGenerator())
+            .RunGeneratorsAndUpdateCompilation(compilation, out var updated, out _);
+        generated = string.Join("\n", driver.GetRunResult().GeneratedTrees.Select(x => x.ToString()));
+
+        return updated;
+    }
+
+    private static IReadOnlyList<Diagnostic> WarningsAndErrors(Compilation compilation) =>
+        [.. compilation.GetDiagnostics().Where(x => x.Severity >= DiagnosticSeverity.Warning)];
+
     private static CSharpCompilation CreateCompilation(
         string primarySource,
         string? referencedSource,
@@ -127,12 +182,14 @@ internal static class MediatorGeneratorTestHarness
             .Select(x => ReferenceCache.GetOrAdd(x.Location, static y => MetadataReference.CreateFromFile(y)))
             .ToImmutableArray();
 
-        // Be explicit about the Warp.Core assembly, which defines IRequest, IJob, IMessage and the
-        // handler interfaces. The AppDomain scan normally already includes it via the project reference.
-        var coreAssembly = typeof(IRequest<>).Assembly;
-        if (!references.Any(x => string.Equals(x.Display, coreAssembly.Location, StringComparison.OrdinalIgnoreCase)))
+        // Be explicit about the two assemblies that define the contracts (IRequest and its family; IJob, IMessage and
+        // their handlers). The AppDomain scan normally includes both already via the project references.
+        foreach (var assembly in new[] { typeof(IRequest<>).Assembly, typeof(IJob).Assembly })
         {
-            references = references.Add(ReferenceCache.GetOrAdd(coreAssembly.Location, static y => MetadataReference.CreateFromFile(y)));
+            if (!references.Any(x => string.Equals(x.Display, assembly.Location, StringComparison.OrdinalIgnoreCase)))
+            {
+                references = references.Add(ReferenceCache.GetOrAdd(assembly.Location, static y => MetadataReference.CreateFromFile(y)));
+            }
         }
 
         return references;

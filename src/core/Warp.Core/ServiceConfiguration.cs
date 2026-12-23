@@ -1,3 +1,4 @@
+using System.Reflection;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.EntityFrameworkCore.Infrastructure;
@@ -127,7 +128,10 @@ public static partial class ServiceConfiguration
 
         services.TryAddSingleton(TimeProvider.System);
 
-        WarpGeneratedHandlerRegistry.ApplyAll(services);
+        // The options come from the registered configuration when the mediator is first resolved, not from here: with
+        // the two-builder shape (AddWarp + AddWarpServer) they may be set on either builder, and the two are merged.
+        services.AddWarpMediator();
+        services.AddSingleton(x => x.GetRequiredService<IOptions<WarpConfiguration>>().Value.Mediator);
         RemoveExcludedHandlerRegistrations(services);
 
         AddWarpContext<TContext>(services);
@@ -139,13 +143,6 @@ public static partial class ServiceConfiguration
             x,
             x.GetRequiredService<IWarpNotificationTransport>(),
             x.GetRequiredService<ServerTaskSignals<TContext>>()));
-
-        // Decided per resolve from the registered configuration, not at registration: with the two-builder
-        // shape (AddWarp + AddWarpServer) the option may be set on either builder, and they are merged.
-        services.AddScoped<IMediator>(x =>
-            x.GetRequiredService<IOptions<WarpConfiguration>>().Value.Mediator.ScopePerSend
-                ? new ScopePerSendMediator(x, x.GetRequiredService<IServiceScopeFactory>(), x.GetServices<ISendScopeInitializer>())
-                : new Mediator(x));
 
         services.AddScoped<IRecurringJobPublisher>(x =>
             new RecurringJobPublisher<TContext>(x.GetRequiredService<TContext>(), x.GetRequiredService<TimeProvider>(), x.GetRequiredService<IWarpLockProvider>()));
@@ -504,8 +501,8 @@ public static partial class ServiceConfiguration
     }
 
     // Strips IRequestHandler / IJobHandler / IMessageHandler / IStreamRequestHandler
-    // registrations whose implementation type lives in an excluded assembly. Called once
-    // after WarpGeneratedHandlerRegistry.ApplyAll. No-op when no assemblies are excluded.
+    // registrations whose implementation type lives in an excluded assembly: those already there, and through
+    // Exclude those a later AddWarpMediator call would bring. No-op when no assemblies are excluded.
     private static void RemoveExcludedHandlerRegistrations(IServiceCollection services)
     {
         var optionsDescriptor = services.LastOrDefault(d => d.ServiceType == typeof(IOptions<WarpConfiguration>));
@@ -522,32 +519,33 @@ public static partial class ServiceConfiguration
 
         for (var i = services.Count - 1; i >= 0; i--)
         {
-            var descriptor = services[i];
-            if (!descriptor.ServiceType.IsGenericType)
-            {
-                continue;
-            }
-
-            var def = descriptor.ServiceType.GetGenericTypeDefinition();
-            if (def != typeof(Handlers.IRequestHandler<,>)
-                && def != typeof(Handlers.IJobHandler<>)
-                && def != typeof(Handlers.IMessageHandler<>)
-                && def != typeof(Handlers.IStreamRequestHandler<,>))
-            {
-                continue;
-            }
-
-            var implType = descriptor.ImplementationType;
-            if (implType is null)
-            {
-                continue;
-            }
-
-            if (excluded.Contains(implType.Assembly))
+            if (IsExcludedHandler(services[i], excluded))
             {
                 services.RemoveAt(i);
             }
         }
+
+        WarpGeneratedMediatorRegistry.Exclude(services, x => IsExcludedHandler(x, excluded));
+    }
+
+    private static bool IsExcludedHandler(ServiceDescriptor descriptor, HashSet<Assembly> excluded)
+    {
+        // A keyed registration throws when asked for its ImplementationType, and is never one of the generator's.
+        if (descriptor.IsKeyedService || !descriptor.ServiceType.IsGenericType)
+        {
+            return false;
+        }
+
+        var definition = descriptor.ServiceType.GetGenericTypeDefinition();
+        if (definition != typeof(Handlers.IRequestHandler<,>)
+            && definition != typeof(Handlers.IJobHandler<>)
+            && definition != typeof(Handlers.IMessageHandler<>)
+            && definition != typeof(Handlers.IStreamRequestHandler<,>))
+        {
+            return false;
+        }
+
+        return descriptor.ImplementationType is { } implementation && excluded.Contains(implementation.Assembly);
     }
 
     private static void ConfigureDbContextOptions<TContext>(IServiceCollection services)
