@@ -774,6 +774,45 @@ public abstract class RecurringJobScheduleOptionsTestsBase : IAsyncLifetime
     }
 
     [TimedFact]
+    public async Task AddOrUpdateRecurringJob_MaxRunsAndEndAtWithAnOffset_StoresThemWithEndAtInUtc()
+    {
+        var publisher = new RecurringJobPublisher<TestContext>(_fixture.CreateContext(), new FakeTimeProvider(Now), new FakeLockProvider());
+        var endAt = new DateTimeOffset(2026, 12, 31, 23, 0, 0, TimeSpan.FromHours(2));
+
+        await publisher.AddOrUpdateRecurringJob(new UnitRequest(), "bounded", "0 * * * *", new RecurringJobOptions { MaxRuns = 5, EndAt = endAt });
+
+        var stored = await ReadAsync("bounded");
+        stored.MaxRuns.ShouldBe(5);
+        stored.EndAt.ShouldBe(Utc(2026, 12, 31, 21, 0));
+        stored.NextExecution.ShouldBe(Utc(2026, 11, 30, 13, 0));
+    }
+
+    [TimedFact]
+    public async Task AddOrUpdateRecurringJob_EndAtExactlyOnTheNextOccurrence_KeepsThatOccurrence()
+    {
+        // The end is inclusive: an occurrence at the end instant still runs.
+        var publisher = new RecurringJobPublisher<TestContext>(_fixture.CreateContext(), new FakeTimeProvider(Now), new FakeLockProvider());
+
+        await publisher.AddOrUpdateRecurringJob(new UnitRequest(), "last", "0 * * * *", new RecurringJobOptions { EndAt = new DateTimeOffset(Utc(2026, 11, 30, 13, 0)) });
+
+        (await ReadAsync("last")).NextExecution.ShouldBe(Utc(2026, 11, 30, 13, 0));
+    }
+
+    [TimedFact]
+    public async Task AddOrUpdateRecurringJob_OnlyTheTimeZoneChanges_RecomputesThePendingOccurrenceInTheNewZone()
+    {
+        // Same cron, pending 09:00 UTC occurrence: a new zone is a new schedule, so 09:00 in Zagreb (08:00 UTC) is next.
+        await SeedAsync("morning", "0 9 * * *", Utc(2026, 12, 1, 9, 0), _ => { });
+        var publisher = new RecurringJobPublisher<TestContext>(_fixture.CreateContext(), new FakeTimeProvider(Now), new FakeLockProvider());
+
+        await publisher.AddOrUpdateRecurringJob(new UnitRequest(), "morning", "0 9 * * *", new RecurringJobOptions { TimeZone = Zagreb });
+
+        var stored = await ReadAsync("morning");
+        stored.TimeZoneId.ShouldBe(Zagreb.Id);
+        stored.NextExecution.ShouldBe(Utc(2026, 12, 1, 8, 0));
+    }
+
+    [TimedFact]
     public async Task AddOrUpdateRecurringJob_SameScheduleWhileAnOccurrenceIsDue_KeepsItDue()
     {
         // An app restarting just after a due time registers before the scheduler's first pass: the
