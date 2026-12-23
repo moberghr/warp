@@ -24,11 +24,11 @@ public interface IServerTask
     string Name { get; }
 
     /// <summary>
-    /// <c>true</c> (default) for a cluster-wide task, which one server at a time runs under a lease keyed by
+    /// <c>true</c> for a cluster-wide task, which one server at a time runs under a lease keyed by
     /// <see cref="Name"/>; <c>false</c> for a task every server runs for itself (e.g. heartbeat).
-    /// Read once, when the server starts.
+    /// Every task states it. Read once, when the server starts.
     /// </summary>
-    bool ClusterWide => true;
+    bool ClusterWide { get; }
 
     /// <summary>
     /// Auto-run interval. Returning <c>null</c> disables the auto-run loop for this task;

@@ -59,6 +59,8 @@ internal sealed class RecurringJobScheduler<TContext> : IServerTask
 
     public string Name => "RecurringJobScheduler";
 
+    public bool ClusterWide => true;
+
     public TimeSpan? DefaultInterval => _configuration.RecurringJobSchedulerInterval;
 
     public bool RerunImmediately => false;

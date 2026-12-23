@@ -68,6 +68,8 @@ internal sealed class SloEvaluator<TContext> : IServerTask
 
     public string Name => "EvaluateSlos";
 
+    public bool ClusterWide => true;
+
     public TimeSpan? DefaultInterval => _configuration.SloEvaluationInterval;
 
     public bool RerunImmediately => false;

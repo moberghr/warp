@@ -67,6 +67,8 @@ internal sealed class Orchestrator<TContext> : IServerTask, IScheduledRunAware, 
 
     public string Name => "Orchestration";
 
+    public bool ClusterWide => true;
+
     public TimeSpan? DefaultInterval => _configuration.OrchestrationInterval;
 
     public IEnumerable<ServerTaskSignal> Signals => [ServerTaskSignal.JobFinalized];

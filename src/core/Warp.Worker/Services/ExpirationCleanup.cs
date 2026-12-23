@@ -50,6 +50,8 @@ internal sealed class ExpirationCleanup<TContext> : IServerTask
 
     public string Name => "ExpirationCleanup";
 
+    public bool ClusterWide => true;
+
     public TimeSpan? DefaultInterval => _configuration.ExpirationCleanupInterval;
 
     public async Task<string?> ExecuteAsync(CancellationToken ct)

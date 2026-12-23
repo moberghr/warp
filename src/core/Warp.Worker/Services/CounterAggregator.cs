@@ -55,6 +55,8 @@ internal sealed class CounterAggregator<TContext> : IServerTask
 
     public string Name => "AggregateCounters";
 
+    public bool ClusterWide => true;
+
     public TimeSpan? DefaultInterval => _configuration.CounterAggregationInterval;
 
     // Re-run back-to-back while there is still a backlog. MaxBatchesPerTick caps how much ONE tick

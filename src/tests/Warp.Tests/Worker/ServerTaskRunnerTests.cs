@@ -206,6 +206,8 @@ public abstract class ServerTaskRunnerTestsBase : IAsyncLifetime
     {
         public string Name => inner.Name;
 
+        public bool ClusterWide => inner.ClusterWide;
+
         public TimeSpan? DefaultInterval => inner.DefaultInterval;
 
         public async Task<string?> ExecuteAsync(CancellationToken ct)
@@ -222,6 +224,8 @@ public abstract class ServerTaskRunnerTestsBase : IAsyncLifetime
     private sealed class StubTask : IServerTask
     {
         public string Name => "routing-stub";
+
+        public bool ClusterWide => true;
 
         public TimeSpan? DefaultInterval => TimeSpan.FromSeconds(1);
 

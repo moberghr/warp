@@ -203,6 +203,8 @@ public class ServerTaskHostTests
     {
         public string Name => "Noop";
 
+        public bool ClusterWide => true;
+
         public TimeSpan? DefaultInterval => TimeSpan.FromSeconds(1);
 
         // Manages its own transactions, so RunOnceAsync needs no database: the transaction path needs a

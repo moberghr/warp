@@ -86,6 +86,8 @@ internal sealed class StaleJobRecovery<TContext> : IServerTask
 
     public string Name => "StaleJobRecovery";
 
+    public bool ClusterWide => true;
+
     public TimeSpan? DefaultInterval => _configuration.StaleJobRecoveryInterval;
 
     public bool RerunImmediately => false;

@@ -43,6 +43,8 @@ internal sealed class ServerCleanup<TContext> : IServerTask
 
     public string Name => "ServerCleanup";
 
+    public bool ClusterWide => true;
+
     public TimeSpan? DefaultInterval => _configuration.ServerCleanupInterval;
 
     public bool RerunImmediately => false;

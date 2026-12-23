@@ -69,6 +69,8 @@ internal sealed class WebhookEndpointMonitor<TContext> : IServerTask
 
     public string Name => "WebhookEndpointMonitor";
 
+    public bool ClusterWide => true;
+
     public TimeSpan? DefaultInterval => _configuration.WebhookEndpointMonitorInterval;
 
     // Constant: the scheduler reads it once, at startup. A release batch is followed by the next one until a pass finds

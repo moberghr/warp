@@ -60,9 +60,6 @@ internal sealed class RunningJobMonitor
     private Task? _loop;
     private TimeSpan _sinceRenewal;
 
-    // Numbers registrations in order, under _gate: of two runs of one job, the later is the one with the larger number
-    // (a clock reading can tie).
-
     // Handlers running now: one per registration until the worker disposes it. Not the entries: the monitor stops
     // watching a job it has cancelled (it leaves _entries then), while its handler may still run (#560).
     private int _running;

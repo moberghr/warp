@@ -41,6 +41,8 @@ internal sealed class BacklogSampler<TContext> : IServerTask
 
     public string Name => "BacklogSampler";
 
+    public bool ClusterWide => true;
+
     public TimeSpan? DefaultInterval => _configuration.BacklogSampleInterval;
 
     public bool RerunImmediately => false;

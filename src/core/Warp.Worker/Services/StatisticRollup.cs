@@ -85,6 +85,8 @@ internal sealed class StatisticRollup<TContext> : IServerTask
 
     public string Name => "RollupStatistics";
 
+    public bool ClusterWide => true;
+
     public TimeSpan? DefaultInterval => _configuration.StatisticRollupInterval;
 
     // Re-run back-to-back while a backlog remains. The scheduler re-runs only when ExecuteAsync

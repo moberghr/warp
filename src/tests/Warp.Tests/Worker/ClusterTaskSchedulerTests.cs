@@ -691,6 +691,8 @@ public abstract class ClusterTaskSchedulerTestsBase : IAsyncLifetime
 
         public string Name => TaskName;
 
+        public bool ClusterWide => true;
+
         public TimeSpan? DefaultInterval => interval;
 
         public bool RerunImmediately => false;
@@ -722,6 +724,8 @@ public abstract class ClusterTaskSchedulerTestsBase : IAsyncLifetime
 
         public string Name => name;
 
+        public bool ClusterWide => true;
+
         public TimeSpan? DefaultInterval => TimeSpan.FromHours(1);
 
         public bool RerunImmediately => false;
@@ -746,6 +750,8 @@ public abstract class ClusterTaskSchedulerTestsBase : IAsyncLifetime
 
         public string Name => TaskName;
 
+        public bool ClusterWide => true;
+
         public TimeSpan? DefaultInterval => interval;
 
         public Task<string?> ExecuteAsync(CancellationToken ct)
@@ -761,6 +767,8 @@ public abstract class ClusterTaskSchedulerTestsBase : IAsyncLifetime
         public SemaphoreSlim Ran { get; } = new(0);
 
         public string Name => name;
+
+        public bool ClusterWide => true;
 
         public TimeSpan? DefaultInterval => TimeSpan.FromHours(1);
 
@@ -786,6 +794,8 @@ public abstract class ClusterTaskSchedulerTestsBase : IAsyncLifetime
 
         public string Name => TaskName;
 
+        public bool ClusterWide => true;
+
         public TimeSpan? DefaultInterval => interval;
 
         public IEnumerable<ServerTaskSignal> Signals => [ServerTaskSignal.JobFinalized];
@@ -809,6 +819,8 @@ public abstract class ClusterTaskSchedulerTestsBase : IAsyncLifetime
         public ConcurrentQueue<bool> Runs { get; } = new();
 
         public string Name => TaskName;
+
+        public bool ClusterWide => true;
 
         public TimeSpan? DefaultInterval => TimeSpan.FromHours(1);
 

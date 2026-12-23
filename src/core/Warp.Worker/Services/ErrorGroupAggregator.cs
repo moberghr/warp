@@ -67,6 +67,8 @@ internal sealed class ErrorGroupAggregator<TContext> : IServerTask
 
     public string Name => "AggregateErrorGroups";
 
+    public bool ClusterWide => true;
+
     public TimeSpan? DefaultInterval => _configuration.ErrorGroupingInterval;
 
     // With MaxBatchesPerTick bounding one tick, a backlog has to drain across consecutive ticks
