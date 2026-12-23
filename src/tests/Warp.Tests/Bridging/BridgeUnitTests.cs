@@ -43,6 +43,19 @@ public class BridgeMapperTests
         result.Failure.ShouldBe($"unknown type '{result.TypeName}'");
     }
 
+    // An astral character (two UTF-16 units) straddling the cut: keeping its high half alone would leave a lone
+    // surrogate, which is not valid text in a log line, an issue title or a database column.
+    [TimedFact]
+    public void TypeAttribute_UnknownTypeWithAnAstralCharacterAtTheCut_DropsTheWholeCharacter()
+    {
+        var name = new string('x', BridgeTypeAttributeMapper.MaxUnknownTypeNameLength - 1) + "\U0001F600" + "tail";
+
+        var result = Mapper.Map(Message("{}", ("Type", name)));
+
+        result.TypeName.ShouldBe(new string('x', BridgeTypeAttributeMapper.MaxUnknownTypeNameLength - 1));
+        result.TypeName!.Any(char.IsSurrogate).ShouldBeFalse();
+    }
+
     [TimedFact]
     public void TypeAttribute_BodyNotJson_IsUnmappedWithoutQuotingTheBody()
     {
