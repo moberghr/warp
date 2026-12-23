@@ -67,7 +67,7 @@ public sealed class ActivationKillScenario : IScenario
             new TrialRules(Control: false, RecoveryExpected: kill is not null, ExplainedOverlapAllowed: false),
             stuck,
             takeover,
-            landed,
+            Landing.Checked(landed),
             AfterStop: () => ActivatedOnceAsync(trial, jobs));
     }
 

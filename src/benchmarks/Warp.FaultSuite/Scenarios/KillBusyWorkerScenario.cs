@@ -62,6 +62,7 @@ public sealed class KillBusyWorkerScenario(bool dispatcher = true) : IScenario
             expected,
             new TrialRules(Control: false, RecoveryExpected: true, ExplainedOverlapAllowed: false),
             stuck,
-            recovered - faultAt);
+            recovered - faultAt,
+            Landing.ByConstruction("the target is killed only once two pinned attempts run on its pid and both jobs read Processing"));
     }
 }

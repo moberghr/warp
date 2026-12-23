@@ -101,7 +101,7 @@ public sealed class RecurringScenario(RecurringFault fault) : IScenario
             new TrialRules(Control: false, RecoveryExpected: dead is not null, ExplainedOverlapAllowed: false),
             stuck,
             takeover,
-            landed,
+            Landing.Checked(landed),
             AfterStop: () => CheckFiringsAsync(trial));
     }
 

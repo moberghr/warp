@@ -152,6 +152,14 @@ jobs:
           FRAMEWORK: ${{ matrix.framework }}
         run: dotnet build tests/Warp.Tests/Warp.Tests.csproj --no-restore --configuration Debug --framework "$FRAMEWORK"
 
+      # The fault suite (Warp.FaultSuite) is run only by fault.yml, weekly; Warp.Tests compiles its ledger and nothing
+      # else of it. Compiled here, analyzers included, so a change that breaks the suite fails on the PR rather than
+      # in the next weekly run. It targets net10.0 only: once per run, in the net11.0 NoDb row (the row every shape has).
+      - name: Build fault suite (compile only, NoDb, net10.0)
+        if: matrix.database == 'NoDb' && matrix.framework == 'net11.0'
+        working-directory: src
+        run: dotnet build benchmarks/Warp.FaultSuite/Warp.FaultSuite.csproj --no-restore --configuration Debug
+
       # The SQS/SNS bridge tests (Category=Sqs, also PostgreSql / SqlServer / Sqlite) start Floci from the first test that needs
       # it, inside that test's 10 s budget; pulling the image here keeps a cold pull out of it. Keep the tag in step with
       # SharedFlociContainer.DefaultImage.

@@ -22,10 +22,17 @@ namespace Warp.FaultSuite.Scenarios;
 /// COMMIT's. A completion that still does not commit while its reply is lost is reported as MISSED when the trial
 /// passes.
 /// </para>
+/// <para>
+/// Single-worker variant (<c>reply-lost-single</c>): each job's finalizing write is its own explicit transaction, an
+/// EF update of the job row (marked by its text, which no raw statement on the job table shares) and then a COMMIT
+/// in a round trip of its own on both providers. The relay lets the update's reply through and drops the COMMIT's:
+/// on SQL Server by counting one TDS reply, on PostgreSQL from the connection's next send containing "COMMIT". The
+/// worker's retry must then find the row no longer its run's and discard the attempt (the run id guard, #547).
+/// </para>
 /// </summary>
-public sealed class ReplyLostScenario : IScenario
+public sealed class ReplyLostScenario(bool dispatcher = true) : IScenario
 {
-    public string Name => "reply-lost";
+    public string Name => dispatcher ? "reply-lost" : "reply-lost-single";
 
     public IReadOnlySet<string> ExpectedViolations { get; } = new HashSet<string>();
 
@@ -33,7 +40,7 @@ public sealed class ReplyLostScenario : IScenario
 
     public async Task<ScenarioRun> RunAsync(Trial trial)
     {
-        var w1 = await trial.StartWorkerAsync("w1", 2, relayed: true);
+        var w1 = await trial.StartWorkerAsync("w1", 2, dispatcher, relayed: true);
         var pinned = await trial.PublishAsync<PinnedJob>(2, AttemptKinds.Pinned);
         await trial.WaitUntilAsync(
             "two pinned attempts running on w1",
@@ -42,8 +49,22 @@ public sealed class ReplyLostScenario : IScenario
                 && await trial.CountAsync(pinned, State.Processing) == 2);
 
         // On SQL Server the completion commits in a round trip of its own after the statement (the provider's own
-        // transaction): the statement's reply is let through, so the COMMIT is sent and its reply is the one lost.
-        trial.DropRepliesAfter(w1, CompletionMarker(trial), SuiteProvider.Of(trial.ConnectionString) == SuiteProviderKind.SqlServer ? 1 : 0);
+        // transaction, or the single worker's): the statement's reply is let through, so the COMMIT is sent and its
+        // reply is the one lost. The single worker's PostgreSQL COMMIT is a statement of its own too, found by its text.
+        var sqlServer = SuiteProvider.Of(trial.ConnectionString) == SuiteProviderKind.SqlServer;
+        if (dispatcher)
+        {
+            trial.DropRepliesAfter(w1, CompletionMarker(sqlServer), sqlServer ? 1 : 0);
+        }
+        else if (sqlServer)
+        {
+            trial.DropRepliesAfter(w1, FinalizingUpdateMarker(sqlServer), passTdsReplies: 1);
+        }
+        else
+        {
+            trial.DropRepliesAfter(w1, FinalizingUpdateMarker(sqlServer), dropFrom: "COMMIT");
+        }
+
         trial.Gate.Open();
         trial.Note("gate opened");
         try
@@ -75,6 +96,16 @@ public sealed class ReplyLostScenario : IScenario
         var stuck = await trial.QuiesceAsync(SuiteTimings.RecoveryBound + TimeSpan.FromSeconds(30));
         var (probe, health) = await trial.ProveHealthyAsync(w1);
         trial.Measure("completions discarded", trial.CountLogLines(w1, "Discarding the completion"));
+        if (!dispatcher)
+        {
+            trial.Measure("finalizing writes retried", trial.CountLogLines(w1, "The finalizing write of job", "hit a transient failure"));
+
+            // A retry the run id should discard ("completions discarded"). Seen on PostgreSQL instead: the retry re-sends
+            // the attempt's log rows, which committed with the lost COMMIT, fails on their key, and the failure arm's
+            // write fails the same way and escapes the worker loop. Reported, not failed: the job still ends once.
+            trial.Measure("worker loop errors", trial.CountLogLines(w1, "Worker fetch failed"));
+        }
+
         var expected = pinned
             .Select(x => landed && landedJobs.Contains(x)
                 ? new ExpectedJob(x, State.Completed, JobExposure.Faulted, ExactRequeues: 0, ExactAttempts: 1)
@@ -87,11 +118,14 @@ public sealed class ReplyLostScenario : IScenario
             new TrialRules(Control: false, RecoveryExpected: landedJobs.Count < pinned.Count, ExplainedOverlapAllowed: false),
             stuck,
             null,
-            landed,
+            Landing.Checked(landed),
             AfterStop: () => Task.FromResult(health));
     }
 
     // Text only the batched completion statement carries (the providers' CompleteJobsAsync).
-    private static string CompletionMarker(Trial trial) =>
-        SuiteProvider.Of(trial.ConnectionString) == SuiteProviderKind.PostgreSql ? "WITH done AS (" : "] INTO @done";
+    private static string CompletionMarker(bool sqlServer) => sqlServer ? "] INTO @done" : "WITH done AS (";
+
+    // EF's update of a tracked job row, which in single-worker mode only the finalizing write sends; the providers' raw
+    // statements on the job table alias it (UPDATE ... AS t, UPDATE t).
+    private static string FinalizingUpdateMarker(bool sqlServer) => sqlServer ? "UPDATE [warp].[job] SET" : "UPDATE warp.job SET";
 }

@@ -237,6 +237,79 @@ public abstract class WarpJobRunnerTestsBase : IntegrationTestBase
     }
 
     [TimedFact]
+    public async Task RunNextAsync_CancelledBeforeTheClaim_ThrowsAndLeavesTheJobUntouched()
+    {
+        var ct = Xunit.TestContext.Current.CancellationToken;
+        await using var server = await StartAsync();
+        var publisher = server.CreatePublisher();
+        var jobId = await publisher.Enqueue(new UnitRequest());
+        await publisher.SaveChangesAsync(ct);
+        await using var ctx = Fixture.CreateContext();
+        var logsBefore = await ctx.Set<JobLog>().AsNoTracking().CountAsync(x => x.JobId == jobId, ct);
+        using var cancel = new CancellationTokenSource();
+        await cancel.CancelAsync();
+
+        await Should.ThrowAsync<OperationCanceledException>(() => server.JobRunner.RunNextAsync<UnitRequest>(cancel.Token));
+
+        var job = await ctx.Set<Job>().AsNoTracking().SingleAsync(x => x.Id == jobId, ct);
+        job.CurrentState.ShouldBe(State.Enqueued);
+        job.CurrentWorkerId.ShouldBeNull();
+        job.RunId.ShouldBeNull();
+        job.LastKeepAlive.ShouldBeNull();
+        (await ctx.Set<JobLog>().AsNoTracking().CountAsync(x => x.JobId == jobId, ct)).ShouldBe(logsBefore);
+    }
+
+    [TimedFact]
+    public async Task RunNextAsync_HandlerPublishesAJobOfItsOwnType_RunsOnlyTheOneItPicked()
+    {
+        var ct = Xunit.TestContext.Current.CancellationToken;
+        await using var server = await StartAsync();
+        var publisher = server.CreatePublisher();
+        var jobId = await publisher.Enqueue(new PublishOneOfItsOwnTypeRequest());
+        await publisher.SaveChangesAsync(ct);
+
+        var outcome = await server.JobRunner.RunNextAsync<PublishOneOfItsOwnTypeRequest>(ct);
+
+        outcome.ShouldBe(new(jobId, State.Completed));
+        await using var ctx = Fixture.CreateContext();
+        var published = await ctx.Set<Job>().AsNoTracking().Where(x => x.Id != jobId).SingleAsync(ct);
+        published.Type.ShouldBe(typeof(PublishOneOfItsOwnTypeRequest).AssemblyQualifiedName);
+        published.CurrentState.ShouldBe(State.Enqueued);
+    }
+
+    [TimedFact]
+    public async Task RunNextAsync_OlderMessageRowOfTheType_RunsTheJobRow()
+    {
+        var ct = Xunit.TestContext.Current.CancellationToken;
+        await using var server = await StartAsync();
+        var messageId = Guid.NewGuid();
+        await using (var seed = Fixture.CreateContext())
+        {
+            seed.Set<Job>().Add(new Job
+            {
+                Id = messageId,
+                Kind = JobKind.Message,
+                CurrentState = State.Enqueued,
+                Type = typeof(UnitRequest).AssemblyQualifiedName,
+                Message = "{}",
+                CreateTime = DateTime.UtcNow.AddMinutes(-1),
+                ScheduleTime = DateTime.UtcNow.AddMinutes(-1),
+                Queue = "default",
+            });
+            await seed.SaveChangesAsync(ct);
+        }
+
+        var publisher = server.CreatePublisher();
+        var jobId = await publisher.Enqueue(new UnitRequest());
+        await publisher.SaveChangesAsync(ct);
+
+        var outcome = await server.JobRunner.RunNextAsync<UnitRequest>(ct);
+
+        outcome.ShouldBe(new(jobId, State.Completed));
+        (await StateOf(messageId)).ShouldBe(State.Enqueued);
+    }
+
+    [TimedFact]
     public async Task RunNextAsync_OverlappingCalls_TheSecondStartsOnlyOnceTheFirstHasWrittenItsJob()
     {
         var ct = Xunit.TestContext.Current.CancellationToken;

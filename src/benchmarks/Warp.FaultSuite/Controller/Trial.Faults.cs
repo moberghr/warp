@@ -267,7 +267,7 @@ public sealed partial class Trial
                 return (worker, killedAt, rows);
             }
 
-            await Task.Delay(ProbeInterval);
+            await Task.Delay(ProbeInterval, Stopping);
         }
 
         Note($"{task}: no open transaction writing {what} under a live lease holder in {looks} looks over {deadline.TotalSeconds:F0} s ({seen} looks saw rows written)");

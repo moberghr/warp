@@ -131,12 +131,24 @@ public abstract class RunningJobCountIntegrationTestsBase : IntegrationTestBase
     public async Task RunHeartbeatOnce_TwoPassesRaceToInsertTheGauge_BothSucceedAndOneRowIsWritten()
     {
         var pin = new GaugeWritePin(arrivals: 2);
-        await using var server = await StartAsync(new BarrierSignal(), services => services.AddServerContextInterceptor(pin));
+        var logs = new Warp.Tests.Observability.CapturingLoggerProvider();
+        await using var server = await StartAsync(new BarrierSignal(), services =>
+        {
+            services.AddServerContextInterceptor(pin);
+            services.AddSingleton<Microsoft.Extensions.Logging.ILoggerProvider>(logs);
+        });
 
         await Task.WhenAll(server.RunHeartbeatOnceAsync(Ct), server.RunHeartbeatOnceAsync(Ct));
 
         pin.Arrived.ShouldBe(2);
         (await CountGaugesAsync()).ShouldBe(1);
+
+        // The lost insert is not an error: the update-else-insert takes it in, so the beat's catch-all never sees it.
+        logs.Logs
+            .Where(x => x.Category.Contains("Heartbeat", StringComparison.Ordinal))
+            .Where(x => x.Level >= Microsoft.Extensions.Logging.LogLevel.Warning)
+            .Select(x => x.Message)
+            .ShouldBeEmpty();
         var status = await new DashboardStatsService<TestContext>(server.CreateContext(), TimeProvider.System).GetWarpStatus();
         status.RunningJobs.ShouldBe(0);
     }

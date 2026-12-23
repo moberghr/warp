@@ -62,7 +62,9 @@ public enum OutcomeReason
 
     /// <summary>
     /// Crash recovery found the job's worker gone again after it had already requeued the job
-    /// <c>MaxJobRecoveries</c> times; the job ends failed. Not set via <c>JobOutcome</c>.
+    /// <c>MaxJobRecoveries</c> times; the job ends failed. Crash recovery writes it directly; it is set on a
+    /// <c>JobOutcome</c> only for a recovered Skip-mode <c>[Mutex]</c>/<c>[Semaphore]</c> attempt whose key was still
+    /// held when its wait after recovery ran out.
     /// </summary>
     RecoveryLimitReached = 14,
 }

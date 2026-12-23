@@ -88,7 +88,8 @@ public sealed class PrefetchShareScenario(int prefetch) : IScenario
             expected,
             new TrialRules(Control: false, RecoveryExpected: false, ExplainedOverlapAllowed: false),
             stuck,
-            null);
+            null,
+            Landing.ByConstruction("no fault: a measurement of how two processes share load"));
     }
 
     // How much of [from, to] the given process had a worker with no handler running.

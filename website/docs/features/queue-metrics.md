@@ -229,7 +229,7 @@ _jobContext.Outcome = new JobOutcome
 
 It is an enum rather than a string on purpose. A free-form reason would let one caller mint a `Statistic` row per tenant, per key, or per URL; the bounded set is what keeps this family a fixed number of keys regardless of traffic.
 
-`Manual`, `Recovery` and `RecoveryLimitReached` are not stamped on a `JobOutcome` — no pipeline runs for them. The dashboard requeue paths and crash recovery write their keys directly, using the same tokens so the breakdown reads uniformly.
+`Manual` and `Recovery` are not stamped on a `JobOutcome` — no pipeline runs for them. The dashboard requeue paths and crash recovery write their keys directly, using the same tokens so the breakdown reads uniformly. `RecoveryLimitReached` is written directly by crash recovery too, and is also set on a `JobOutcome` by the concurrency behaviour when a recovered Skip-mode `[Mutex]` or `[Semaphore]` job still finds its key held at the end of its wait after recovery ([After crash recovery](./mutex.md#after-crash-recovery)).
 
 ### An unmapped reason degrades, it does not throw
 

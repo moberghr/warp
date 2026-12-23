@@ -75,6 +75,6 @@ public sealed class RollingStopScenario : IScenario
             new TrialRules(Control: false, RecoveryExpected: false, ExplainedOverlapAllowed: false, HandBacksAllowed: true),
             stuck,
             null,
-            unclean == 0 && idle == 0);
+            Landing.Checked(unclean == 0 && idle == 0));
     }
 }

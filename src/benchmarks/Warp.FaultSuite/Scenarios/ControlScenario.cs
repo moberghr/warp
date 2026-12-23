@@ -40,6 +40,6 @@ public sealed class ControlScenario : IScenario
             .Select(x => new ExpectedJob(x.Id, State.Completed, JobExposure.Untouched))
             .ToList();
 
-        return new ScenarioRun(expected, new TrialRules(Control: true, RecoveryExpected: false, ExplainedOverlapAllowed: false), stuck, null);
+        return new ScenarioRun(expected, new TrialRules(Control: true, RecoveryExpected: false, ExplainedOverlapAllowed: false), stuck, null, Landing.ByConstruction("no fault: the trial every other one is measured against"));
     }
 }

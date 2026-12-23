@@ -2,8 +2,8 @@ namespace Warp.FaultSuite.Ledger;
 
 /// <summary>
 /// The job log event types and outcome stat keys the ledger reads, spelled as Warp writes them. Warp's own
-/// constants are internal; a rename there fails the staged-ledger tests in Warp.Tests, which stage rows through
-/// these names and run Warp's recovery against them.
+/// constants are internal, so these are copies; <c>LedgerNamesTests</c> in Warp.Tests (which sees Warp's internals)
+/// asserts each copy equals Warp's constant, so a rename on either side fails there.
 /// </summary>
 public static class LedgerStatKeys
 {
@@ -17,6 +17,10 @@ public static class LedgerStatKeys
 
 public static class LedgerEventTypes
 {
+    // A handler's own log line and progress report: rows the reader leaves out.
+    public const string Log = "Log";
+    public const string Progress = "Progress";
+
     public const string Processing = "Processing";
     public const string Enqueued = "Enqueued";
     public const string Scheduled = "Scheduled";

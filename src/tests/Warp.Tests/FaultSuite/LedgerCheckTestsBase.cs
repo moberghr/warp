@@ -10,7 +10,8 @@ using Warp.Tests.Helpers;
 namespace Warp.Tests.FaultSuite;
 
 // The fault suite's ledger checker, against ledgers staged by hand. One good ledger passes; each test then
-// breaks exactly one thing and asserts the checker names the invariant it breaks. The good ledger holds one job
+// breaks exactly one thing and asserts the exact violations it yields (invariant, job and detail), one test per
+// branch of the checker at least. The good ledger holds one job
 // the fault could not reach (claimed once, run once) and one it could (run on a process that died, requeued by
 // recovery, run again elsewhere), with the outcome stats each implies.
 [GenerateDatabaseTests]
@@ -49,23 +50,25 @@ public abstract class LedgerCheckTestsBase : IAsyncLifetime
     public async Task CheckAsync_AcceptedJobWithNoRow_FailsL1()
     {
         await StageAsync(GoodStage());
-        var input = GoodInput() with { Jobs = [.. GoodInput().Jobs, new ExpectedJob(Guid.NewGuid(), State.Completed, JobExposure.Untouched)] };
+        var missing = Guid.NewGuid();
+        var input = GoodInput() with { Jobs = [.. GoodInput().Jobs, new ExpectedJob(missing, State.Completed, JobExposure.Untouched)] };
 
         var result = await LedgerCheck.CheckAsync(_fixture.CreateContext(), input);
 
-        Codes(result).ShouldContain("L1");
+        ShouldBeExactly(result, new LedgerViolation("L1", missing, "0 job rows, expected exactly one"));
     }
 
     [TimedFact]
     public async Task CheckAsync_JobRowNobodyAccepted_FailsL1()
     {
         var stage = GoodStage();
-        stage.Jobs.Add(Job(Guid.NewGuid(), State.Completed));
+        var phantom = Guid.NewGuid();
+        stage.Jobs.Add(Job(phantom, State.Completed));
         await StageAsync(stage);
 
         var result = await LedgerCheck.CheckAsync(_fixture.CreateContext(), GoodInput());
 
-        Codes(result).ShouldBe(["L1"]);
+        ShouldBeExactly(result, new LedgerViolation("L1", phantom, "a job row exists that no committed enqueue produced"));
     }
 
     [TimedFact]
@@ -82,7 +85,7 @@ public abstract class LedgerCheckTestsBase : IAsyncLifetime
 
         var result = await LedgerCheck.CheckAsync(_fixture.CreateContext(), GoodInput());
 
-        Codes(result).ShouldBe(["L2"]);
+        ShouldBeExactly(result, new LedgerViolation("L2", _untouched, "ended Deleted, expected Completed"));
     }
 
     [TimedFact]
@@ -94,19 +97,33 @@ public abstract class LedgerCheckTestsBase : IAsyncLifetime
 
         var result = await LedgerCheck.CheckAsync(_fixture.CreateContext(), GoodInput());
 
-        Codes(result).ShouldBe(["L3"]);
+        ShouldBeExactly(result, new LedgerViolation("L3", _untouched, "2 terminal log rows, expected exactly one"));
+    }
+
+    [TimedFact]
+    public async Task CheckAsync_TerminalLogRowNamingAnotherState_FailsL3()
+    {
+        var stage = GoodStage();
+        stage.Logs.RemoveAll(x => x.JobId == _untouched && string.Equals(x.EventType, LedgerEventTypes.Completed, StringComparison.Ordinal));
+        stage.Logs.Add(Log(_untouched, LedgerEventTypes.Failed, 2, Guid.NewGuid()));
+        await StageAsync(stage);
+
+        var result = await LedgerCheck.CheckAsync(_fixture.CreateContext(), GoodInput());
+
+        ShouldBeExactly(result, new LedgerViolation("L3", _untouched, "terminal log row says Failed, the row says Completed"));
     }
 
     [TimedFact]
     public async Task CheckAsync_RunIdLeftOnTheRow_FailsL4()
     {
         var stage = GoodStage();
-        stage.Jobs[0].RunId = Guid.NewGuid();
+        var runId = Guid.NewGuid();
+        stage.Jobs[0].RunId = runId;
         await StageAsync(stage);
 
         var result = await LedgerCheck.CheckAsync(_fixture.CreateContext(), GoodInput());
 
-        Codes(result).ShouldBe(["L4"]);
+        ShouldBeExactly(result, new LedgerViolation("L4", _untouched, $"row not clean: run id {runId}, worker -, keep-alive -, cancellation None"));
     }
 
     [TimedFact]
@@ -117,33 +134,60 @@ public abstract class LedgerCheckTestsBase : IAsyncLifetime
 
         var result = await LedgerCheck.CheckAsync(_fixture.CreateContext(), input);
 
-        Codes(result).ShouldBe(["L5"]);
+        ShouldBeExactly(result, new LedgerViolation("L5", _faulted, "3 handler attempts but only 2 claims that could run the handler"));
     }
 
     [TimedFact]
     public async Task CheckAsync_AttemptUnfinishedOnAProcessThatLived_FailsL6()
     {
+        // The faulted job's first attempt never finished, on a process that never died (a recovery row explains the
+        // overlap with the second, which this trial allows): only the unfinished attempt is wrong.
         await StageAsync(GoodStage());
-        var attempts = GoodInput().Attempts
-            .Where(x => x.JobId != _untouched)
-            .Append(Attempt(_untouched, LivePid, 1, null))
-            .ToList();
-        var input = GoodInput() with { Attempts = attempts };
+        var lost = Attempt(_faulted, OtherPid, 1, null);
+        var input = GoodInput() with
+        {
+            Attempts = [Attempt(_untouched, LivePid, 1, 2), lost, Attempt(_faulted, LivePid, 23, 24)],
+            Rules = GoodInput().Rules with { ExplainedOverlapAllowed = true },
+        };
 
         var result = await LedgerCheck.CheckAsync(_fixture.CreateContext(), input);
 
-        Codes(result).ShouldBe(["L6"]);
+        ShouldBeExactly(result, new LedgerViolation("L6", _faulted, $"attempt {lost.AttemptId} on pid {OtherPid} never finished, and that process did not die"));
+    }
+
+    [TimedFact]
+    public async Task CheckAsync_CompletedJobWithNoFinishedAttempt_FailsL6()
+    {
+        // Both attempts of the faulted job died with their processes, yet the job reads Completed.
+        await StageAsync(GoodStage());
+        var input = GoodInput() with
+        {
+            Attempts = [Attempt(_untouched, LivePid, 1, 2), Attempt(_faulted, DeadPid, 1, null), Attempt(_faulted, OtherPid, 23, null)],
+            Deaths = [new ProcessDeath(DeadPid, T0.AddSeconds(5)), new ProcessDeath(OtherPid, T0.AddSeconds(25))],
+        };
+
+        var result = await LedgerCheck.CheckAsync(_fixture.CreateContext(), input);
+
+        ShouldBeExactly(result, new LedgerViolation("L6", _faulted, "completed, but no handler attempt finished"));
     }
 
     [TimedFact]
     public async Task CheckAsync_SecondAttemptStartedBeforeTheFirstProcessDied_FailsL7()
     {
         await StageAsync(GoodStage());
-        var input = GoodInput() with { Deaths = [new ProcessDeath(DeadPid, T0.AddSeconds(25))] };
+        var first = Attempt(_faulted, DeadPid, 1, null);
+        var second = Attempt(_faulted, LivePid, 23, 24);
+        var input = GoodInput() with
+        {
+            Attempts = [Attempt(_untouched, LivePid, 1, 2), first, second],
+            Deaths = [new ProcessDeath(DeadPid, T0.AddSeconds(25))],
+        };
 
         var result = await LedgerCheck.CheckAsync(_fixture.CreateContext(), input);
 
-        Codes(result).ShouldBe(["L7"]);
+        ShouldBeExactly(
+            result,
+            new LedgerViolation("L7", _faulted, $"attempt {second.AttemptId} (pid {LivePid}) started while attempt {first.AttemptId} (pid {DeadPid}) still ran; a recovery row explains it, but this trial allows no overlap"));
     }
 
     [TimedFact]
@@ -155,7 +199,7 @@ public abstract class LedgerCheckTestsBase : IAsyncLifetime
 
         var result = await LedgerCheck.CheckAsync(_fixture.CreateContext(), GoodInput());
 
-        Codes(result).ShouldBe(["L8"]);
+        ShouldBeExactly(result, new LedgerViolation("L8", _faulted, "3 Processing log rows but only 2 claims"));
     }
 
     [TimedFact]
@@ -169,7 +213,31 @@ public abstract class LedgerCheckTestsBase : IAsyncLifetime
 
         var result = await LedgerCheck.CheckAsync(_fixture.CreateContext(), GoodInput());
 
-        Codes(result).ShouldBe(["L9"]);
+        ShouldBeExactly(result, new LedgerViolation("L9", _untouched, "1 recovery requeues on a job the fault could not reach"));
+    }
+
+    [TimedFact]
+    public async Task CheckAsync_HandBackInATrialThatDoesNotAllowThem_FailsL9()
+    {
+        var stage = GoodStage();
+        stage.Logs.Add(Log(_untouched, LedgerEventTypes.Enqueued, 0, Guid.NewGuid()));
+        await StageAsync(stage);
+
+        var result = await LedgerCheck.CheckAsync(_fixture.CreateContext(), GoodInput());
+
+        ShouldBeExactly(result, new LedgerViolation("L9", _untouched, "1 hand-backs on a job the fault could not reach"));
+    }
+
+    [TimedFact]
+    public async Task CheckAsync_CancellationRowOnAJobNobodyCancelled_FailsL9()
+    {
+        var stage = GoodStage();
+        stage.Logs.Add(Log(_untouched, LedgerEventTypes.Cancelled, 2, Guid.NewGuid()));
+        await StageAsync(stage);
+
+        var result = await LedgerCheck.CheckAsync(_fixture.CreateContext(), GoodInput());
+
+        ShouldBeExactly(result, new LedgerViolation("L9", _untouched, "1 cancellation log rows, but nothing cancelled it"));
     }
 
     [TimedFact]
@@ -183,7 +251,28 @@ public abstract class LedgerCheckTestsBase : IAsyncLifetime
 
         var result = await LedgerCheck.CheckAsync(_fixture.CreateContext(), input);
 
-        Codes(result).ShouldBe(["L10"]);
+        ShouldBeExactly(result, new LedgerViolation("L10", _faulted, "1 recovery requeues, expected exactly 2"));
+    }
+
+    [TimedFact]
+    public async Task CheckAsync_UntouchedJobThatNeverRan_FailsL10()
+    {
+        // The job the fault could not reach ended Failed, as expected, but no handler attempt of it was recorded.
+        var stage = GoodStage();
+        stage.Jobs[0].CurrentState = State.Failed;
+        stage.Logs.RemoveAll(x => x.JobId == _untouched && string.Equals(x.EventType, LedgerEventTypes.Completed, StringComparison.Ordinal));
+        stage.Logs.Add(Log(_untouched, LedgerEventTypes.Failed, 2, Guid.NewGuid()));
+        stage.Statistics.RemoveAll(x => string.Equals(x.Key, LedgerStatKeys.Succeeded, StringComparison.Ordinal));
+        await StageAsync(stage);
+        var input = GoodInput() with
+        {
+            Jobs = [.. GoodInput().Jobs.Select(x => x.Id == _untouched ? x with { ExpectedState = State.Failed } : x)],
+            Attempts = [.. GoodInput().Attempts.Where(x => x.JobId != _untouched)],
+        };
+
+        var result = await LedgerCheck.CheckAsync(_fixture.CreateContext(), input);
+
+        ShouldBeExactly(result, new LedgerViolation("L10", _untouched, "the fault could not reach it, yet it has 0 attempts and 1 Processing rows (expected 1 and at most 1)"));
     }
 
     [TimedFact]
@@ -197,7 +286,11 @@ public abstract class LedgerCheckTestsBase : IAsyncLifetime
         var result = await LedgerCheck.CheckAsync(_fixture.CreateContext(), input);
 
         // A hand-back comes before the handler, so it allows no second run (L5); the exposure rules object too.
-        Codes(result).ShouldBe(["L5", "L10", "L9"], ignoreOrder: true);
+        ShouldBeExactly(
+            result,
+            new LedgerViolation("L5", _untouched, "2 handler attempts but only 1 claims that could run the handler"),
+            new LedgerViolation("L9", _untouched, "1 hand-backs on a job the fault could not reach"),
+            new LedgerViolation("L10", _untouched, "the fault could not reach it, yet it has 2 attempts and 1 Processing rows (expected 1 and at most 1)"));
     }
 
     [TimedFact]
@@ -236,7 +329,7 @@ public abstract class LedgerCheckTestsBase : IAsyncLifetime
 
         var result = await LedgerCheck.CheckAsync(_fixture.CreateContext(), GoodInput());
 
-        Codes(result).ShouldBe(["L13"]);
+        ShouldBeExactly(result, new LedgerViolation("L13", null, $"{LedgerStatKeys.Requeued} = 2, but 1 recovery requeue rows"));
     }
 
     [TimedFact]
@@ -252,7 +345,7 @@ public abstract class LedgerCheckTestsBase : IAsyncLifetime
 
         var result = await LedgerCheck.CheckAsync(_fixture.CreateContext(), input);
 
-        Codes(result).ShouldContain("L5");
+        ShouldBeExactly(result, new LedgerViolation("L5", _faulted, "3 handler attempts but only 2 claims that could run the handler"));
     }
 
     [TimedFact]
@@ -284,7 +377,7 @@ public abstract class LedgerCheckTestsBase : IAsyncLifetime
 
         var result = await LedgerCheck.CheckAsync(_fixture.CreateContext(), input);
 
-        Codes(result).ShouldBe(["L10"]);
+        ShouldBeExactly(result, new LedgerViolation("L10", _faulted, "2 handler attempts, expected exactly 1"));
     }
 
     [TimedFact]
@@ -347,16 +440,20 @@ public abstract class LedgerCheckTestsBase : IAsyncLifetime
 
         // The second attempt started at second 21, before the recovery row at 22: that row cannot have made its
         // claim possible, so it explains nothing.
-        var attempts = GoodInput().Attempts
-            .Where(x => x.JobId != _faulted)
-            .Append(Attempt(_faulted, DeadPid, 1, 30))
-            .Append(Attempt(_faulted, LivePid, 21, 24))
-            .ToList();
-        var input = GoodInput() with { Attempts = attempts, Deaths = [], Rules = GoodInput().Rules with { ExplainedOverlapAllowed = true } };
+        var first = Attempt(_faulted, DeadPid, 1, 30);
+        var later = Attempt(_faulted, LivePid, 21, 24);
+        var input = GoodInput() with
+        {
+            Attempts = [Attempt(_untouched, LivePid, 1, 2), first, later],
+            Deaths = [],
+            Rules = GoodInput().Rules with { ExplainedOverlapAllowed = true },
+        };
 
         var result = await LedgerCheck.CheckAsync(_fixture.CreateContext(), input);
 
-        Codes(result).ShouldBe(["L7"]);
+        ShouldBeExactly(
+            result,
+            new LedgerViolation("L7", _faulted, $"attempt {later.AttemptId} (pid {LivePid}) started while attempt {first.AttemptId} (pid {DeadPid}) still ran; no recovery row explains it"));
     }
 
     [TimedFact]
@@ -368,7 +465,19 @@ public abstract class LedgerCheckTestsBase : IAsyncLifetime
 
         var result = await LedgerCheck.CheckAsync(_fixture.CreateContext(), GoodInput());
 
-        Codes(result).ShouldBe(["L13"]);
+        ShouldBeExactly(result, new LedgerViolation("L13", null, $"{LedgerStatKeys.Requeued} = 2, but 1 recovery requeue rows"));
+    }
+
+    [TimedFact]
+    public async Task CheckAsync_RecoveryReasonStatDisagreesWithTheRecoveryRows_FailsL13()
+    {
+        var stage = GoodStage();
+        stage.Counters.Add(new Counter { Key = LedgerStatKeys.RequeuedRecovery, Value = 1 });
+        await StageAsync(stage);
+
+        var result = await LedgerCheck.CheckAsync(_fixture.CreateContext(), GoodInput());
+
+        ShouldBeExactly(result, new LedgerViolation("L13", null, $"{LedgerStatKeys.RequeuedRecovery} = 2, but 1 recovery requeue rows"));
     }
 
     [TimedFact]
@@ -380,7 +489,19 @@ public abstract class LedgerCheckTestsBase : IAsyncLifetime
 
         var result = await LedgerCheck.CheckAsync(_fixture.CreateContext(), GoodInput());
 
-        Codes(result).ShouldBe(["L14"]);
+        ShouldBeExactly(result, new LedgerViolation("L14", null, $"{LedgerStatKeys.Succeeded} = 3, more than the 2 completed jobs"));
+    }
+
+    [TimedFact]
+    public async Task CheckAsync_MoreFailuresCountedThanFailedJobs_FailsL14()
+    {
+        var stage = GoodStage();
+        stage.Counters.Add(new Counter { Key = LedgerStatKeys.Failed, Value = 1 });
+        await StageAsync(stage);
+
+        var result = await LedgerCheck.CheckAsync(_fixture.CreateContext(), GoodInput());
+
+        ShouldBeExactly(result, new LedgerViolation("L14", null, $"{LedgerStatKeys.Failed} = 1, more than the 0 failed jobs"));
     }
 
     [TimedFact]
@@ -391,26 +512,48 @@ public abstract class LedgerCheckTestsBase : IAsyncLifetime
 
         var result = await LedgerCheck.CheckAsync(_fixture.CreateContext(), input);
 
-        Codes(result).ShouldContain("L15");
+        // A control trial expects no recovery, so the requeue on the faulted job is one the fault could not reach (L9).
+        ShouldBeExactly(
+            result,
+            new LedgerViolation("L9", _faulted, "1 recovery requeues on a job the fault could not reach"),
+            new LedgerViolation("L15", null, "a control trial must expose no job to a fault"),
+            new LedgerViolation("L15", null, "1 Requeued, Failed or Deleted log rows in the control trial"));
+    }
+
+    [TimedFact]
+    public async Task CheckAsync_ControlTrialExposingAJob_FailsL15()
+    {
+        await StageAsync(ControlStage());
+        var input = ControlInput() with { Jobs = [new ExpectedJob(_untouched, State.Completed, JobExposure.Faulted)] };
+
+        var result = await LedgerCheck.CheckAsync(_fixture.CreateContext(), input);
+
+        ShouldBeExactly(result, new LedgerViolation("L15", null, "a control trial must expose no job to a fault"));
+    }
+
+    [TimedFact]
+    public async Task CheckAsync_ControlTrialWithARequeueRow_FailsL15()
+    {
+        // A worker's requeue row (a retry's, not recovery's): nothing else objects to it, the control trial does.
+        var stage = ControlStage();
+        stage.Logs.Add(Log(_untouched, LedgerEventTypes.Requeued, 2, Guid.NewGuid()));
+        await StageAsync(stage);
+
+        var result = await LedgerCheck.CheckAsync(_fixture.CreateContext(), ControlInput());
+
+        ShouldBeExactly(result, new LedgerViolation("L15", null, "1 Requeued, Failed or Deleted log rows in the control trial"));
     }
 
     [TimedFact]
     public async Task CheckAsync_ControlTrialCountingTooFew_FailsL15()
     {
-        var stage = new Stage();
-        stage.Jobs.Add(Job(_untouched, State.Completed));
-        stage.Logs.Add(Log(_untouched, LedgerEventTypes.Processing, 1, Guid.NewGuid()));
-        stage.Logs.Add(Log(_untouched, LedgerEventTypes.Completed, 2, Guid.NewGuid()));
+        var stage = ControlStage();
+        stage.Counters.Clear();
         await StageAsync(stage);
-        var input = new LedgerInput(
-            [new ExpectedJob(_untouched, State.Completed, JobExposure.Untouched)],
-            [Attempt(_untouched, LivePid, 1, 2)],
-            [],
-            new TrialRules(Control: true, RecoveryExpected: false, ExplainedOverlapAllowed: false));
 
-        var result = await LedgerCheck.CheckAsync(_fixture.CreateContext(), input);
+        var result = await LedgerCheck.CheckAsync(_fixture.CreateContext(), ControlInput());
 
-        Codes(result).ShouldBe(["L15"]);
+        ShouldBeExactly(result, new LedgerViolation("L15", null, $"{LedgerStatKeys.Succeeded} = 0, expected 1 in the control trial"));
     }
 
     // Warp's own recovery writes the rows the checker reads (event type, no worker id, the stat keys), so a rename
@@ -441,8 +584,9 @@ public abstract class LedgerCheckTestsBase : IAsyncLifetime
         result.Numbers.RecoveryRequeues.ShouldBe(1);
     }
 
-    private static string[] Codes(LedgerResult result) =>
-        [.. result.Violations.Select(x => x.Invariant).Distinct(StringComparer.Ordinal)];
+    // The whole list, in any order: a test that names one violation fails when the checker reports another beside it.
+    private static void ShouldBeExactly(LedgerResult result, params LedgerViolation[] expected) =>
+        result.Violations.ShouldBe(expected, ignoreOrder: true);
 
     private static Job Job(Guid id, State state) =>
         new()
@@ -491,6 +635,25 @@ public abstract class LedgerCheckTestsBase : IAsyncLifetime
 
         return stage;
     }
+
+    // A perfect control trial: one job, claimed once, run once, counted once.
+    private Stage ControlStage()
+    {
+        var stage = new Stage();
+        stage.Jobs.Add(Job(_untouched, State.Completed));
+        stage.Logs.Add(Log(_untouched, LedgerEventTypes.Processing, 1, Guid.NewGuid()));
+        stage.Logs.Add(Log(_untouched, LedgerEventTypes.Completed, 2, Guid.NewGuid()));
+        stage.Counters.Add(new Counter { Key = LedgerStatKeys.Succeeded, Value = 1 });
+
+        return stage;
+    }
+
+    private LedgerInput ControlInput() =>
+        new(
+            [new ExpectedJob(_untouched, State.Completed, JobExposure.Untouched)],
+            [Attempt(_untouched, LivePid, 1, 2)],
+            [],
+            new TrialRules(Control: true, RecoveryExpected: false, ExplainedOverlapAllowed: false));
 
     // The recovered claim of the faulted job meets a Wait-mode rate limit: its worker reschedules it before the handler
     // (a Processing and a Scheduled row, one more requeue counted), and a later claim runs it.

@@ -108,6 +108,6 @@ public sealed class PrefetchStopScenario(int prefetch) : IScenario
             new TrialRules(Control: false, RecoveryExpected: true, ExplainedOverlapAllowed: false, HandBacksAllowed: true),
             stuck,
             null,
-            full && clean);
+            Landing.Checked(full && clean));
     }
 }
