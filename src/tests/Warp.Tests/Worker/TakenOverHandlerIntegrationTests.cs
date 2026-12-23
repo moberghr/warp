@@ -302,6 +302,7 @@ public abstract class TakenOverHandlerIntegrationTestsBase : IntegrationTestBase
     public async Task Renewal_JobTakenOverWhileItsHandlerScopeIsDisposed_EndsWithoutAWrite(bool useDispatcher, bool cleanupThrows)
     {
         // Arrange
+        using var spans = new ActivityListenerHarness();
         var signal = new ScopeCleanupSignal();
         var recorder = new StatementRecorder();
         var mark = -1;
@@ -349,6 +350,12 @@ public abstract class TakenOverHandlerIntegrationTestsBase : IntegrationTestBase
         statements.Take(at).ShouldContain(x => Names(x, takenOver), "no renewal of the job was recognised");
         statements.Skip(at).Where(x => Names(x, takenOver) && !IsMonitorLogSave(x)).Select(x => x.Sql).ShouldBeEmpty();
         await AssertRowAndLogAsync(takenOver, secondRun);
+
+        // Ended as taken over on its span too, whether the cleanup returned or threw: not succeeded, not failed.
+        var id = takenOver.ToString();
+        bool OfJob(Activity x) => string.Equals(x.GetTagItem(WarpTelemetryAttributes.MessagingMessageId)?.ToString(), id, StringComparison.Ordinal);
+        var ended = await spans.WaitForAsync("process default", x => x.Any(OfJob), Ct);
+        ended.Where(OfJob).ShouldHaveSingleItem().GetTagItem(WarpTelemetryAttributes.WarpJobStatus).ShouldBe("taken-over");
     }
 
     // A taken-over attempt leaves through the first catch with its handler scope still alive, so the outer finally
