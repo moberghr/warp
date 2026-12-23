@@ -461,7 +461,10 @@ internal sealed class WarpWorkerService<TContext> : IWarpWorkerService
         // Both carry the job's parent, so the Orchestrator checks that one parent and not every parent
         // in flight, and the job itself once it is at rest, since a continuation may wait on it (rule
         // 6.11). Both ids are on the claimed row: no query, no extra statement.
-        Guid? settled = job.CurrentState is State.Completed or State.Failed or State.Deleted ? job.Id : null;
+        // A refused retry names the job whatever its in-memory ending: the retry staged the attempt's own ending again,
+        // while the lost COMMIT may have stored another (a pending cancel or delete applied). The Orchestrator decides
+        // from the stored state, so a job that is in fact not at rest is harmless to name.
+        Guid? settled = written == FinalizingWrite.RefusedOnRetry || job.CurrentState is State.Completed or State.Failed or State.Deleted ? job.Id : null;
         _signals.SignalJobFinalized(job.ParentJobId, settled);
 
         // With push on, the cross-process half goes through the relay, which merges a batch of these into

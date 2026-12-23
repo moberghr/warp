@@ -9,6 +9,7 @@ using Warp.Core.Entities;
 using Warp.Core.Enums;
 using Warp.Core.Events;
 using Warp.Core.Logging;
+using Warp.Core.Notifications;
 using Warp.Tests.Fixtures;
 using Warp.Tests.Helpers;
 using Warp.Tests.Observability;
@@ -212,6 +213,33 @@ public abstract class TransientFinalizingWriteTestsBase : IntegrationTestBase
         }
 
         signals.TakeFinalizedParents(sweepEvery: null).Parents.ShouldContain(parentId);
+    }
+
+    // A rescheduled attempt whose job is marked for deletion while it runs: the delete turns its ending into Deleted
+    // (rule 8.5), that COMMIT goes through and its reply is lost, and the retry, which stages the attempt's own Scheduled
+    // ending again, is refused. The stored row is Deleted, so the wake names the job as settled (a continuation may wait
+    // on it); the Orchestrator reads the stored state, so the hint is harmless whatever the row holds. Through a real
+    // server: the harness's context carries no CancellationMode token, so it never sees the delete.
+    [TimedFact]
+    public async Task GetAndProcessJob_DeletedWhileItRanAndTheReplyLost_NamesTheJobAsSettled()
+    {
+        var ct = Xunit.TestContext.Current.CancellationToken;
+        var replyLost = new ReplyLostAfterTheCompletionCommits(State.Deleted);
+        var transport = new RecordingTransport();
+        await using var server = await StartSingleWorkerAsync(replyLost, transport: transport);
+        var publisher = server.CreatePublisher();
+        var jobId = await publisher.Enqueue(new DeletedWhileItRunsRequest());
+        await publisher.SaveChangesAsync(ct);
+
+        var settledPart = ";" + jobId.ToString("N");
+        await WarpTestServer.WaitUntil(
+            "the finalized wake naming the job as settled",
+            () => Task.FromResult(transport.Finalized.Any(x => x?.EndsWith(settledPart, StringComparison.Ordinal) == true)),
+            TimeSpan.FromSeconds(5),
+            ct);
+
+        replyLost.Fired.Task.IsCompleted.ShouldBeTrue("the Deleted ending committed and its reply was lost");
+        (await ReadAsync(jobId, ct)).CurrentState.ShouldBe(State.Deleted);
     }
 
     // The same lost reply through a real server, where SQL Server and SQLite refuse the retry by the run id (a
@@ -572,7 +600,7 @@ public abstract class TransientFinalizingWriteTestsBase : IntegrationTestBase
         return counters + statistics;
     }
 
-    private Task<WarpTestServer> StartSingleWorkerAsync(IInterceptor fault, string? applicationName = null, CapturingLoggerProvider? logs = null, IInterceptor? also = null) =>
+    private Task<WarpTestServer> StartSingleWorkerAsync(IInterceptor fault, string? applicationName = null, CapturingLoggerProvider? logs = null, IInterceptor? also = null, IWarpNotificationTransport? transport = null) =>
         WarpTestServer.StartAsync(
             Fixture,
             config =>
@@ -603,15 +631,39 @@ public abstract class TransientFinalizingWriteTestsBase : IntegrationTestBase
                 {
                     services.AddSingleton<ILoggerProvider>(logs);
                 }
+
+                if (transport != null)
+                {
+                    services.AddSingleton(transport);
+                }
             });
 
-    private static bool Completing(DbContext? context) =>
-        context?.ChangeTracker
-            .Entries<Job>()
-            .Any(x => x.Entity.CurrentState == State.Completed) == true;
+    // Records the payload of every JobFinalized the server publishes (no relay without database push).
+    private sealed class RecordingTransport : IWarpNotificationTransport
+    {
+        private readonly System.Collections.Concurrent.ConcurrentQueue<string?> _finalized = new();
 
-    // Throws, once, after the transaction that writes the job Completed has committed.
-    private sealed class ReplyLostAfterTheCompletionCommits : DbTransactionInterceptor
+        public IEnumerable<string?> Finalized => _finalized;
+
+        public Task PublishAsync(NotificationKind kind, string? queue, CancellationToken ct)
+        {
+            if (kind == NotificationKind.JobFinalized)
+            {
+                _finalized.Enqueue(queue);
+            }
+
+            return Task.CompletedTask;
+        }
+
+        public async IAsyncEnumerable<Notification> ListenAsync([System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken ct)
+        {
+            await Task.Yield();
+            yield break;
+        }
+    }
+
+    // Throws, once, after the transaction that writes the job Completed (or `state`) has committed.
+    private sealed class ReplyLostAfterTheCompletionCommits(State state = State.Completed) : DbTransactionInterceptor
     {
         private int _fired;
 
@@ -619,7 +671,8 @@ public abstract class TransientFinalizingWriteTestsBase : IntegrationTestBase
 
         public override Task TransactionCommittedAsync(System.Data.Common.DbTransaction transaction, TransactionEndEventData eventData, CancellationToken cancellationToken = default)
         {
-            if (Completing(eventData.Context) && Interlocked.Exchange(ref _fired, 1) == 0)
+            var ending = eventData.Context?.ChangeTracker.Entries<Job>().Any(x => x.Entity.CurrentState == state) == true;
+            if (ending && Interlocked.Exchange(ref _fired, 1) == 0)
             {
                 Fired.TrySetResult();
 
@@ -683,6 +736,11 @@ public abstract class TransientFinalizingWriteTestsBase : IntegrationTestBase
 
             return await base.SavingChangesAsync(eventData, result, cancellationToken);
         }
+
+        private static bool Completing(DbContext? context) =>
+            context?.ChangeTracker
+                .Entries<Job>()
+                .Any(x => x.Entity.CurrentState == State.Completed) == true;
 
         private bool IsTheJob(DbContext? context) =>
             JobId is not { } jobId
