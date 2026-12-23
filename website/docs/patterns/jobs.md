@@ -176,8 +176,9 @@ public class CheckRenderHandler : IJobHandler<CheckRender>
   again is counted as `stats:requeued` and `stats:requeued-run-again`, so the Counters page tells "still waiting"
   from "failing".
 - **The limit.** `[RunAgainLimit(n)]` on the job class or the handler (the handler's wins), else the default given to
-  `AddRunAgain(defaultMaxRuns)`. The first run does not count: with `[RunAgainLimit(3)]` a job runs at most four
-  times. A request past the limit ends the job `Failed` with the reason `run-again-limit` (`stats:failed-run-again-limit`).
+  `AddRunAgain(defaultMaxRuns)`. It bounds how many times the job is run again, not how many times its handler runs:
+  with `[RunAgainLimit(3)]` the job can be run again three times, and a fourth request ends it. A retry or a crash
+  recovery runs the handler again without counting toward the limit. A request past the limit ends the job `Failed` with the reason `run-again-limit` (`stats:failed-run-again-limit`).
   Like any failed job it is kept until someone deletes or requeues it. With a circuit breaker, register
   `AddCircuitBreaker()` before `AddRunAgain()`: then a run that asks to run again, at its limit or below it, is
   neither a failure nor a success, since a poll that never finished says nothing about the dependency. It counts
@@ -198,7 +199,10 @@ public class CheckRenderHandler : IJobHandler<CheckRender>
   after `RunAgainIn`, also at the run-again limit: the run ends as a timed-out run does (`Delete` mode: `Deleted`; `Fail` mode: the timeout
   failure, which retry sees as usual). This holds in either registration order of `AddTimeout` and `AddRunAgain`.
 - **Messages.** A routed message's handler job runs again with the same handler, and its message waits for it.
-- Without `opt.AddRunAgain()`, or outside a job run by a worker (an in-memory `Send`), `RunAgainIn` throws
+- **In-memory sends.** An in-memory `Send` made from a job's handler shares the job's context, so `RunAgainIn`
+  called in it asks for the enclosing job to run again. With `Mediator.ScopePerSend` on, the send gets a scope of its
+  own, and `RunAgainIn` throws as it does in a standalone send.
+- Without `opt.AddRunAgain()`, or in an in-memory `Send` that no job is running, `RunAgainIn` throws
   `InvalidOperationException` rather than letting the job complete as if nothing had been asked.
 
 ## Named Queues
