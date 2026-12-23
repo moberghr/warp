@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
@@ -34,6 +35,8 @@ namespace Warp.Tests.Scheduling;
 [GenerateDatabaseTests]
 public abstract class RecurringJobScheduleOptionsTestsBase : IAsyncLifetime
 {
+    private const string ScheduledRunCreated = "Job {0} created for recurring job {1}";
+
     private static readonly DateTimeOffset Now = new(2026, 11, 30, 12, 0, 10, TimeSpan.Zero);
 
     private readonly IDatabaseFixture _fixture;
@@ -595,6 +598,132 @@ public abstract class RecurringJobScheduleOptionsTestsBase : IAsyncLifetime
         (await StateOfAsync(plain)).ShouldBe(State.Enqueued);
     }
 
+    [TimedTheory]
+    [InlineData("Job {0} created for recurring job {1}")]
+    [InlineData("Job {0} was created by a manual trigger of recurring job {1}")]
+    [InlineData("Job {0} was created from recurring job {1}")]
+    public async Task RequeueJob_RunWhoseHistoryRowWasTrimmedWhileAnotherRunIsAlive_IsRefused(string createdMessage)
+    {
+        // The history keeps about 100 rows a definition and a failed job never expires: an old failed run has lost its
+        // row. Its Created log row still names the definition (each wording Warp has written: scheduler, trigger, and
+        // the trigger before #487).
+        await SeedPreviousRunAsync("hourly", State.Processing);
+        var failed = await SeedRunWithoutHistoryAsync("hourly", State.Failed, createdMessage);
+        var svc = TestTasks.CreateJobCommandService(_fixture.CreateContext(), new FakeTimeProvider(Now));
+
+        await Should.ThrowAsync<RecurringJobRunInProgressException>(() => svc.RequeueJob(failed));
+
+        (await StateOfAsync(failed)).ShouldBe(State.Failed);
+    }
+
+    [TimedFact]
+    public async Task BulkRequeueJobs_RunWhoseHistoryRowWasTrimmedWhileAnotherRunIsAlive_SkipsIt()
+    {
+        await SeedPreviousRunAsync("hourly", State.Processing);
+        var failed = await SeedRunWithoutHistoryAsync("hourly", State.Failed, ScheduledRunCreated);
+        var plain = await SeedPlainJobAsync(State.Failed);
+        var svc = TestTasks.CreateJobCommandService(_fixture.CreateContext(), new FakeTimeProvider(Now));
+
+        var result = await svc.BulkRequeueJobs([failed, plain]);
+
+        result.Succeeded.ShouldBe(1);
+        result.Skipped.ShouldBe(1);
+        (await StateOfAsync(failed)).ShouldBe(State.Failed);
+        (await StateOfAsync(plain)).ShouldBe(State.Enqueued);
+    }
+
+    [TimedFact]
+    public async Task RequeueJob_RunWhoseHistoryRowWasTrimmedWithNoOtherRunAlive_RequeuesItAndRecordsItInTheHistory()
+    {
+        // The requeued run is alive, and the scheduler and the trigger see a run only through its history row: without
+        // one put back, the next firing would start a second run beside it.
+        await SeedAsync("hourly", "0 * * * *", Utc(2026, 11, 30, 13, 0), _ => { });
+        var failed = await SeedRunWithoutHistoryAsync("hourly", State.Failed, ScheduledRunCreated);
+        var definition = await ReadAsync("hourly");
+        var svc = TestTasks.CreateJobCommandService(_fixture.CreateContext(), new FakeTimeProvider(Now));
+
+        await svc.RequeueJob(failed);
+
+        (await StateOfAsync(failed)).ShouldBe(State.Enqueued);
+        (await ReadAsync("hourly")).Version.ShouldNotBe(definition.Version);
+        var rows = await _fixture.CreateContext().Set<RecurringJobLog>()
+            .AsNoTracking()
+            .Where(x => x.JobId == failed)
+            .ToListAsync(Ct);
+        rows.Count.ShouldBe(1);
+        rows[0].RecurringJobId.ShouldBe(definition.Id);
+        rows[0].CreatedAt.ShouldBe(Now.UtcDateTime);
+    }
+
+    [TimedFact]
+    public async Task BulkRequeueJobs_RunWhoseHistoryRowWasTrimmedWithNoOtherRunAlive_RequeuesItAndRecordsItInTheHistory()
+    {
+        await SeedAsync("hourly", "0 * * * *", Utc(2026, 11, 30, 13, 0), _ => { });
+        var failed = await SeedRunWithoutHistoryAsync("hourly", State.Failed, ScheduledRunCreated);
+        var definitionId = (await ReadAsync("hourly")).Id;
+        var svc = TestTasks.CreateJobCommandService(_fixture.CreateContext(), new FakeTimeProvider(Now));
+
+        var result = await svc.BulkRequeueJobs([failed]);
+
+        result.Succeeded.ShouldBe(1);
+        (await StateOfAsync(failed)).ShouldBe(State.Enqueued);
+        (await _fixture.CreateContext().Set<RecurringJobLog>()
+            .Where(x => x.JobId == failed)
+            .Select(x => x.RecurringJobId)
+            .ToListAsync(Ct)).ShouldBe([definitionId]);
+    }
+
+    [TimedFact]
+    public async Task RequeueJob_RunOfADeletedDefinition_RequeuesItWithNoHistoryRow()
+    {
+        // Nothing is left to hold one run alive for, and no history row can point to a definition that is gone.
+        await SeedAsync("hourly", "0 * * * *", Utc(2026, 11, 30, 13, 0), _ => { });
+        var failed = await SeedRunWithoutHistoryAsync("hourly", State.Failed, ScheduledRunCreated);
+        await _fixture.CreateContext().Set<RecurringJob>()
+            .Where(x => x.Name == "hourly")
+            .ExecuteDeleteAsync(Ct);
+        var svc = TestTasks.CreateJobCommandService(_fixture.CreateContext(), new FakeTimeProvider(Now));
+
+        await svc.RequeueJob(failed);
+
+        (await StateOfAsync(failed)).ShouldBe(State.Enqueued);
+        (await _fixture.CreateContext().Set<RecurringJobLog>().CountAsync(Ct)).ShouldBe(0);
+    }
+
+    [TimedTheory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task RequeueJob_RunStartedByWarpWhoseHistoryRowWasTrimmed_IsRefusedWhileAnotherRunIsAlive(bool scheduled)
+    {
+        // The Created log row the scheduler and the trigger write is what names the definition once the history row is
+        // gone: this pins their wording to the requeue's reading of it.
+        await SeedAsync("hourly", "0 * * * *", Utc(2026, 11, 30, 12, 0), _ => { });
+        if (scheduled)
+        {
+            await ScheduleAsync(Now);
+        }
+        else
+        {
+            await new RecurringJobService<TestContext>(_fixture.CreateContext(), new FakeTimeProvider(Now), new NullNotificationTransport(), TestTasks.NullSignals).TriggerRecurringJob("hourly");
+        }
+
+        var run = await _fixture.CreateContext().Set<Job>()
+            .Select(x => x.Id)
+            .SingleAsync(Ct);
+        await _fixture.CreateContext().Set<Job>()
+            .Where(x => x.Id == run)
+            .ExecuteUpdateAsync(x => x.SetProperty(y => y.CurrentState, State.Failed), Ct);
+        await _fixture.CreateContext().Set<RecurringJobLog>()
+            .Where(x => x.JobId == run)
+            .ExecuteDeleteAsync(Ct);
+        await SeedRunAsync("hourly", State.Processing, Utc(2026, 11, 30, 12, 0), Utc(2026, 11, 30, 12, 0));
+        var svc = TestTasks.CreateJobCommandService(_fixture.CreateContext(), new FakeTimeProvider(Now));
+
+        await Should.ThrowAsync<RecurringJobRunInProgressException>(() => svc.RequeueJob(run));
+
+        (await StateOfAsync(run)).ShouldBe(State.Failed);
+    }
+
     [TimedFact]
     public async Task RequeueJob_ATriggerCommitsBetweenItsCheckAndItsSave_IsRefusedAndOneRunIsAlive()
     {
@@ -1104,6 +1233,7 @@ public abstract class RecurringJobScheduleOptionsTestsBase : IAsyncLifetime
             Queue = "default",
         };
         ctx.Set<Job>().Add(job);
+        ctx.Set<JobLog>().Add(CreatedLog(job.Id, recurringJobId, ScheduledRunCreated, loggedAt));
         ctx.Set<RecurringJobLog>().Add(new RecurringJobLog
         {
             RecurringJobId = recurringJobId,
@@ -1114,6 +1244,43 @@ public abstract class RecurringJobScheduleOptionsTestsBase : IAsyncLifetime
 
         return job.Id;
     }
+
+    // A run of the definition whose history row the cleanup trimmed: the job and its Created log row, as Warp wrote it.
+    private async Task<Guid> SeedRunWithoutHistoryAsync(string name, State state, string createdMessage)
+    {
+        var ctx = _fixture.CreateContext();
+        var recurringJobId = await ctx.Set<RecurringJob>()
+            .Where(x => x.Name == name)
+            .Select(x => x.Id)
+            .FirstAsync(Ct);
+        var loggedAt = Utc(2026, 11, 20, 8, 0);
+        var job = new Job
+        {
+            Id = Guid.NewGuid(),
+            Kind = JobKind.Job,
+            CurrentState = state,
+            Type = typeof(UnitRequest).AssemblyQualifiedName,
+            Message = "{}",
+            CreateTime = loggedAt,
+            ScheduleTime = loggedAt,
+            Queue = "default",
+        };
+        ctx.Set<Job>().Add(job);
+        ctx.Set<JobLog>().Add(CreatedLog(job.Id, recurringJobId, createdMessage, loggedAt));
+        await ctx.SaveChangesAsync(Ct);
+
+        return job.Id;
+    }
+
+    private static JobLog CreatedLog(Guid jobId, int recurringJobId, string createdMessage, DateTime loggedAt) =>
+        new()
+        {
+            JobId = jobId,
+            EventType = JobLogEventTypes.Created,
+            Timestamp = loggedAt,
+            Level = "Information",
+            Message = string.Format(CultureInfo.InvariantCulture, createdMessage, jobId, recurringJobId),
+        };
 
     private async Task EndJobAsync(Guid jobId) =>
         await _fixture.CreateContext().Set<Job>()

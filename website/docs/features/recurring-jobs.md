@@ -161,7 +161,7 @@ A job a recurring job created (by the scheduler or a trigger) is one of its runs
 
 A bulk requeue (`BulkRequeueJobs`, and **Requeue all failed** of a type) is not refused as a whole: it skips such runs and counts them in the result's `Skipped`, and requeues the rest. It never leaves two runs of one recurring job alive at once: of several runs of one recurring job, it requeues one and skips the others while that one is alive. A job that is not a run of a recurring job is requeued as before; telling them apart costs one indexed read per 500 jobs.
 
-The run is found through its history entry. A run whose entry the history cleanup removed (it keeps the newest 100 per recurring job) is requeued like any job.
+A run is known by the entry its job's log got when it was created ("created for recurring job …", or "… by a manual trigger of recurring job …"), which stays as long as the job does. So an old failed run is still known after the history cleanup removed its history entry (it keeps the newest 100 per recurring job, and a failed job is never deleted by expiry): its requeue is refused while another run is alive, and when it is requeued it gets a history entry again, dated at the requeue, so the scheduler and a trigger see it alive. This holds for jobs created by earlier versions too. A run of a recurring job that was deleted is requeued like any job.
 
 ## Manual Trigger
 
