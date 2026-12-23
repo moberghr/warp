@@ -87,7 +87,7 @@ public sealed class ReplyLostScenario : IScenario
             new TrialRules(Control: false, RecoveryExpected: landedJobs.Count < pinned.Count, ExplainedOverlapAllowed: false),
             stuck,
             null,
-            landed,
+            Landing.Checked(landed),
             AfterStop: () => Task.FromResult(health));
     }
 

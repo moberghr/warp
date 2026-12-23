@@ -81,7 +81,7 @@ public sealed class CutClaimScenario : IScenario
             new TrialRules(Control: false, RecoveryExpected: true, ExplainedOverlapAllowed: false),
             stuck,
             claimed.Count == 0 ? null : await trial.LastTerminalAsync([.. claimed]) - cutAt,
-            claimed.Count > 0,
+            Landing.Checked(claimed.Count > 0),
             AfterStop: () => Task.FromResult(health));
     }
 

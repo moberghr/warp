@@ -16,7 +16,7 @@ public sealed record TrialOutcome(
     string? Error,
     TimeSpan? Recovery,
     IReadOnlyList<string> Journal,
-    bool? Landed,
+    Landing? Landed,
     IReadOnlySet<string> ExpectedViolations,
     IReadOnlyList<(string Name, string Value)> Measurements)
 {
@@ -36,12 +36,16 @@ public sealed record TrialOutcome(
         && Ledger is { Passed: false } ledger
         && ledger.Violations.All(x => ExpectedViolations.Contains(x.Invariant));
 
-    /// <summary>PASS, FAIL, XFAIL (failed, as known), XPASS (passed, though known to fail) or MISSED (the fault did not land).</summary>
-    public string Verdict => (Passed, KnownFailure, Landed) switch
+    /// <summary>
+    /// PASS, FAIL, XFAIL (failed, as known), XPASS (passed, though known to fail), MISSED (the fault did not land) or
+    /// N/A (the fault does not exist on this database).
+    /// </summary>
+    public string Verdict => (Passed, KnownFailure, Landed?.Kind) switch
     {
         (false, true, _) => "XFAIL",
         (false, false, _) => "FAIL",
-        (true, _, false) => "MISSED",
+        (true, _, LandingKind.Missed) => "MISSED",
+        (true, _, LandingKind.NotApplicable) => "N/A",
         (true, _, _) when Marked => "XPASS",
         _ => "PASS",
     };

@@ -106,7 +106,7 @@ public sealed class DatabaseRestartScenario(bool longer) : IScenario
             new TrialRules(Control: false, RecoveryExpected: true, ExplainedOverlapAllowed: longer),
             stuck,
             await trial.LastTerminalAsync(pinned) - upAt,
-            landed,
+            Landing.Checked(landed),
             AfterStop: () => Task.FromResult<IReadOnlyList<LedgerViolation>>(findings));
     }
 

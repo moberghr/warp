@@ -22,7 +22,7 @@ option, one given twice, an empty `--scenarios=`, an unknown suite or scenario a
 (exit code 2), never a run of nothing. Linux and macOS only (SIGKILL/SIGTERM). Docker is needed;
 the run starts one database container of its own and removes it at the end. An image whose name contains `mssql`
 (`--image=mcr.microsoft.com/mssql/server:2022-latest`) runs the suite on SQL Server; a scenario that does not apply
-there (the PostgreSQL push listener) says so and is reported as MISSED.
+there (the PostgreSQL push listener) says so and is reported as N/A.
 
 Each trial gets one verdict:
 
@@ -34,6 +34,23 @@ Each trial gets one verdict:
   a FAIL.
 - **XPASS**: it passed although marked as known to fail; time to take the mark off.
 - **MISSED**: it passed, but the fault provably missed the moment it aims at, so the trial says nothing.
+- **N/A**: the fault does not exist on this database (`push-reset` and `push-silent` on a database without
+  LISTEN, i.e. SQL Server); nothing ran. Counted apart from MISSED, which is an inconclusive run.
+
+Every scenario states how it knows its fault landed (`Landing`, required): **checked** during the trial (a miss is
+MISSED), **by construction** with a reason, or **not applicable** with a reason. The report's "Fault landed" column
+shows which, and lists the reasons. By construction today:
+
+| Scenario | Why its fault cannot miss |
+|---|---|
+| `control` | no fault: the trial every other one is measured against |
+| `kill-busy`, `kill-busy-single`, `kill-busy-no-restart` | the target is killed only once two pinned attempts run on its pid and both jobs read Processing |
+| `kill-all` | each worker is killed only once two pinned attempts run on its pid and all four jobs read Processing |
+| `kill-after-complete`, `kill-after-complete-single` | the kill is sent only once every job reads Completed |
+| `outage-long` | the links come back only once the outage, measured on the database clock, has passed `InvisibilityTimeout` |
+| `prefetch-share-N` | no fault: a measurement of how two processes share load |
+
+Every other scenario checks its landing (the table below says what makes each MISSED).
 
 Any exception a trial throws (its setup, the scenario, stopping its workers, reading its ledger, its teardown) is that
 trial's FAIL, with the exception's type in the report, and the run goes on with the next trial.

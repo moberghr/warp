@@ -44,9 +44,10 @@ public sealed class PushListenerScenario(bool silent) : IScenario
         // The fault is on a PostgreSQL listener's backend; SQL Server's push (Service Broker) has no such connection.
         if (SuiteProvider.Of(trial.ConnectionString) != SuiteProviderKind.PostgreSql)
         {
-            trial.Note("does not apply: the listener fault is PostgreSQL's (LISTEN backend)");
+            const string Reason = "the fault is on a PostgreSQL LISTEN backend; this database's push has no such connection";
+            trial.Note($"does not apply: {Reason}");
 
-            return new ScenarioRun([], new TrialRules(Control: false, RecoveryExpected: false, ExplainedOverlapAllowed: false), [], null, false);
+            return new ScenarioRun([], new TrialRules(Control: false, RecoveryExpected: false, ExplainedOverlapAllowed: false), [], null, Landing.NotApplicable(Reason));
         }
 
         var w1 = await trial.StartWorkerAsync("w1", 2, configure: x => x with { Extras = new WorkerExtras { Push = true } });
@@ -80,7 +81,7 @@ public sealed class PushListenerScenario(bool silent) : IScenario
             new TrialRules(Control: false, RecoveryExpected: false, ExplainedOverlapAllowed: false),
             stuck,
             null,
-            landed,
+            Landing.Checked(landed),
             AfterStop: () => Task.FromResult<IReadOnlyList<LedgerViolation>>(findings));
     }
 

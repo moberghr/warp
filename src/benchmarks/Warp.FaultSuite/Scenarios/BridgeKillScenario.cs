@@ -145,7 +145,7 @@ public sealed class BridgeKillScenario : IScenario
             new TrialRules(Control: false, RecoveryExpected: ranOnDead.Count > 0, ExplainedOverlapAllowed: false),
             stuck,
             null,
-            redelivered > 0,
+            Landing.Checked(redelivered > 0),
             AfterStop: () => OneJobPerMessageAsync(trial, sent, drained, leftInFlight + leftVisible, deadAt));
     }
 

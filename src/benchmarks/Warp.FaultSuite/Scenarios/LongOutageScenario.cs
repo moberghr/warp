@@ -98,6 +98,7 @@ public sealed class LongOutageScenario : IScenario
             expected,
             new TrialRules(Control: false, RecoveryExpected: true, ExplainedOverlapAllowed: true),
             stuck,
-            await trial.LastTerminalAsync(pinned) - upAt);
+            await trial.LastTerminalAsync(pinned) - upAt,
+            Landing.ByConstruction("the links come back only once the outage, measured on the database clock, has passed InvisibilityTimeout"));
     }
 }

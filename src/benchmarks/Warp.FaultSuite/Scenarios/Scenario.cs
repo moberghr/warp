@@ -6,8 +6,9 @@ namespace Warp.FaultSuite.Scenarios;
 /// <summary>
 /// What a scenario hands back once its jobs have quiesced (or its deadline passed): how each accepted job must
 /// end, what the trial allows, the jobs still active at the deadline, and the measured recovery time.
-/// <paramref name="Landed"/> is false when the fault provably missed the moment it aims at (the trial is then
-/// inconclusive, not passed), and null for a scenario whose fault always lands. <paramref name="Parents"/>: the
+/// <paramref name="Landed"/>, required: whether the fault hit the moment it aims at, checked (a miss makes the trial
+/// MISSED, inconclusive), by construction with the reason, or not applicable on this database with the reason
+/// (N/A). <paramref name="Parents"/>: the
 /// messages and batches it accepted, checked by <see cref="ParentLedger"/>, their children by the job rules.
 /// <paramref name="AfterStop"/>: a scenario's own hard checks, run once every worker has stopped.
 /// </summary>
@@ -16,7 +17,7 @@ public sealed record ScenarioRun(
     TrialRules Rules,
     IReadOnlyList<Guid> Stuck,
     TimeSpan? Recovery,
-    bool? Landed = null,
+    Landing Landed,
     ParentPlan? Parents = null,
     Func<Task<IReadOnlyList<LedgerViolation>>>? AfterStop = null);
 

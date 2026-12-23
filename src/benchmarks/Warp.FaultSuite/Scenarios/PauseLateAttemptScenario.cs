@@ -91,6 +91,6 @@ public sealed class PauseLateAttemptScenario(bool dispatcher = true) : IScenario
             new TrialRules(Control: false, RecoveryExpected: true, ExplainedOverlapAllowed: true),
             stuck,
             recovered - pausedAt,
-            refused);
+            Landing.Checked(refused));
     }
 }
