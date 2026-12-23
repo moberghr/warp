@@ -68,25 +68,25 @@ public static class SuiteRunner
     public static async Task<int> RunAsync(IReadOnlyList<IScenario> scenarios, int repetitions, string output, string image, RunStop stop)
     {
         var runFolder = Path.Combine(output, DateTime.UtcNow.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture));
-        Directory.CreateDirectory(runFolder);
         Console.WriteLine($"fault suite: {string.Join(", ", scenarios.Select(x => x.Name))} x {repetitions} on {image}");
         Console.WriteLine($"output: {Path.GetFullPath(runFolder)}");
 
         var planned = scenarios.Count * repetitions;
         var outcomes = new List<TrialOutcome>();
         var report = Path.Combine(runFolder, "report.md");
-
-        // Every report written while the run goes on says so in its first line; only the last one, written once every
-        // planned trial has an outcome, may say PASS.
-        await File.WriteAllTextAsync(report, ReportWriter.Render(outcomes, image, new RunProgress(planned, null)));
         string? stopped = null;
         try
         {
+            // Every report written while the run goes on says so in its first line; only the last one, written once
+            // every planned trial has an outcome and no stop was asked for, may say PASS.
+            Directory.CreateDirectory(runFolder);
+            await File.WriteAllTextAsync(report, ReportWriter.Render(outcomes, image, new RunProgress(planned, null)));
             await using var database = await SuiteDatabase.StartAsync(image);
             for (var repetition = 1; repetition <= repetitions; repetition++)
             {
                 foreach (var scenario in scenarios)
                 {
+                    stop.Token.ThrowIfCancellationRequested();
                     var outcome = await RunTrialAsync(database, scenario, repetition, runFolder, stop.Token);
                     outcomes.Add(outcome);
                     Console.WriteLine(ReportWriter.OneLine(outcome));
@@ -100,13 +100,28 @@ public static class SuiteRunner
         }
         catch (Exception ex)
         {
-            // Outside any trial (the container, the run folder): the run cannot go on, and the report must say so.
+            // Outside any trial (the container, the run folder, the report): the run cannot go on, and the report must say so.
             stopped = $"the run itself failed: {ex.GetType().FullName}: {ex.Message}";
+        }
+
+        // A stop asked for while a trial was stopping its workers, reading its ledger or being disposed (none of which
+        // watches the token) still ends the run unfinished: the verdict below is only for a run nobody stopped.
+        if (stopped is null && stop.Token.IsCancellationRequested)
+        {
+            stopped = $"stopped by {stop.Reason}";
         }
 
         if (stopped is not null)
         {
-            await File.WriteAllTextAsync(report, ReportWriter.Render(outcomes, image, new RunProgress(planned, stopped)));
+            try
+            {
+                await File.WriteAllTextAsync(report, ReportWriter.Render(outcomes, image, new RunProgress(planned, stopped)));
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"could not write the unfinished report {report}: {ex.GetType().FullName}: {ex.Message}");
+            }
+
             Console.WriteLine($"UNFINISHED: {outcomes.Count} of {planned} trials ran; {stopped}");
 
             return Unfinished;

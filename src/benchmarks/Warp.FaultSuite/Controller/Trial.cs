@@ -565,21 +565,51 @@ public sealed partial class Trial : IAsyncDisposable
         return (snapshot, LedgerCheck.Evaluate(snapshot, new LedgerInput(jobs, attempts, _deaths, rules)));
     }
 
+    // Every resource is attempted, whatever an earlier one threw, so a failed teardown leaves no process, relay or host
+    // of this trial behind for the next one; what failed is thrown together at the end (the trial is then a FAIL).
     public async ValueTask DisposeAsync()
     {
+        var errors = new List<Exception>();
         foreach (var worker in _workers)
         {
-            worker.Dispose();
+            await AttemptAsync(errors, () =>
+            {
+                worker.Dispose();
+
+                return Task.CompletedTask;
+            });
         }
 
         foreach (var relay in _relays.Values)
         {
-            await relay.DisposeAsync();
+            await AttemptAsync(errors, () => relay.DisposeAsync().AsTask());
         }
 
-        await DisposePushHostAsync();
-        await _host.StopAsync();
-        _host.Dispose();
+        await AttemptAsync(errors, () => DisposePushHostAsync().AsTask());
+        await AttemptAsync(errors, () => _host.StopAsync());
+        await AttemptAsync(errors, () =>
+        {
+            _host.Dispose();
+
+            return Task.CompletedTask;
+        });
+
+        if (errors.Count > 0)
+        {
+            throw new AggregateException("The trial's teardown failed", errors);
+        }
+    }
+
+    private static async Task AttemptAsync(List<Exception> errors, Func<Task> dispose)
+    {
+        try
+        {
+            await dispose();
+        }
+        catch (Exception ex)
+        {
+            errors.Add(ex);
+        }
     }
 
     private Task<List<Guid>> ActiveAsync(List<Guid> ids)
