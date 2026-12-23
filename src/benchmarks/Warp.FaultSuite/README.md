@@ -47,7 +47,7 @@ shows which, and lists the reasons. By construction today:
 | `kill-busy`, `kill-busy-single`, `kill-busy-no-restart` | the target is killed only once two pinned attempts run on its pid and both jobs read Processing |
 | `kill-all` | each worker is killed only once two pinned attempts run on its pid and all four jobs read Processing |
 | `kill-after-complete`, `kill-after-complete-single` | the kill is sent only once every job reads Completed |
-| `outage-long` | the links come back only once the outage, measured on the database clock, has passed `InvisibilityTimeout` |
+| `outage-long`, `outage-long-single` | the links come back only once the outage, measured on the database clock, has passed `InvisibilityTimeout` |
 | `prefetch-share-N` | no fault: a measurement of how two processes share load |
 
 Every other scenario checks its landing (the table below says what makes each MISSED).
@@ -102,10 +102,13 @@ workflow's `continue-on-error` still keeps it from failing a calling workflow).
 | `kill-busy-no-restart` | as `kill-busy`, for `[NoRestart]` jobs | each ends Failed once, never requeued or run again |
 | `holder-{mutex,semaphore,rate}-{kill,pause,cut}` | the worker running every slot of a limit is killed, paused, or has everything it sends to the database discarded | never more live attempts under a key than its limit; no job ends Deleted or Failed because the gone holder still held the key; whether the slot came back and how long the recovered job waited are reported (MISSED unless a same-key contender was refused while the holder ran every slot) |
 
-`kill-busy`, `pause-late`, `cut-completion` and `kill-after-complete` also run in single-worker mode under the
-name with `-single` appended (dispatcher off on every worker). A lost commit reply in single-worker mode is not
-exercised by this suite: its completion is one explicit transaction, which a byte relay cannot split; the retry
-of that write is covered by `TransientFinalizingWriteTests` and `FinalizingWriteRetryTests` in `Warp.Tests`.
+`kill-busy`, `pause-late`, `reply-lost`, `cut-completion`, `outage-long`, `kill-after-complete`, `db-crash` and
+`db-crash-long` also run in single-worker mode under the name with `-single` appended (dispatcher off on every
+worker). In `reply-lost-single` the lost reply is the COMMIT's of the job's finalizing transaction: the relay marks
+the connection by EF's update of the job row (`UPDATE warp.job SET`, `UPDATE [warp].[job] SET`; the providers' raw
+statements on the job table alias it), lets that update's reply through and drops what follows, on SQL Server after
+one TDS reply, on PostgreSQL from the connection's next send containing `COMMIT`. The worker's retry must find the
+row no longer its run's and discard the attempt; it reports the retries and discards it logged.
 
 A fault lands only when the target provably holds its jobs: a pinned handler records its start in the
 effect store and then waits at a gate (a file the controller creates). The controller waits until two
