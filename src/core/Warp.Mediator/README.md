@@ -142,17 +142,17 @@ If you need notifications in memory or Native AOT, one of the others fits better
 
 ### Measured
 
-> **Placeholder: not measured yet.** This table is filled from one run on the benchmark machine. Until then this page makes no claim about speed.
+Moberg.Warp.Mediator is the slowest of the three per call in this benchmark.
 
 Time and allocated memory for one `Send` to a handler that returns a cached object, with 0, 1 and 5 behaviors that only call the next one. Each package is registered with its own default lifetimes; the behaviors are transient in all three. Streams are not measured.
 
 | Behaviors | Moberg.Warp.Mediator | MediatR 12.5.0 | Mediator 3.0.2 |
 |---|---|---|---|
-| 0 | _to be measured_ | _to be measured_ | _to be measured_ |
-| 1 | _to be measured_ | _to be measured_ | _to be measured_ |
-| 5 | _to be measured_ | _to be measured_ | _to be measured_ |
+| 0 | 136 ns / 376 B | 56 ns / 200 B | 7.8 ns / 0 B |
+| 1 | 186 ns / 560 B | 116 ns / 440 B | 10 ns / 0 B |
+| 5 | 389 ns / 1,104 B | 214 ns / 1,016 B | 23 ns / 0 B |
 
-Warp version, hardware, operating system and .NET runtime: _to be filled from the same run_.
+One run of Warp 11.0 (commit `0133b9bc`) on a cloud VM: Intel Xeon 6973P-C, 8 logical cores, Ubuntu 26.04 in a container, .NET 10.0.16 (SDK 11.0.101), BenchmarkDotNet 0.14.0.
 
 To run it yourself, from a clone of the [repository](https://github.com/moberghr/warp):
 
