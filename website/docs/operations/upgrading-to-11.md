@@ -2,27 +2,34 @@
 sidebar_position: 5
 ---
 
-# Preparing for 11.0
+# Upgrading to 11.0
 
-11.0 changes two kinds of API, and only the first gives a compiler warning on 10.x. Clearing the warnings is not enough on its own: an implementation of your own that relies on one of the default members below gets no warning today and stops compiling in 11.0.
+This page covers the public API that 11.0 removes, makes internal or stops giving a default implementation, and what to use instead. The migration and the behaviour changes of 11.0 are in the release notes: apply the [migration](../releases.md#migration-110) and read [Upgrading from 10.1](../releases.md#upgrading-from-101).
 
-1. **[Obsolete since 10.2](#obsolete-since-102): the compiler warns.** These members and types are removed or made internal in 11.0. They are marked `[Obsolete]` and work exactly as before until then. Clear the warnings on 10.x.
-2. **[Default members that go in 11.0](#default-members-that-go-in-110): no warning.** Their default implementations are removed in 11.0. If you implement one of these interfaces yourself, implement each listed member now.
+**No earlier release warned about these changes.** No 10.x release marked these members `[Obsolete]`: 11.0 removes them without a release that warned first, so a build against 11.0 is the first place they show up, as compiler errors. An application that only registers Warp (`AddWarp`, `AddWarpServer`, the provider's `Use*` method), publishes jobs, writes handlers and background services, and reads the dashboard and query services is not affected. Code that names one of the members below, or implements one of the interfaces below itself, is.
 
-## Obsolete since 10.2
+## Removed
 
-- **`WarpConfiguration.BackgroundServiceShutdownTimeout`** has never had an effect: nothing reads it. A stopping host waits for each `WarpBackgroundService` for as long as its own `HostOptions.ShutdownTimeout` allows. Remove the setting, and set `HostOptions.ShutdownTimeout` if you need a longer drain. Removed in 11.0.
-- **`IServerTask.LockKey`** is read only as null or not null: no lock is taken, and the lease is keyed by `Name`, so two tasks with the same key never excluded each other. Override the new `IServerTask.ClusterWide` instead (`false` for a task every server runs for itself). Its default reads `LockKey`, so a task that does not override it behaves as before. Until 11.0 a task still has to implement `LockKey`: return `null` or any string. Removed in 11.0.
-- **`IWarpSqlQueries<TContext>.RenewRunningJobsAsync`** (custom providers only) is not called by Warp: the worker calls `RenewRunningJobsWithModeAsync`. Implement that one. Removed in 11.0.
-- **Background-service internals:** `IBackgroundServiceLogStore`, `IBackgroundServiceStateService`, `RegistrationOutcome`, `IBackgroundServiceLeaseCoordinator` and `IBackgroundServiceLogCollector` are Warp's own machinery. Register services with `opt.AddBackgroundService<T>()` and read their state through `IBackgroundServiceQueryService`. Internal in 11.0.
-- **`IWarpWorkerService`** is the worker's own loop. Configure workers through `AddWarpServer` and `AddWorkerGroup`. Internal in 11.0.
+- **`WarpConfiguration.BackgroundServiceShutdownTimeout`** never had an effect: nothing read it. A stopping host waits for each `WarpBackgroundService` for as long as its own `HostOptions.ShutdownTimeout` allows. Remove the setting, and set `HostOptions.ShutdownTimeout` if you need a longer drain.
+- **`IServerTask.LockKey`** was read only as null or not null: no lock was taken, and the lease is keyed by `Name`, so two tasks with the same key never excluded each other. Delete it from your task and implement **`IServerTask.ClusterWide`**, which has no default, so a task that does not state it stops compiling: return `true` where `LockKey` returned a key (one server at a time runs the task for the cluster, as before), `false` where it returned `null` (every server runs it for itself).
+- **`IWarpSqlQueries<TContext>.RenewRunningJobsAsync` and `RenewRunningJobsWithModeAsync`** (a provider of your own only) were not called by Warp. Delete them; the worker calls `RenewRunningJobsAndReportAsync` (below), the same statement.
+- **`RunningJobRenewal.NotRenewed`** (a provider of your own only): nothing read it. The record is now `RunningJobRenewal(Cancellations, NotRenewedRuns)`, both required.
 
-## Default members that go in 11.0
+## Made internal
 
-These interfaces are implemented by Warp, and their newer members carry a default implementation for an implementation written before the member existed. **The compiler does not warn about these**: the members stay, so code that calls them is not affected and they are not marked obsolete. In 11.0 the defaults are removed, so if you implement one of these interfaces yourself, implement each member listed here on 10.x, or that implementation stops compiling in 11.0.
+These are Warp's own machinery. An application has no use for them, and code that names them stops compiling.
 
-- `IJobCommandService.CancelJob` (the default throws `NotSupportedException`).
-- `IJobQueryService.GetJobsByType(BaseListRequest, JobListFilter)` (throws).
-- `IWebhookCommandService.Redeliver(Guid, WebhookRedeliveryOptions, CancellationToken)`, `Cancel`, `CancelGroup` and `ProbeEndpoint` (throw).
-- `IWarpSqlQueries<TContext>.RenewRunningJobsWithModeAsync` (the default reports every cancel as a delete).
-- `IDispatcherWake.Signal(string?)` (the default wakes every dispatcher).
+- **Background services:** `IBackgroundServiceLogStore`, `IBackgroundServiceStateService`, `RegistrationOutcome`, `IBackgroundServiceLeaseCoordinator` and `IBackgroundServiceLogCollector`. Register a service with `opt.AddBackgroundService<T>()` and read the state of every service through `IBackgroundServiceQueryService`. A replacement or decorator of one of them registered in DI is no longer possible.
+- **`IWarpWorkerService`**, the worker's own loop. Configure workers through `AddWarpServer` and `AddWorkerGroup`.
+
+## Members without a default implementation
+
+In 10.x these interface members had a default body, so an implementation written before the member existed still compiled. In 11.0 the defaults are gone, and the members new in 11.0 (marked below) have none. Code that calls these members is not affected. **If you implement one of these interfaces yourself (a decorator, a test double, a provider of your own), implement each member listed here**, or that implementation stops compiling:
+
+- `IJobCommandService.CancelJob` (the default threw `NotSupportedException`).
+- `IJobQueryService.GetJobsByType(BaseListRequest, JobListFilter)` (the default threw).
+- `IWebhookCommandService.Redeliver(Guid, WebhookRedeliveryOptions, CancellationToken)` (the default forwarded to `Redeliver(Guid, CancellationToken)` without a secret and threw with one), `Cancel`, `CancelGroup` and `ProbeEndpoint` (the defaults threw).
+- `IRecurringJobPublisher.AddOrUpdateRecurringJob<T>(T, string, string, RecurringJobOptions?)`, new in 11.0 (see [Recurring jobs: time zone, end, no catch-up](../releases.md#recurring-jobs-time-zone-end-no-catch-up)).
+- `IDispatcherWake.Signal(string?)` (the default woke every dispatcher). Wake only the dispatchers that drain the queue named, every one for `null`.
+- `IServerTask.ClusterWide`, new in 11.0 (see [Removed](#removed)).
+- **A provider of your own:** `IWarpSqlQueries<TContext>.RenewRunningJobsAndReportAsync`, new in 11.0, which the worker calls. It renews the keep-alive of the runs it is given that still hold their row, and returns a `RunningJobRenewal` with the jobs whose cancellation was requested (each with the `CancellationMode` its row carries) and, in `NotRenewedRuns`, each run it was given and did not renew; only a run's `JobId` and `RunId` are read. The running-job monitor stops the handler of each run named there. It takes the place of `RenewRunningJobsWithModeAsync`, whose default reported every cancel as a delete.

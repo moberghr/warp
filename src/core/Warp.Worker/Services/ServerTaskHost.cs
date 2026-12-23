@@ -12,9 +12,9 @@ namespace Warp.Worker.Services;
 /// The one <see cref="BackgroundService"/> that drives every registered <see cref="IServerTask"/> (rule
 /// 6.23). It splits them once, at construction:
 /// <list type="bullet">
-/// <item>A task with a lock key is cluster-wide: it goes to the <see cref="ClusterTaskScheduler{TContext}"/>,
+/// <item>A cluster-wide task (<see cref="IServerTask.ClusterWide"/>) goes to the <see cref="ClusterTaskScheduler{TContext}"/>,
 /// which claims it by lease so the cluster runs it once per tick.</item>
-/// <item>A task without one (the heartbeat) is this server's own: it gets a
+/// <item>One that is not (the heartbeat) is this server's own: it gets a
 /// <see cref="PerServerTaskLoop{TContext}"/>, which simply runs it on its interval.</item>
 /// </list>
 /// A task whose <see cref="IServerTask.DefaultInterval"/> is null is not run; it stays in DI so other code

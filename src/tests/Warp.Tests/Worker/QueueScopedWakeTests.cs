@@ -110,31 +110,6 @@ public class QueueScopedWakeTests
     }
 
     [TimedFact]
-    public void Signal_ThroughTheCoreSeam_IsQueueScoped()
-    {
-        // The listener calls IDispatcherWake.Signal(queue); DispatcherRegistry must implement it rather than
-        // fall back to the interface's wake-everyone default.
-        var registry = new DispatcherRegistry();
-        using var semaphore = new SemaphoreSlim(0);
-        using var registration = registry.Register(semaphore, ["a"]);
-        IDispatcherWake wake = registry;
-
-        wake.Signal("b");
-
-        semaphore.CurrentCount.ShouldBe(0);
-    }
-
-    [TimedFact]
-    public void Signal_ImplementationWithoutQueues_FallsBackToSignalAll()
-    {
-        var wake = new CountingWake();
-
-        ((IDispatcherWake)wake).Signal("a");
-
-        wake.SignalAllCalls.ShouldBe(1);
-    }
-
-    [TimedFact]
     public void Signal_DisposedRegistration_NotWoken()
     {
         var registry = new DispatcherRegistry();
@@ -145,12 +120,5 @@ public class QueueScopedWakeTests
         registry.Signal("a");
 
         semaphore.CurrentCount.ShouldBe(0);
-    }
-
-    private sealed class CountingWake : IDispatcherWake
-    {
-        public int SignalAllCalls { get; private set; }
-
-        public void SignalAll() => SignalAllCalls++;
     }
 }

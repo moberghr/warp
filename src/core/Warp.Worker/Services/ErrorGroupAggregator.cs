@@ -67,7 +67,7 @@ internal sealed class ErrorGroupAggregator<TContext> : IServerTask
 
     public string Name => "AggregateErrorGroups";
 
-    public string? LockKey => "warp:error-grouping";
+    public bool ClusterWide => true;
 
     public TimeSpan? DefaultInterval => _configuration.ErrorGroupingInterval;
 

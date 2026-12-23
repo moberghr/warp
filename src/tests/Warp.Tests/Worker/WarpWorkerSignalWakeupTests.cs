@@ -1,6 +1,5 @@
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
-using Moq;
 using Shouldly;
 using Warp.Core.Events;
 using Warp.Tests.Observability;
@@ -29,22 +28,20 @@ public class WarpWorkerSignalWakeupTests
         using var secondFetchSeen = new SemaphoreSlim(0, 1);
         var signals = new ServerTaskSignals<TestContext>();
 
-        var mockService = new Mock<IWarpWorkerService>();
-        mockService.Setup(x => x.GetAndProcessJob(It.IsAny<CancellationToken>()))
-            .Returns((CancellationToken _) =>
+        var service = new DelegateWorkerService((CancellationToken _) =>
+        {
+            if (Interlocked.Increment(ref fetchCount) == 1)
             {
-                if (Interlocked.Increment(ref fetchCount) == 1)
-                {
-                    // Signal that the worker has entered the post-fetch wait phase.
-                    firstWaitStarted.TrySetResult();
-                }
-                else
-                {
-                    secondFetchSeen.Release();
-                }
+                // Signal that the worker has entered the post-fetch wait phase.
+                firstWaitStarted.TrySetResult();
+            }
+            else
+            {
+                secondFetchSeen.Release();
+            }
 
-                return Task.FromResult(false);
-            });
+            return Task.FromResult(false);
+        });
 
         var groupConfig = new WorkerGroupConfiguration
         {
@@ -55,7 +52,7 @@ public class WarpWorkerSignalWakeupTests
         };
 
         var worker = new WarpWorker<TestContext>(
-            mockService.Object,
+            service,
             NullLogger<WarpWorker<TestContext>>.Instance,
             groupConfig,
             new PauseStateHolder(),
@@ -89,14 +86,12 @@ public class WarpWorkerSignalWakeupTests
         // semaphore first, which left that wait pending forever, and the worker loop with it. A dispose that lands just
         // before the wait found the semaphore disposed instead and logged the failure, which the test also rules out.
         var waiting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var mockService = new Mock<IWarpWorkerService>();
-        mockService.Setup(x => x.GetAndProcessJob(It.IsAny<CancellationToken>()))
-            .Returns((CancellationToken _) =>
-            {
-                waiting.TrySetResult();
+        var service = new DelegateWorkerService((CancellationToken _) =>
+        {
+            waiting.TrySetResult();
 
-                return Task.FromResult(false);
-            });
+            return Task.FromResult(false);
+        });
         var groupConfig = new WorkerGroupConfiguration
         {
             PollingInterval = TimeSpan.FromHours(1),
@@ -105,7 +100,7 @@ public class WarpWorkerSignalWakeupTests
         };
         var logs = new CapturingLoggerProvider();
         var worker = new WarpWorker<TestContext>(
-            mockService.Object,
+            service,
             new CapturingLoggerFactory(logs).CreateLogger<WarpWorker<TestContext>>(),
             groupConfig,
             new PauseStateHolder(),

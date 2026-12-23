@@ -206,7 +206,7 @@ public abstract class RunningJobMonitorFailureTestsBase : IAsyncLifetime
         // Arrange
         var ct = Xunit.TestContext.Current.CancellationToken;
         var jobId = await InsertProcessingJobAsync();
-        var monitor = CreateMonitor((_, _, _, _) => Task.FromResult(Renewal([], [jobId])), new RecordingLogger());
+        var monitor = CreateMonitor((_, runs, _, _) => Task.FromResult(RenewalOfRuns([.. runs.Where(x => x.JobId == jobId)])), new RecordingLogger());
         using var cts = new CancellationTokenSource();
         var watch = new TaskCompletionSource<RunningJobMonitor.IWatchedJob>(TaskCreationOptions.RunContinuationsAsynchronously);
         var seen = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -269,95 +269,6 @@ public abstract class RunningJobMonitorFailureTestsBase : IAsyncLifetime
         (await CountLogsAsync(jobId)).ShouldBe(1);
     }
 
-    // A provider written against the job-level shape (NotRenewed only, the PR 581 contract): the row is held by the
-    // newer of two runs the group watches, so the job is renewed and not named. Neither run is stopped, and both runs'
-    // rows are written; the older run's writes are refused by the run id, as before per-run watches.
-    [TimedFact]
-    public async Task Tick_AJobLevelProviderAndTwoRunsOfOneJobTheNewerHolds_NeitherIsCancelledAndBothRowsAreWritten()
-    {
-        // Arrange
-        var ct = Xunit.TestContext.Current.CancellationToken;
-        var jobId = await InsertProcessingJobAsync();
-        var older = Run(jobId) with { RunId = Guid.NewGuid() };
-        var newer = Run(jobId) with { RunId = Guid.NewGuid() };
-        using var ticks = new TickCounter();
-        var monitor = CreateMonitor(ticks.Renew((_, runs, _, _) => Task.FromResult(JobLevelRenewal(runs, holder: newer))), new RecordingLogger());
-        using var olderCts = new CancellationTokenSource();
-        using var newerCts = new CancellationTokenSource();
-
-        // Act
-        using var olderWatch = monitor.Register(older, OneLine(jobId), new JobProgressCollector { JobId = jobId }, new DeferredJobLog(), olderCts, CancellationToken.None);
-        using var newerWatch = monitor.Register(newer, OneLine(jobId), new JobProgressCollector { JobId = jobId }, new DeferredJobLog(), newerCts, CancellationToken.None);
-        await ticks.WaitForTickAfterNowAsync(ct);
-
-        // Assert
-        olderCts.IsCancellationRequested.ShouldBeFalse();
-        newerCts.IsCancellationRequested.ShouldBeFalse();
-        (await CountLogsAsync(jobId)).ShouldBe(2);
-    }
-
-    // A job-level report naming a job two watches share is no evidence against both: only the latest registration is
-    // taken as lost, as when a job had one watch, and the older run's rows are still written. (Under the job-level
-    // contract a named job has no run renewed, so a later renewal names the older run on its own.)
-    [TimedFact]
-    public async Task Tick_AJobLevelReportNamesAJobTwoRunsShare_OnlyItsLatestRegistrationIsTakenOver()
-    {
-        // Arrange — named once, by the first renewal that sends both runs.
-        var ct = Xunit.TestContext.Current.CancellationToken;
-        var jobId = await InsertProcessingJobAsync();
-        var older = Run(jobId) with { RunId = Guid.NewGuid() };
-        var newer = Run(jobId) with { RunId = Guid.NewGuid() };
-        var named = 0;
-        using var ticks = new TickCounter();
-        var monitor = CreateMonitor(
-            ticks.Renew((_, runs, _, _) => Task.FromResult(
-                runs.Count(x => x.JobId == jobId) == 2 && Interlocked.Exchange(ref named, 1) == 0 ? Renewal([], [jobId]) : Renewal([]))),
-            new RecordingLogger());
-        using var olderCts = new CancellationTokenSource();
-        using var newerCts = new CancellationTokenSource();
-        var cancelled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        await using var registration = newerCts.Token.Register(() => cancelled.TrySetResult());
-
-        // Act
-        using var olderWatch = monitor.Register(older, OneLine(jobId), new JobProgressCollector { JobId = jobId }, new DeferredJobLog(), olderCts, CancellationToken.None);
-        using var newerWatch = monitor.Register(newer, new JobLogCollector { JobId = jobId }, new JobProgressCollector { JobId = jobId }, new DeferredJobLog(), newerCts, CancellationToken.None);
-        await cancelled.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
-        await ticks.WaitForTickAfterNowAsync(ct);
-
-        // Assert
-        newerWatch.TakenOver.ShouldBeTrue();
-        olderWatch.TakenOver.ShouldBeFalse();
-        olderCts.IsCancellationRequested.ShouldBeFalse();
-        (await CountLogsAsync(jobId)).ShouldBe(1);
-    }
-
-    // A job-level report naming a job two watches share says no run of it was renewed: the older watch, not taken as
-    // lost, must not take the renewal's keep-alive either (a finalizing write's retry bound rests on it, rule 6.13).
-    [TimedFact]
-    public async Task Tick_AJobLevelReportNamesAJobTwoRunsShare_NeitherWatchTakesTheRenewalsKeepAlive()
-    {
-        // Arrange
-        var ct = Xunit.TestContext.Current.CancellationToken;
-        var jobId = await InsertProcessingJobAsync();
-        var older = Run(jobId) with { RunId = Guid.NewGuid() };
-        var newer = Run(jobId) with { RunId = Guid.NewGuid() };
-        var monitor = CreateMonitor((_, _, _, _) => Task.FromResult(Renewal([], [jobId])), new RecordingLogger());
-        using var olderCts = new CancellationTokenSource();
-        using var newerCts = new CancellationTokenSource();
-        var cancelled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        await using var registration = newerCts.Token.Register(() => cancelled.TrySetResult());
-
-        // Act — the watch is stamped before the cancel is started, so once the newer run is cancelled the tick has
-        // decided both.
-        using var olderWatch = monitor.Register(older, new JobLogCollector { JobId = jobId }, new JobProgressCollector { JobId = jobId }, new DeferredJobLog(), olderCts, CancellationToken.None);
-        using var newerWatch = monitor.Register(newer, new JobLogCollector { JobId = jobId }, new JobProgressCollector { JobId = jobId }, new DeferredJobLog(), newerCts, CancellationToken.None);
-        await cancelled.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
-
-        // Assert
-        olderWatch.LastKeepAlive.ShouldBeNull();
-        newerWatch.LastKeepAlive.ShouldBeNull();
-    }
-
     // Rows a failed save left with the monitor for a retry belong to a run the next renewal finds taken over: they are
     // dropped, never written by the retry, while the group's other job's rows are. The save keeps refusing the lost run's
     // rows until that renewal, then would take them, so only the discard keeps them out.
@@ -413,12 +324,10 @@ public abstract class RunningJobMonitorFailureTestsBase : IAsyncLifetime
         (await CountLogsAsync(otherId)).ShouldBe(1);
     }
 
-    // A cancel asked of a job two runs share goes to the run that holds the row: the renewed one when the provider names
-    // runs (the other is lost), else the latest registration, as when a job had one watch. Never the stale run.
-    [TimedTheory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task Tick_ACancelIsAskedOfAJobTwoRunsShare_OnlyTheNewerRunIsCancelledWithTheMode(bool runLevel)
+    // A cancel asked of a job two runs share goes to the run that holds the row, the renewed one (the other is lost).
+    // Never the stale run.
+    [TimedFact]
+    public async Task Tick_ACancelIsAskedOfAJobTwoRunsShare_OnlyTheNewerRunIsCancelledWithTheMode()
     {
         // Arrange
         var ct = Xunit.TestContext.Current.CancellationToken;
@@ -434,10 +343,7 @@ public abstract class RunningJobMonitorFailureTestsBase : IAsyncLifetime
             {
                 var cancellations = runs.Contains(newer) ? cancel : [];
 
-                return Task.FromResult(
-                    runLevel
-                        ? RenewalOfRuns([.. runs.Where(x => x == older)], cancellations)
-                        : new RunningJobRenewal(cancellations, null));
+                return Task.FromResult(RenewalOfRuns([.. runs.Where(x => x == older)], cancellations));
             }),
             new RecordingLogger());
         using var olderCts = new CancellationTokenSource();
@@ -456,11 +362,11 @@ public abstract class RunningJobMonitorFailureTestsBase : IAsyncLifetime
         await cancelled.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
         await ticks.WaitForTickAfterNowAsync(ct);
 
-        // Assert — the stale run is stopped only as taken over (run-level), never with the cancel's mode.
+        // Assert — the stale run is stopped only as taken over, never with the cancel's mode.
         newerWatch.RequestedCancellation.ShouldBe(CancellationMode.GracefulFail);
         olderWatch.RequestedCancellation.ShouldBe(CancellationMode.None);
-        olderWatch.TakenOver.ShouldBe(runLevel);
-        olderCts.IsCancellationRequested.ShouldBe(runLevel);
+        olderWatch.TakenOver.ShouldBeTrue();
+        olderCts.IsCancellationRequested.ShouldBeTrue();
     }
 
     // A provider may name a lost run by its ids alone (worker and claim stamp not echoed back): only JobId and RunId of a
@@ -535,62 +441,6 @@ public abstract class RunningJobMonitorFailureTestsBase : IAsyncLifetime
         newerCts.IsCancellationRequested.ShouldBeFalse();
     }
 
-    // Which of two runs of one job registered LATER is decided by the order of registration, never by a clock reading:
-    // a frozen (or coarse) clock gives both the same one. From a job-level report, the later registration is the lost one.
-    [TimedFact]
-    public async Task Tick_TwoRunsOfOneJobRegisteredAtOneClockReading_AJobLevelReportTakesTheLaterRegistration()
-    {
-        // Arrange
-        var ct = Xunit.TestContext.Current.CancellationToken;
-        var jobId = await InsertProcessingJobAsync();
-        var older = Run(jobId) with { RunId = Guid.NewGuid() };
-        var newer = Run(jobId) with { RunId = Guid.NewGuid() };
-        var monitor = CreateMonitor((_, _, _, _) => Task.FromResult(Renewal([], [jobId])), new RecordingLogger(), clock: new FrozenClock());
-        using var olderCts = new CancellationTokenSource();
-        using var newerCts = new CancellationTokenSource();
-        var decided = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        await using var olderCancelled = olderCts.Token.Register(() => decided.TrySetResult());
-        await using var newerCancelled = newerCts.Token.Register(() => decided.TrySetResult());
-
-        // Act
-        using var olderWatch = monitor.Register(older, new JobLogCollector { JobId = jobId }, new JobProgressCollector { JobId = jobId }, new DeferredJobLog(), olderCts, CancellationToken.None);
-        using var newerWatch = monitor.Register(newer, new JobLogCollector { JobId = jobId }, new JobProgressCollector { JobId = jobId }, new DeferredJobLog(), newerCts, CancellationToken.None);
-        await decided.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
-
-        // Assert
-        newerWatch.TakenOver.ShouldBeTrue();
-        olderWatch.TakenOver.ShouldBeFalse();
-        olderCts.IsCancellationRequested.ShouldBeFalse();
-    }
-
-    // As above, for a cancel the renewal asks of the job without naming runs: it goes to the later registration.
-    [TimedFact]
-    public async Task Tick_TwoRunsOfOneJobRegisteredAtOneClockReading_AJobLevelCancelGoesToTheLaterRegistration()
-    {
-        // Arrange
-        var ct = Xunit.TestContext.Current.CancellationToken;
-        var jobId = await InsertProcessingJobAsync();
-        var older = Run(jobId) with { RunId = Guid.NewGuid() };
-        var newer = Run(jobId) with { RunId = Guid.NewGuid() };
-        RunningJobCancellation[] cancel = [new(jobId, CancellationMode.GracefulFail)];
-        var monitor = CreateMonitor((_, _, _, _) => Task.FromResult(new RunningJobRenewal(cancel, null)), new RecordingLogger(), clock: new FrozenClock());
-        using var olderCts = new CancellationTokenSource();
-        using var newerCts = new CancellationTokenSource();
-        var decided = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        await using var olderCancelled = olderCts.Token.Register(() => decided.TrySetResult());
-        await using var newerCancelled = newerCts.Token.Register(() => decided.TrySetResult());
-
-        // Act
-        using var olderWatch = monitor.Register(older, new JobLogCollector { JobId = jobId }, new JobProgressCollector { JobId = jobId }, new DeferredJobLog(), olderCts, CancellationToken.None);
-        using var newerWatch = monitor.Register(newer, new JobLogCollector { JobId = jobId }, new JobProgressCollector { JobId = jobId }, new DeferredJobLog(), newerCts, CancellationToken.None);
-        await decided.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
-
-        // Assert
-        newerWatch.RequestedCancellation.ShouldBe(CancellationMode.GracefulFail);
-        olderWatch.RequestedCancellation.ShouldBe(CancellationMode.None);
-        olderCts.IsCancellationRequested.ShouldBeFalse();
-    }
-
     // The rows a tick took from a run its renewal then finds taken over belong to a job that is another run's now:
     // they are not written. The group's other job's rows, taken by the same tick, are.
     [TimedFact]
@@ -619,25 +469,6 @@ public abstract class RunningJobMonitorFailureTestsBase : IAsyncLifetime
         otherCts.IsCancellationRequested.ShouldBeFalse();
         (await CountLogsAsync(lostId)).ShouldBe(0);
         (await CountLogsAsync(otherId)).ShouldBe(1);
-    }
-
-    // A provider that cannot tell which rows it left alone (NotRenewed null) stops no handler, as before #576.
-    [TimedFact]
-    public async Task Tick_TheProviderCannotTellWhichRowsItLeftAlone_NoHandlerIsCancelled()
-    {
-        // Arrange
-        var ct = Xunit.TestContext.Current.CancellationToken;
-        var jobId = await InsertProcessingJobAsync();
-        using var ticks = new TickCounter();
-        var monitor = CreateMonitor(ticks.Renew((_, _, _, _) => Task.FromResult(new RunningJobRenewal([], null))), new RecordingLogger());
-        using var cts = new CancellationTokenSource();
-
-        // Act
-        using var entry = Register(monitor, jobId, cts, new DeferredJobLog());
-        await ticks.WaitForTickAfterNowAsync(ct);
-
-        // Assert
-        cts.IsCancellationRequested.ShouldBeFalse();
     }
 
     // A renewal that failed reports nothing: a job it was sent for is never read as not renewed.
@@ -686,7 +517,7 @@ public abstract class RunningJobMonitorFailureTestsBase : IAsyncLifetime
 
                 (await registeredA.Task).Dispose();
 
-                return Renewal([], [jobA]);
+                return RenewalOfRuns([.. runs.Where(x => x.JobId == jobA)]);
             }),
             new RecordingLogger());
         using var ctsA = new CancellationTokenSource();
@@ -717,7 +548,7 @@ public abstract class RunningJobMonitorFailureTestsBase : IAsyncLifetime
         using var saving = new SemaphoreSlim(0);
         using var hold = new ManualResetEventSlim();
         var monitor = CreateMonitor(
-            (_, runs, _, _) => Task.FromResult(Renewal([], [.. runs.Select(x => x.JobId).Where(x => x == lostId)])),
+            (_, runs, _, _) => Task.FromResult(RenewalOfRuns([.. runs.Where(x => x.JobId == lostId)])),
             new RecordingLogger(),
             onContext: context => context.SavingChanges += (_, _) =>
             {
@@ -1019,21 +850,12 @@ public abstract class RunningJobMonitorFailureTestsBase : IAsyncLifetime
     private static Task<RunningJobRenewal> NoCancellations(DbContext context, IReadOnlyList<JobRunOwner> runs, DateTime now, CancellationToken ct) =>
         Task.FromResult(Renewal([]));
 
-    private static RunningJobRenewal Renewal(IReadOnlyCollection<RunningJobCancellation> cancellations, IReadOnlyCollection<Guid>? notRenewed = null) =>
-        new(cancellations, notRenewed ?? []);
+    private static RunningJobRenewal Renewal(IReadOnlyCollection<RunningJobCancellation> cancellations) =>
+        new(cancellations, []);
 
     // As the three providers report it: by run, so of two runs of one job only the one named.
     private static RunningJobRenewal RenewalOfRuns(IReadOnlyCollection<JobRunOwner> notRenewed, IReadOnlyCollection<RunningJobCancellation>? cancellations = null) =>
-        new(cancellations ?? [], [.. notRenewed.Select(x => x.JobId)]) { NotRenewedRuns = notRenewed };
-
-    // As a provider of the job-level shape reports it (NotRenewed only): the row is held by one run, and a job is named
-    // only when none of its runs was renewed.
-    private static RunningJobRenewal JobLevelRenewal(IReadOnlyList<JobRunOwner> runs, JobRunOwner holder)
-    {
-        var renewed = runs.Where(x => x.JobId != holder.JobId || x == holder).Select(x => x.JobId).ToHashSet();
-
-        return new([], [.. runs.Where(x => !renewed.Contains(x.JobId)).Select(x => x.JobId)]);
-    }
+        new(cancellations ?? [], notRenewed);
 
     private static JobLog ProcessingRow(Guid jobId) => new()
     {
@@ -1171,16 +993,6 @@ public abstract class RunningJobMonitorFailureTestsBase : IAsyncLifetime
                 Warnings.Release();
             }
         }
-    }
-
-    // Every reading, wall time and timestamp, is the same one.
-    private sealed class FrozenClock : TimeProvider
-    {
-        private readonly DateTimeOffset _now = DateTimeOffset.UtcNow;
-
-        public override DateTimeOffset GetUtcNow() => _now;
-
-        public override long GetTimestamp() => 0;
     }
 
     private sealed class SettableClock(DateTimeOffset start) : TimeProvider

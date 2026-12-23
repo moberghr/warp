@@ -1,7 +1,7 @@
 namespace Warp.Core.Data.Entities;
 
 /// <summary>
-/// One cluster-wide server task (one with a lock key): its schedule and its last run, shared by every
+/// One cluster-wide server task (<c>IServerTask.ClusterWide</c>): its schedule and its last run, shared by every
 /// server. A server runs the task only while it holds the row's lease, taken by one statement for every
 /// due task, so the cluster runs each task once per tick instead of every server attempting a lock.
 /// The heartbeat, the one per-server task, has no row here or anywhere: <c>Server.LastHeartbeatTime</c> is its

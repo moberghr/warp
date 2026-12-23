@@ -1,6 +1,5 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
-using Moq;
 using Shouldly;
 using Warp.Core.Events;
 using Warp.Tests.Helpers;
@@ -25,25 +24,23 @@ public class WarpWorkerResilienceTests
         var callCount = 0;
         using var reachedSteadyState = new SemaphoreSlim(0, 1);
 
-        var mockService = new Mock<IWarpWorkerService>();
-        mockService.Setup(x => x.GetAndProcessJob(It.IsAny<CancellationToken>()))
-            .Returns((CancellationToken _) =>
+        var service = new DelegateWorkerService((CancellationToken _) =>
+        {
+            var count = Interlocked.Increment(ref callCount);
+            if (count == 1)
             {
-                var count = Interlocked.Increment(ref callCount);
-                if (count == 1)
-                {
-                    throw lostTheRowToAnotherWorker
-                        ? new DbUpdateConcurrencyException("another worker won the row")
-                        : new InvalidOperationException("simulated transient DB failure");
-                }
+                throw lostTheRowToAnotherWorker
+                    ? new DbUpdateConcurrencyException("another worker won the row")
+                    : new InvalidOperationException("simulated transient DB failure");
+            }
 
-                if (count == 3)
-                {
-                    reachedSteadyState.Release();
-                }
+            if (count == 3)
+            {
+                reachedSteadyState.Release();
+            }
 
-                return Task.FromResult(false);
-            });
+            return Task.FromResult(false);
+        });
 
         var groupConfig = new WorkerGroupConfiguration
         {
@@ -53,7 +50,7 @@ public class WarpWorkerResilienceTests
         };
 
         var worker = new WarpWorker<TestContext>(
-            mockService.Object,
+            service,
             NullLogger<WarpWorker<TestContext>>.Instance,
             groupConfig,
             new PauseStateHolder(),
@@ -91,28 +88,26 @@ public class WarpWorkerResilienceTests
         var callCount = 0;
         using var sawCall8 = new SemaphoreSlim(0, 1);
 
-        var mockService = new Mock<IWarpWorkerService>();
-        mockService.Setup(x => x.GetAndProcessJob(It.IsAny<CancellationToken>()))
-            .Returns((CancellationToken _) =>
+        var service = new DelegateWorkerService((CancellationToken _) =>
+        {
+            var n = Interlocked.Increment(ref callCount);
+
+            // Calls 1 to 5 are empty and ramp currentDelay 10 ms -> 100 ms -> 1 s -> 10 s -> 100 s (the
+            // cap); the signal fired here makes each of their waits return at once. Call 6 succeeds,
+            // which is where the reset happens, and a success never waits. Call 7 is empty with no
+            // signal, so call 8 only comes once the delay call 7 asked for has run out.
+            if (n <= 5)
             {
-                var n = Interlocked.Increment(ref callCount);
+                signals.SignalJobEnqueued();
+            }
 
-                // Calls 1 to 5 are empty and ramp currentDelay 10 ms -> 100 ms -> 1 s -> 10 s -> 100 s (the
-                // cap); the signal fired here makes each of their waits return at once. Call 6 succeeds,
-                // which is where the reset happens, and a success never waits. Call 7 is empty with no
-                // signal, so call 8 only comes once the delay call 7 asked for has run out.
-                if (n <= 5)
-                {
-                    signals.SignalJobEnqueued();
-                }
+            if (n == 8)
+            {
+                sawCall8.Release();
+            }
 
-                if (n == 8)
-                {
-                    sawCall8.Release();
-                }
-
-                return Task.FromResult(n == 6);
-            });
+            return Task.FromResult(n == 6);
+        });
 
         var groupConfig = new WorkerGroupConfiguration
         {
@@ -122,7 +117,7 @@ public class WarpWorkerResilienceTests
         };
 
         var worker = new WarpWorker<TestContext>(
-            mockService.Object,
+            service,
             NullLogger<WarpWorker<TestContext>>.Instance,
             groupConfig,
             new PauseStateHolder(),

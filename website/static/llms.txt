@@ -89,7 +89,7 @@ Facts an agent should get right:
 
 ## Upgrading and migrating
 
-- [Preparing for 11.0](https://moberghr.github.io/warp/docs/operations/upgrading-to-11.md): What 11.0 removes or makes internal (marked obsolete now), and the interface default members it drops, which give no warning
+- [Upgrading to 11.0](https://moberghr.github.io/warp/docs/operations/upgrading-to-11.md): What 11.0 removes or makes internal, the interface members that no longer have a default implementation, and what to use instead
 - [Upgrading to 8.0](https://moberghr.github.io/warp/docs/operations/upgrading-to-8.md): What to change going from 7.7 to 8.0: handler saves, index migration, rolling deploy
 - [Migrating from Hangfire](https://moberghr.github.io/warp/docs/operations/migrating-from-hangfire.md): API mapping, what changes in how a job is written, gradual migration
 - [Migrating from Wolverine](https://moberghr.github.io/warp/docs/operations/migrating-from-wolverine.md): API mapping and wiring differences

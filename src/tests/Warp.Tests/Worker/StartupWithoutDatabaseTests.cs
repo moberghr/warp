@@ -13,6 +13,7 @@ using Warp.Core.Data;
 using Warp.Core.Data.Entities;
 using Warp.Core.Data.Queries;
 using Warp.Core.Entities;
+using Warp.Tests.Helpers;
 using Warp.Tests.Observability;
 using Warp.Worker;
 
@@ -202,6 +203,21 @@ public sealed class StartupWithoutDatabaseTests
         // around a SocketException whose error code reads Success. The code is not what decides.
         WarpStartupGate.IsUnreachableByDefault(new DatabaseDownException("refused", new SocketException((int)SocketError.Success)) { State = null }).ShouldBeTrue();
         WarpStartupGate.IsUnreachableByDefault(new InvalidOperationException("not the database")).ShouldBeFalse();
+    }
+
+    // A SQL Server that is restarting accepts the connection and closes it before it answers the pre-login packet: a
+    // real SqlException from a listener that does exactly that, through SQL Server's classifier. The startup gate waits.
+    [TimedFact]
+    public async Task IsDatabaseUnavailable_SqlServerClosesTheConnectionDuringThePreLogin_IsTrue()
+    {
+        var error = await ClosingTdsListener.OpenAndCaptureAsync();
+        var gate = new WarpStartupGate(
+            Microsoft.Extensions.Options.Options.Create(new WarpConfiguration { RequireDatabaseAtStartup = false }),
+            TimeProvider.System,
+            [],
+            new Warp.Provider.SqlServer.SqlServerExceptionClassifier());
+
+        gate.IsDatabaseUnavailable(error).ShouldBeTrue(error.ToString());
     }
 
     private static ILogger NullLogger => Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance;

@@ -68,11 +68,9 @@ public interface IJobQueryService
 
     /// <summary>
     /// Jobs of one type narrowed to a topology edge (§8.35): created in a window, run by a handler, and/or published by
-    /// (<c>SpawnedByJobId</c>) or children of (<c>ParentJobId</c>) a job of a given type or handler. A default member,
-    /// so an existing implementation of this interface keeps compiling; Warp's own implements it.
-    /// The default throws <see cref="NotSupportedException"/>. In 11.0 the default is removed and the member must be implemented.
+    /// (<c>SpawnedByJobId</c>) or children of (<c>ParentJobId</c>) a job of a given type or handler.
     /// </summary>
-    Task<PagedList<JobModel>> GetJobsByType(BaseListRequest request, JobListFilter filter) => throw new NotSupportedException("This IJobQueryService does not support the topology edge filters.");
+    Task<PagedList<JobModel>> GetJobsByType(BaseListRequest request, JobListFilter filter);
 
     Task<JobExecutionMetricsModel> GetJobExecutionMetrics(string? application = null);
 
