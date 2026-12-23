@@ -199,11 +199,12 @@ jobs:
         user: ${{ secrets.NUGET_USER }}
 
     # The mediator goes first, in a step of its own: Core depends on it, so with Core published and the mediator refused
-    # nobody could install Core. A failure here ends the job before any other package is pushed.
+    # nobody could install Core. A failure here ends the job before any other package is pushed. A glob, since NuGet
+    # normalizes the version in the file name (11.0.0.0 -> 11.0.0).
     - name: Push Moberg.Warp.Mediator to NuGet
       env:
         NUGET_API_KEY: ${{ steps.nuget-login.outputs.NUGET_API_KEY }}
-      run: dotnet nuget push "$GITHUB_WORKSPACE/nupkgs/Moberg.Warp.Mediator.$PACKAGE_VERSION.nupkg" --source https://api.nuget.org/v3/index.json --api-key "$NUGET_API_KEY" --skip-duplicate
+      run: dotnet nuget push "$GITHUB_WORKSPACE/nupkgs/Moberg.Warp.Mediator.*.nupkg" --source https://api.nuget.org/v3/index.json --api-key "$NUGET_API_KEY" --skip-duplicate
 
     # Push the rest (the mediator again is a duplicate, which is skipped)
     - name: Push to NuGet

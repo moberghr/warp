@@ -40,6 +40,29 @@ check() {
     references+="<PackageReference Include=\"$id\" Version=\"$version\" />"
   done
 
+  # With Warp.Core there are jobs too: the generator must register the application's own job handler, once, and emit the
+  # dispatch the worker uses.
+  local job_check="" job_types=""
+  if [[ $allow_core == true ]]; then
+    job_check=$(cat <<'CS'
+var jobHandlers = new ServiceCollection().AddWarpMediator().Count(x => x.ImplementationType == typeof(WorkHandler));
+if (jobHandlers != 1 || typeof(Work).Assembly.GetType("Warp.Core.Handlers.Generated.GeneratedJobDispatcher") is null)
+{
+    throw new InvalidOperationException($"The generator did not take care of the job handler (registered {jobHandlers} times)");
+}
+CS
+)
+    job_types=$(cat <<'CS'
+public sealed class Work : IJob;
+
+public sealed class WorkHandler : IJobHandler<Work>
+{
+    public Task HandleAsync(Work message, CancellationToken cancellationToken) => Task.CompletedTask;
+}
+CS
+)
+  fi
+
   mkdir "$app"
   cat > "$app/App.csproj" <<XML
 <Project Sdk="Microsoft.NET.Sdk">
@@ -80,6 +103,7 @@ if (!$allow_core && unexpected.Count > 0)
     throw new InvalidOperationException(\$"Not expected beside the mediator: {string.Join(", ", unexpected)}");
 }
 
+$job_check
 Console.WriteLine(answer);
 
 public sealed class Ping : IRequest<string>;
@@ -88,6 +112,8 @@ public sealed class PingHandler : IRequestHandler<Ping, string>
 {
     public Task<string> HandleAsync(Ping request, CancellationToken cancellationToken) => Task.FromResult("pong");
 }
+
+$job_types
 CS
 
   for framework in net10.0 net11.0; do

@@ -46,8 +46,8 @@
 	</ItemGroup>
 
 	<ItemGroup>
-		<!-- The mediator package brings the source generator. PrivateAssets="none" lets it through to an application that
-		     references Moberg.Warp.Core only: by default a package's dependencies exclude analyzers. -->
+		<!-- The mediator package brings the source generator. PrivateAssets="none" says in the package that it is meant for
+		     Core's users. check-mediator-package.sh proves that it reaches them, through Moberg.Warp.Worker too. -->
 		<ProjectReference Include="..\Warp.Mediator\Warp.Mediator.csproj" PrivateAssets="none" />
 		<ProjectReference Include="..\Warp.SourceGenerator\Warp.SourceGenerator.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
 	</ItemGroup>
