@@ -503,25 +503,29 @@ internal sealed class WarpWorkerService<TContext> : IWarpWorkerService
         {
             try
             {
-                await using var transaction = await BeginFinalizingTransactionAsync(workerContext, job);
-                var ifCancelled = await stage();
-
-                return await CommitFinalizationAsync(workerContext, transaction, job, ifCancelled);
-            }
-            catch (DbUpdateException ex) when (attempt > 0 && _exceptionClassifier.IsUniqueConstraintViolation(ex))
-            {
-                // The earlier attempt's COMMIT may have reached the database with its reply lost: this retry carries the
-                // attempt's diagnostic rows again, and PostgreSQL reports their duplicate key before EF sees that the run
-                // id is gone. Confirmed by the run id (the transaction is rolled back by now); only after a retry hit a
-                // duplicate, so a write that goes through, or fails otherwise, pays nothing for it.
-                if (await StoredCancellationModeAsync(workerContext, job) != null)
+                try
                 {
-                    throw;
+                    await using var transaction = await BeginFinalizingTransactionAsync(workerContext, job);
+                    var ifCancelled = await stage();
+
+                    return await CommitFinalizationAsync(workerContext, transaction, job, ifCancelled);
                 }
+                catch (DbUpdateException ex) when (attempt > 0 && _exceptionClassifier.IsUniqueConstraintViolation(ex))
+                {
+                    // The earlier attempt's COMMIT may have reached the database with its reply lost: this retry carries
+                    // the attempt's diagnostic rows again, and PostgreSQL reports their duplicate key before EF sees that
+                    // the run id is gone. Confirmed by the run id (the transaction is rolled back by now); only after a
+                    // retry hit a duplicate, so a write that goes through, or fails otherwise, pays nothing for it. Inside
+                    // the retried block: a transient failure of this read is retried with the write, within its bound.
+                    if (await StoredCancellationModeAsync(workerContext, job) != null)
+                    {
+                        throw;
+                    }
 
-                DiscardRefused(job);
+                    DiscardRefused(job);
 
-                return false;
+                    return false;
+                }
             }
             catch (Exception ex) when (FinalizingWriteRetry.IsTransient(_exceptionClassifier, ex))
             {

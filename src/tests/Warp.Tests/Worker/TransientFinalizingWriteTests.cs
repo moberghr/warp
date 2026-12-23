@@ -104,6 +104,49 @@ public abstract class TransientFinalizingWriteTestsBase : IntegrationTestBase
         (await CountedAsync(ctx, "stats:failed")).ShouldBe(0);
     }
 
+    // The same lost reply, and the read that confirms it (is the row still this run's?) times out once: that read is
+    // part of the finalizing write and is retried with it, within the same bound. The run is not sent to the failure
+    // arm: one succeeded execution, no Error.
+    [TimedFact]
+    public async Task GetAndProcessJob_CompletionReplyLostAndTheOwnershipReadFailsOnce_RecordsOneSucceededExecution()
+    {
+        var ct = Xunit.TestContext.Current.CancellationToken;
+        var application = $"reply-lost-read-{Guid.NewGuid():N}";
+        var replyLost = new ReplyLostAfterTheCompletionCommits();
+        var readFails = new OwnershipReadFailsOnceAfter(replyLost);
+        var executions = new List<string?>();
+        using var listener = CaptureExecutions(application, executions);
+        var logs = new CapturingLoggerProvider();
+        Guid jobId;
+        await using (var server = await StartSingleWorkerAsync(replyLost, application, logs: logs, also: readFails))
+        {
+            var publisher = server.CreatePublisher();
+            jobId = await publisher.Enqueue(new UnitRequest());
+            await publisher.SaveChangesAsync(ct);
+
+            await replyLost.Fired.Task.WaitAsync(ct);
+            await WarpTestServer.WaitUntil("the run's execution is recorded", () => Task.FromResult(Recorded(executions)), ct: ct);
+        }
+
+        readFails.Fired.ShouldBeTrue("the ownership read was failed once");
+        lock (executions)
+        {
+            executions.ShouldBe(["succeeded"]);
+        }
+
+        logs.Logs
+            .Where(x => x.Level >= LogLevel.Error)
+            .Where(x => x.Category.Contains(".WarpWorker", StringComparison.Ordinal))
+            .Select(x => $"{x.Category}: {x.Message}")
+            .ShouldBeEmpty();
+
+        await using var ctx = Fixture.CreateContext();
+        (await ctx.Set<Job>().AsNoTracking().SingleAsync(x => x.Id == jobId, ct)).CurrentState.ShouldBe(State.Completed);
+        var events = await EventsOf(ctx, jobId);
+        events.Count(x => x is "Completed" or "Failed" or "Deleted").ShouldBe(1);
+        (await CountedAsync(ctx, "stats:failed")).ShouldBe(0);
+    }
+
     // The write fails every time. The worker retries past the three retries every write gets, for as long as the job's
     // lease holds (half of InvisibilityTimeout after its keep-alive), then leaves the job Processing, its row as the
     // claim left it, for StaleJobRecovery, and takes the next job: no Failed row, nothing counted.
@@ -432,7 +475,7 @@ public abstract class TransientFinalizingWriteTestsBase : IntegrationTestBase
         return counters + statistics;
     }
 
-    private Task<WarpTestServer> StartSingleWorkerAsync(IInterceptor fault, string? applicationName = null, CapturingLoggerProvider? logs = null) =>
+    private Task<WarpTestServer> StartSingleWorkerAsync(IInterceptor fault, string? applicationName = null, CapturingLoggerProvider? logs = null, IInterceptor? also = null) =>
         WarpTestServer.StartAsync(
             Fixture,
             config =>
@@ -454,6 +497,11 @@ public abstract class TransientFinalizingWriteTestsBase : IntegrationTestBase
             services =>
             {
                 services.AddServerContextInterceptor(fault);
+                if (also != null)
+                {
+                    services.AddServerContextInterceptor(also);
+                }
+
                 if (logs != null)
                 {
                     services.AddSingleton<ILoggerProvider>(logs);
@@ -482,6 +530,30 @@ public abstract class TransientFinalizingWriteTestsBase : IntegrationTestBase
             }
 
             return base.TransactionCommittedAsync(transaction, eventData, cancellationToken);
+        }
+    }
+
+    // Fails, once, the read of the job row's cancellation mode under its run id (the worker's "is the row still this
+    // run's?") that follows the lost reply, as a command timeout would.
+    private sealed class OwnershipReadFailsOnceAfter(ReplyLostAfterTheCompletionCommits replyLost) : DbCommandInterceptor
+    {
+        private int _fired;
+
+        public bool Fired => Volatile.Read(ref _fired) == 1;
+
+        public override ValueTask<InterceptionResult<System.Data.Common.DbDataReader>> ReaderExecutingAsync(System.Data.Common.DbCommand command, CommandEventData eventData, InterceptionResult<System.Data.Common.DbDataReader> result, CancellationToken cancellationToken = default)
+        {
+            var text = command.CommandText;
+            var ownershipRead = replyLost.Fired.Task.IsCompleted
+                && text.TrimStart().StartsWith("SELECT", StringComparison.OrdinalIgnoreCase)
+                && text.Replace("_", string.Empty, StringComparison.Ordinal).Contains("CancellationMode", StringComparison.OrdinalIgnoreCase)
+                && text.Replace("_", string.Empty, StringComparison.Ordinal).Contains("RunId", StringComparison.OrdinalIgnoreCase);
+            if (ownershipRead && Interlocked.Exchange(ref _fired, 1) == 0)
+            {
+                throw new InjectedTransientDbException("Injected: the ownership read timed out");
+            }
+
+            return base.ReaderExecutingAsync(command, eventData, result, cancellationToken);
         }
     }
 

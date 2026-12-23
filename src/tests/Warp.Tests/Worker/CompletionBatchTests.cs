@@ -197,6 +197,16 @@ public abstract class CompletionBatchTestsBase : IAsyncLifetime
         return new PendingCompletion(job, owner, counters, logs);
     }
 
+    private ErrorOccurrence OccurrenceOf(Job job) =>
+        ErrorOccurrenceFactory.FromException(
+            ErrorSource.Job,
+            new InvalidOperationException("boom"),
+            "TestRequest",
+            job.TraceId,
+            application: null,
+            _time.GetUtcNow().UtcDateTime,
+            jobId: job.Id);
+
     // As WarpDispatcherWorker hands over an attempt that failed with a retry to come.
     private static PendingCompletion MakeRetriedEntry(Job job)
     {
@@ -1195,8 +1205,8 @@ public abstract class CompletionBatchTestsBase : IAsyncLifetime
             _time.GetUtcNow().UtcDateTime);
         var failedLog = new JobLog { JobId = failed.Id, EventType = "Failed", Timestamp = DateTime.UtcNow, Level = "Error", Message = "Boom" };
 
-        // The first attempt runs the statement, saves the occurrence and commits the flush's own transaction, then
-        // reports the lost reply.
+        // The first attempt runs the statement, saves the occurrence (as the flush does once the statement wrote the job)
+        // and commits the flush's own transaction, then reports the lost reply.
         var statements = 0;
         async Task<IReadOnlyCollection<Guid>> ReplyLostOnce(DbContext context, IReadOnlyList<Job> jobs, IReadOnlyList<JobRunOwner> owners, IReadOnlyList<JobLog> logs, CancellationToken token)
         {
@@ -1206,6 +1216,8 @@ public abstract class CompletionBatchTestsBase : IAsyncLifetime
                 return written;
             }
 
+            written.ShouldContain(failed.Id);
+            context.Set<ErrorOccurrence>().Add(occurrence);
             await context.SaveChangesAsync(token);
             await context.Database.CommitTransactionAsync(token);
 
@@ -1233,6 +1245,131 @@ public abstract class CompletionBatchTestsBase : IAsyncLifetime
         states[completed.Id].ShouldBe(State.Completed);
         (await ctx.Set<ErrorOccurrence>().CountAsync(ct)).ShouldBe(1);
         (await ctx.Set<JobLog>().Where(x => x.JobId == failed.Id).Select(x => x.EventType).ToListAsync(ct)).ShouldBe(["Failed"]);
+    }
+
+    // The same lost reply, and ErrorGroupAggregator drains the inbox before the retry: the occurrence the first attempt
+    // committed is folded into its group and deleted. The retry's statement writes nothing, so it saves nothing either:
+    // the error is not counted a second time.
+    [TimedFact]
+    public async Task FlushAsync_CommitReplyLostAndTheInboxDrainedBeforeTheRetry_DoesNotSaveTheOccurrenceAgain()
+    {
+        var ct = Xunit.TestContext.Current.CancellationToken;
+        var failed = await InsertProcessingJob();
+        var owner = OwnerOf(failed);
+        failed.CurrentState = State.Failed;
+        failed.CurrentWorkerId = null;
+        failed.LastKeepAlive = null;
+        var failedLog = new JobLog { JobId = failed.Id, EventType = "Failed", Timestamp = DateTime.UtcNow, Level = "Error", Message = "Boom" };
+        var occurrence = OccurrenceOf(failed);
+
+        var statements = 0;
+        async Task<IReadOnlyCollection<Guid>> ReplyLostThenDrained(DbContext context, IReadOnlyList<Job> jobs, IReadOnlyList<JobRunOwner> owners, IReadOnlyList<JobLog> logs, CancellationToken token)
+        {
+            var written = await CompleteJobs(context, jobs, owners, logs, token);
+            if (Interlocked.Increment(ref statements) > 1)
+            {
+                return written;
+            }
+
+            // As the flush saves it once the statement wrote the job, then commits: the reply is lost after.
+            written.ShouldContain(failed.Id);
+            context.Set<ErrorOccurrence>().Add(occurrence);
+            await context.SaveChangesAsync(token);
+            await context.Database.CommitTransactionAsync(token);
+            await using (var aggregator = _fixture.CreateContext())
+            {
+                (await aggregator.Set<ErrorOccurrence>().ExecuteDeleteAsync(token)).ShouldBe(1);
+            }
+
+            throw new TransientDbException("Injected: the reply to the COMMIT was lost");
+        }
+
+        var logger = new CapturingLoggerProvider();
+        var batch = new CompletionBatch(CreateScopeFactory(), new BackoffClock(_time.GetUtcNow()), logger.CreateLogger("batch"), TestTasks.ClassifierFor(_fixture.CreateContext()), batchSize: 10, flushInterval: TimeSpan.FromSeconds(10), _counterBuffer, ReplyLostThenDrained);
+        batch.Add(new PendingCompletion(failed, owner, [new Counter { Key = "stats:failed", Value = 1 }], [failedLog], occurrence));
+
+        await batch.FlushAsync();
+
+        statements.ShouldBe(2);
+        logger.Logs.Where(x => x.Level >= LogLevel.Error).Select(x => x.Message).ShouldBeEmpty();
+        _counterBuffer.Drain().ShouldBeEmpty();
+        await using var ctx = _fixture.CreateContext();
+        (await ctx.Set<ErrorOccurrence>().CountAsync(ct)).ShouldBe(0, "folded once by the aggregator, not saved again by the retry");
+        (await ctx.Set<Job>().AsNoTracking().SingleAsync(x => x.Id == failed.Id, ct)).CurrentState.ShouldBe(State.Failed);
+    }
+
+    // A failed attempt with a retry to come, whose job was deleted while it ran, beside a completed job. The flush's
+    // statement writes the completed job and refuses the other; the COMMIT goes through and its reply is lost. The retry's
+    // statement writes nothing: the refused job still goes through the resend, which ends it Deleted as the request asks
+    // (rule 8.5), with its error occurrence saved once, as the single worker saves it.
+    [TimedFact]
+    public async Task FlushAsync_CommitReplyLostBesideAJobRefusedForItsCancellation_StillEndsThatJobAsItsRequestAsks()
+    {
+        var ct = Xunit.TestContext.Current.CancellationToken;
+        var completed = await InsertProcessingJob();
+        var retried = await InsertProcessingJob();
+        await _fixture.CreateContext().Set<Job>()
+            .Where(x => x.Id == retried.Id)
+            .ExecuteUpdateAsync(x => x.SetProperty(p => p.CancellationMode, CancellationMode.Graceful), ct);
+
+        var statements = 0;
+        async Task<IReadOnlyCollection<Guid>> ReplyLostOnce(DbContext context, IReadOnlyList<Job> jobs, IReadOnlyList<JobRunOwner> owners, IReadOnlyList<JobLog> logs, CancellationToken token)
+        {
+            var written = await CompleteJobs(context, jobs, owners, logs, token);
+            if (Interlocked.Increment(ref statements) > 1)
+            {
+                return written;
+            }
+
+            await context.SaveChangesAsync(token);
+            await context.Database.CommitTransactionAsync(token);
+
+            throw new TransientDbException("Injected: the reply to the COMMIT was lost");
+        }
+
+        var logger = new CapturingLoggerProvider();
+        var batch = new CompletionBatch(CreateScopeFactory(), new BackoffClock(_time.GetUtcNow()), logger.CreateLogger("batch"), TestTasks.ClassifierFor(_fixture.CreateContext()), batchSize: 10, flushInterval: TimeSpan.FromSeconds(10), _counterBuffer, ReplyLostOnce);
+        batch.Add(MakeEntry(completed));
+        batch.Add(MakeRetriedEntry(retried) with { Occurrence = OccurrenceOf(retried) });
+
+        await batch.FlushAsync();
+
+        logger.Logs.Where(x => x.Level >= LogLevel.Error).Select(x => x.Message).ShouldBeEmpty();
+        await using var ctx = _fixture.CreateContext();
+        var states = await ctx.Set<Job>()
+            .AsNoTracking()
+            .Where(x => x.Id == retried.Id || x.Id == completed.Id)
+            .ToDictionaryAsync(x => x.Id, x => x.CurrentState, ct);
+        states[completed.Id].ShouldBe(State.Completed);
+        states[retried.Id].ShouldBe(State.Deleted, "the resend runs after the refused retry");
+        (await ctx.Set<ErrorOccurrence>().CountAsync(ct)).ShouldBe(1);
+    }
+
+    // A failed attempt whose row was taken over while it ran (another run id): the statement refuses its completion,
+    // and its error occurrence is not saved beside the refused write (rule 8.5: the run that holds the row records it).
+    [TimedFact]
+    public async Task FlushAsync_AFailedAttemptWhoseRowIsAnotherRunsNow_SavesNoErrorOccurrence()
+    {
+        var ct = Xunit.TestContext.Current.CancellationToken;
+        var failed = await InsertProcessingJob();
+        var owner = OwnerOf(failed);
+        await _fixture.CreateContext().Set<Job>()
+            .Where(x => x.Id == failed.Id)
+            .ExecuteUpdateAsync(x => x.SetProperty(p => p.RunId, Guid.NewGuid()), ct);
+        failed.CurrentState = State.Failed;
+        failed.CurrentWorkerId = null;
+        failed.LastKeepAlive = null;
+        var failedLog = new JobLog { JobId = failed.Id, EventType = "Failed", Timestamp = DateTime.UtcNow, Level = "Error", Message = "Boom" };
+
+        var batch = new CompletionBatch(CreateScopeFactory(), _time, NullLogger.Instance, NoDeadlocks, batchSize: 10, flushInterval: TimeSpan.FromSeconds(10), _counterBuffer, CompleteJobs);
+        batch.Add(new PendingCompletion(failed, owner, [new Counter { Key = "stats:failed", Value = 1 }], [failedLog], OccurrenceOf(failed)));
+
+        await batch.FlushAsync();
+
+        _counterBuffer.Drain().ShouldBeEmpty();
+        await using var ctx = _fixture.CreateContext();
+        (await ctx.Set<Job>().AsNoTracking().SingleAsync(x => x.Id == failed.Id, ct)).CurrentState.ShouldBe(State.Processing);
+        (await ctx.Set<ErrorOccurrence>().CountAsync(ct)).ShouldBe(0);
     }
 
     [TimedFact]
