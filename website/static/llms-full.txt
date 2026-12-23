@@ -753,7 +753,7 @@ An occurrence runs only when the scheduler finds it on time: at most twice `Recu
 
 ### One run at a time
 
-A recurring job never has two runs alive at once (a run is alive while its job is `Enqueued`, `Scheduled` or `Processing`, every run checked, not only the newest). The scheduler starts no run while one is alive (the occurrence waits, and is skipped once past the on-time window), `TriggerRecurringJob` throws `RecurringJobRunInProgressException` (dashboard: 409), and so does requeueing one of its runs while another is alive. Two concurrent starts cannot both succeed: each saves the definition with the version it read. Two limits: a run whose history entry was trimmed is no longer known as a run, so requeueing it is not checked, and during a rolling upgrade a server on an earlier release checks less.
+A recurring job never has two runs alive at once (a run is alive while its job is `Enqueued`, `Scheduled` or `Processing`, every run checked, not only the newest). The scheduler starts no run while one is alive (the occurrence waits, and is skipped once past the on-time window), `TriggerRecurringJob` throws `RecurringJobRunInProgressException` (dashboard: 409), and so does requeueing one of its runs while another is alive. Two concurrent starts cannot both succeed: each saves the definition with the version it read. A run is known by its job's creation log entry, so this holds also for an old failed run whose history entry the cleanup removed: its requeue is refused while another run is alive, and once requeued it gets a history entry again, so the scheduler sees it alive. A run of a deleted recurring job is requeued like any job. During a rolling upgrade a server on an earlier release checks less.
 
 ---
 
