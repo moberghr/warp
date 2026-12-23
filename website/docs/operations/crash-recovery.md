@@ -19,7 +19,7 @@ Warp uses a **sliding invisibility timeout** to detect and recover from worker/s
 - **No lost retries**: Crash requeues do NOT count against `MaxRetries`. The job didn't fail — the server died.
 - **Long-running jobs are safe**: The keep-alive refreshes continuously, so a job running for hours won't be falsely requeued.
 - **Concurrent safety**: Row locking prevents multiple health managers from double-requeuing the same job.
-- **A handler that outlived its claim is stopped**: a worker that is alive but missed its keep-alives (a long pause, a lost connection) can have its job requeued and claimed by another worker while its handler still runs. Its next keep-alive finds the row no longer its own and cancels the handler's `CancellationToken`; the attempt ends without writing anything, since the job now belongs to the other run. A handler that ignores its token runs to its end, and then writes nothing either. This is best effort: if the takeover is noticed only after the worker has checked, the attempt's write is sent and refused, as before, and cannot touch the new run's job. Its writes were refused before too: what is new is that the handler stops. One case is not covered: when the job is claimed again by the same worker group, the old handler is not stopped; it runs to its end and its writes are refused, as before.
+- **A handler that outlived its claim is stopped**: a worker that is alive but missed its keep-alives (a long pause, a lost connection) can have its job requeued and claimed by another worker while its handler still runs. Its next keep-alive finds the row no longer its own and cancels the handler's `CancellationToken`; the attempt ends without writing anything, since the job now belongs to the other run. A handler that ignores its token runs to its end, and then writes nothing either. This is best effort: if the takeover is noticed only after the worker has checked, the attempt's write is sent and refused, as before, and cannot touch the new run's job. Its writes were refused before too: what is new is that the handler stops. This holds also when the job is claimed again by the same worker group: the old run is stopped and the new one keeps running.
 - **A pending cancel or delete is settled, not requeued**: a stale job that an operator had asked to stop ends `Failed` (a cancel, counted under `stats:failed-cancelled`) or `Deleted` (a delete). See [Job Cancellation](/docs/features/cancellation).
 - **A short database outage does not send finished jobs to recovery**: when the write that records a job's ending fails because the database cannot be reached (a dropped connection, a command timeout, a deadlock), the worker retries it, with a backoff that grows to 2 seconds, for as long as the job is still its own: until half of `InvisibilityTimeout` after the job's last keep-alive (2.5 minutes by default). A job left `Processing` is one whose write failed for that long, or for more than 5 seconds while its server was stopping. Recovery then takes it as described here.
 - **A job that never started is not left for recovery**: when a server stops after a worker took a job but before its handler started, the worker puts it back to `Enqueued` at once, counted nowhere, so a [NoRestart](../features/no-restart.md#a-job-that-never-started) job is not failed for a run that never happened. Recovery takes it only if that write fails.
@@ -42,8 +42,8 @@ builder.Services.AddWarpServer<AppDbContext>(options =>
     // Server heartbeat timeout (default: 5 minutes)
     options.HealthCheckTimeout = TimeSpan.FromMinutes(5);
 
-    // How often health checks run (default: 10 seconds)
-    options.HealthCheckInterval = TimeSpan.FromSeconds(10);
+    // How often health checks run (default: 5 seconds)
+    options.HealthCheckInterval = TimeSpan.FromSeconds(5);
 });
 ```
 
