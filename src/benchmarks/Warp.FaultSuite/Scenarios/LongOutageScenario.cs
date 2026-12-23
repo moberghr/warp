@@ -15,16 +15,16 @@ namespace Warp.FaultSuite.Scenarios;
 /// either been requeued or had its keep-alive renewed, the jobs are released. Every job must end exactly once;
 /// two attempts of one job may overlap only where a recovery row explains it. A third worker, idle on a queue of its
 /// own and cut too, gets jobs published during the outage; each must run once, and the time from the link's return to
-/// their completion is reported.
+/// their completion is reported. <c>outage-long-single</c> runs every worker in single-worker mode (dispatcher off).
 /// </summary>
-public sealed class LongOutageScenario : IScenario
+public sealed class LongOutageScenario(bool dispatcher = true) : IScenario
 {
     private const int LoadJobs = 400;
     private const int CompletedBeforeOutage = 40;
     private const int Arrivals = 20;
     private const string ArrivalQueue = "fault-arrivals";
 
-    public string Name => "outage-long";
+    public string Name => dispatcher ? "outage-long" : "outage-long-single";
 
     public IReadOnlySet<string> ExpectedViolations { get; } = new HashSet<string>();
 
@@ -32,18 +32,18 @@ public sealed class LongOutageScenario : IScenario
 
     public async Task<ScenarioRun> RunAsync(Trial trial)
     {
-        var w1 = await trial.StartWorkerAsync("w1", 2, relayed: true);
+        var w1 = await trial.StartWorkerAsync("w1", 2, dispatcher, relayed: true);
         var pinned = await trial.PublishAsync<PinnedJob>(2, AttemptKinds.Pinned);
         await trial.WaitUntilAsync(
             "two pinned attempts running on w1",
             TimeSpan.FromSeconds(60),
             async () => await trial.Effects.CountRunningAsync(AttemptKinds.Pinned, w1.Pid) == 2
                 && await trial.CountAsync(pinned, State.Processing) == 2);
-        var w2 = await trial.StartWorkerAsync("w2", 4, relayed: true);
+        var w2 = await trial.StartWorkerAsync("w2", 4, dispatcher, relayed: true);
 
         // An idle worker on a queue of its own: jobs published to it during the outage show whether a wake lost while
         // the link was down leaves them waiting out a polling backoff once it is back.
-        var w3 = await trial.StartWorkerAsync("w3", 2, relayed: true, configure: x => x with { Extras = new WorkerExtras { Queues = [ArrivalQueue] } });
+        var w3 = await trial.StartWorkerAsync("w3", 2, dispatcher, relayed: true, configure: x => x with { Extras = new WorkerExtras { Queues = [ArrivalQueue] } });
         var load = await trial.PublishAsync<WorkJob>(LoadJobs, AttemptKinds.Load);
         await trial.WaitUntilAsync(
             $"{CompletedBeforeOutage} load jobs completed",
@@ -98,6 +98,7 @@ public sealed class LongOutageScenario : IScenario
             expected,
             new TrialRules(Control: false, RecoveryExpected: true, ExplainedOverlapAllowed: true),
             stuck,
-            await trial.LastTerminalAsync(pinned) - upAt);
+            await trial.LastTerminalAsync(pinned) - upAt,
+            Landing.ByConstruction("the links come back only once the outage, measured on the database clock, has passed InvisibilityTimeout"));
     }
 }

@@ -107,7 +107,7 @@ public sealed class SingletonScenario(bool pause) : IScenario
             new TrialRules(Control: false, RecoveryExpected: false, ExplainedOverlapAllowed: false),
             [],
             next - faultAt,
-            next is not null,
+            Landing.Checked(next is not null),
             AfterStop: async () => [.. findings, .. await OverlapsAsync(trial, runs, holder, first!, faultAt)]);
     }
 

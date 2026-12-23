@@ -86,6 +86,6 @@ public sealed class CutCompletionScenario(bool dispatcher = true) : IScenario
             new TrialRules(Control: false, RecoveryExpected: true, ExplainedOverlapAllowed: false),
             stuck,
             await trial.LastTerminalAsync(pinned) - cutAt,
-            failedWrites > 0);
+            Landing.Checked(failedWrites > 0));
     }
 }

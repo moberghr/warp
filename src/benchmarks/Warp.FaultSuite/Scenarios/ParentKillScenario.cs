@@ -118,7 +118,7 @@ public sealed class ParentKillScenario(ParentFault fault) : IScenario
             new TrialRules(Control: false, RecoveryExpected: kill is not null, ExplainedOverlapAllowed: false),
             stuck,
             takeover,
-            landed,
+            Landing.Checked(landed),
             new ParentPlan(parents, held.ToHashSet()),
             () => Task.FromResult(early));
     }

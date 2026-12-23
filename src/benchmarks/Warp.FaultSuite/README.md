@@ -11,15 +11,18 @@ going):
 
 ```sh
 dotnet build src/benchmarks/Warp.FaultSuite/Warp.FaultSuite.csproj -c Release
-src/benchmarks/Warp.FaultSuite/bin/Release/net10.0/Warp.FaultSuite run
+src/benchmarks/Warp.FaultSuite/bin/Release/net10.0/Warp.FaultSuite run --suite=short
 src/benchmarks/Warp.FaultSuite/bin/Release/net10.0/Warp.FaultSuite run --scenarios=kill-busy --repeat=10
 ```
 
-Options: `--scenarios=control,kill-busy,kill-all` (names from the table below; default: all), `--repeat=N`,
-`--output=dir` (default `artifacts/fault-suite`), `--image=postgres:18`. Linux and macOS only (SIGKILL/SIGTERM). Docker is needed;
+Options: `--suite=short|weekly` (`short`: `control`, `kill-busy`, `kill-all`; `weekly`, the default: every scenario;
+defined in `ScenarioCatalog.Suites`) or `--scenarios=control,kill-busy,kill-all` (names from the table below), not
+both; `--repeat=N` (at least 1), `--output=dir` (default `artifacts/fault-suite`), `--image=postgres:18`. An unknown
+option, one given twice, an empty `--scenarios=`, an unknown suite or scenario and a repeat below 1 are usage errors
+(exit code 2), never a run of nothing. Linux and macOS only (SIGKILL/SIGTERM). Docker is needed;
 the run starts one database container of its own and removes it at the end. An image whose name contains `mssql`
 (`--image=mcr.microsoft.com/mssql/server:2022-latest`) runs the suite on SQL Server; a scenario that does not apply
-there (the PostgreSQL push listener) says so and is reported as MISSED.
+there (the PostgreSQL push listener) says so and is reported as N/A.
 
 Each trial gets one verdict:
 
@@ -31,13 +34,43 @@ Each trial gets one verdict:
   a FAIL.
 - **XPASS**: it passed although marked as known to fail; time to take the mark off.
 - **MISSED**: it passed, but the fault provably missed the moment it aims at, so the trial says nothing.
+- **N/A**: the fault does not exist on this database (`push-reset` and `push-silent` on a database without
+  LISTEN, i.e. SQL Server); nothing ran. Counted apart from MISSED, which is an inconclusive run.
 
-Exit code 0 when no trial failed unexpectedly (XFAIL does not count), 1 when one did, 2 for a usage error.
+Every scenario states how it knows its fault landed (`Landing`, required): **checked** during the trial (a miss is
+MISSED), **by construction** with a reason, or **not applicable** with a reason. The report's "Fault landed" column
+shows which, and lists the reasons. By construction today:
+
+| Scenario | Why its fault cannot miss |
+|---|---|
+| `control` | no fault: the trial every other one is measured against |
+| `kill-busy`, `kill-busy-single`, `kill-busy-no-restart` | the target is killed only once two pinned attempts run on its pid and both jobs read Processing |
+| `kill-all` | each worker is killed only once two pinned attempts run on its pid and all four jobs read Processing |
+| `kill-after-complete`, `kill-after-complete-single` | the kill is sent only once every job reads Completed |
+| `outage-long`, `outage-long-single` | the links come back only once the outage, measured on the database clock, has passed `InvisibilityTimeout` |
+| `prefetch-share-N` | no fault: a measurement of how two processes share load |
+
+Every other scenario checks its landing (the table below says what makes each MISSED).
+
+Any exception a trial throws (its setup, the scenario, stopping its workers, reading its ledger, its teardown) is that
+trial's FAIL, with the exception's type in the report, and the run goes on with the next trial.
+
+`report.md` is rewritten after every trial. Its first line says PASS or FAIL only once every planned trial has an
+outcome; until then it says RUNNING, and a run that stopped early says UNFINISHED.
+
+Ctrl+C, SIGTERM and the process exiting cancel the run: the trial in progress unwinds through its disposal (workers
+killed, relays closed, the controller's host stopped) and the database container is removed. A second Ctrl+C or
+SIGTERM ends the process at once.
+
+Exit code 0 when no trial failed unexpectedly (XFAIL does not count), 1 when one did, 2 for a usage error, 3 when the
+run did not finish (stopped by a signal, or a failure outside any trial, such as the container not starting).
 
 The `Fault suite` workflow (`.github/workflows/fault.yml`) runs the suite weekly, on demand and when another
 workflow calls it, in one job per database (PostgreSQL and SQL Server, on the images `test.yml` pins), each with its
-own report and artifact. It is report-only: the run's exit code goes to the job summary with the report, and the
-job itself never fails, so a finding never blocks a release.
+own report and artifact, passing the suite by name (`--suite`). It is report-only: the run's exit code goes to the job
+summary with the report, and a finished run (exit code 0 or 1) never fails the job, so a finding never blocks a release.
+Any other exit code is a run that did not finish: the summary says so at the top and the job turns red (the
+workflow's `continue-on-error` still keeps it from failing a calling workflow).
 
 ## Scenarios
 
@@ -69,10 +102,13 @@ job itself never fails, so a finding never blocks a release.
 | `kill-busy-no-restart` | as `kill-busy`, for `[NoRestart]` jobs | each ends Failed once, never requeued or run again |
 | `holder-{mutex,semaphore,rate}-{kill,pause,cut}` | the worker running every slot of a limit is killed, paused, or has everything it sends to the database discarded | never more live attempts under a key than its limit; no job ends Deleted or Failed because the gone holder still held the key; whether the slot came back and how long the recovered job waited are reported (MISSED unless a same-key contender was refused while the holder ran every slot) |
 
-`kill-busy`, `pause-late`, `cut-completion` and `kill-after-complete` also run in single-worker mode under the
-name with `-single` appended (dispatcher off on every worker). A lost commit reply in single-worker mode is not
-exercised by this suite: its completion is one explicit transaction, which a byte relay cannot split; the retry
-of that write is covered by `TransientFinalizingWriteTests` and `FinalizingWriteRetryTests` in `Warp.Tests`.
+`kill-busy`, `pause-late`, `reply-lost`, `cut-completion`, `outage-long`, `kill-after-complete`, `db-crash` and
+`db-crash-long` also run in single-worker mode under the name with `-single` appended (dispatcher off on every
+worker). In `reply-lost-single` the lost reply is the COMMIT's of the job's finalizing transaction: the relay marks
+the connection by EF's update of the job row (`UPDATE warp.job SET`, `UPDATE [warp].[job] SET`; the providers' raw
+statements on the job table alias it), lets that update's reply through and drops what follows, on SQL Server after
+one TDS reply, on PostgreSQL from the connection's next send containing `COMMIT`. The worker's retry must find the
+row no longer its run's and discard the attempt; it reports the retries and discards it logged.
 
 A fault lands only when the target provably holds its jobs: a pinned handler records its start in the
 effect store and then waits at a gate (a file the controller creates). The controller waits until two
