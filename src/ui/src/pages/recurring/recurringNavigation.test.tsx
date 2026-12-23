@@ -92,6 +92,21 @@ const refusingTriggers = (): AxiosAdapter => {
   };
 };
 
+// The demo data, except that one call fails the way a server error does.
+const failing = (method: string, path: RegExp): AxiosAdapter => {
+  const demo = createDemoAdapter(false);
+
+  return (config: InternalAxiosRequestConfig) => {
+    if (config.method === method && path.test(config.url ?? '')) {
+      const response = { status: 500, statusText: 'Internal Server Error', headers: {}, config, data: {} } as AxiosResponse;
+
+      return Promise.reject(new AxiosError('Request failed with status code 500', 'ERR_BAD_RESPONSE', config, null, response));
+    }
+
+    return demo(config);
+  };
+};
+
 describe('recurring list', () => {
   afterEach(() => {
     api.defaults.adapter = createDemoAdapter(false);
@@ -426,6 +441,42 @@ describe('recurring detail', () => {
 
     await waitFor(() => expect(error).toHaveBeenCalledWith(inProgress));
     expect((screen.getByRole('button', { name: 'Trigger' }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  // Enable, Disable and Delete used to discard their promise: a failed call showed nothing.
+  it('shows an error when enabling fails, and stays disabled', async () => {
+    const error = vi.spyOn(toast, 'error').mockImplementation(() => 0);
+    api.defaults.adapter = failing('post', /\/enable$/);
+    renderAt(`/recurring/${encode('Email Digest')}`);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Enable' }));
+
+    await waitFor(() => expect(error).toHaveBeenCalled());
+    expect(screen.getByRole('button', { name: 'Enable' })).toBeTruthy();
+  });
+
+  it('shows an error when disabling fails, and stays enabled', async () => {
+    const error = vi.spyOn(toast, 'error').mockImplementation(() => 0);
+    api.defaults.adapter = failing('post', /\/disable$/);
+    renderAt(`/recurring/${encode('Daily Report')}`);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Disable' }));
+    fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Disable' }));
+
+    await waitFor(() => expect(error).toHaveBeenCalled());
+    expect(screen.getByRole('button', { name: 'Disable' })).toBeTruthy();
+  });
+
+  it('shows an error when deleting fails, and stays on the page', async () => {
+    const error = vi.spyOn(toast, 'error').mockImplementation(() => 0);
+    api.defaults.adapter = failing('delete', /^\/recurring\/[^/]+$/);
+    renderAt(`/recurring/${encode('Daily Report')}`);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Delete' }));
+    fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Remove' }));
+
+    await waitFor(() => expect(error).toHaveBeenCalled());
+    expect(screen.getByRole('heading', { name: 'Daily Report' })).toBeTruthy();
   });
 
   it('reports a definition only ever triggered manually the way the list does', async () => {

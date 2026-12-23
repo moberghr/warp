@@ -15,7 +15,12 @@ import { Hint } from '@/components/ui/tooltip';
 import { tryDecodeUrlSafeId } from '@/lib/urlSafeId';
 import type { RecurringJobDetailModel, RecurringJobHistoryModel, PagedList } from '@/types';
 import * as api from '@/api';
-import { useTriggerRecurringJob } from '@/api/hooks/useRecurring';
+import {
+  useDeleteRecurringJob,
+  useDisableRecurringJob,
+  useEnableRecurringJob,
+  useTriggerRecurringJob,
+} from '@/api/hooks/useRecurring';
 
 export default function RecurringDetailPage() {
   // The route segment is the URL-safe base64 of the definition's NAME (the identity the API keys
@@ -30,7 +35,10 @@ export default function RecurringDetailPage() {
   const [page, setPage] = useState(0);
   const [pageSize, setPageSize] = usePersistedPageSize();
   const [pending, setPending] = useState<'trigger' | 'delete' | 'disable' | null>(null);
+  const enable = useEnableRecurringJob();
+  const disable = useDisableRecurringJob();
   const trigger = useTriggerRecurringJob();
+  const remove = useDeleteRecurringJob();
 
   useEffect(() => {
     if (name) {
@@ -59,21 +67,24 @@ export default function RecurringDetailPage() {
   const end = endLabel(detail);
   const lastRanAt = lastRunTime(detail);
 
+  const refreshDetail = async () => {
+    setDetail(await api.getRecurringJob(detail.name));
+  };
+
+  // Every action goes through the list's mutations: a refused call shows its error toast and the page stays as
+  // it was; the page refreshes (or, after a delete, leaves) only after a call that went through.
   // Enable is reversible and harmless — apply immediately. Disable on a production
   // recurring job (billing sweep, reconciliation, etc.) is potentially an outage, so it
   // goes through the confirm dialog like the other destructive actions.
-  const handleEnable = async () => {
-    await api.enableRecurringJob(detail.name);
-    setDetail(await api.getRecurringJob(detail.name));
+  const handleEnable = () => {
+    enable.mutate(detail.name, { onSuccess: refreshDetail });
   };
 
-  const handleDisable = async () => {
-    await api.disableRecurringJob(detail.name);
-    setDetail(await api.getRecurringJob(detail.name));
+  const handleDisable = () => {
+    disable.mutate(detail.name, { onSuccess: refreshDetail });
   };
 
-  // Through the list's mutation: a refused trigger (409, a run still in progress) shows the server's
-  // reason as the error toast, and the page refreshes only after a trigger that ran.
+  // A refused trigger (409, a run still in progress) shows the server's reason as the error toast.
   const handleTrigger = () => {
     trigger.mutate(detail.name, {
       onSuccess: async () => {
@@ -83,9 +94,8 @@ export default function RecurringDetailPage() {
     });
   };
 
-  const handleDelete = async () => {
-    await api.deleteRecurringJob(detail.name);
-    navigate('/recurring');
+  const handleDelete = () => {
+    remove.mutate(detail.name, { onSuccess: () => navigate('/recurring') });
   };
 
   return (
