@@ -316,7 +316,7 @@ public static partial class ServiceConfiguration
         jobLog.Metadata.SetSchema(schema);
 
         // No (WorkerId, Timestamp) index for the worker log page: every job would write to it, for one dashboard
-        // read (rule 6.15). It is an optional, documented index (operations/optional-indexes.md).
+        // read that stays fast at the sizes measured (rule 6.15, design note).
     }
 
     private static void AddStatisticEntity(ModelBuilder modelBuilder, string? schema)
