@@ -106,20 +106,4 @@ public class WebhookEndpointHealthUnitTests
         seeded.TargetValue.ShouldBe(10);
         seeded.Percentile.ShouldBe(99);
     }
-
-    [TimedFact]
-    public async Task CommandServiceDefaults_LegacyImplementer_ThrowsNotSupported()
-    {
-        IWebhookCommandService service = new LegacyCommandService();
-
-        await Should.ThrowAsync<NotSupportedException>(() => service.Cancel(Guid.NewGuid()));
-        await Should.ThrowAsync<NotSupportedException>(() => service.CancelGroup("acme"));
-        await Should.ThrowAsync<NotSupportedException>(() => service.ProbeEndpoint("acme"));
-    }
-
-    private sealed class LegacyCommandService : IWebhookCommandService
-    {
-        public Task<WebhookRedeliveryResult> Redeliver(Guid deliveryId, CancellationToken ct = default)
-            => Task.FromResult(WebhookRedeliveryResult.Enqueued);
-    }
 }

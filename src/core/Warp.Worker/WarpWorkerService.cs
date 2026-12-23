@@ -25,10 +25,7 @@ using Warp.Worker.Services;
 
 namespace Warp.Worker;
 
-#pragma warning disable S1133 // Removed in 11.0; kept until then so code that names it still compiles.
-[Obsolete("Warp's own worker loop: an application configures workers through AddWarpServer and AddWorkerGroup. Will be internal in 11.0.")]
-#pragma warning restore S1133
-public interface IWarpWorkerService
+internal interface IWarpWorkerService
 {
     Task<bool> GetAndProcessJob(CancellationToken cancellationToken);
 }

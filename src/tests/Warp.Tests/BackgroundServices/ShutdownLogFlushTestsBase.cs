@@ -1,7 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
-using Moq;
 using Shouldly;
 using Warp.Core.BackgroundServices;
 using Warp.Core.Data.Entities;
@@ -103,22 +102,49 @@ public abstract class ShutdownLogFlushTestsBase : IntegrationTestBase
     [TimedFact]
     public async Task HostShutdown_SupervisorEnds_DoesNotDeleteTheInstanceByKey()
     {
-        var registered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var state = new Mock<IBackgroundServiceStateService>();
-        state
-            .Setup(x => x.RegisterAsync(It.IsAny<string>(), It.IsAny<ServiceScope>(), It.IsAny<CancellationToken>()))
-            .Callback(() => registered.TrySetResult())
-            .ReturnsAsync(RegistrationOutcome.ConfigurationMismatch);
+        var state = new MismatchedStateService();
 
         var server = await WarpTestServer.StartAsync(
             Fixture,
             configure: cfg => cfg.AddBackgroundService<HeldLogWriteService>(),
-            configureServices: services => services.AddSingleton(state.Object));
-        await registered.Task.WaitAsync(Xunit.TestContext.Current.CancellationToken);
+            configureServices: services => services.AddSingleton<IBackgroundServiceStateService>(state));
+        await state.Registered.Task.WaitAsync(Xunit.TestContext.Current.CancellationToken);
 
         await server.DisposeAsync();
 
-        state.Verify(x => x.DeleteAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
+        state.Deletes.ShouldBe(0);
+    }
+
+    // Registration reports a configuration mismatch, so the supervisor ends at once; counts deletes by key.
+    private sealed class MismatchedStateService : IBackgroundServiceStateService
+    {
+        private int _deletes;
+
+        public TaskCompletionSource Registered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public int Deletes => Volatile.Read(ref _deletes);
+
+        public Task<RegistrationOutcome> RegisterAsync(string serviceName, ServiceScope declaredScope, CancellationToken ct)
+        {
+            Registered.TrySetResult();
+
+            return Task.FromResult(RegistrationOutcome.ConfigurationMismatch);
+        }
+
+        public Task SetStatusAsync(string serviceName, BackgroundServiceStatus status, CancellationToken ct) => Task.CompletedTask;
+
+        public Task RecordFaultAsync(string serviceName, Exception ex, CancellationToken ct) => Task.CompletedTask;
+
+        public Task ResetRestartCountAsync(string serviceName, CancellationToken ct) => Task.CompletedTask;
+
+        public Task DeleteAsync(string serviceName, CancellationToken ct)
+        {
+            Interlocked.Increment(ref _deletes);
+
+            return Task.CompletedTask;
+        }
+
+        public Task<ServiceScope?> GetDefinedScopeAsync(string serviceName, CancellationToken ct) => Task.FromResult<ServiceScope?>(null);
     }
 }
 

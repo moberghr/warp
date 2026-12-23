@@ -43,7 +43,7 @@ internal sealed class ServerCleanup<TContext> : IServerTask
 
     public string Name => "ServerCleanup";
 
-    public string? LockKey => "warp:server-cleanup";
+    public bool ClusterWide => true;
 
     public TimeSpan? DefaultInterval => _configuration.ServerCleanupInterval;
 

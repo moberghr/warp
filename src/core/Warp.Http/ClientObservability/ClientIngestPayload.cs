@@ -9,7 +9,7 @@ namespace Warp.Http.ClientObservability;
 internal sealed class ClientIngestBatch
 {
     /// <summary>The DSN key when sent in the body (a <c>sendBeacon</c> caller cannot set the <c>x-warp-key</c> header). The header takes precedence when both are present.</summary>
-#pragma warning disable S1133 // Kept until the next major version: hosts with keys configured keep working.
+#pragma warning disable S1133 // Kept until a later major version: hosts with keys configured keep working.
     [Obsolete("Ingest keys are no longer needed: send App, or nothing to be listed under the page's origin. A configured key still works until keys are removed in a later major version.")]
 #pragma warning restore S1133
     public string? Key { get; set; }

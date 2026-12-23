@@ -30,16 +30,8 @@ public interface IRecurringJobPublisher
     /// due but not yet scheduled past now, and keeps the run count, so a definition that reached <see cref="RecurringJobOptions.MaxRuns"/> stays ended.
     /// </para>
     /// </summary>
-    /// <remarks>
-    /// Has a default implementation so that an implementation written before this member existed keeps
-    /// compiling: with <c>null</c> options it calls the overload without options, and with options it
-    /// throws <see cref="NotSupportedException"/>.
-    /// </remarks>
     Task AddOrUpdateRecurringJob<T>(T message, string name, string cron, RecurringJobOptions? options)
-        where T : class, IJob =>
-        options is null
-            ? AddOrUpdateRecurringJob(message, name, cron)
-            : throw new NotSupportedException("This IRecurringJobPublisher does not support RecurringJobOptions.");
+        where T : class, IJob;
 }
 
 file static class RecurringJobPublisherConstants

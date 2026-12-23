@@ -60,10 +60,6 @@ internal sealed class RunningJobMonitor
     private Task? _loop;
     private TimeSpan _sinceRenewal;
 
-    // Numbers registrations in order, under _gate: of two runs of one job, the later is the one with the larger number
-    // (a clock reading can tie).
-    private long _registrations;
-
     // Handlers running now: one per registration until the worker disposes it. Not the entries: the monitor stops
     // watching a job it has cancelled (it leaves _entries then), while its handler may still run (#560).
     private int _running;
@@ -174,7 +170,6 @@ internal sealed class RunningJobMonitor
         Interlocked.Increment(ref _running);
         lock (_gate)
         {
-            entry.Registration = ++_registrations;
             _entries[entry.Key] = entry;
             if (_loop == null && !_stopping.Task.IsCompleted)
             {
@@ -348,12 +343,11 @@ internal sealed class RunningJobMonitor
         // Whether or not the logs were saved. Not awaited: CancelAsync returns only once the job token's
         // callbacks have run, and a handler's callback that blocks would hold the whole group's tick. Only an
         // entry this renewal was sent for: a job of the same id registered since is another run. Of two runs of the
-        // job, the one the renewal renewed (the other is lost when the provider names runs), else the latest
-        // registered, as when a job had one watch. One whose worker let go in the meantime is not cancelled
+        // job, the one the renewal renewed (the other is lost). One whose worker let go in the meantime is not cancelled
         // (Entry.CancelAsync).
         foreach (var cancellation in renewal.Cancellations)
         {
-            if (Latest(watched.Where(x => x.JobId == cancellation.JobId && !lost.Contains(x))) is not { } entry)
+            if (watched.Find(x => x.JobId == cancellation.JobId && !lost.Contains(x)) is not { } entry)
             {
                 continue;
             }
@@ -363,41 +357,20 @@ internal sealed class RunningJobMonitor
         }
     }
 
-    // The entries this renewal was sent for whose row it left alone. By run when the provider names runs, so of two
-    // runs of one job only the one no longer holding the row. From a provider that names jobs only, a job's id is not
-    // taken as evidence against every watch it has. Only its latest registration is taken, as when a job had one
-    // watch, and a later renewal names an older run of it on its own.
+    // The entries this renewal was sent for whose row it left alone, by run: of two runs of one job, only the one no
+    // longer holding the row. A reported run is matched by its job and run id, the key the watches are kept by: a
+    // provider need not echo the worker or the claim's stamp back.
     private static List<Entry> NotRenewed(RunningJobRenewal? renewal, List<Entry> watched)
     {
-        // A reported run is matched by its job and run id, the key the watches are kept by: a provider need not echo the
-        // worker or the claim's stamp back.
-        if (renewal?.NotRenewedRuns is { } runs)
-        {
-            if (runs.Count == 0)
-            {
-                return [];
-            }
-
-            var keys = runs.Select(x => (x.JobId, x.RunId)).ToHashSet();
-
-            return watched.FindAll(x => keys.Contains(x.Key));
-        }
-
-        if (renewal?.NotRenewed is not { Count: > 0 } ids)
+        if (renewal is not { NotRenewedRuns.Count: > 0 })
         {
             return [];
         }
 
-        return
-        [
-            .. watched
-                .Where(x => ids.Contains(x.JobId))
-                .GroupBy(x => x.JobId)
-                .Select(x => x.MaxBy(y => y.Registration)!),
-        ];
-    }
+        var keys = renewal.NotRenewedRuns.Select(x => (x.JobId, x.RunId)).ToHashSet();
 
-    private static Entry? Latest(IEnumerable<Entry> entries) => entries.MaxBy(x => x.Registration);
+        return watched.FindAll(x => keys.Contains(x.Key));
+    }
 
     // Entries whose row the renewal left alone because it is no longer the run's: StaleJobRecovery took the job
     // back while its handler ran (and maybe this group claimed it again, as another run), and its writes would be
@@ -415,9 +388,7 @@ internal sealed class RunningJobMonitor
         }
     }
 
-    // The keep-alive each entry the renewal renewed now holds. A provider that does not name the jobs it left alone
-    // (NotRenewed null) is read as having renewed every one: a job taken over meanwhile has its later writes refused by
-    // the run id, so this only lets its worker retry a little longer.
+    // The keep-alive each entry the renewal renewed now holds: every entry it was sent for but the runs it left alone.
     private static void Renewed(RunningJobRenewal? renewal, List<Entry> watched, List<Entry> lost, DateTime renewedAt)
     {
         if (renewal is null)
@@ -425,11 +396,7 @@ internal sealed class RunningJobMonitor
             return;
         }
 
-        // By run (NotRenewedRuns): of two runs of one job, the one the renewal left alone is not stamped, the other is.
-        // Without run results, no watch of a job NotRenewed names is stamped: no run of it was renewed, though only the
-        // latest is taken as lost (NotRenewed above), and a finalizing write's retry bound must rest on an accepted one.
-        var unrenewedJobs = renewal.NotRenewedRuns is null ? renewal.NotRenewed : null;
-        foreach (var entry in watched.Where(x => !lost.Contains(x) && unrenewedJobs?.Contains(x.JobId) != true))
+        foreach (var entry in watched.Where(x => !lost.Contains(x)))
         {
             entry.KeepAliveRenewed(renewedAt);
         }
@@ -602,9 +569,6 @@ internal sealed class RunningJobMonitor
         public CancellationToken StoppingToken { get; }
 
         public long StartedAt { get; }
-
-        // Set by Register under the monitor's gate, before the entry is watched.
-        public long Registration { get; set; }
 
         public CancellationMode RequestedCancellation => (CancellationMode)Volatile.Read(ref _requestedCancellation);
 

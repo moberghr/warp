@@ -24,26 +24,11 @@ public interface IServerTask
     string Name { get; }
 
     /// <summary>
-    /// Non-null for a cluster-wide task, which one server at a time runs under a lease;
-    /// <c>null</c> if this task runs on every server independently (e.g. heartbeat).
-    /// Only null or not null is read: no lock is taken, and the lease is keyed by <see cref="Name"/>, so two
-    /// tasks with the same key do not exclude each other. Warp reads <see cref="ClusterWide"/>, whose default
-    /// reads this. Removed in 11.0.
-    /// </summary>
-#pragma warning disable S1133 // Removed in 11.0; kept until then so code that names it still compiles.
-    [Obsolete("LockKey's value is not read: override ClusterWide instead (false for a task every server runs). Until 11.0 removes LockKey, implement it as null or any string.")]
-#pragma warning restore S1133
-    string? LockKey { get; }
-
-    /// <summary>
     /// <c>true</c> for a cluster-wide task, which one server at a time runs under a lease keyed by
     /// <see cref="Name"/>; <c>false</c> for a task every server runs for itself (e.g. heartbeat).
-    /// The default is <c>true</c> when <see cref="LockKey"/> is set, so a task written before this member existed
-    /// keeps its behaviour. Read once, when the server starts.
+    /// Every task states it. Read once, when the server starts.
     /// </summary>
-#pragma warning disable CS0618 // Until 11.0 the default follows the older member, so existing tasks keep their shape.
-    bool ClusterWide => LockKey is not null;
-#pragma warning restore CS0618
+    bool ClusterWide { get; }
 
     /// <summary>
     /// Auto-run interval. Returning <c>null</c> disables the auto-run loop for this task;

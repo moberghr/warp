@@ -9,7 +9,7 @@ using Warp.Core.Logging;
 namespace Warp.Worker.Services;
 
 /// <summary>
-/// Runs a task every server runs for itself (no lock key: the heartbeat) on its interval. It is not part
+/// Runs a task every server runs for itself (not cluster-wide: the heartbeat) on its interval. It is not part
 /// of the lease scheduler (rule 6.23): there is nothing to claim, the server just does it. Wait the
 /// interval, run, and log a failure; the next interval tries again. A signal ends the wait at once, at most
 /// once per signal interval (rule 6.18; the heartbeat has no signals).
