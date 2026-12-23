@@ -337,6 +337,7 @@ internal sealed class CompletionBatch
         List<PendingCompletion>? refused = null;
         while (true)
         {
+            IReadOnlyCollection<Guid>? statementWrote = null;
             try
             {
                 // A held context still tracks what its last statement saved.
@@ -378,6 +379,7 @@ internal sealed class CompletionBatch
                 // In id order (sorted by HasRepeatedJob), so two statements that ever touch the same rows lock them
                 // the same way round.
                 var written = await _completeJobs(context, [.. finished.Select(x => x.Job)], [.. finished.Select(x => x.Owner)], logs, cancellationToken);
+                statementWrote = written;
                 if (transaction is not null)
                 {
                     await context.SaveChangesAsync(cancellationToken);
@@ -469,6 +471,23 @@ internal sealed class CompletionBatch
                     "Could not write the completions of {count} jobs after {retries} retries; they stay Processing and StaleJobRecovery takes them over",
                     count,
                     attempt);
+
+                return;
+            }
+            catch (DbUpdateException ex) when (attempt > 0 && statementWrote is { Count: 0 } && _exceptionClassifier.IsUniqueConstraintViolation(ex))
+            {
+                // The earlier attempt's COMMIT reached the database and its reply was lost: the retry's statement found
+                // none of the range's rows still the run's, and the error occurrences it saves again are refused by
+                // their key. The statement and the occurrences commit in one transaction, so the earlier attempt wrote
+                // them all: this retry is refused by the run id (rule 6.13) and discarded, as the single worker
+                // discards its own (rule 8.33 lockstep). Not split, never written Failed; nothing is counted.
+                _logger.LogDebug(ex, "The retried completion flush of {count} jobs was refused: its earlier attempt had committed", count);
+                for (var i = start; i < start + count; i++)
+                {
+                    _logger.LogInformation(
+                        "Discarding the completion of job {jobId}: its row no longer exists, or was taken back and claimed again while this run held it",
+                        entries[i].Job.Id);
+                }
 
                 return;
             }

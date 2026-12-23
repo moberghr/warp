@@ -1,3 +1,6 @@
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
+using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
@@ -46,12 +49,15 @@ internal static class TestWorkerHarness
         Guid serverId,
         Guid workerId,
         string[]? queues = null,
-        ServerTaskSignals<TestContext>? signals = null)
+        ServerTaskSignals<TestContext>? signals = null,
+        TimeProvider? clock = null,
+        IInterceptor? interceptor = null,
+        Action<WarpServerConfiguration>? configure = null)
     {
         var services = new ServiceCollection();
         services.AddWarpMediator();
         services.AddLogging();
-        services.AddScoped<TestContext>(_ => fixture.CreateContext());
+        services.AddScoped<TestContext>(_ => interceptor is null ? fixture.CreateContext() : Intercepted(fixture, interceptor));
         services.AddTestServerContext<TestContext>();
         services.AddSingleton<CounterService>();
         services.AddSingleton<MultiHandlerCounter>();
@@ -68,6 +74,7 @@ internal static class TestWorkerHarness
             LogFlushInterval = TimeSpan.FromMinutes(1),
             CancellationCheckInterval = TimeSpan.FromMinutes(1),
         });
+        configure?.Invoke(workerConfig.Value);
         services.AddSingleton<IOptions<WarpServerConfiguration>>(workerConfig);
         services.AddSingleton<IOptions<WarpConfiguration>>(workerConfig);
 
@@ -86,12 +93,21 @@ internal static class TestWorkerHarness
             new NullLogger<WarpWorkerService<TestContext>>(),
             workerConfig,
             groupConfig,
-            TimeProvider.System,
+            clock ?? TimeProvider.System,
             TestTasks.QueriesFromScope<TestContext>(scopeFactory),
             TestTasks.NullTransport,
             signals ?? TestTasks.NullSignals,
             counterBuffer);
 
         return (worker, scopeFactory);
+    }
+
+    // The fixture's context with a fault of the test's in front of it: the worker's own database work goes through it.
+    private static TestContext Intercepted(IDatabaseFixture fixture, IInterceptor interceptor)
+    {
+        using var probe = fixture.CreateContext();
+        var options = (DbContextOptions<TestContext>)probe.GetService<IDbContextOptions>();
+
+        return new TestContext(new DbContextOptionsBuilder<TestContext>(options).AddInterceptors(interceptor).Options);
     }
 }

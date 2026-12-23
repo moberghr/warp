@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Time.Testing;
 using Shouldly;
@@ -1169,6 +1170,69 @@ public abstract class CompletionBatchTestsBase : IAsyncLifetime
             .CountAsync(x => x.CurrentState == State.Processing && x.RunId == null, Xunit.TestContext.Current.CancellationToken))
             .ShouldBe(2);
         batch.Count.ShouldBe(0);
+    }
+
+    // The flush's COMMIT reached the database and its reply was lost: the jobs are written and the error occurrence is
+    // saved. The retry's statement finds no row still the run's and writes nothing, but EF inserts the occurrence again
+    // and the database refuses its key. That is the refused retry (rule 6.13), discarded: not split, not written as
+    // Failed, no Error, nothing counted twice (as the single worker, rule 8.33 lockstep).
+    [TimedFact]
+    public async Task FlushAsync_CommitReachedTheDatabaseAndItsReplyWasLost_DiscardsTheRetryWithoutAnError()
+    {
+        var ct = Xunit.TestContext.Current.CancellationToken;
+        var failed = await InsertProcessingJob();
+        var completed = await InsertProcessingJob();
+        var owner = OwnerOf(failed);
+        failed.CurrentState = State.Failed;
+        failed.CurrentWorkerId = null;
+        failed.LastKeepAlive = null;
+        var occurrence = ErrorOccurrenceFactory.FromException(
+            ErrorSource.Job,
+            new InvalidOperationException("boom"),
+            "TestRequest",
+            failed.TraceId,
+            application: null,
+            _time.GetUtcNow().UtcDateTime);
+        var failedLog = new JobLog { JobId = failed.Id, EventType = "Failed", Timestamp = DateTime.UtcNow, Level = "Error", Message = "Boom" };
+
+        // The first attempt runs the statement, saves the occurrence and commits the flush's own transaction, then
+        // reports the lost reply.
+        var statements = 0;
+        async Task<IReadOnlyCollection<Guid>> ReplyLostOnce(DbContext context, IReadOnlyList<Job> jobs, IReadOnlyList<JobRunOwner> owners, IReadOnlyList<JobLog> logs, CancellationToken token)
+        {
+            var written = await CompleteJobs(context, jobs, owners, logs, token);
+            if (Interlocked.Increment(ref statements) > 1)
+            {
+                return written;
+            }
+
+            await context.SaveChangesAsync(token);
+            await context.Database.CommitTransactionAsync(token);
+
+            throw new TransientDbException("Injected: the reply to the COMMIT was lost");
+        }
+
+        var logger = new CapturingLoggerProvider();
+        var classifier = TestTasks.ClassifierFor(_fixture.CreateContext());
+        var batch = new CompletionBatch(CreateScopeFactory(), new BackoffClock(_time.GetUtcNow()), logger.CreateLogger("batch"), classifier, batchSize: 10, flushInterval: TimeSpan.FromSeconds(10), _counterBuffer, ReplyLostOnce);
+        batch.Add(new PendingCompletion(failed, owner, [new Counter { Key = "stats:failed", Value = 1 }], [failedLog], occurrence));
+        batch.Add(MakeEntry(completed));
+
+        await batch.FlushAsync();
+
+        statements.ShouldBe(2, "the first attempt and one retry, not split");
+        logger.Logs.Where(x => x.Level >= LogLevel.Error).Select(x => x.Message).ShouldBeEmpty();
+        _counterBuffer.Drain().ShouldBeEmpty("the attempt that committed is not counted, as in single-worker mode");
+
+        await using var ctx = _fixture.CreateContext();
+        var states = await ctx.Set<Job>()
+            .AsNoTracking()
+            .Where(x => x.Id == failed.Id || x.Id == completed.Id)
+            .ToDictionaryAsync(x => x.Id, x => x.CurrentState, ct);
+        states[failed.Id].ShouldBe(State.Failed);
+        states[completed.Id].ShouldBe(State.Completed);
+        (await ctx.Set<ErrorOccurrence>().CountAsync(ct)).ShouldBe(1);
+        (await ctx.Set<JobLog>().Where(x => x.JobId == failed.Id).Select(x => x.EventType).ToListAsync(ct)).ShouldBe(["Failed"]);
     }
 
     [TimedFact]

@@ -511,6 +511,21 @@ internal sealed class WarpWorkerService<TContext> : IWarpWorkerService
 
                 return await CommitFinalizationAsync(workerContext, transaction, job, ifCancelled);
             }
+            catch (DbUpdateException ex) when (attempt > 0 && _exceptionClassifier.IsUniqueConstraintViolation(ex))
+            {
+                // The earlier attempt's COMMIT may have reached the database with its reply lost: this retry carries the
+                // attempt's diagnostic rows again, and PostgreSQL reports their duplicate key before EF sees that the run
+                // id is gone. Confirmed by the run id (the transaction is rolled back by now); only after a retry hit a
+                // duplicate, so a write that goes through, or fails otherwise, pays nothing for it.
+                if (await StoredCancellationModeAsync(workerContext, job) != null)
+                {
+                    throw;
+                }
+
+                DiscardRefused(job);
+
+                return false;
+            }
             catch (Exception ex) when (FinalizingWriteRetry.IsTransient(_exceptionClassifier, ex))
             {
                 var now = _timeProvider.GetUtcNow().UtcDateTime;
@@ -593,10 +608,7 @@ internal sealed class WarpWorkerService<TContext> : IWarpWorkerService
                 return await CommitFinalizationAsync(workerContext, second, job, ifCancelled);
             }
 
-            ClearStaged();
-            _logger.LogInformation(
-                "Discarding the completion of job {jobId}: its row no longer exists, or was taken back and claimed again while this run held it",
-                job.Id);
+            DiscardRefused(job);
 
             return false;
         }
@@ -605,6 +617,16 @@ internal sealed class WarpWorkerService<TContext> : IWarpWorkerService
         CommitStagedCounters();
 
         return true;
+    }
+
+    // A finalizing write the row refused: it is no longer this run's (an earlier attempt of this run committed with its
+    // reply lost, the job was deleted, or it was taken back and claimed again). Nothing of the attempt is counted.
+    private void DiscardRefused(Job job)
+    {
+        ClearStaged();
+        _logger.LogInformation(
+            "Discarding the completion of job {jobId}: its row no longer exists, or was taken back and claimed again while this run held it",
+            job.Id);
     }
 
     // The cancellation mode of the job's row while it is still Processing and still this run's; null once it is
