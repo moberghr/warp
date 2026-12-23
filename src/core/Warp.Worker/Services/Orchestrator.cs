@@ -67,7 +67,7 @@ internal sealed class Orchestrator<TContext> : IServerTask, IScheduledRunAware, 
 
     public string Name => "Orchestration";
 
-    public string? LockKey => "warp:orchestration";
+    public bool ClusterWide => true;
 
     public TimeSpan? DefaultInterval => _configuration.OrchestrationInterval;
 

@@ -487,13 +487,12 @@ public class ServiceRegistrationTopologyTests
     }
 
     [TimedFact]
-    public void MetricRollup_Identity_IsTheMetricRollupLockUnderATransactionScopedLock()
+    public void MetricRollup_Identity_IsClusterWideAndRunsInOneTransaction()
     {
         var rollup = ResolveMetricRollup(BuildServices());
 
-        rollup.LockKey.ShouldBe("warp:metric-rollup");
-
-        // Read through the interface: the task inherits the default member, so this is its effective value.
+        // Read through the interface: the task inherits the default members, so these are its effective values.
+        ((IServerTask)rollup).ClusterWide.ShouldBeTrue();
         ((IServerTask)rollup).LocksWithTransaction.ShouldBeTrue();
     }
 

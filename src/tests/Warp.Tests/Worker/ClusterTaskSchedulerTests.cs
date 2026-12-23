@@ -28,8 +28,6 @@ namespace Warp.Tests.Worker;
 [GenerateDatabaseTests]
 public abstract class ClusterTaskSchedulerTestsBase : IAsyncLifetime
 {
-    private const string TaskLockKey = "warp:test-cluster-task";
-
     private readonly IDatabaseFixture _fixture;
 
     protected ClusterTaskSchedulerTestsBase(IDatabaseFixture fixture) => _fixture = fixture;
@@ -693,7 +691,7 @@ public abstract class ClusterTaskSchedulerTestsBase : IAsyncLifetime
 
         public string Name => TaskName;
 
-        public string? LockKey => ClusterTaskSchedulerTestsBase.TaskLockKey;
+        public bool ClusterWide => true;
 
         public TimeSpan? DefaultInterval => interval;
 
@@ -726,7 +724,7 @@ public abstract class ClusterTaskSchedulerTestsBase : IAsyncLifetime
 
         public string Name => name;
 
-        public string? LockKey => "warp:test:slot:" + name;
+        public bool ClusterWide => true;
 
         public TimeSpan? DefaultInterval => TimeSpan.FromHours(1);
 
@@ -752,7 +750,7 @@ public abstract class ClusterTaskSchedulerTestsBase : IAsyncLifetime
 
         public string Name => TaskName;
 
-        public string? LockKey => ClusterTaskSchedulerTestsBase.TaskLockKey;
+        public bool ClusterWide => true;
 
         public TimeSpan? DefaultInterval => interval;
 
@@ -770,7 +768,7 @@ public abstract class ClusterTaskSchedulerTestsBase : IAsyncLifetime
 
         public string Name => name;
 
-        public string? LockKey => "warp:test:timer:" + name;
+        public bool ClusterWide => true;
 
         public TimeSpan? DefaultInterval => TimeSpan.FromHours(1);
 
@@ -796,7 +794,7 @@ public abstract class ClusterTaskSchedulerTestsBase : IAsyncLifetime
 
         public string Name => TaskName;
 
-        public string? LockKey => ClusterTaskSchedulerTestsBase.TaskLockKey;
+        public bool ClusterWide => true;
 
         public TimeSpan? DefaultInterval => interval;
 
@@ -822,7 +820,7 @@ public abstract class ClusterTaskSchedulerTestsBase : IAsyncLifetime
 
         public string Name => TaskName;
 
-        public string? LockKey => ClusterTaskSchedulerTestsBase.TaskLockKey;
+        public bool ClusterWide => true;
 
         public TimeSpan? DefaultInterval => TimeSpan.FromHours(1);
 

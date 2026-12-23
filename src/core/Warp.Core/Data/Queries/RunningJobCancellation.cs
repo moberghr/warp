@@ -5,7 +5,7 @@ namespace Warp.Core.Data.Queries;
 
 /// <summary>
 /// A running job whose cancellation was requested, as the keep-alive renewal read it
-/// (<see cref="IWarpSqlQueries{TContext}.RenewRunningJobsWithModeAsync"/>): the job, and what was asked of it.
+/// (<see cref="IWarpSqlQueries{TContext}.RenewRunningJobsAndReportAsync"/>): the job, and what was asked of it.
 /// </summary>
 /// <param name="JobId">The job.</param>
 /// <param name="Mode">

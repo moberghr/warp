@@ -249,55 +249,16 @@ public interface IWarpSqlQueries<TContext>
     /// Renews the keep-alive of a worker group's running jobs in one statement (rule 6.14): sets
     /// <c>LastKeepAlive</c> to <paramref name="now"/> and <c>CurrentWorkerId</c> to the run's worker on
     /// each job of <paramref name="runs"/> that is still <c>Processing</c> and still held by that run
-    /// (<see cref="JobRunOwner"/>), and returns those whose <c>CancellationMode</c> asks for cancellation.
-    /// Warp does not call it: the worker calls <see cref="RenewRunningJobsWithModeAsync"/>. Removed in 11.0.
+    /// (<see cref="JobRunOwner"/>). Returns those whose <c>CancellationMode</c> asks for cancellation, each with
+    /// the mode its row carries, which says how the job ends once its handler has stopped (deleted, or failed without
+    /// a retry), and the runs of <paramref name="runs"/> it did not renew because their row is no longer that run's
+    /// (<see cref="RunningJobRenewal.NotRenewedRuns"/>).
     /// </summary>
-#pragma warning disable S1133 // Removed in 11.0; kept until then so code that names it still compiles.
-    [Obsolete("Warp no longer calls RenewRunningJobsAsync: implement and call RenewRunningJobsWithModeAsync. Removed in 11.0.")]
-#pragma warning restore S1133
-    Task<IReadOnlyCollection<Guid>> RenewRunningJobsAsync(
+    Task<RunningJobRenewal> RenewRunningJobsAndReportAsync(
         DbContext context,
         IReadOnlyList<JobRunOwner> runs,
         DateTime now,
         CancellationToken ct);
-
-    /// <summary>
-    /// <see cref="RenewRunningJobsAsync"/>, returning with each job to cancel the <c>CancellationMode</c> its
-    /// row carries, which says how the job ends once its handler has stopped: deleted, or failed without a
-    /// retry. Still one statement; the worker calls <see cref="RenewRunningJobsAndReportAsync"/>.
-    /// <para>
-    /// The default implementation is for a provider written before this member existed: it calls
-    /// <see cref="RenewRunningJobsAsync"/> and reports every cancellation as
-    /// <see cref="CancellationMode.Graceful"/>, so on such a provider a cancelled job still stops but ends
-    /// <c>Deleted</c>, as it did before the two were told apart. Implement it to return the stored mode.
-    /// In 11.0 this default is removed and every provider must implement the member.
-    /// </para>
-    /// </summary>
-    async Task<IReadOnlyCollection<RunningJobCancellation>> RenewRunningJobsWithModeAsync(
-        DbContext context,
-        IReadOnlyList<JobRunOwner> runs,
-        DateTime now,
-        CancellationToken ct)
-    {
-#pragma warning disable CS0618 // The fallback for a provider written before this member existed; both go in 11.0.
-        var cancelled = await RenewRunningJobsAsync(context, runs, now, ct);
-#pragma warning restore CS0618
-
-        return [.. cancelled.Select(x => new RunningJobCancellation(x, CancellationMode.Graceful))];
-    }
-
-    /// <summary><see cref="RenewRunningJobsWithModeAsync"/>, also naming the jobs of <paramref name="runs"/> it did not renew because their row is no longer that run's; the form the worker calls, still one statement.</summary>
-    async Task<RunningJobRenewal> RenewRunningJobsAndReportAsync(
-        DbContext context,
-        IReadOnlyList<JobRunOwner> runs,
-        DateTime now,
-        CancellationToken ct)
-    {
-        // A provider written before this member: it cannot tell which rows it left alone, so nothing is reported.
-        var cancellations = await RenewRunningJobsWithModeAsync(context, runs, now, ct);
-
-        return new RunningJobRenewal(cancellations, null);
-    }
 
     /// <summary>
     /// Claims, in one statement, every task of <paramref name="names"/> that is due (or asked for by a
