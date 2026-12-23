@@ -60,7 +60,7 @@ public static class PrefetchMeasures
                 // The handlers write their attempts to one file from several processes, so a finish stamped before
                 // the read can land after it. Give those writes a moment, read once more and judge as the verdict
                 // will, as of the same instant.
-                await Task.Delay(Settle);
+                await Task.Delay(Settle, trial.Stopping);
                 sorted = SortAt(held, await trial.Effects.ReadAttemptsAsync(worker.Pid), worker.Pid, readAt);
                 full = sorted.Running.Count + sorted.Waiting.Count >= capacity;
             }
@@ -78,7 +78,7 @@ public static class PrefetchMeasures
             if (held.Count < capacity)
             {
                 // Not even holding enough yet: no point reading at full speed.
-                await Task.Delay(StreamTick);
+                await Task.Delay(StreamTick, trial.Stopping);
             }
         }
     }

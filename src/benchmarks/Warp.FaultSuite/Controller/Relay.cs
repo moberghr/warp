@@ -21,8 +21,9 @@ public enum RelayMode
     /// <summary>
     /// Both directions forwarded until a connection sends a statement containing the marker (<see cref="Relay.SetMarker"/>);
     /// from then on what the database answers on that connection is discarded, after the number of whole SQL Server
-    /// replies the marker lets through (the statement's own, when its COMMIT is the next round trip). Other
-    /// connections pass.
+    /// replies the marker lets through (the statement's own, when its COMMIT is the next round trip), or from the first
+    /// later send that contains a second text (a PostgreSQL COMMIT, which is a statement of its own after the marked
+    /// one). Other connections pass.
     /// </summary>
     DropRepliesAfterMarker = 5,
 }
@@ -48,6 +49,7 @@ public sealed class Relay : IAsyncDisposable
     private long _droppedToClient;
     private long _marked;
     private byte[][] _markers = [];
+    private byte[][] _dropFrom = [];
     private int _passReplies;
 
     public Relay(string targetHost, int targetPort)
@@ -74,13 +76,20 @@ public sealed class Relay : IAsyncDisposable
     public long MarkedConnections => Interlocked.Read(ref _marked);
 
     /// <summary>
-    /// The statement text <see cref="RelayMode.DropRepliesAfterMarker"/> looks for, and how many whole SQL Server (TDS)
-    /// replies to let through on a marked connection before its answers are discarded.
+    /// The statement text <see cref="RelayMode.DropRepliesAfterMarker"/> looks for, and when a marked connection's
+    /// answers start being discarded: after <paramref name="passTdsReplies"/> whole SQL Server (TDS) replies, or, with
+    /// <paramref name="dropFrom"/>, from the first later send on it that contains that text (its answers included).
     /// </summary>
-    public void SetMarker(string marker, int passTdsReplies = 0)
+    public void SetMarker(string marker, int passTdsReplies = 0, string? dropFrom = null)
     {
+        if (passTdsReplies > 0 && dropFrom is not null)
+        {
+            throw new ArgumentException("Pass TDS replies or drop from a later text, not both.", nameof(dropFrom));
+        }
+
         _passReplies = passTdsReplies;
-        _markers = [System.Text.Encoding.ASCII.GetBytes(marker), System.Text.Encoding.Unicode.GetBytes(marker)];
+        _dropFrom = dropFrom is null ? [] : Encodings(dropFrom);
+        _markers = Encodings(marker);
     }
 
     /// <summary>Changes what happens to bytes from now on; <see cref="RelayMode.Down"/> also resets every open connection.</summary>
@@ -241,6 +250,7 @@ public sealed class Relay : IAsyncDisposable
     {
         var buffer = new byte[16 * 1024];
         var seen = new List<byte>();
+        var seenAfterMark = new List<byte>();
         try
         {
             var source = from.GetStream();
@@ -278,9 +288,13 @@ public sealed class Relay : IAsyncDisposable
 
                 // Marked before the bytes go on, so every answer to them is discarded. A marker split across two
                 // reads is found by keeping the end of the previous one.
-                if (mode == RelayMode.DropRepliesAfterMarker && toDatabase && !marked.Dropping && Contains(seen, buffer.AsSpan(0, read)))
+                if (mode == RelayMode.DropRepliesAfterMarker && toDatabase && marked.WaitingForDropFrom && Contains(seenAfterMark, buffer.AsSpan(0, read), _dropFrom))
                 {
-                    marked.Mark(_passReplies);
+                    marked.StartDropping();
+                }
+                else if (mode == RelayMode.DropRepliesAfterMarker && toDatabase && !marked.IsMarked && Contains(seen, buffer.AsSpan(0, read), _markers))
+                {
+                    marked.Mark(_passReplies, waitForDropFrom: _dropFrom.Length > 0);
                     Interlocked.Increment(ref _marked);
                 }
 
@@ -293,9 +307,10 @@ public sealed class Relay : IAsyncDisposable
         }
     }
 
-    private bool Contains(List<byte> seen, ReadOnlySpan<byte> read)
+    private static byte[][] Encodings(string text) => [System.Text.Encoding.ASCII.GetBytes(text), System.Text.Encoding.Unicode.GetBytes(text)];
+
+    private static bool Contains(List<byte> seen, ReadOnlySpan<byte> read, byte[][] markers)
     {
-        var markers = _markers;
         if (markers.Length == 0)
         {
             return false;
@@ -318,6 +333,8 @@ public sealed class Relay : IAsyncDisposable
     {
         private readonly byte[] _header = new byte[8];
         private volatile bool _dropping;
+        private volatile bool _marked;
+        private volatile bool _waitingForDropFrom;
         private volatile int _repliesToPass;
         private int _headerRead;
         private int _remaining;
@@ -325,12 +342,24 @@ public sealed class Relay : IAsyncDisposable
 
         public bool Dropping => _dropping;
 
+        public bool IsMarked => _marked;
+
+        public bool WaitingForDropFrom => _waitingForDropFrom;
+
         public bool PassingReplies => _repliesToPass > 0;
 
-        public void Mark(int passReplies)
+        public void Mark(int passReplies, bool waitForDropFrom)
         {
+            _marked = true;
+            _waitingForDropFrom = waitForDropFrom;
             _repliesToPass = passReplies;
-            _dropping = passReplies == 0;
+            _dropping = passReplies == 0 && !waitForDropFrom;
+        }
+
+        public void StartDropping()
+        {
+            _waitingForDropFrom = false;
+            _dropping = true;
         }
 
         // How many of these bytes belong to the replies still to be let through.

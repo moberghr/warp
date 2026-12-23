@@ -43,6 +43,7 @@ public sealed class KillAfterCompletionScenario(bool dispatcher = true) : IScena
             expected,
             new TrialRules(Control: false, RecoveryExpected: false, ExplainedOverlapAllowed: false),
             stuck,
-            null);
+            null,
+            Landing.ByConstruction("the kill is sent only once every job reads Completed"));
     }
 }

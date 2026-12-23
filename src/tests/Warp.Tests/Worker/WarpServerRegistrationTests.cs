@@ -1,8 +1,14 @@
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
+using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
+using Microsoft.Extensions.Time.Testing;
 using Shouldly;
+using Warp.Core;
 using Warp.Core.Data.Entities;
+using Warp.Core.Services;
 using Warp.Tests.Fixtures;
 using Warp.Tests.Helpers;
 using Warp.Worker;
@@ -224,9 +230,51 @@ public abstract class WarpServerRegistrationTestsBase : IAsyncLifetime
         server.ShouldBeNull();
     }
 
+    // RequireDatabaseAtStartup off: the first attempt's save commits and then fails as an unreachable database does, so
+    // the retry removes this server's rows before writing them again, the gauges an earlier process left included.
+    [TimedFact]
+    public async Task StartAsync_RetryAfterAWriteThatCommitted_RemovesTheServersGaugeRows()
+    {
+        var ct = Xunit.TestContext.Current.CancellationToken;
+        var serverId = Guid.NewGuid();
+        var otherServer = Guid.NewGuid();
+        await using (var seed = _fixture.CreateContext())
+        {
+            seed.Set<Statistic>().AddRange(
+                new Statistic { Key = ServerGaugeKeys.RunningJobs(serverId), Value = 4 },
+                new Statistic { Key = ServerGaugeKeys.UnhandledTypes(serverId) + "jt:Gone.Type", Value = 2 },
+                new Statistic { Key = ServerGaugeKeys.RunningJobs(otherServer), Value = 1 });
+            await seed.SaveChangesAsync(ct);
+        }
+
+        var time = new FakeTimeProvider();
+
+        // A server is present, so the gate opens only once the registration has completed.
+        using var gate = new WarpStartupGate(Options.Create(new Warp.Core.WarpConfiguration { RequireDatabaseAtStartup = false }), time, [Moq.Mock.Of<IWarpServerPresence>()])
+        {
+            RetryWaiting = new SemaphoreSlim(0),
+        };
+        var failOnce = new FailTheFirstSaveAfterItCommits();
+        var (registration, _) = CreateRegistration(serverId, gate: gate, interceptor: failOnce);
+
+        await registration.StartAsync(ct);
+
+        (await gate.RetryWaiting.WaitAsync(TimeSpan.FromSeconds(5), ct)).ShouldBeTrue("the registration was never deferred");
+        failOnce.Failed.ShouldBeTrue();
+        time.Advance(WarpStartupGate.InitialRetryDelay);
+        await gate.WaitUntilOpenAsync(ct);
+        var readCtx = _fixture.CreateContext();
+        (await readCtx.Set<Server>().CountAsync(x => x.Id == serverId, ct)).ShouldBe(1);
+        var keys = await readCtx.Set<Statistic>().Select(x => x.Key).ToListAsync(ct);
+        keys.ShouldBe([ServerGaugeKeys.RunningJobs(otherServer)]);
+        await gate.StopAsync();
+    }
+
     private (WarpServerRegistration<TestContext> Registration, ServerRegistrationState State) CreateRegistration(
         Guid serverId,
-        Action<WarpServerConfiguration>? configure = null)
+        Action<WarpServerConfiguration>? configure = null,
+        WarpStartupGate? gate = null,
+        IInterceptor? interceptor = null)
     {
         var configuration = new WarpServerConfiguration
         {
@@ -236,7 +284,7 @@ public abstract class WarpServerRegistrationTestsBase : IAsyncLifetime
         configure?.Invoke(configuration);
         var config = Options.Create(configuration);
         var services = new ServiceCollection();
-        services.AddScoped<TestContext>(_ => _fixture.CreateContext());
+        services.AddScoped<TestContext>(_ => interceptor is null ? _fixture.CreateContext() : CreateContextWith(interceptor));
         services.AddTestServerContext<TestContext>();
         var scopeFactory = services.BuildServiceProvider().GetRequiredService<IServiceScopeFactory>();
         var state = new ServerRegistrationState();
@@ -247,7 +295,39 @@ public abstract class WarpServerRegistrationTestsBase : IAsyncLifetime
             scopeFactory,
             TimeProvider.System,
             pauseStateHolder,
-            state);
+            state,
+            NullLogger<WarpServerRegistration<TestContext>>.Instance,
+            gate);
         return (registration, state);
+    }
+
+    private TestContext CreateContextWith(IInterceptor interceptor)
+    {
+        using var baseContext = _fixture.CreateContext();
+        var options = new DbContextOptionsBuilder<TestContext>((DbContextOptions<TestContext>)baseContext.GetService<IDbContextOptions>())
+            .AddInterceptors(interceptor)
+            .Options;
+
+        return new TestContext(options);
+    }
+
+    // The first save commits, then fails as a connection lost after COMMIT does.
+    private sealed class FailTheFirstSaveAfterItCommits : SaveChangesInterceptor
+    {
+        private int _failed;
+
+        public bool Failed => Volatile.Read(ref _failed) == 1;
+
+        public override ValueTask<int> SavedChangesAsync(SaveChangesCompletedEventData eventData, int result, CancellationToken cancellationToken = default)
+        {
+            if (Interlocked.Exchange(ref _failed, 1) == 0)
+            {
+                // A socket error, which the gate reads as an unreachable database; not a TimeoutException, which SQL
+                // Server's retrying execution strategy would take and retry the save itself.
+                throw new InvalidOperationException("connection lost after the commit", new System.Net.Sockets.SocketException());
+            }
+
+            return ValueTask.FromResult(result);
+        }
     }
 }

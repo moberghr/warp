@@ -248,6 +248,32 @@ public abstract class DashboardQueryShapeTestsBase : IAsyncLifetime
         logs.Count.ShouldBe(1);
     }
 
+    // One row past the cap: the 501 rows are the bound, not a load.
+    [TimedFact]
+    public async Task GetLogsAsync_LimitAboveTheCap_ReadsAtMostFiveHundredRows()
+    {
+        var serverId = Guid.NewGuid();
+        await _fixture.SeedServerAsync(serverId, "log-server-1");
+        await SeedDefinitionAsync("LogSvc", ServiceScope.PerServer);
+        await SeedInstanceAsync(serverId, "LogSvc", ServiceScope.PerServer, BackgroundServiceStatus.Running);
+
+        var ctx = _fixture.CreateContext();
+        ctx.Set<BackgroundServiceLog>().AddRange(Enumerable.Range(0, 501).Select(x => new BackgroundServiceLog
+        {
+            ServerId = serverId,
+            ServiceName = "LogSvc",
+            Timestamp = DateTime.UtcNow,
+            Level = LogLevel.Information,
+            Source = BackgroundServiceLogSource.User,
+            Message = $"line {x}",
+        }));
+        await ctx.SaveChangesAsync(Ct);
+
+        var logs = await CreateService().GetLogsAsync("LogSvc", null, null, null, 1_000, Ct);
+
+        logs.Count.ShouldBe(500);
+    }
+
     [TimedFact]
     public async Task GetLogsAsync_FilterBySource_Lifecycle_OnlyLifecycleRows()
     {

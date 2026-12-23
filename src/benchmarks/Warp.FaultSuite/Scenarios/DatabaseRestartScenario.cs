@@ -19,16 +19,19 @@ namespace Warp.FaultSuite.Scenarios;
 /// the database was gone for clearly less than <c>InvisibilityTimeout</c> (its outage plus two keep-alive intervals),
 /// the pinned jobs keep their claim: no recovery and one run each. In the long variant two attempts of one job may
 /// overlap only where a recovery row explains it. Reported: re-runs, the outage, the time to the first completion
-/// after it, and the workers' "Dropping poison completion" lines.
+/// after it, and the workers' "Dropping poison completion" lines (single worker: its finalizing writes retried).
+/// </para>
+/// <para>
+/// <c>db-crash-single</c> / <c>db-crash-long-single</c> run every worker in single-worker mode (dispatcher off).
 /// </para>
 /// </summary>
-public sealed class DatabaseRestartScenario(bool longer) : IScenario
+public sealed class DatabaseRestartScenario(bool longer, bool dispatcher = true) : IScenario
 {
     private const int LoadJobs = 600;
     private const int CompletedBeforeRestart = 40;
     private static readonly TimeSpan Short = TimeSpan.FromSeconds(5);
 
-    public string Name => longer ? "db-crash-long" : "db-crash";
+    public string Name => (longer ? "db-crash-long" : "db-crash") + (dispatcher ? string.Empty : "-single");
 
     public IReadOnlySet<string> ExpectedViolations { get; } = new HashSet<string>();
 
@@ -38,15 +41,15 @@ public sealed class DatabaseRestartScenario(bool longer) : IScenario
 
     public async Task<ScenarioRun> RunAsync(Trial trial)
     {
-        var w1 = await trial.StartWorkerAsync("w1", 2);
+        var w1 = await trial.StartWorkerAsync("w1", 2, dispatcher);
         var pinned = await trial.PublishAsync<PinnedJob>(2, AttemptKinds.Pinned);
         await trial.WaitUntilAsync(
             "two pinned attempts running on w1",
             TimeSpan.FromSeconds(60),
             async () => await trial.Effects.CountRunningAsync(AttemptKinds.Pinned, w1.Pid) == 2
                 && await trial.CountAsync(pinned, State.Processing) == 2);
-        var w2 = await trial.StartWorkerAsync("w2", 4);
-        var w3 = await trial.StartWorkerAsync("w3", 4);
+        var w2 = await trial.StartWorkerAsync("w2", 4, dispatcher);
+        var w3 = await trial.StartWorkerAsync("w3", 4, dispatcher);
         var load = await trial.PublishAsync<WorkJob>(LoadJobs, AttemptKinds.Load);
         await trial.WaitUntilAsync(
             $"{CompletedBeforeRestart} load jobs completed",
@@ -74,6 +77,11 @@ public sealed class DatabaseRestartScenario(bool longer) : IScenario
         var stuck = await trial.QuiesceAsync(SuiteTimings.RecoveryBound + TimeSpan.FromSeconds(30));
         trial.Measure("first completion after restart", await trial.FirstTerminalSinceAsync(load, upAt) - upAt);
         trial.Measure("poison completions dropped", new[] { w1, w2, w3 }.Sum(x => trial.CountLogLines(x, "Dropping poison completion")));
+        if (!dispatcher)
+        {
+            trial.Measure("finalizing writes retried", new[] { w1, w2, w3 }.Sum(x => trial.CountLogLines(x, "The finalizing write of job", "hit a transient failure")));
+        }
+
         foreach (var worker in new[] { w1, w2, w3 }.Where(x => x.HasExited))
         {
             findings.Add(new LedgerViolation("P1", null, $"{worker.Options.Name} (pid {worker.Pid}) exited by itself during the trial"));
@@ -106,7 +114,7 @@ public sealed class DatabaseRestartScenario(bool longer) : IScenario
             new TrialRules(Control: false, RecoveryExpected: true, ExplainedOverlapAllowed: longer),
             stuck,
             await trial.LastTerminalAsync(pinned) - upAt,
-            landed,
+            Landing.Checked(landed),
             AfterStop: () => Task.FromResult<IReadOnlyList<LedgerViolation>>(findings));
     }
 

@@ -855,7 +855,7 @@ internal sealed class JobCommandService<TContext> : IJobCommandService
     // A requeued run of a recurring job starts a run of its definition, so it keeps rule 8.9's one run alive at a time
     // as the scheduler and the trigger do: refused while another run of the definition is alive, and the definition's
     // Version claimed in this save (read before the check), so of two starts that both read "nothing alive" the later
-    // save fails. A job that is no run pays one read through the RecurringJobLog.JobId index.
+    // save fails. A job that is no run pays one read through the JobLog (JobId, EventType, Timestamp) index.
     private async Task ClaimRecurringRunAsync(Guid jobId)
     {
         var refused = await ClaimRecurringRunsAsync([jobId]);
@@ -867,34 +867,46 @@ internal sealed class JobCommandService<TContext> : IJobCommandService
     }
 
     // The bulk form: the jobs refused. Of several runs of one definition in these jobs, one is requeued and the rest are
-    // refused (a run that is itself alive, Scheduled, is the one kept), so two are never alive at once.
+    // refused (a run that is itself alive, Scheduled, is the one kept), so two are never alive at once. A run is known by
+    // its Created log row, also when the cleanup trimmed its history row; a requeued run without one gets a history row
+    // again in this save, since the scheduler and the trigger see a run alive only through it.
     private async Task<HashSet<Guid>> ClaimRecurringRunsAsync(Guid[] jobIds)
     {
-        var definitionOf = await RecurringJobRuns.DefinitionsOfAsync(_context, jobIds, default);
+        var runsOf = await RecurringJobRuns.DefinitionsOfAsync(_context, jobIds, default);
 
-        if (definitionOf.Count == 0)
+        if (runsOf.Count == 0)
         {
             return [];
         }
 
-        var definitionIds = definitionOf.Values.Distinct().ToArray();
+        var definitionIds = runsOf.Values
+            .Select(x => x.RecurringJobId)
+            .Distinct()
+            .ToArray();
         var definitions = await _context.Set<RecurringJob>()
             .Where(x => EF.Parameter(definitionIds).Contains(x.Id))
             .ToListAsync();
         var aliveRuns = (await RecurringJobRuns.AliveRunsAsync(_context, definitionIds, default))
             .GroupBy(x => x.RecurringJobId)
             .ToDictionary(x => x.Key, x => x.Select(y => y.JobId).ToHashSet());
+        var existing = definitions
+            .Select(x => x.Id)
+            .ToHashSet();
         var refused = new HashSet<Guid>();
         var started = new HashSet<int>();
+        var now = _timeProvider.GetUtcNow().UtcDateTime;
 
-        foreach (var jobId in definitionOf.Keys.Order())
+        // A run of a deleted definition is requeued as any job: nothing is left to keep one run of.
+        foreach (var jobId in runsOf.Keys
+            .Where(x => existing.Contains(runsOf[x].RecurringJobId))
+            .Order())
         {
-            var definitionId = definitionOf[jobId];
+            var runOf = runsOf[jobId];
 
-            if (!aliveRuns.TryGetValue(definitionId, out var alive))
+            if (!aliveRuns.TryGetValue(runOf.RecurringJobId, out var alive))
             {
                 alive = [];
-                aliveRuns[definitionId] = alive;
+                aliveRuns[runOf.RecurringJobId] = alive;
             }
 
             if (alive.Any(x => x != jobId))
@@ -905,7 +917,17 @@ internal sealed class JobCommandService<TContext> : IJobCommandService
             }
 
             alive.Add(jobId);
-            started.Add(definitionId);
+            started.Add(runOf.RecurringJobId);
+
+            if (!runOf.HasHistoryRow)
+            {
+                _context.Set<RecurringJobLog>().Add(new RecurringJobLog
+                {
+                    RecurringJobId = runOf.RecurringJobId,
+                    JobId = jobId,
+                    CreatedAt = now,
+                });
+            }
         }
 
         foreach (var definition in definitions.Where(x => started.Contains(x.Id)))

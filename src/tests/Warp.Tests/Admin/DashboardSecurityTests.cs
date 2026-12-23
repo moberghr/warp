@@ -332,6 +332,37 @@ public class DashboardSecurityTests
         response.StatusCode.ShouldBe(HttpStatusCode.Unauthorized);
     }
 
+    // The browser's success resets the ordinary username count too, not only its own: after it, a caller without the
+    // cookie starts from nothing. Every attempt comes from its own address, so the address count decides nothing.
+    [TimedFact]
+    public async Task Login_BrowserThatSignedInBefore_SuccessClearsTheUsernameCount()
+    {
+        await using var host = await StartAsync(AddThrottledLogin, pipeline: StampIpFromHeader);
+        var browser = await SignInAsync(host.Client, ip: "10.0.0.9");
+        (await LoginAsync(host.Client, "admin", "wrong", ip: "10.0.0.1")).StatusCode.ShouldBe(HttpStatusCode.Unauthorized);
+        (await LoginAsync(host.Client, "admin", "wrong", ip: "10.0.0.2")).StatusCode.ShouldBe(HttpStatusCode.Unauthorized);
+        (await LoginAsync(host.Client, "admin", "admin", ip: "10.0.0.9", cookie: browser)).StatusCode.ShouldBe(HttpStatusCode.OK);
+
+        using var response = await LoginAsync(host.Client, "admin", "wrong", ip: "10.0.0.3");
+
+        response.StatusCode.ShouldBe(HttpStatusCode.Unauthorized);
+    }
+
+    // The lifetime from below: a second before its thirtieth day the cookie still names a browser that signed in.
+    [TimedFact]
+    public async Task Login_BrowserCookieJustUnderThirtyDaysOld_IsStillCountedApart()
+    {
+        await using var host = await StartAsync(AddThrottledLogin, pipeline: StampIpFromHeader);
+        var browser = await SignInAsync(host.Client, ip: "10.0.0.9");
+        host.App.Services.GetRequiredService<FakeTimeProvider>().Advance(TimeSpan.FromDays(30) - TimeSpan.FromSeconds(1));
+        (await LoginAsync(host.Client, "admin", "wrong", ip: "10.0.0.1")).StatusCode.ShouldBe(HttpStatusCode.Unauthorized);
+        (await LoginAsync(host.Client, "admin", "wrong", ip: "10.0.0.2")).StatusCode.ShouldBe(HttpStatusCode.Unauthorized);
+
+        using var response = await LoginAsync(host.Client, "admin", "admin", ip: "10.0.0.3", cookie: browser);
+
+        response.StatusCode.ShouldBe(HttpStatusCode.OK);
+    }
+
     [TimedFact]
     public async Task Login_BrowserThatSignedInBefore_IsNotCountedByItsAddress()
     {

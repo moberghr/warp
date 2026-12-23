@@ -92,7 +92,7 @@ public sealed class OutboxScenario : IScenario
             new TrialRules(Control: false, RecoveryExpected: false, ExplainedOverlapAllowed: false),
             stuck,
             null,
-            heldLanded && doubtLanded,
+            Landing.Checked(heldLanded && doubtLanded),
             AfterStop: () => ExistsIffCommittedAsync(trial, journal, heldLanded ? held.OrderId : null));
     }
 

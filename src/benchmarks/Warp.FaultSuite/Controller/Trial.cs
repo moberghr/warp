@@ -38,9 +38,10 @@ public sealed partial class Trial : IAsyncDisposable
     private readonly HashSet<int> _stopped = [];
     private readonly Stopwatch _clock = Stopwatch.StartNew();
 
-    internal Trial(string folder, string connectionString, IHost host)
+    internal Trial(string folder, string connectionString, IHost host, CancellationToken stopping)
     {
         Folder = folder;
+        Stopping = stopping;
         ConnectionString = connectionString;
         _host = host;
         Effects = new EffectStore(Path.Combine(folder, "effects.db"));
@@ -50,6 +51,9 @@ public sealed partial class Trial : IAsyncDisposable
     public string Folder { get; }
 
     public string ConnectionString { get; }
+
+    /// <summary>Cancelled when the run is stopped (Ctrl+C, SIGTERM): every wait ends, and the trial unwinds through its disposal.</summary>
+    public CancellationToken Stopping { get; }
 
     public EffectStore Effects { get; }
 
@@ -63,7 +67,7 @@ public sealed partial class Trial : IAsyncDisposable
 
     public IReadOnlyList<(string Name, string Value)> Measurements => _measurements;
 
-    public static async Task<Trial> CreateAsync(string folder, string connectionString)
+    public static async Task<Trial> CreateAsync(string folder, string connectionString, CancellationToken stopping)
     {
         Directory.CreateDirectory(folder);
         var host = Host.CreateDefaultBuilder()
@@ -82,7 +86,7 @@ public sealed partial class Trial : IAsyncDisposable
         }
 
         await host.StartAsync();
-        var trial = new Trial(folder, connectionString, host);
+        var trial = new Trial(folder, connectionString, host, stopping);
         trial.Effects.Initialize();
 
         return trial;
@@ -206,11 +210,12 @@ public sealed partial class Trial : IAsyncDisposable
 
     /// <summary>
     /// From now on the database's answers are discarded on each of the worker's connections that sends a statement
-    /// containing <paramref name="marker"/>; its other connections pass.
+    /// containing <paramref name="marker"/> (after <paramref name="passTdsReplies"/> SQL Server replies, or from its
+    /// next send containing <paramref name="dropFrom"/>); its other connections pass.
     /// </summary>
-    public void DropRepliesAfter(WorkerProcess worker, string marker, int passTdsReplies = 0)
+    public void DropRepliesAfter(WorkerProcess worker, string marker, int passTdsReplies = 0, string? dropFrom = null)
     {
-        _relays[worker].SetMarker(marker, passTdsReplies);
+        _relays[worker].SetMarker(marker, passTdsReplies, dropFrom);
         _relays[worker].Set(RelayMode.DropRepliesAfterMarker);
         Note($"relay of {worker.Options.Name}: answers dropped on a connection once it sends the marked statement");
     }
@@ -490,12 +495,13 @@ public sealed partial class Trial : IAsyncDisposable
         var watch = Stopwatch.StartNew();
         while (!await condition())
         {
+            Stopping.ThrowIfCancellationRequested();
             if (watch.Elapsed > deadline)
             {
                 throw new TimeoutException($"Timed out after {deadline.TotalSeconds:F0}s waiting for: {what}");
             }
 
-            await Task.Delay(PollInterval);
+            await Task.Delay(PollInterval, Stopping);
         }
 
         Note($"reached: {what} ({watch.Elapsed.TotalSeconds:F1}s)");
@@ -559,21 +565,51 @@ public sealed partial class Trial : IAsyncDisposable
         return (snapshot, LedgerCheck.Evaluate(snapshot, new LedgerInput(jobs, attempts, _deaths, rules)));
     }
 
+    // Every resource is attempted, whatever an earlier one threw, so a failed teardown leaves no process, relay or host
+    // of this trial behind for the next one; what failed is thrown together at the end (the trial is then a FAIL).
     public async ValueTask DisposeAsync()
     {
+        var errors = new List<Exception>();
         foreach (var worker in _workers)
         {
-            worker.Dispose();
+            await AttemptAsync(errors, () =>
+            {
+                worker.Dispose();
+
+                return Task.CompletedTask;
+            });
         }
 
         foreach (var relay in _relays.Values)
         {
-            await relay.DisposeAsync();
+            await AttemptAsync(errors, () => relay.DisposeAsync().AsTask());
         }
 
-        await DisposePushHostAsync();
-        await _host.StopAsync();
-        _host.Dispose();
+        await AttemptAsync(errors, () => DisposePushHostAsync().AsTask());
+        await AttemptAsync(errors, () => _host.StopAsync());
+        await AttemptAsync(errors, () =>
+        {
+            _host.Dispose();
+
+            return Task.CompletedTask;
+        });
+
+        if (errors.Count > 0)
+        {
+            throw new AggregateException("The trial's teardown failed", errors);
+        }
+    }
+
+    private static async Task AttemptAsync(List<Exception> errors, Func<Task> dispose)
+    {
+        try
+        {
+            await dispose();
+        }
+        catch (Exception ex)
+        {
+            errors.Add(ex);
+        }
     }
 
     private Task<List<Guid>> ActiveAsync(List<Guid> ids)

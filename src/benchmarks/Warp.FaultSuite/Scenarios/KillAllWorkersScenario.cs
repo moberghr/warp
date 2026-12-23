@@ -66,6 +66,7 @@ public sealed class KillAllWorkersScenario : IScenario
             expected,
             new TrialRules(Control: false, RecoveryExpected: true, ExplainedOverlapAllowed: false),
             stuck,
-            recovered - faultAt);
+            recovered - faultAt,
+            Landing.ByConstruction("each worker is killed only once two pinned attempts run on its pid and all four jobs read Processing"));
     }
 }

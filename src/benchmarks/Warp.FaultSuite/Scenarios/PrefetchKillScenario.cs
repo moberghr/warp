@@ -103,6 +103,6 @@ public sealed class PrefetchKillScenario(int prefetch) : IScenario
             new TrialRules(Control: false, RecoveryExpected: true, ExplainedOverlapAllowed: false),
             stuck,
             heldIds.Count == 0 ? null : await trial.LastTerminalAsync(heldIds) - faultAt,
-            full);
+            Landing.Checked(full));
     }
 }
