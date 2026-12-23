@@ -215,6 +215,13 @@ internal class CircuitBreakerPipelineBehavior<TRequest, TResponse> : IPipelineBe
 
                 break;
 
+            // The handler returned and asked to run again past its limit: a poll that never finished, not a failing
+            // dependency (rule 8.8). A closed circuit counts nothing for it either.
+            case State.Failed when _jobContext.Outcome is { Reason: OutcomeReason.RunAgainLimitReached }:
+                await ReleaseProbeAsync(groupKey, probeUntil);
+
+                break;
+
             case State.Failed:
                 await RecordFailureAsync(groupKey, attr, options, CancellationToken.None);
 
