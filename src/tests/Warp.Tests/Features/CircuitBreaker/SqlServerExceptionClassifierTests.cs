@@ -78,6 +78,17 @@ public class SqlServerExceptionClassifierTests
         _sut.IsConnectionFailure(new DbUpdateException("save", error)).ShouldBeTrue(error.ToString());
     }
 
+    // A host that does not answer the TCP connect (a restarting container's port can): number 258, class 20, a
+    // Win32Exception "The connection attempt timed out" below and no SocketException. (Should the kernel take the
+    // connect after all, the pre-login times out instead: -2, also a connection failure.)
+    [TimedFact]
+    public async Task IsConnectionFailure_TheHostNeverAnswersTheConnect_IsTrue()
+    {
+        var error = await ClosingTdsListener.OpenAgainstAFullBacklogAsync();
+
+        _sut.IsConnectionFailure(error).ShouldBeTrue(error.ToString());
+    }
+
     [TimedFact]
     public void IsConnectionFailure_NotASqlException_IsFalse()
     {

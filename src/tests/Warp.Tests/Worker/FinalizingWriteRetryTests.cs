@@ -47,6 +47,14 @@ public sealed class FinalizingWriteRetryTests
     }
 
     [TimedFact]
+    public async Task IsTransient_SqlServerHostNeverAnswersTheConnect_IsTrue()
+    {
+        var error = await ClosingTdsListener.OpenAgainstAFullBacklogAsync();
+
+        FinalizingWriteRetry.IsTransient(new SqlServerExceptionClassifier(), error).ShouldBeTrue(error.ToString());
+    }
+
+    [TimedFact]
     public void IsTransient_ARefusedWriteWithNothingTransientBelow_IsFalse()
     {
         var ex = new InvalidOperationException("op", new DbUpdateException("save", new InvalidCastException()));

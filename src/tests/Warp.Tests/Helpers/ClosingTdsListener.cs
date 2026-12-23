@@ -5,9 +5,11 @@ using Shouldly;
 
 namespace Warp.Tests.Helpers;
 
-// A TCP listener that accepts a connection, reads the client's first packet (SqlClient's pre-login) and closes it
-// cleanly, as a SQL Server that is restarting can: SqlClient then throws what it throws when the server goes away
-// during the pre-login handshake (SNI error 0, number 0, class 20, nothing below it on the managed SNI).
+// Loopback listeners that make SqlClient fail the way a SQL Server that is restarting does, with no database. The
+// first accepts, reads the client's first packet (the pre-login) and closes the connection cleanly, and SqlClient
+// throws SNI error 0, number 0, class 20, with nothing below it (managed SNI). The second never completes the TCP
+// connect, as a host that does not answer (its accept queue is full, so the kernel drops the SYN), and SqlClient
+// throws number 258, class 20, with a Win32Exception below.
 internal sealed class ClosingTdsListener : IAsyncDisposable
 {
     private readonly TcpListener _listener = new(IPAddress.Loopback, 0);
@@ -39,6 +41,63 @@ internal sealed class ClosingTdsListener : IAsyncDisposable
         await using var connection = new SqlConnection(builder.ConnectionString);
 
         return await Should.ThrowAsync<SqlException>(() => connection.OpenAsync(Xunit.TestContext.Current.CancellationToken));
+    }
+
+    // A listener whose accept queue is full and never drained: one filler connection fills a backlog of 1 on macOS
+    // (Linux takes backlog + 1, hence a second); a connect started after them is not answered until its timeout.
+    public static async Task<SqlException> OpenAgainstAFullBacklogAsync()
+    {
+        using var listener = new Socket(SocketType.Stream, ProtocolType.Tcp);
+        listener.Bind(new IPEndPoint(IPAddress.Loopback, 0));
+        listener.Listen(1);
+        var port = ((IPEndPoint)listener.LocalEndPoint!).Port;
+        var fillers = new List<Socket>
+        {
+            new(SocketType.Stream, ProtocolType.Tcp),
+            new(SocketType.Stream, ProtocolType.Tcp),
+            new(SocketType.Stream, ProtocolType.Tcp),
+        };
+        var connecting = fillers.ConvertAll(x => x.ConnectAsync(IPAddress.Loopback, port));
+        try
+        {
+            await connecting[0];
+            var builder = new SqlConnectionStringBuilder
+            {
+                DataSource = $"tcp:127.0.0.1,{port}",
+                UserID = "warp",
+                Password = "not-used",
+                Encrypt = SqlConnectionEncryptOption.Optional,
+                ConnectTimeout = 2,
+                ConnectRetryCount = 0,
+                Pooling = false,
+            };
+            await using var connection = new SqlConnection(builder.ConnectionString);
+
+            return await Should.ThrowAsync<SqlException>(() => connection.OpenAsync(Xunit.TestContext.Current.CancellationToken));
+        }
+        finally
+        {
+            foreach (var filler in fillers)
+            {
+                filler.Dispose();
+            }
+
+            await Task.WhenAll(connecting.Select(async x =>
+            {
+                try
+                {
+                    await x;
+                }
+                catch (SocketException)
+                {
+                    // A filler the queue never took.
+                }
+                catch (ObjectDisposedException)
+                {
+                    // Same, closed before its connect ended.
+                }
+            }));
+        }
     }
 
     public async ValueTask DisposeAsync()
