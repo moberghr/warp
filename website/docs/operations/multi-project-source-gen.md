@@ -4,30 +4,53 @@ sidebar_position: 3
 
 # Multi-Project Source Generation
 
-Warp's mediator dispatch and HTTP endpoints are emitted by source generators (`Warp.SourceGenerator`, `Warp.Http.SourceGenerator`) at compile time. In single-project solutions this is invisible — you write a handler, it gets registered. In multi-project solutions there are a few patterns you need to know about, because the generator scans transitively across project references and there's no out-of-the-box way to limit it without the API on this page.
+Warp's mediator dispatch and HTTP endpoints are emitted by source generators (`Warp.SourceGenerator`, `Warp.Http.SourceGenerator`) at compile time. In single-project solutions this is invisible — you write a handler, it gets registered. In multi-project solutions there are a few patterns you need to know about, because the handlers of every loaded assembly are registered in the host.
 
 ## How the generator decides what to register
 
-Each project that references `Moberg.Warp.Core` (and therefore `Warp.SourceGenerator`) gets its own pass:
+The source generator ships in `Moberg.Warp.Mediator`, which `Moberg.Warp.Core` depends on, so every project that references either package gets it once. Each project gets its own pass:
 
-1. The generator walks the current compilation **and every referenced assembly** looking for types implementing `IJob`, `IMessage`, `IRequest<>`, `IStreamRequest<>`, their handlers, and `IPipelineBehavior<,>` / `IStreamPipelineBehavior<,>` / `IPublishPipelineBehavior<>`.
-2. It emits a single internal `WarpMediatorServiceExtensions` class with an `AddWarpMediator(IServiceCollection)` extension method that registers everything it found.
-3. It emits a `[ModuleInitializer]` that pushes that registration onto the public `WarpGeneratedHandlerRegistry`.
-4. At app startup, `AddWarp<T>` replays the registry onto your `IServiceCollection`.
+1. The generator looks at the handlers and pipeline behaviors **declared in that project**: handlers of `IRequest<>` and `IStreamRequest<>`, and, when the project references Warp.Core, of `IJob` and `IMessage`. The request, job or message type itself may live in a referenced project.
+2. It emits internal code that registers what it found, and a `[ModuleInitializer]` that hands that registration to Warp **when the assembly loads**.
+3. `AddWarp`, `AddWarpServer` and `AddWarpMediator` add the registrations of all assemblies loaded so far to your `IServiceCollection`. Each registration is added once per service collection, also when a host calls several of these methods.
 
-This means: **every handler in every assembly your host references ends up in your host's DI graph.**
+This means: **every handler of every loaded assembly ends up in your host's DI graph**, whichever project calls `AddWarp`.
 
-That's usually what you want. In single-host solutions, "all handlers everywhere" is convenient. In multi-host solutions (API + Workers + BackOffice all built from the same monorepo), it isn't — your API host shouldn't have to satisfy worker-only dependencies just because it transitively references the worker assembly.
+That's usually what you want. In single-host solutions, "all handlers everywhere" is convenient. In multi-host solutions (API + Workers + BackOffice all built from the same monorepo), it isn't — your API host shouldn't have to satisfy worker-only dependencies just because it uses something from the worker assembly.
+
+## When a library's handlers are found
+
+.NET loads a referenced assembly when code that uses it first runs, not at startup. A library's handlers are therefore registered only if the library is already loaded when `AddWarp` or `AddWarpMediator` runs. That is usually so when `Program.cs` calls a setup method of the library or registers a DbContext that lives in it.
+
+It is not so when the library is used only inside endpoints or controllers, or when the host uses a contracts project and nothing names the project with the handlers:
+
+```csharp
+builder.Services.AddWarp<AppDbContext>(opt => opt.UsePostgreSql());
+
+var app = builder.Build();
+
+// The first use of the library, long after AddWarp: "No handler registered for GetUser".
+app.MapGet("/user", (IMediator mediator) => mediator.Send(new GetUser()));
+```
+
+`Send` then throws, and a job of that library fails on the server. Warp 10.1 behaves the same; its documentation said otherwise.
+
+To be sure, name the library's assembly. Any type of it will do:
+
+```csharp
+// Before AddWarp / AddWarpServer. Also registers the library's job and message handlers.
+builder.Services.AddWarpMediator(null, typeof(SomeLibraryMarker).Assembly);
+
+builder.Services.AddWarpServer<AppDbContext>(opt => opt.UsePostgreSql());
+```
+
+Call it before `AddWarp` so that `ExcludeHandlersFromAssembly` (Pattern 2) still applies to what it adds. The host's own handlers need nothing: its assembly is already loaded.
 
 ## Pattern 1: Internal generated classes — no CS0436
 
-The emitted `WarpMediatorServiceExtensions` is `internal`, not `public`. That sounds boring, but it's the entire mitigation for one specific cross-project failure: **CS0436 "duplicate type" warnings across project references**.
+Everything the generator emits is `internal`, so a host and a library that both have handlers each keep their own copy. A public generated type with the same name in both raises CS0436, which breaks the build under `TreatWarningsAsErrors`. Up to 10.1 two of the generated classes, `GeneratedMediator` and `GeneratedJobDispatcher`, were still public and could cause it; since 11.0 they are internal.
 
-A public generated type with the same name in two referenced projects would force a compile-time decision about which one wins. As `TreatWarningsAsErrors=true` is the project default, that's a build break. With `internal`, neither generated class is visible across assembly boundaries — each one is callable from its own assembly, no collision.
-
-The cross-assembly registration path doesn't need the class to be public anyway: each assembly's `[ModuleInitializer]` runs at load time and pushes its registrations to the public `WarpGeneratedHandlerRegistry`. `AddWarp<T>` then replays that registry.
-
-You don't need to do anything to benefit from this — it's just how the generator works in the current release line. If you're upgrading from a build that emitted `WarpMediatorServiceExtensions` as a `public` type and see `CS0436` warnings go away, this is why.
+You don't need to do anything to benefit from this. If you suppressed `CS0436` for Warp's generated types, you can remove that.
 
 ## Pattern 2: Excluding handlers from a referenced assembly
 
@@ -49,8 +72,8 @@ builder.Services.AddWarp<AppDbContext>(opt =>
 
 What `ExcludeHandlersFromAssembly` actually does:
 
-- The source generator still discovers and emits registrations for handlers in the excluded assembly — there's nothing the runtime can do about source-gen time.
-- After `AddWarp` finishes replaying the registry, it walks the `IServiceCollection` and removes any `IRequestHandler<,>`, `IJobHandler<>`, `IMessageHandler<>`, or `IStreamRequestHandler<,>` whose `ImplementationType.Assembly` is in the excluded list.
+- The excluded assembly still hands its registrations over when it loads.
+- After `AddWarp` has added the registrations of every loaded assembly, it walks the `IServiceCollection` and removes any `IRequestHandler<,>`, `IJobHandler<>`, `IMessageHandler<>`, or `IStreamRequestHandler<,>` whose `ImplementationType.Assembly` is in the excluded list.
 - Pipeline behaviors and other DI registrations are **not** removed — exclusion is scoped to handlers.
 
 The exclusion is per-host: your API host can exclude Workers, your Workers host can exclude BackOffice, etc. Each `AddWarp` lambda configures its own.

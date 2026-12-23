@@ -8,6 +8,32 @@ Requests implement `IRequest<TResponse>` and have a **single handler** that retu
 
 Use requests for queries, commands that need a response, or any synchronous in-process work that benefits from the pipeline.
 
+## Install
+
+`Moberg.Warp.Core` includes the mediator, and `AddWarp` / `AddWarpServer` register it. If you use Warp for jobs, there is nothing more to do.
+
+To use requests and streams **without jobs and without a database**, install the mediator package on its own. It does not depend on Warp.Core or EF Core:
+
+```bash
+dotnet add package Moberg.Warp.Mediator
+```
+
+```csharp
+using Warp.Core.Handlers;
+
+builder.Services.AddWarpMediator();
+```
+
+The types are the same and in the same namespace, so moving to `Moberg.Warp.Core` later changes no request, handler or behavior.
+
+`AddWarpMediator()` registers `IMediator` and the handlers and behaviors of **every loaded assembly**, not only of the project that calls it. A handler library that nothing has used yet is not loaded; name it so that its handlers are registered:
+
+```csharp
+builder.Services.AddWarpMediator(null, typeof(SomeLibraryRequest).Assembly);
+```
+
+See [Multi-Project Source Generation](../operations/multi-project-source-gen.md#when-a-librarys-handlers-are-found).
+
 ## Define a request
 
 ```csharp
@@ -67,6 +93,12 @@ builder.Services.AddWarp<AppDbContext>(opt =>
 });
 ```
 
+With the mediator package alone, set it on `AddWarpMediator`:
+
+```csharp
+builder.Services.AddWarpMediator(x => x.ScopePerSend = true);
+```
+
 The handler's `DbContext` and `IPublisher` then belong to the same short-lived scope, so one `SaveChangesAsync` commits the business rows and the jobs together.
 
 State bound to the outer scope (tenant, acting user) does not follow automatically. Register an `ISendScopeInitializer` for each piece; all of them run before the handler is resolved:
@@ -93,7 +125,7 @@ What to know:
 - **Warp HTTP endpoints keep the request's scope.** A request already has one scope, so an endpoint's handler still shares the request's `DbContext`.
 - **Streams:** the scope is created when enumeration starts and disposed when it ends or is abandoned.
 - **Jobs are unaffected.** A worker already runs each job in its own scope.
-- The option is read from `AddWarp` / `AddWarpServer`. A mediator registered only through the generated `AddWarpMediator()` does not use it.
+- An application that calls both `AddWarp` and `AddWarpMediator` gets a scope per send when either of them turned it on.
 
 ## Key differences from Jobs/Messages
 
@@ -120,11 +152,11 @@ public class LoggingBehavior<TRequest, TResponse> : IPipelineBehavior<TRequest, 
 
     public async Task<TResponse> HandleAsync(
         TRequest request,
-        RequestHandlerDelegate<TResponse> next,
+        RequestHandlerDelegate<TRequest, TResponse> next,
         CancellationToken ct)
     {
         _logger.LogInformation("Handling {RequestType}", typeof(TRequest).Name);
-        var response = await next();
+        var response = await next(request, ct);
         _logger.LogInformation("Handled {RequestType}", typeof(TRequest).Name);
         return response;
     }
@@ -133,19 +165,15 @@ public class LoggingBehavior<TRequest, TResponse> : IPipelineBehavior<TRequest, 
 
 ### Registration
 
-Auto-scan an assembly for all pipeline behavior implementations:
+A public behavior class that is not nested in another class is registered by the source generator, like a handler. There is nothing to add, and registering it again by hand runs it twice.
 
-```csharp
-builder.Services.AddPipelineBehaviors(typeof(Program).Assembly);
-```
-
-Or register manually:
+The generator leaves out internal and nested behavior classes. Register those yourself:
 
 ```csharp
 builder.Services.AddTransient(typeof(IPipelineBehavior<,>), typeof(LoggingBehavior<,>));
 ```
 
-Behaviors execute in registration order, outermost first. The handler is the innermost call.
+Behaviors run in registration order, the first one outermost, and the handler is the innermost call. The order among behaviors the generator registers is not defined, so when the order matters, make those classes internal and register them in the order you want.
 
 ## Streams
 

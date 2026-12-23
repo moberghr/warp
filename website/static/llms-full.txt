@@ -15,7 +15,7 @@ Every docs page is also available as plain Markdown by appending `.md` to its UR
 ## Installation
 
 ```bash
-dotnet add package Moberg.Warp.Core              # Publishing (required)
+dotnet add package Moberg.Warp.Core              # Publishing (required; includes the mediator)
 dotnet add package Moberg.Warp.Provider.PostgreSql  # or Moberg.Warp.Provider.SqlServer, or Moberg.Warp.Provider.Sqlite for one host (required)
 dotnet add package Moberg.Warp.Worker            # Worker service (if processing jobs)
 dotnet add package Moberg.Warp.Dashboard                # Dashboard (optional)
@@ -511,6 +511,19 @@ await foreach (var user in mediator.CreateStream(new GetUsers { Role = "Admin" }
 - For concerns that wrap the enumeration itself, implement `IStreamPipelineBehavior<TRequest, TResponse>`: `IAsyncEnumerable<TResponse> HandleAsync(TRequest request, StreamHandlerDelegate<TRequest, TResponse> next, CancellationToken ct)`, calling `next(request, ct)`.
 - `Moberg.Warp.Http` can expose a stream handler as a Server-Sent Events endpoint (see HTTP Endpoints).
 
+### The mediator without jobs or a database
+
+`Moberg.Warp.Mediator` holds requests, streams and pipeline behaviors on their own, with no dependency on Warp.Core or EF Core. `Moberg.Warp.Core` includes it, and `AddWarp` / `AddWarpServer` register it.
+
+```csharp
+using Warp.Core.Handlers;
+
+builder.Services.AddWarpMediator();                                        // or AddWarpMediator(x => x.ScopePerSend = true)
+builder.Services.AddWarpMediator(null, typeof(SomeLibraryRequest).Assembly); // also a handler library not used yet
+```
+
+It registers the handlers and the public, non-nested behaviors of every loaded assembly. A referenced library is loaded on first use, so name one that startup code has not touched.
+
 ### A DI scope per send (opt-in)
 
 `opt.Mediator.ScopePerSend = true` gives every `Send` and `CreateStream` its own DI scope (for a stream, the scope lives for the enumeration). It is off by default. Use it where one long-lived scope would otherwise be shared, such as Blazor Server. Implement `ISendScopeInitializer.Initialize(IServiceProvider parent, IServiceProvider child)` to carry scoped state across. Jobs are unaffected, and `Moberg.Warp.Http` keeps dispatching in the request scope.
@@ -609,7 +622,7 @@ The delegate is `RequestHandlerDelegate<TRequest, TResponse>` and takes the requ
 
 ### Registration
 
-Pipeline behaviors are picked up by the same source generator that wires handlers — no `AddPipelineBehaviors(asm)` call needed. Define a class implementing `IPipelineBehavior<TRequest, TResponse>`, build, and it's registered. For an open-generic behavior, the generator emits a single `services.AddTransient(typeof(IPipelineBehavior<,>), typeof(LoggingBehavior<,>))`.
+Pipeline behaviors are picked up by the same source generator that wires handlers — no `AddPipelineBehaviors(asm)` call needed. Define a public, non-nested class implementing `IPipelineBehavior<TRequest, TResponse>`, build, and it's registered (once; registering it again by hand runs it twice). Internal and nested behavior classes are not registered; add those by hand. For an open-generic behavior, the generator emits a single `services.AddTransient(typeof(IPipelineBehavior<,>), typeof(LoggingBehavior<,>))`.
 
 ### Targeting specific types
 
