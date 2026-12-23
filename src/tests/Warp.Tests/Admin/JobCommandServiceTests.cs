@@ -1,4 +1,5 @@
 using System.Data.Common;
+using System.Text.RegularExpressions;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.EntityFrameworkCore.Infrastructure;
@@ -6,6 +7,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 using Shouldly;
 using Warp.Core;
+using Warp.Core.Concurrency;
 using Warp.Core.Data;
 using Warp.Core.Data.Entities;
 using Warp.Core.Entities;
@@ -862,6 +864,41 @@ public abstract class JobCommandServiceTestsBase : IAsyncLifetime
         result.Skipped.ShouldBe(0);
     }
 
+    // Crash recovery stamps every job it requeues (#585); a bulk requeue clears the stamps of a chunk in that chunk's
+    // one save, never with a write per row.
+    [TimedFact]
+    public async Task BulkRequeueJobs_TwoRecoveredJobs_ClearsBothStampsInTheChunksOneSave()
+    {
+        var ct = Xunit.TestContext.Current.CancellationToken;
+        Guid[] ids = [Guid.NewGuid(), Guid.NewGuid()];
+        await using (var seed = _fixture.CreateContext())
+        {
+            foreach (var id in ids)
+            {
+                var job = Job(id, JobKind.Job, State.Failed, parent: null);
+                job.Metadata = RecoveryStamp.Stamp(null, DateTime.UtcNow.AddMinutes(-1), DateTime.UtcNow.AddMinutes(15));
+                seed.Set<Job>().Add(job);
+            }
+
+            await seed.SaveChangesAsync(ct);
+        }
+
+        var writes = new MetadataWrites();
+        await using var context = CreateContextWith([writes]);
+        writes.Column = context.Model.FindEntityType(typeof(Job))!.FindProperty(nameof(Warp.Core.Entities.Job.Metadata))!.GetColumnName();
+        var svc = TestTasks.CreateJobCommandService(context);
+
+        var result = await svc.BulkRequeueJobs(ids);
+
+        result.Succeeded.ShouldBe(2);
+        writes.Saves.ShouldBe(1);
+        writes.JobsModifiedInSaves.ShouldBe(2);
+        writes.MetadataUpdatesOutsideASave.ShouldBe(0);
+        var stored = await _fixture.CreateContext().Set<Job>().AsNoTracking().Where(x => ids.Contains(x.Id)).Select(x => x.Metadata).ToListAsync(ct);
+        stored.Count.ShouldBe(2);
+        stored.ShouldAllBe(x => x == null || !x.Contains(RecoveryStamp.RecoveredAtKey));
+    }
+
     [TimedFact]
     public async Task BulkRequeueJobs_LargeBatch_RequeuesAll()
     {
@@ -1320,6 +1357,70 @@ public abstract class JobCommandServiceTestsBase : IAsyncLifetime
             if (++Commits == 1)
             {
                 await act();
+            }
+        }
+    }
+
+    // Counts the saves of a call, the jobs each changes, and the UPDATEs that set a job's metadata outside a save.
+    private sealed class MetadataWrites : DbCommandInterceptor, ISaveChangesInterceptor
+    {
+        private bool _inSave;
+
+        public string Column { get; set; } = string.Empty;
+
+        public int Saves { get; private set; }
+
+        public int JobsModifiedInSaves { get; private set; }
+
+        public int MetadataUpdatesOutsideASave { get; private set; }
+
+        public ValueTask<InterceptionResult<int>> SavingChangesAsync(DbContextEventData eventData, InterceptionResult<int> result, CancellationToken cancellationToken = default)
+        {
+            Saves++;
+            JobsModifiedInSaves += eventData.Context!.ChangeTracker.Entries<Job>().Count(x => x.State == EntityState.Modified);
+            _inSave = true;
+
+            return ValueTask.FromResult(result);
+        }
+
+        public ValueTask<int> SavedChangesAsync(SaveChangesCompletedEventData eventData, int result, CancellationToken cancellationToken = default)
+        {
+            _inSave = false;
+
+            return ValueTask.FromResult(result);
+        }
+
+        public Task SaveChangesFailedAsync(DbContextErrorEventData eventData, CancellationToken cancellationToken = default)
+        {
+            _inSave = false;
+
+            return Task.CompletedTask;
+        }
+
+        public override ValueTask<InterceptionResult<int>> NonQueryExecutingAsync(DbCommand command, CommandEventData eventData, InterceptionResult<int> result, CancellationToken cancellationToken = default)
+        {
+            Record(command);
+
+            return ValueTask.FromResult(result);
+        }
+
+        public override ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(DbCommand command, CommandEventData eventData, InterceptionResult<DbDataReader> result, CancellationToken cancellationToken = default)
+        {
+            Record(command);
+
+            return ValueTask.FromResult(result);
+        }
+
+        private void Record(DbCommand command)
+        {
+            var setsMetadata = Regex.IsMatch(
+                command.CommandText,
+                $@"\bUPDATE\b[\s\S]*\bSET\b[\s\S]*\b{Regex.Escape(Column)}\b",
+                RegexOptions.IgnoreCase,
+                TimeSpan.FromSeconds(1));
+            if (setsMetadata && !_inSave)
+            {
+                MetadataUpdatesOutsideASave++;
             }
         }
     }

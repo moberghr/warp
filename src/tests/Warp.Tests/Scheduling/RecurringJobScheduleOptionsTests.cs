@@ -523,6 +523,48 @@ public abstract class RecurringJobScheduleOptionsTestsBase : IAsyncLifetime
     }
 
     [TimedFact]
+    public async Task BulkRequeueJobs_RecurringRunWithNoOtherRunAlive_RequeuesAndClaimsTheDefinition()
+    {
+        var failed = await SeedPreviousRunAsync("hourly", State.Failed);
+        var before = (await ReadAsync("hourly")).Version;
+        var svc = TestTasks.CreateJobCommandService(_fixture.CreateContext(), new FakeTimeProvider(Now));
+
+        var result = await svc.BulkRequeueJobs([failed]);
+
+        result.Succeeded.ShouldBe(1);
+        (await StateOfAsync(failed)).ShouldBe(State.Enqueued);
+        (await ReadAsync("hourly")).Version.ShouldNotBe(before);
+    }
+
+    [TimedFact]
+    public async Task BulkRequeueJobs_DefinitionClaimLostOnce_RetriesTheChunkAndRequeues()
+    {
+        // The chunk's first save finds the definition's Version moved, as when a scheduler pass or a trigger claimed it
+        // first, and fails on it. The chunk is run again from the lock and its save goes through.
+        var failed = await SeedPreviousRunAsync("hourly", State.Failed);
+        var before = (await ReadAsync("hourly")).Version;
+        var context = _fixture.CreateContext();
+        var lost = 0;
+        context.SavingChanges += (_, _) =>
+        {
+            if (Interlocked.Exchange(ref lost, 1) == 0)
+            {
+                context.ChangeTracker.Entries<RecurringJob>().ShouldHaveSingleItem().Property(x => x.Version).OriginalValue = Guid.NewGuid();
+            }
+        };
+        var svc = TestTasks.CreateJobCommandService(context, new FakeTimeProvider(Now));
+
+        var result = await svc.BulkRequeueJobs([failed]);
+
+        lost.ShouldBe(1);
+        result.Succeeded.ShouldBe(1);
+        result.Skipped.ShouldBe(0);
+        (await StateOfAsync(failed)).ShouldBe(State.Enqueued);
+        (await ReadAsync("hourly")).Version.ShouldNotBe(before);
+        (await _fixture.CreateContext().Set<JobLog>().CountAsync(x => x.JobId == failed, Ct)).ShouldBe(1);
+    }
+
+    [TimedFact]
     public async Task BulkRequeueJobs_ARefusedRunPassedTwice_CountsBothAsSkipped()
     {
         await SeedPreviousRunAsync("hourly", State.Processing);
