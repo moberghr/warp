@@ -851,11 +851,11 @@ public abstract class RunningJobMonitorFailureTestsBase : IAsyncLifetime
         Task.FromResult(Renewal([]));
 
     private static RunningJobRenewal Renewal(IReadOnlyCollection<RunningJobCancellation> cancellations) =>
-        new(cancellations, []) { NotRenewedRuns = [] };
+        new(cancellations, []);
 
     // As the three providers report it: by run, so of two runs of one job only the one named.
     private static RunningJobRenewal RenewalOfRuns(IReadOnlyCollection<JobRunOwner> notRenewed, IReadOnlyCollection<RunningJobCancellation>? cancellations = null) =>
-        new(cancellations ?? [], [.. notRenewed.Select(x => x.JobId)]) { NotRenewedRuns = notRenewed };
+        new(cancellations ?? [], notRenewed);
 
     private static JobLog ProcessingRow(Guid jobId) => new()
     {

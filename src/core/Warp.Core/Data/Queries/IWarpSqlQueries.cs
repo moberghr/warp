@@ -249,20 +249,10 @@ public interface IWarpSqlQueries<TContext>
     /// Renews the keep-alive of a worker group's running jobs in one statement (rule 6.14): sets
     /// <c>LastKeepAlive</c> to <paramref name="now"/> and <c>CurrentWorkerId</c> to the run's worker on
     /// each job of <paramref name="runs"/> that is still <c>Processing</c> and still held by that run
-    /// (<see cref="JobRunOwner"/>), and returns those whose <c>CancellationMode</c> asks for cancellation, each with
-    /// the mode its row carries, which says how the job ends once its handler has stopped: deleted, or failed without
-    /// a retry. The worker calls <see cref="RenewRunningJobsAndReportAsync"/>, the same statement.
-    /// </summary>
-    Task<IReadOnlyCollection<RunningJobCancellation>> RenewRunningJobsWithModeAsync(
-        DbContext context,
-        IReadOnlyList<JobRunOwner> runs,
-        DateTime now,
-        CancellationToken ct);
-
-    /// <summary>
-    /// <see cref="RenewRunningJobsWithModeAsync"/>, also naming the runs of <paramref name="runs"/> it did not renew
-    /// because their row is no longer that run's (<see cref="RunningJobRenewal.NotRenewedRuns"/>); the form the worker
-    /// calls, still one statement.
+    /// (<see cref="JobRunOwner"/>). Returns those whose <c>CancellationMode</c> asks for cancellation, each with
+    /// the mode its row carries, which says how the job ends once its handler has stopped (deleted, or failed without
+    /// a retry), and the runs of <paramref name="runs"/> it did not renew because their row is no longer that run's
+    /// (<see cref="RunningJobRenewal.NotRenewedRuns"/>).
     /// </summary>
     Task<RunningJobRenewal> RenewRunningJobsAndReportAsync(
         DbContext context,

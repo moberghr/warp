@@ -79,7 +79,7 @@ public abstract class JobRunOwnershipTestsBase : IAsyncLifetime
     [TimedTheory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task RenewRunningJobsWithModeAsync_JobTakenBackAndClaimedAgainWhileTheRunHeldIt_LeavesTheNewClaimsRow(bool sameGroup)
+    public async Task RenewRunningJobsAndReportAsync_JobTakenBackAndClaimedAgainWhileTheRunHeldIt_LeavesTheNewClaimsRow(bool sameGroup)
     {
         // Arrange
         var ct = Xunit.TestContext.Current.CancellationToken;
@@ -90,7 +90,7 @@ public abstract class JobRunOwnershipTestsBase : IAsyncLifetime
         // Act
         await using (var context = _fixture.CreateContext())
         {
-            await TestTasks.QueriesFor(context).RenewRunningJobsWithModeAsync(context, [run], ClaimedAgainAt.AddMinutes(1), ct);
+            await TestTasks.QueriesFor(context).RenewRunningJobsAndReportAsync(context, [run], ClaimedAgainAt.AddMinutes(1), ct);
         }
 
         // Assert
@@ -102,7 +102,7 @@ public abstract class JobRunOwnershipTestsBase : IAsyncLifetime
     [TimedTheory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task RenewRunningJobsWithModeAsync_RowStillTheRuns_RenewsItAndStampsTheWorker(bool renewedBefore)
+    public async Task RenewRunningJobsAndReportAsync_RowStillTheRuns_RenewsItAndStampsTheWorker(bool renewedBefore)
     {
         // Arrange — the first renewal finds the row as the claim left it, later ones as the last renewal did.
         var ct = Xunit.TestContext.Current.CancellationToken;
@@ -117,7 +117,7 @@ public abstract class JobRunOwnershipTestsBase : IAsyncLifetime
         // Act
         await using (var context = _fixture.CreateContext())
         {
-            await TestTasks.QueriesFor(context).RenewRunningJobsWithModeAsync(context, [run], now, ct);
+            await TestTasks.QueriesFor(context).RenewRunningJobsAndReportAsync(context, [run], now, ct);
         }
 
         // Assert
@@ -152,7 +152,7 @@ public abstract class JobRunOwnershipTestsBase : IAsyncLifetime
     }
 
     [TimedFact]
-    public async Task RenewRunningJobsWithModeAsync_ClaimedAgainByTheSameWorkerAndRenewed_LeavesTheNewClaimsRow()
+    public async Task RenewRunningJobsAndReportAsync_ClaimedAgainByTheSameWorkerAndRenewed_LeavesTheNewClaimsRow()
     {
         // Arrange
         var ct = Xunit.TestContext.Current.CancellationToken;
@@ -164,7 +164,7 @@ public abstract class JobRunOwnershipTestsBase : IAsyncLifetime
         IReadOnlyCollection<RunningJobCancellation> cancelled;
         await using (var context = _fixture.CreateContext())
         {
-            cancelled = await TestTasks.QueriesFor(context).RenewRunningJobsWithModeAsync(context, [run], ClaimedAgainAt.AddMinutes(1), ct);
+            cancelled = (await TestTasks.QueriesFor(context).RenewRunningJobsAndReportAsync(context, [run], ClaimedAgainAt.AddMinutes(1), ct)).Cancellations;
         }
 
         // Assert
@@ -177,7 +177,7 @@ public abstract class JobRunOwnershipTestsBase : IAsyncLifetime
     [TimedTheory]
     [InlineData(CancellationMode.Graceful)]
     [InlineData(CancellationMode.GracefulFail)]
-    public async Task RenewRunningJobsWithModeAsync_CancellationRequested_ReturnsTheJobWithTheRequestedMode(CancellationMode requested)
+    public async Task RenewRunningJobsAndReportAsync_CancellationRequested_ReturnsTheJobWithTheRequestedMode(CancellationMode requested)
     {
         // Arrange — one job asked to stop, one left alone.
         var ct = Xunit.TestContext.Current.CancellationToken;
@@ -190,7 +190,7 @@ public abstract class JobRunOwnershipTestsBase : IAsyncLifetime
         IReadOnlyCollection<RunningJobCancellation> cancelled;
         await using (var context = _fixture.CreateContext())
         {
-            cancelled = await TestTasks.QueriesFor(context).RenewRunningJobsWithModeAsync(context, [run, untouched], now, ct);
+            cancelled = (await TestTasks.QueriesFor(context).RenewRunningJobsAndReportAsync(context, [run, untouched], now, ct)).Cancellations;
         }
 
         // Assert — and both rows are renewed all the same.
@@ -224,8 +224,7 @@ public abstract class JobRunOwnershipTestsBase : IAsyncLifetime
 
         // Assert — the taken-over row keeps the new claim's stamps.
         renewal.Cancellations.ShouldBe([new RunningJobCancellation(stillOurs.JobId, CancellationMode.GracefulFail)]);
-        renewal.NotRenewed.ShouldNotBeNull().ShouldBe([takenOver.JobId, finished.JobId], ignoreOrder: true);
-        renewal.NotRenewedRuns.ShouldNotBeNull().ShouldBe([takenOver, finished], ignoreOrder: true);
+        renewal.NotRenewedRuns.ShouldBe([takenOver, finished], ignoreOrder: true);
         (await ReadAsync(stillOurs.JobId)).LastKeepAlive.ShouldBe(now);
         (await ReadAsync(takenOver.JobId)).LastKeepAlive.ShouldBe(ClaimedAgainAt);
     }
@@ -253,10 +252,9 @@ public abstract class JobRunOwnershipTestsBase : IAsyncLifetime
         }
 
         // Assert
-        renewal.NotRenewedRuns.ShouldNotBeNull().ShouldBe([older]);
+        renewal.NotRenewedRuns.ShouldBe([older]);
 
         // Job level: a job one of whose runs was renewed is not named.
-        renewal.NotRenewed.ShouldNotBeNull().ShouldBeEmpty();
         renewal.Cancellations.ShouldBe([new RunningJobCancellation(older.JobId, CancellationMode.Graceful)]);
         var row = await ReadAsync(older.JobId);
         row.LastKeepAlive.ShouldBe(now);
@@ -281,8 +279,7 @@ public abstract class JobRunOwnershipTestsBase : IAsyncLifetime
 
         // Assert
         renewal.Cancellations.ShouldBeEmpty();
-        renewal.NotRenewed.ShouldNotBeNull().ShouldBeEmpty();
-        renewal.NotRenewedRuns.ShouldNotBeNull().ShouldBeEmpty();
+        renewal.NotRenewedRuns.ShouldBeEmpty();
     }
 
     [TimedFact]

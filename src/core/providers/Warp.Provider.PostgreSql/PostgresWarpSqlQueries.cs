@@ -686,13 +686,6 @@ internal sealed class PostgresWarpSqlQueries<TContext> : IWarpSqlQueries<TContex
         }
     }
 
-    public async Task<IReadOnlyCollection<RunningJobCancellation>> RenewRunningJobsWithModeAsync(
-        DbContext context,
-        IReadOnlyList<JobRunOwner> runs,
-        DateTime now,
-        CancellationToken ct) =>
-        (await RenewRunningJobsAndReportAsync(context, runs, now, ct)).Cancellations;
-
     // Through EF's raw-SQL query, not a bare command: it runs on the context's connection and in its
     // transaction like any other statement, and EF's command interceptors see it, which is how a test
     // makes one renewal fail.
@@ -704,7 +697,7 @@ internal sealed class PostgresWarpSqlQueries<TContext> : IWarpSqlQueries<TContex
     {
         if (runs.Count == 0)
         {
-            return new RunningJobRenewal([], []) { NotRenewedRuns = [] };
+            return new RunningJobRenewal([], []);
         }
 
         var renewed = await context.Database
@@ -720,9 +713,7 @@ internal sealed class PostgresWarpSqlQueries<TContext> : IWarpSqlQueries<TContex
 
         // The statement returns every row it renewed, with its run id, whatever its mode: the runs it did not return
         // no longer hold their row (rule 6.14), read from the same statement. By run, as two runs of one job can be sent.
-        // NotRenewed keeps its job-level meaning: a job none of whose runs was renewed.
         var renewedRuns = renewed.Select(x => (x.Id, x.Run)).ToHashSet();
-        var renewedIds = renewed.Select(x => x.Id).ToHashSet();
 
         return new RunningJobRenewal(
             [
@@ -730,10 +721,7 @@ internal sealed class PostgresWarpSqlQueries<TContext> : IWarpSqlQueries<TContex
                     .Where(x => x.Mode != (int)CancellationMode.None)
                     .Select(x => new RunningJobCancellation(x.Id, (CancellationMode)x.Mode)),
             ],
-            [.. runs.Where(x => !renewedIds.Contains(x.JobId)).Select(x => x.JobId)])
-        {
-            NotRenewedRuns = [.. runs.Where(x => !renewedRuns.Contains((x.JobId, x.RunId)))],
-        };
+            [.. runs.Where(x => !renewedRuns.Contains((x.JobId, x.RunId)))]);
     }
 
     public async Task<ClusterTaskClaims> ClaimClusterTasksAsync(
