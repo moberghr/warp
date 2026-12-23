@@ -32,6 +32,8 @@
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/Warp.Adapters.Refit.Refit11Tests/Warp.Adapters.Refit.Refit11Tests.csproj" />
+    <Project Path="tests/Warp.Mediator.Tests.Library/Warp.Mediator.Tests.Library.csproj" />
+    <Project Path="tests/Warp.Mediator.Tests/Warp.Mediator.Tests.csproj" />
     <Project Path="tests/Warp.Tests/Warp.Tests.csproj" />
     <Project Path="tests/Warp.Tests.Contracts/Warp.Tests.Contracts.csproj" />
     <Project Path="tests/Warp.Tests.Mutation/Warp.Tests.Mutation.csproj" />

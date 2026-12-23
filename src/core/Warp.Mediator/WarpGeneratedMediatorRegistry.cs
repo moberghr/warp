@@ -32,9 +32,23 @@ public static class WarpGeneratedMediatorRegistry
             snapshot = [.. _registrations];
         }
 
-        foreach (var register in snapshot)
+        var applied = services.LastOrDefault(x => x.ServiceType == typeof(Applied));
+        var registered = (applied?.ImplementationInstance as Applied)?.Registrations ?? [];
+        foreach (var register in snapshot.Except(registered))
         {
             register(services);
         }
+
+        if (applied is not null)
+        {
+            services.Remove(applied);
+        }
+
+        services.AddSingleton(new Applied([.. registered.Union(snapshot)]));
     }
+
+    // What this service collection already holds. AddWarp and AddWarpServer on one host both replay, and an application
+    // may call AddWarpMediator as well: a second copy of a behaviour or a message handler would run it twice. Kept in
+    // the collection, and replaced rather than changed, so a copied collection carries its own.
+    private sealed record Applied(IReadOnlyList<Action<IServiceCollection>> Registrations);
 }

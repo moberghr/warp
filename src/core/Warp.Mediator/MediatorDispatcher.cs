@@ -72,7 +72,7 @@ internal static class MediatorDispatcher
         try
         {
             var handler = provider.GetService<IRequestHandler<TRequest, TResponse>>()
-                ?? throw new InvalidOperationException($"No handler registered for {typeof(TRequest).Name}");
+                ?? throw NoHandler("handler", typeof(TRequest));
 
             var typedRequest = (TRequest)request;
             RequestHandlerDelegate<TRequest, TResponse> chain = handler.HandleAsync;
@@ -156,7 +156,7 @@ internal static class MediatorDispatcher
         where TRequest : IStreamRequest<TResponse>
     {
         var handler = provider.GetService<IStreamRequestHandler<TRequest, TResponse>>()
-            ?? throw new InvalidOperationException($"No stream handler registered for {typeof(TRequest).Name}");
+            ?? throw NoHandler("stream handler", typeof(TRequest));
 
         var typedRequest = (TRequest)request;
 
@@ -324,4 +324,9 @@ internal static class MediatorDispatcher
             }
         }
     }
+
+    private static InvalidOperationException NoHandler(string kind, Type requestType) =>
+        new($"No {kind} registered for {requestType.Name}. If it has one in another assembly, that assembly was probably "
+            + "not loaded yet when AddWarp or AddWarpMediator ran: pass it, AddWarpMediator(null, "
+            + "typeof(SomeTypeInThatAssembly).Assembly), before AddWarp, or call something from it before registration.");
 }
