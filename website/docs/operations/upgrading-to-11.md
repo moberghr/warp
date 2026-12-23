@@ -24,7 +24,7 @@ These are Warp's own machinery. An application has no use for them, and code tha
 ## Generated code
 
 - **`GeneratedMediator` and `GeneratedJobDispatcher`**, the classes the source generator emits into your project, are internal. Nothing outside your project could use them sensibly; inject `IMediator`.
-- **The generated `AddWarpMediator()` is gone from `Warp.Core.Handlers.Generated`.** Call the public method of the same name, with `using Warp.Core.Handlers;`. It registers the handlers and behaviors of every loaded assembly, where the generated one registered those of its own project. An application that calls `AddWarp` or `AddWarpServer` needs neither.
+- **The generated `AddWarpMediator()` is gone from `Warp.Core.Handlers.Generated`.** Call the public method of the same name, with `using Warp.Core.Handlers;`. It registers the handlers and behaviors of every assembly whose code has run, where the generated one registered those of its own project. An application that calls `AddWarp` or `AddWarpServer` needs neither.
 - **The in-memory mediator's types moved to the package `Moberg.Warp.Mediator`**, which `Moberg.Warp.Core` brings along. Their namespace is unchanged. Code that looks one up by assembly, such as `typeof(IMediator).Assembly`, now gets `Warp.Mediator`.
 
 ## Members without a default implementation

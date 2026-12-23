@@ -4,23 +4,23 @@ sidebar_position: 3
 
 # Multi-Project Source Generation
 
-Warp's mediator dispatch and HTTP endpoints are emitted by source generators (`Warp.SourceGenerator`, `Warp.Http.SourceGenerator`) at compile time. In single-project solutions this is invisible — you write a handler, it gets registered. In multi-project solutions there are a few patterns you need to know about, because the handlers of every loaded assembly are registered in the host.
+Warp's mediator dispatch and HTTP endpoints are emitted by source generators (`Warp.SourceGenerator`, `Warp.Http.SourceGenerator`) at compile time. In single-project solutions this is invisible — you write a handler, it gets registered. In multi-project solutions there are a few patterns you need to know about, because the handlers of every assembly whose code has run are registered in the host.
 
 ## How the generator decides what to register
 
 The source generator ships in `Moberg.Warp.Mediator`, which `Moberg.Warp.Core` depends on, so every project that references either package gets it once. Each project gets its own pass:
 
 1. The generator looks at the handlers and pipeline behaviors **declared in that project**: handlers of `IRequest<>` and `IStreamRequest<>`, and, when the project references Warp.Core, of `IJob` and `IMessage`. The request, job or message type itself may live in a referenced project.
-2. It emits internal code that registers what it found, and a `[ModuleInitializer]` that hands that registration to Warp **when the assembly loads**.
-3. `AddWarp`, `AddWarpServer` and `AddWarpMediator` add the registrations of all assemblies loaded so far to your `IServiceCollection`. Each registration is added once per service collection, also when a host calls several of these methods.
+2. It emits internal code that registers what it found, and a `[ModuleInitializer]` that hands that registration to Warp **when code of the assembly first runs**.
+3. `AddWarp`, `AddWarpServer` and `AddWarpMediator` add the registrations of all assemblies whose code has run so far to your `IServiceCollection`. Each registration is added once per service collection, also when a host calls several of these methods.
 
-This means: **every handler of every loaded assembly ends up in your host's DI graph**, whichever project calls `AddWarp`.
+This means: **every handler of every assembly whose code has run ends up in your host's DI graph**, whichever project calls `AddWarp`.
 
 That's usually what you want. In single-host solutions, "all handlers everywhere" is convenient. In multi-host solutions (API + Workers + BackOffice all built from the same monorepo), it isn't — your API host shouldn't have to satisfy worker-only dependencies just because it uses something from the worker assembly.
 
 ## When a library's handlers are found
 
-.NET loads a referenced assembly when code that uses it first runs, not at startup. A library's handlers are therefore registered only if the library is already loaded when `AddWarp` or `AddWarpMediator` runs. That is usually so when `Program.cs` calls a setup method of the library or registers a DbContext that lives in it.
+.NET loads a referenced assembly when it is first used, not at startup, and its registrations are handed over when its own code first runs. A library's handlers are therefore registered only if the library has been used by the time `AddWarp` or `AddWarpMediator` runs. Loading it with `Assembly.Load` alone is not enough. That is usually so when `Program.cs` calls a setup method of the library or registers a DbContext that lives in it.
 
 It is not so when the library is used only inside endpoints or controllers, or when the host uses a contracts project and nothing names the project with the handlers:
 
@@ -44,7 +44,7 @@ builder.Services.AddWarpMediator(null, typeof(SomeLibraryMarker).Assembly);
 builder.Services.AddWarpServer<AppDbContext>(opt => opt.UsePostgreSql());
 ```
 
-Call it before `AddWarp` so that `ExcludeHandlersFromAssembly` (Pattern 2) still applies to what it adds. The host's own handlers need nothing: its assembly is already loaded.
+`ExcludeHandlersFromAssembly` (Pattern 2) applies to what it adds, whether you call it before or after `AddWarp`. The host's own handlers need nothing: its code is already running.
 
 ## Pattern 1: Internal generated classes — no CS0436
 
@@ -73,7 +73,7 @@ builder.Services.AddWarp<AppDbContext>(opt =>
 What `ExcludeHandlersFromAssembly` actually does:
 
 - The excluded assembly still hands its registrations over when it loads.
-- After `AddWarp` has added the registrations of every loaded assembly, it walks the `IServiceCollection` and removes any `IRequestHandler<,>`, `IJobHandler<>`, `IMessageHandler<>`, or `IStreamRequestHandler<,>` whose `ImplementationType.Assembly` is in the excluded list.
+- After `AddWarp` has added the registrations, it walks the `IServiceCollection` and removes any `IRequestHandler<,>`, `IJobHandler<>`, `IMessageHandler<>`, or `IStreamRequestHandler<,>` whose `ImplementationType.Assembly` is in the excluded list. A later `AddWarpMediator` call leaves them out too.
 - Pipeline behaviors and other DI registrations are **not** removed — exclusion is scoped to handlers.
 
 The exclusion is per-host: your API host can exclude Workers, your Workers host can exclude BackOffice, etc. Each `AddWarp` lambda configures its own.

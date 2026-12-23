@@ -26,7 +26,7 @@ builder.Services.AddWarpMediator();
 
 The types are the same and in the same namespace, so moving to `Moberg.Warp.Core` later changes no request, handler or behavior.
 
-`AddWarpMediator()` registers `IMediator` and the handlers and behaviors of **every loaded assembly**, not only of the project that calls it. A handler library that nothing has used yet is not loaded; name it so that its handlers are registered:
+`AddWarpMediator()` registers `IMediator` and the handlers and behaviors of **every assembly whose code has run**, not only of the project that calls it. If nothing has used a handler library yet, name it so that its handlers are registered:
 
 ```csharp
 builder.Services.AddWarpMediator(null, typeof(SomeLibraryRequest).Assembly);

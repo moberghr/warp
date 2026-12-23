@@ -522,7 +522,7 @@ builder.Services.AddWarpMediator();                                        // or
 builder.Services.AddWarpMediator(null, typeof(SomeLibraryRequest).Assembly); // also a handler library not used yet
 ```
 
-It registers the handlers and the public, non-nested behaviors of every loaded assembly. A referenced library is loaded on first use, so name one that startup code has not touched.
+It registers the handlers and the public, non-nested behaviors of every assembly whose code has run. A referenced library's code first runs when something uses it, so name one that startup code has not touched.
 
 ### A DI scope per send (opt-in)
 
