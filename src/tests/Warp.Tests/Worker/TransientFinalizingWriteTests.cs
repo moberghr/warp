@@ -22,9 +22,6 @@ namespace Warp.Tests.Worker;
 [GenerateDatabaseTests(SerializeInCollection = "HeavyIntegration")]
 public abstract class TransientFinalizingWriteTestsBase : IntegrationTestBase
 {
-    // The first write and the three retries every write gets.
-    private const int Tries = 4;
-
     protected TransientFinalizingWriteTestsBase(IDatabaseFixture fixture)
         : base(fixture)
     {
@@ -109,51 +106,55 @@ public abstract class TransientFinalizingWriteTestsBase : IntegrationTestBase
 
     // The write fails every time. The worker retries past the three retries every write gets, for as long as the job's
     // lease holds (half of InvisibilityTimeout after its keep-alive), then leaves the job Processing, its row as the
-    // claim left it, for StaleJobRecovery (off here), and takes the next job: no Failed row, nothing counted.
+    // claim left it, for StaleJobRecovery, and takes the next job: no Failed row, nothing counted.
+    // On a fake clock that moves only with the backoffs: the lease is measured on the worker's clock, and on the real one
+    // the window (2 s after the claim) was eaten by whatever delayed the write, on SQLite a startup server task holding
+    // the one write lock, on a loaded machine the handler's first run, and the test saw the three retries only. Here the
+    // tries land 0, .05, .15, .35, .75, 1.55 and 3.15 s after the claim: the seventh is past the lease.
     [TimedFact]
     public async Task GetAndProcessJob_CompletionWriteFailsUntilTheLeaseEnds_LeavesTheJobProcessingAndTakesTheNext()
     {
         var ct = Xunit.TestContext.Current.CancellationToken;
-        var failing = new CompletionSaveFailsTransiently();
-        Guid jobId;
-        Guid nextId;
-        await using (var server = await StartSingleWorkerAsync(failing, invisibilityTimeout: TimeSpan.FromSeconds(4)))
+        var serverId = Guid.NewGuid();
+        var workerId = Guid.NewGuid();
+        await TestWorkerHarness.SeedServerAndWorkerAsync(Fixture, serverId, workerId, ct);
+        var jobId = await InsertEnqueuedAsync(typeof(UnitRequest), ct);
+
+        var counters = new Warp.Core.Services.WarpCounterBuffer();
+        var failing = new CompletionSaveFailsTransiently { JobId = jobId };
+        var (worker, _) = TestWorkerHarness.Create(
+            Fixture,
+            counters,
+            serverId,
+            workerId,
+            clock: new BackoffClock(DateTimeOffset.UtcNow),
+            interceptor: failing,
+            configure: x => x.InvisibilityTimeout = TimeSpan.FromSeconds(4));
+
+        (await worker.GetAndProcessJob(CancellationToken.None)).ShouldBeTrue();
+
+        failing.Calls.ShouldBe(7, "retried past the three retries while the lease held, and no longer");
+        await using (var ctx = Fixture.CreateContext())
         {
-            var publisher = server.CreatePublisher();
-            jobId = await publisher.Enqueue(new UnitRequest());
-            failing.JobId = jobId;
-            await publisher.SaveChangesAsync(ct);
-            await failing.FirstFailure.Task.WaitAsync(ct);
-
-            // One worker: it reaches this job only once it has given up on the first one's write.
-            nextId = await publisher.Enqueue(new UnitRequest());
-            await publisher.SaveChangesAsync(ct);
-            await WarpTestServer.WaitUntil(
-                "the next job is Completed",
-                async () =>
-                {
-                    await using var read = server.CreateContext();
-
-                    return await read.Set<Job>()
-                        .AsNoTracking()
-                        .AnyAsync(x => x.Id == nextId && x.CurrentState == State.Completed, ct);
-                },
-                ct: ct);
+            var job = await ctx.Set<Job>().AsNoTracking().SingleAsync(x => x.Id == jobId, ct);
+            job.CurrentState.ShouldBe(State.Processing);
+            job.RunId.ShouldNotBeNull("the row is still the claim's, for StaleJobRecovery");
+            var events = await EventsOf(ctx, jobId);
+            events.ShouldNotContain("Completed");
+            events.ShouldNotContain("Failed");
         }
 
-        await using var ctx = Fixture.CreateContext();
-        var job = await ctx.Set<Job>().AsNoTracking().SingleAsync(x => x.Id == jobId, ct);
-        job.CurrentState.ShouldBe(State.Processing);
-        job.RunId.ShouldNotBeNull("the row is still the claim's, for StaleJobRecovery");
-        failing.Calls.ShouldBeGreaterThan(Tries, "the write was retried past the three retries while the lease held");
+        // The worker takes the next job.
+        var nextId = await InsertEnqueuedAsync(typeof(UnitRequest), ct);
+        (await worker.GetAndProcessJob(CancellationToken.None)).ShouldBeTrue();
 
-        var events = await EventsOf(ctx, jobId);
-        events.ShouldNotContain("Completed");
-        events.ShouldNotContain("Failed");
-        (await CountedAsync(ctx, "stats:failed")).ShouldBe(0);
+        await using var read = Fixture.CreateContext();
+        (await read.Set<Job>().AsNoTracking().SingleAsync(x => x.Id == nextId, ct)).CurrentState.ShouldBe(State.Completed);
 
-        // Written when the host stopped: the next job's completion only, nothing for the stuck job's unwritten ending.
-        (await CountedAsync(ctx, "stats:succeeded")).ShouldBe(1);
+        // The next job's completion only, nothing for the stuck job's unwritten ending.
+        var counted = counters.Drain().ToDictionary(x => x.Key, x => x.Value, StringComparer.Ordinal);
+        counted.GetValueOrDefault("stats:succeeded").ShouldBe(1);
+        counted.ShouldNotContainKey("stats:failed");
     }
 
     // The write fails once and goes through at the retry: one handler run, so one execution on the meters, not one
@@ -431,7 +432,7 @@ public abstract class TransientFinalizingWriteTestsBase : IntegrationTestBase
         return counters + statistics;
     }
 
-    private Task<WarpTestServer> StartSingleWorkerAsync(IInterceptor fault, string? applicationName = null, TimeSpan? invisibilityTimeout = null, CapturingLoggerProvider? logs = null) =>
+    private Task<WarpTestServer> StartSingleWorkerAsync(IInterceptor fault, string? applicationName = null, CapturingLoggerProvider? logs = null) =>
         WarpTestServer.StartAsync(
             Fixture,
             config =>
@@ -443,11 +444,11 @@ public abstract class TransientFinalizingWriteTestsBase : IntegrationTestBase
                 // the same failure (CompletionBatchTests.FlushAsync_TransientDbExceptionOnTheFirstAttempt_*).
                 config.UseDispatcher = false;
 
-                // No monitor tick and no recovery during the test: only the finalizing write touches the row. A short
-                // InvisibilityTimeout bounds the write's retries (half of it after the claim's keep-alive).
+                // No monitor tick and no recovery during the test: only the finalizing write touches the row. A long
+                // InvisibilityTimeout: the lease never bounds these writes' retries.
                 config.LogFlushInterval = TimeSpan.FromMinutes(1);
-                config.CancellationCheckInterval = invisibilityTimeout is null ? TimeSpan.FromMinutes(1) : TimeSpan.FromSeconds(1);
-                config.InvisibilityTimeout = invisibilityTimeout ?? TimeSpan.FromHours(1);
+                config.CancellationCheckInterval = TimeSpan.FromMinutes(1);
+                config.InvisibilityTimeout = TimeSpan.FromHours(1);
                 config.StaleJobRecoveryInterval = null;
             },
             services =>
@@ -492,8 +493,6 @@ public abstract class TransientFinalizingWriteTestsBase : IntegrationTestBase
 
         public int Calls => Volatile.Read(ref _calls);
 
-        public TaskCompletionSource FirstFailure { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
-
         public Guid? JobId { get; set; }
 
         // Cancels Stop (the worker's stopping token) at this failure, before it is thrown.
@@ -509,8 +508,6 @@ public abstract class TransientFinalizingWriteTestsBase : IntegrationTestBase
                 {
                     await stop.CancelAsync();
                 }
-
-                FirstFailure.TrySetResult();
 
                 throw new DbUpdateException("Injected: the completion write failed", new InjectedTransientDbException());
             }
