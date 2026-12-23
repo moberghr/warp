@@ -42,6 +42,18 @@ public class MaxJobRecoveriesValidationTests
         Should.NotThrow(() => services.AddWarpServer<TestContext>(opt => opt.MaxJobRecoveries = maxJobRecoveries));
     }
 
+    [TimedFact]
+    public void AddWarpServer_MaxJobRecoveriesNotSet_LimitsRecoveryToThree()
+    {
+        var services = new ServiceCollection();
+        RegisterMinimalDependencies(services);
+
+        services.AddWarpServer<TestContext>(_ => { });
+
+        using var provider = services.BuildServiceProvider();
+        provider.GetRequiredService<Microsoft.Extensions.Options.IOptions<WarpServerConfiguration>>().Value.MaxJobRecoveries.ShouldBe(3);
+    }
+
     private static void RegisterMinimalDependencies(IServiceCollection services)
     {
         services.AddLogging();

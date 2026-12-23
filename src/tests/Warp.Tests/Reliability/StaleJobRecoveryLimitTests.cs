@@ -102,6 +102,82 @@ public abstract class StaleJobRecoveryLimitTestsBase : IAsyncLifetime
         (await StateOfAsync(jobId)).ShouldBe(State.Enqueued);
     }
 
+    // The manual requeue is the real command, not a seeded row: its Requeued row must restart the count.
+    [TimedTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RecoverStaleJobs_StaleAgainAfterARealManualRequeue_CountStartsAgain(bool bulk)
+    {
+        var jobId = await SeedStaleJobAsync(recoveries: 3);
+        await _fixture.CreateContext().Set<Job>()
+            .Where(x => x.Id == jobId)
+            .ExecuteUpdateAsync(x => x.SetProperty(y => y.CurrentState, State.Failed).SetProperty(y => y.LastKeepAlive, (DateTime?)null), Xunit.TestContext.Current.CancellationToken);
+        var commands = TestTasks.CreateJobCommandService(_fixture.CreateContext());
+        if (bulk)
+        {
+            (await commands.BulkRequeueJobs([jobId])).Succeeded.ShouldBe(1);
+        }
+        else
+        {
+            await commands.RequeueJob(jobId);
+        }
+
+        await _fixture.CreateContext().Set<Job>()
+            .Where(x => x.Id == jobId)
+            .ExecuteUpdateAsync(x => x.SetProperty(y => y.CurrentState, State.Processing).SetProperty(y => y.LastKeepAlive, DateTime.UtcNow.AddMinutes(-10)), Xunit.TestContext.Current.CancellationToken);
+
+        var result = await Recovery(maxJobRecoveries: 3).RecoverStaleJobsAsync(CancellationToken.None);
+
+        result.Requeued.ShouldBe(1);
+        result.LimitReached.ShouldBe(0);
+        (await StateOfAsync(jobId)).ShouldBe(State.Enqueued);
+    }
+
+    // The count is read 1,000 ids a statement: every job here is at the limit, so whichever job the pass puts in the
+    // second statement must be counted too. The 1,001 rows are the statement boundary, not a concurrency spray.
+    [TimedFact]
+    public async Task RecoverStaleJobs_MoreJobsAtTheLimitThanOneCountStatement_EndsEveryOneFailed()
+    {
+        const int jobs = 1_001;
+        var start = DateTime.UtcNow.AddHours(-2);
+        await using (var ctx = _fixture.CreateContext())
+        {
+            for (var n = 0; n < jobs; n++)
+            {
+                var jobId = Guid.NewGuid();
+                ctx.Set<Job>().Add(new Job
+                {
+                    Id = jobId,
+                    Kind = JobKind.Job,
+                    CurrentState = State.Processing,
+                    CreateTime = start,
+                    ScheduleTime = start,
+                    Queue = "default",
+                    LastKeepAlive = DateTime.UtcNow.AddMinutes(-10),
+                });
+                for (var i = 1; i <= 3; i++)
+                {
+                    ctx.Set<JobLog>().Add(new JobLog
+                    {
+                        JobId = jobId,
+                        EventType = "Requeued",
+                        Level = "Warning",
+                        Timestamp = start.AddMinutes(i * 6),
+                        Message = RecoveryRequeueMessage,
+                    });
+                }
+            }
+
+            await ctx.SaveChangesAsync(Xunit.TestContext.Current.CancellationToken);
+        }
+
+        var result = await Recovery(maxJobRecoveries: 3).RecoverStaleJobsAsync(CancellationToken.None);
+
+        result.LimitReached.ShouldBe(jobs);
+        result.Requeued.ShouldBe(0);
+        (await _fixture.CreateContext().Set<Job>().CountAsync(x => x.CurrentState == State.Failed, Xunit.TestContext.Current.CancellationToken)).ShouldBe(jobs);
+    }
+
     [TimedFact]
     public async Task RecoverStaleJobs_RecoveriesAfterAManualRequeue_CountedFromIt()
     {
