@@ -11,6 +11,7 @@ using Warp.Core.Data.Queries;
 using Warp.Core.Entities;
 using Warp.Core.Enums;
 using Warp.Core.Events;
+using Warp.Core.Notifications;
 
 namespace Warp.Worker;
 
@@ -36,6 +37,7 @@ internal sealed class WarpDispatcher<TContext> : BackgroundService
     private readonly SemaphoreSlim _signal = new(0);
     private readonly IDisposable _registration;
     private readonly ServerTaskSignals<TContext> _signals;
+    private readonly IWarpNotificationTransport _notificationTransport;
 
     public WarpDispatcher(
         IServiceScopeFactory scopeFactory,
@@ -46,7 +48,8 @@ internal sealed class WarpDispatcher<TContext> : BackgroundService
         PauseStateHolder pauseStateHolder,
         Guid workerGroupId,
         DispatcherRegistry registry,
-        ServerTaskSignals<TContext> signals)
+        ServerTaskSignals<TContext> signals,
+        IWarpNotificationTransport notificationTransport)
     {
         _scopeFactory = scopeFactory;
         _logger = logger;
@@ -73,6 +76,7 @@ internal sealed class WarpDispatcher<TContext> : BackgroundService
         // it to claim (with several groups, a wake-all cost every enqueue an empty claim in each other group).
         _registration = registry.Register(_signal, groupConfiguration.Queues);
         _signals = signals;
+        _notificationTransport = notificationTransport;
     }
 
     public ChannelReader<Job> JobReader => _jobChannel.Reader;
@@ -344,6 +348,7 @@ internal sealed class WarpDispatcher<TContext> : BackgroundService
     /// </summary>
     private async Task UnclaimUndelivered(List<Job> jobs, int delivered)
     {
+        int unclaimed;
         try
         {
             var undeliveredIds = jobs.Skip(delivered).Select(j => j.Id).ToArray();
@@ -355,7 +360,7 @@ internal sealed class WarpDispatcher<TContext> : BackgroundService
             // server in a rolling deploy can recover a row, and claim it again, without changing its run id. A row that
             // matches nothing is not an error.
             var undeliveredRuns = jobs.Skip(delivered).Select(j => j.RunId).ToArray();
-            await cleanupContext.Set<Job>()
+            unclaimed = await cleanupContext.Set<Job>()
                 .Where(x => undeliveredIds.Contains(x.Id))
                 .Where(x => undeliveredRuns.Contains(x.RunId))
                 .Where(x => x.CurrentState == State.Processing)
@@ -374,6 +379,35 @@ internal sealed class WarpDispatcher<TContext> : BackgroundService
             // Processing rows on its normal cadence. Log loudly because it means the DB was in
             // a bad state (connection lost, timeout) exactly when we needed it.
             _logger.LogError(ex, "Failed to un-claim {Count} undelivered jobs; StaleJobRecovery will recover", jobs.Count - delivered);
+
+            return;
+        }
+
+        if (unclaimed > 0)
+        {
+            await AnnounceUnclaimed(jobs, delivered);
+        }
+    }
+
+    // A row modified into Enqueued is announced by its writer (rule 6.3), or it waits out another server's backoff, up to
+    // MaxPollingInterval. One wake per queue the undelivered jobs came from: a row recovery took back is not told apart
+    // (that would need the statement to return its rows), and its queue gets a wake it does not need. Only a stopping
+    // host's cancelled hand-over gets here, so nothing is added to the claim; never through the stopping token.
+    private async Task AnnounceUnclaimed(List<Job> jobs, int delivered)
+    {
+        try
+        {
+            var announcements = jobs
+                .Skip(delivered)
+                .Select(x => NeverStartedHandBack.Announcement(x))
+                .DistinctBy(x => x.Queue, StringComparer.Ordinal)
+                .ToList();
+            await NotificationDispatch.DispatchAsync(announcements, _signals, _notificationTransport, CancellationToken.None);
+        }
+        catch (Exception ex)
+        {
+            // The rows are back on their queues; without the wake they wait for the next poll, as before.
+            _logger.LogWarning(ex, "Could not announce {Count} jobs put back on their queues", jobs.Count - delivered);
         }
     }
 

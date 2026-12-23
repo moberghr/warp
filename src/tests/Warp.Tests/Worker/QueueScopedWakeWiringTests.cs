@@ -145,7 +145,8 @@ public class QueueScopedWakeWiringTests
             new PauseStateHolder(),
             Guid.NewGuid(),
             registry,
-            signals);
+            signals,
+            TestTasks.NullTransport);
 
     private static WarpWorker<TestContext> CreateWorker(string queue, ClaimLog claims, ServerTaskSignals<TestContext> signals)
     {

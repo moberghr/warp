@@ -1,3 +1,5 @@
+using System.Collections.Concurrent;
+using System.Runtime.CompilerServices;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
@@ -15,6 +17,7 @@ using Warp.Core.Enums;
 using Warp.Core.Events;
 using Warp.Core.Handlers;
 using Warp.Core.Handlers.Generated;
+using Warp.Core.Notifications;
 using Warp.Core.Services;
 using Warp.Tests.Fixtures;
 using Warp.Tests.Helpers;
@@ -96,6 +99,62 @@ public abstract class ClaimDuringStopTestsBase : IAsyncLifetime
         // Assert
         await AssertEnqueuedAsync(job);
         dispatcher.Availability.Outstanding.ShouldBe(0);
+    }
+
+    [TimedFact]
+    public async Task ExecuteAsync_StoppedWhileHandingOver_AnnouncesEachQueueItPutJobsBackOnOnce()
+    {
+        // Rule 6.3: a row modified into Enqueued is announced by its writer, or it waits out another server's backoff.
+        var jobs = new[] { await SeedJobAsync("a"), await SeedJobAsync("a"), await SeedJobAsync("b") };
+        var stop = new StopDuringClaim(betweenQueues: false);
+        var transport = new RecordingTransport();
+        var signals = new ServerTaskSignals<TestContext>();
+        var woken = new ConcurrentQueue<string>();
+        using var a = signals.SubscribeJobEnqueued(["a"], () => woken.Enqueue("a"));
+        using var b = signals.SubscribeJobEnqueued(["b"], () => woken.Enqueue("b"));
+
+        await using var provider = BuildDispatcherServices(stop);
+        using var dispatcher = CreateDispatcher(provider, ["a", "b"], workerCount: 3, signals: signals, transport: transport);
+        stop.Stops(() => dispatcher.StopAsync(CancellationToken.None));
+
+        // Act
+        await dispatcher.StartAsync(CancellationToken.None);
+        stop.HostStarted();
+        await stop.Stopped.WaitAsync(Ct);
+
+        // Assert: every job is back, and each queue is announced once, here and to the other servers.
+        foreach (var job in jobs)
+        {
+            await AssertEnqueuedAsync(job);
+        }
+
+        transport.Enqueued.Order(StringComparer.Ordinal).ShouldBe(["a", "b"]);
+        woken.Order(StringComparer.Ordinal).ShouldBe(["a", "b"]);
+    }
+
+    [TimedFact]
+    public async Task ExecuteAsync_StoppedAfterAnotherRunTookTheClaimedJob_AnnouncesNothing()
+    {
+        var job = await SeedJobAsync("a");
+        var stop = new StopDuringClaim(betweenQueues: false)
+        {
+            AfterClaim = id => TakeOverAsync(id, Guid.NewGuid()),
+        };
+        var transport = new RecordingTransport();
+
+        await using var provider = BuildDispatcherServices(stop);
+        using var dispatcher = CreateDispatcher(provider, ["a"], transport: transport);
+        stop.Stops(() => dispatcher.StopAsync(CancellationToken.None));
+
+        // Act
+        await dispatcher.StartAsync(CancellationToken.None);
+        stop.HostStarted();
+        await stop.Stopped.WaitAsync(Ct);
+
+        // Assert: the unclaim put nothing back, so there is nothing to announce.
+        await using var assert = _fixture.CreateContext();
+        (await assert.Set<Job>().AsNoTracking().SingleAsync(x => x.Id == job, Ct)).CurrentState.ShouldBe(State.Processing);
+        transport.Enqueued.ShouldBeEmpty();
     }
 
     [TimedFact]
@@ -263,15 +322,21 @@ public abstract class ClaimDuringStopTestsBase : IAsyncLifetime
         return services.BuildServiceProvider();
     }
 
-    private static WarpDispatcher<TestContext> CreateDispatcher(ServiceProvider provider, string[] queues, ILogger<WarpDispatcher<TestContext>>? logger = null) =>
+    private static WarpDispatcher<TestContext> CreateDispatcher(
+        ServiceProvider provider,
+        string[] queues,
+        ILogger<WarpDispatcher<TestContext>>? logger = null,
+        int workerCount = 2,
+        ServerTaskSignals<TestContext>? signals = null,
+        IWarpNotificationTransport? transport = null) =>
         new(
             provider.GetRequiredService<IServiceScopeFactory>(),
             logger ?? NullLogger<WarpDispatcher<TestContext>>.Instance,
             Options.Create(new WarpServerConfiguration()),
             new WorkerGroupConfiguration
             {
-                // Room for both jobs, and no worker reading: the hand-over is what the stop cancels.
-                WorkerCount = 2,
+                // Room for every job, and no worker reading: the hand-over is what the stop cancels.
+                WorkerCount = workerCount,
                 PrefetchCount = 0,
                 Queues = queues,
                 PollingInterval = TimeSpan.FromMilliseconds(10),
@@ -282,7 +347,8 @@ public abstract class ClaimDuringStopTestsBase : IAsyncLifetime
             new PauseStateHolder(),
             Guid.NewGuid(),
             new DispatcherRegistry(),
-            new ServerTaskSignals<TestContext>());
+            signals ?? new ServerTaskSignals<TestContext>(),
+            transport ?? TestTasks.NullTransport);
 
     private WarpWorkerService<TestContext> CreateWorker(StopDuringClaim stop)
     {
@@ -391,6 +457,32 @@ public abstract class ClaimDuringStopTestsBase : IAsyncLifetime
             }
 
             _ = stopping.ContinueWith(x => _stopped.TrySetResult(), TaskScheduler.Default);
+        }
+    }
+
+    private sealed class RecordingTransport : IWarpNotificationTransport
+    {
+        public ConcurrentQueue<string?> Enqueued { get; } = new();
+
+        public Task ListenerReady => Task.CompletedTask;
+
+        public Task PublishAsync(NotificationKind kind, string? queue, CancellationToken ct)
+        {
+            // As a real transport does: opening the connection observes the token.
+            ct.ThrowIfCancellationRequested();
+            if (kind == NotificationKind.JobEnqueued)
+            {
+                Enqueued.Enqueue(queue);
+            }
+
+            return Task.CompletedTask;
+        }
+
+        public async IAsyncEnumerable<Notification> ListenAsync([EnumeratorCancellation] CancellationToken ct)
+        {
+            await Task.CompletedTask;
+
+            yield break;
         }
     }
 }

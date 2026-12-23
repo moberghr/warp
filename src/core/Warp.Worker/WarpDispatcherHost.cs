@@ -30,6 +30,7 @@ internal sealed class WarpDispatcherHost<TContext> : IHostedService
     private readonly PauseStateHolder _pauseStateHolder;
     private readonly ServerRegistrationState _state;
     private readonly ServerTaskSignals<TContext> _signals;
+    private readonly IWarpNotificationTransport _notificationTransport;
     private readonly WarpCounterBuffer _counterBuffer;
     private readonly DispatcherRegistry _dispatcherRegistry;
     private readonly ILoggerFactory _loggerFactory;
@@ -85,6 +86,7 @@ internal sealed class WarpDispatcherHost<TContext> : IHostedService
         _pauseStateHolder = pauseStateHolder;
         _state = state;
         _signals = signals;
+        _notificationTransport = notificationTransport;
         _dispatcherRegistry = dispatcherRegistry;
         _loggerFactory = loggerFactory;
         _groupFactory = new DispatcherGroupFactory<TContext>(configuration, serviceScopeFactory, timeProvider, notificationTransport, signals, loggerFactory, exceptionClassifier, counterBuffer, sqlQueries);
@@ -141,7 +143,8 @@ internal sealed class WarpDispatcherHost<TContext> : IHostedService
                 _pauseStateHolder,
                 registration.GroupEntityId,
                 _dispatcherRegistry,
-                _signals);
+                _signals,
+                _notificationTransport);
 
             await dispatcher.StartAsync(cancellationToken);
             _workers.Add(dispatcher);
