@@ -58,7 +58,7 @@ These are the ones that most often send a pull request back:
 - Production code takes time from `TimeProvider`, never `DateTime.UtcNow`.
 - New enums start at 1.
 
-The full set is in [`CLAUDE.md`](CLAUDE.md) and [`.claude/rules/`](.claude/rules), which are written for coding agents and are just as accurate for people. If you work with a coding agent, [`AGENTS.md`](AGENTS.md) is the short version.
+The full set is in [`AGENTS.md`](AGENTS.md) and [`.claude/rules/`](.claude/rules), which are written for coding agents and are just as accurate for people.
 
 ## Licence
 

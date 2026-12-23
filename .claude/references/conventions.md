@@ -35,7 +35,7 @@ mtk-version: 9.10.2
 
 ## Test Conventions
 - xUnit v3 (`xunit.v3.mtp-v2`), Shouldly (433 files; FluentAssertions 0), Moq (32 files), Testcontainers (PostgreSQL + SQL Server), Respawn for reset.
-- Abstract base + `[GenerateDatabaseTests]` emits `_PostgreSql`/`_SqlServer`/`_Sqlite` subclasses (226 files); full-host tests derive `IntegrationTestBase` over `WarpTestServer` (67 files).
+- Abstract base + `[GenerateDatabaseTests]` emits `_PostgreSql`/`_SqlServer`/`_Sqlite` subclasses; full-host tests derive `IntegrationTestBase` over `WarpTestServer`.
 - `[TimedFact]`/`[TimedTheory]` with a 10 s default (`src/tests/Warp.Tests/TestData/TimedFactAttribute.cs:11`).
 - `BarrierSignal` pins handlers in concurrency tests (47 files).
 - Test code may use `DateTime.UtcNow`; production uses `TimeProvider`.
