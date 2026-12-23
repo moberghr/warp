@@ -68,7 +68,7 @@ internal sealed class MetricRollup<TContext> : IServerTask
 
     public string Name => "RollupMetrics";
 
-    public string? LockKey => "warp:metric-rollup";
+    public bool ClusterWide => true;
 
     public TimeSpan? DefaultInterval => _configuration.MetricRollupInterval;
 

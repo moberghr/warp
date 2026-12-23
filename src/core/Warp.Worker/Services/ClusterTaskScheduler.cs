@@ -54,7 +54,7 @@ internal static class ClusterTaskTimings
 }
 
 /// <summary>
-/// Runs the cluster-wide server tasks (those with a lock key) once per tick for the whole cluster (rule
+/// Runs the cluster-wide server tasks (<see cref="IServerTask.ClusterWide"/>) once per tick for the whole cluster (rule
 /// 6.23). One loop per server claims every due task in one statement with a lease on its
 /// <see cref="ClusterTask"/> row; only the server holding a task's lease runs it, so the other servers
 /// spend nothing on it, where each used to take the task's lock every interval. A run that lasts longer

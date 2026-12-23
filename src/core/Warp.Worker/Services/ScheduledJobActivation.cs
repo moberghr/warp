@@ -62,7 +62,7 @@ internal sealed class ScheduledJobActivation<TContext> : IServerTask
 
     public string Name => "ScheduledJobActivation";
 
-    public string? LockKey => "warp:scheduled-activation";
+    public bool ClusterWide => true;
 
     public TimeSpan? DefaultInterval => _configuration.ScheduledActivationInterval;
 

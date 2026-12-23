@@ -15,8 +15,8 @@ namespace Warp.FaultSuite.Scenarios;
 /// <para>
 /// The relay counts bytes, not statements, so what the target sent after its handlers finished may have been a
 /// heartbeat. That only triggers the cut. The fault counts as landed when the target's own log shows a completion
-/// write that failed: a completion flush that hit a failure (dispatcher), or the job's finalizing update that
-/// failed (single worker). Without one the trial says nothing (MISSED).
+/// write that failed: a completion flush that hit a failure (dispatcher), or the job's finalizing write that
+/// failed (single worker: its retry line, or EF's failed update). Without one the trial says nothing (MISSED).
 /// </para>
 /// </summary>
 public sealed class CutCompletionScenario(bool dispatcher = true) : IScenario
@@ -65,7 +65,11 @@ public sealed class CutCompletionScenario(bool dispatcher = true) : IScenario
         var dropped = trial.CountLogLines(w1, "Dropping poison completion") + trial.CountLogLines(w1, "Could not write the completions");
         var failedWrites = dispatcher
             ? trial.CountLogLines(w1, "Completion flush hit a transient failure") + dropped
-            : trial.CountLogLines(w1, "Failed executing DbCommand", "UPDATE warp.job SET");
+            // The single worker's own retry line, on every provider: on SQL Server the first attempt fails in its
+            // BEGIN TRANSACTION (a round trip there; Npgsql sends BEGIN with the UPDATE) and the retries at connection
+            // open, so EF never logs a failed UPDATE. Its failed UPDATE stays counted where nothing retried it.
+            : trial.CountLogLines(w1, "The finalizing write of job", "hit a transient failure")
+                + trial.CountLogLines(w1, "Failed executing DbCommand", "UPDATE warp.job SET");
         trial.Measure("completions dropped", dropped);
         trial.Measure("completion writes failed", failedWrites);
         if (failedWrites == 0)

@@ -330,7 +330,7 @@ await webhookCommands.Redeliver(
     ct);
 ```
 
-The new secret is validated like `WebhookSend.Secret` (at most 512 characters; base64 for `StandardWebhooks`), and a delivery sent with `Signing = None` rejects one with `ArgumentException`. Without `Secret` the overload behaves exactly like `Redeliver(deliveryId)`. A rejected redeliver (already `Pending`) leaves the stamped secret alone. The dashboard's Redeliver button keeps the stamped secret; the new secret is never returned by any read surface. The overload is a new `IWebhookCommandService` member with a default implementation, so an implementation of your own keeps compiling: without a secret it forwards to `Redeliver(deliveryId)`, and with one it throws `NotSupportedException` instead of signing with the old key.
+The new secret is validated like `WebhookSend.Secret` (at most 512 characters; base64 for `StandardWebhooks`), and a delivery sent with `Signing = None` rejects one with `ArgumentException`. Without `Secret` the overload behaves exactly like `Redeliver(deliveryId)`. A rejected redeliver (already `Pending`) leaves the stamped secret alone. The dashboard's Redeliver button keeps the stamped secret; the new secret is never returned by any read surface. An implementation of `IWebhookCommandService` of your own implements the overload (since 11.0 it has no default).
 
 A `Parked` or `Cancelled` delivery can be redelivered too (anything but `Pending`). A redeliver leaves the [last-attempt fields](#last-attempt) as they are until the new attempt overwrites them.
 

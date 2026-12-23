@@ -2,6 +2,7 @@ using Microsoft.EntityFrameworkCore;
 using Npgsql;
 using Shouldly;
 using Warp.Provider.SqlServer;
+using Warp.Tests.Helpers;
 
 namespace Warp.Tests.Features.CircuitBreaker;
 
@@ -57,5 +58,42 @@ public class SqlServerExceptionClassifierTests
         var ex = new PostgresException("deadlock detected", "ERROR", "40P01", "40P01");
 
         _sut.IsTransientDeadlock(ex).ShouldBeFalse();
+    }
+
+    // A SQL Server that is restarting accepts the connection and closes it before it answers the pre-login packet.
+    // A real SqlException, from a listener that does exactly that: number 0, class 20, SNI error 0, nothing below.
+    [TimedFact]
+    public async Task IsConnectionFailure_TheServerClosesTheConnectionDuringThePreLogin_IsTrue()
+    {
+        var error = await ClosingTdsListener.OpenAndCaptureAsync();
+
+        _sut.IsConnectionFailure(error).ShouldBeTrue(error.ToString());
+    }
+
+    [TimedFact]
+    public async Task IsConnectionFailure_TheServerClosesTheConnectionUnderAnEfSave_IsTrue()
+    {
+        var error = await ClosingTdsListener.OpenAndCaptureAsync();
+
+        _sut.IsConnectionFailure(new DbUpdateException("save", error)).ShouldBeTrue(error.ToString());
+    }
+
+    // A host that does not answer the TCP connect (a restarting container's port can): number 258, class 20, a
+    // Win32Exception "The connection attempt timed out" below and no SocketException. (Should the kernel take the
+    // connect after all, the pre-login times out instead: -2, also a connection failure.)
+    [TimedFact]
+    public async Task IsConnectionFailure_TheHostNeverAnswersTheConnect_IsTrue()
+    {
+        var error = await ClosingTdsListener.OpenAgainstAFullBacklogAsync();
+
+        _sut.IsConnectionFailure(error).ShouldBeTrue(error.ToString());
+    }
+
+    [TimedFact]
+    public void IsConnectionFailure_NotASqlException_IsFalse()
+    {
+        var ex = new DbUpdateException("fail", new InvalidOperationException("A connection was closed (provider: TCP Provider, error: 0 - Success)"));
+
+        _sut.IsConnectionFailure(ex).ShouldBeFalse();
     }
 }

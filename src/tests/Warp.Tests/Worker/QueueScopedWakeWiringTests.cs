@@ -149,18 +149,15 @@ public class QueueScopedWakeWiringTests
 
     private static WarpWorker<TestContext> CreateWorker(string queue, ClaimLog claims, ServerTaskSignals<TestContext> signals)
     {
-        var service = new Mock<IWarpWorkerService>();
-        service
-            .Setup(x => x.GetAndProcessJob(It.IsAny<CancellationToken>()))
-            .Returns(() =>
-            {
-                claims.Record(queue);
+        var service = new DelegateWorkerService(_ =>
+        {
+            claims.Record(queue);
 
-                return Task.FromResult(false);
-            });
+            return Task.FromResult(false);
+        });
 
         return new WarpWorker<TestContext>(
-            service.Object,
+            service,
             NullLogger<WarpWorker<TestContext>>.Instance,
             Group(queue),
             new PauseStateHolder(),

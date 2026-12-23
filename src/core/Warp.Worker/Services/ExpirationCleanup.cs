@@ -50,7 +50,7 @@ internal sealed class ExpirationCleanup<TContext> : IServerTask
 
     public string Name => "ExpirationCleanup";
 
-    public string? LockKey => "warp:expiration-cleanup";
+    public bool ClusterWide => true;
 
     public TimeSpan? DefaultInterval => _configuration.ExpirationCleanupInterval;
 

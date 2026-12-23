@@ -5,7 +5,7 @@ namespace Warp.Core.Data.Queries;
 /// <summary>
 /// Who holds one run of a job, for the writes a worker makes to it while and after it runs
 /// (<see cref="IWarpSqlQueries{TContext}.CompleteJobsAsync"/>,
-/// <see cref="IWarpSqlQueries{TContext}.RenewRunningJobsAsync"/>): the worker running it, and the claim that
+/// <see cref="IWarpSqlQueries{TContext}.RenewRunningJobsAndReportAsync"/>): the worker running it, and the claim that
 /// handed it over, as the claim stamped the row (<c>CurrentWorkerId</c> and <c>LastKeepAlive</c>). Such a
 /// write touches the row only while it is still <c>Processing</c> and still this run's: carrying the run's
 /// <paramref name="RunId"/>, and stamped by <paramref name="WorkerId"/> (a renewal has run) or still exactly
