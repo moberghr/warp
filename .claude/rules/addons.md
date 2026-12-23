@@ -1,7 +1,9 @@
 ---
 paths:
-  - "src/core/Warp.Core/{RateLimit,Concurrency,Policies,Retry,Timeout,CircuitBreaker,NoRestart,Sagas,BackgroundServices}/**"
+  - "src/core/Warp.Core/{RateLimit,Concurrency,Policies,Retry,Timeout,CircuitBreaker,NoRestart,RunAgain,Sagas,BackgroundServices}/**"
   - "src/core/Warp.Core/RecurringJob*.cs"
+  - "src/core/Warp.Core/Helper/{RecurringJobRuns,RecurringSchedule}.cs"
+  - "src/core/Warp.Core/Services/JobCommandService.cs"
   - "src/core/Warp.Core/Services/*{RecurringJob,Saga,RateLimit,Concurrency,BackgroundService}*.cs"
   - "src/core/Warp.Worker/BackgroundServices/**"
   - "src/core/Warp.Worker/Services/*{RecurringJob,BackgroundService}*.cs"

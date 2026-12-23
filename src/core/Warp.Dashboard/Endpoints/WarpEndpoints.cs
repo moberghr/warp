@@ -1539,10 +1539,6 @@ internal static class WarpEndpoints
         return true;
     }
 
-    // Decodes the URL-safe base64 {id} segment back to the recurring job's name and runs the action
-    // against it. A malformed id, an empty name, and a name no definition matches are all the same
-    // answer over HTTP — 404 — so the ArgumentException IRecurringJobService throws for an unknown
-    // name (and its normalizer throws for an unusable one) does not surface as a 500.
     // The manager refuses a name over the column length by throwing; answer 400 before reaching it.
     private static IResult? RejectConcurrencyName(string? name)
     {
@@ -1554,6 +1550,10 @@ internal static class WarpEndpoints
         return name.Length > MaxConcurrencyNameLength ? Results.BadRequest(new { error = ConcurrencyNameTooLong }) : null;
     }
 
+    // Decodes the URL-safe base64 {id} segment back to the recurring job's name and runs the action
+    // against it. A malformed id, an empty name, and a name no definition matches are all the same
+    // answer over HTTP — 404 — so the ArgumentException IRecurringJobService throws for an unknown
+    // name (and its normalizer throws for an unusable one) does not surface as a 500.
     private static async Task<IResult> RecurringAction(string id, Func<string, Task<IResult>> action)
     {
         var name = UrlSafeId.TryDecode(id);
