@@ -1177,7 +1177,7 @@ builder.Services.AddWarpServer<AppDbContext>(options =>
     options.ServerCleanupInterval = TimeSpan.FromSeconds(30);
     options.StaleJobRecoveryInterval = TimeSpan.FromSeconds(30);
     options.ExpirationCleanupInterval = TimeSpan.FromMinutes(5);
-    options.ServerTaskBatchSize = 1000;                        // Max rows one pass of scheduled activation, message routing or orchestration takes; reruns at once while more wait (default: 1000, at least 1)
+    options.ServerTaskBatchSize = 1000;                        // Max rows one pass of scheduled activation or message routing takes, and in orchestration the parents one sweep reads and the children it releases (parents a wake names are checked in fixed chunks of 1,000 regardless); reruns at once while more wait (default: 1000, at least 1)
 
     // Inherited from WarpConfiguration
     options.DefaultQueue = "default";
