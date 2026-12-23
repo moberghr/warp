@@ -311,7 +311,7 @@ internal sealed class RecurringJobScheduler<TContext> : IServerTask
             EventType = JobLogEventTypes.Created,
             Timestamp = now,
             Level = "Information",
-            Message = $"Job {newJob.Id} created for recurring job {recurringJob.Id}",
+            Message = RecurringJobRuns.ScheduledRunCreated(newJob.Id, recurringJob.Id),
         });
         _context.Set<RecurringJobLog>().Add(new RecurringJobLog
         {

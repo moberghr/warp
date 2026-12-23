@@ -237,7 +237,7 @@ internal sealed class RecurringJobService<TContext> : IRecurringJobService
             EventType = JobLogEventTypes.Created,
             Timestamp = now,
             Level = "Information",
-            Message = $"Job {job.Id} was created by a manual trigger of recurring job {recurringJob.Id}",
+            Message = RecurringJobRuns.TriggeredRunCreated(job.Id, recurringJob.Id),
         });
 
         // RecurringJob.LastExecution is deliberately left alone: it is the scheduler's record of the
