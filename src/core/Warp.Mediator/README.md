@@ -80,9 +80,9 @@ The types are in the namespace `Warp.Core.Handlers`, the same one they have in `
 
 ### What is registered
 
-`AddWarpMediator()` registers `IMediator`, and the handlers and public, non-nested behaviors of every loaded assembly that was built with this package.
+`AddWarpMediator()` registers `IMediator`, and the handlers and public, non-nested behaviors of every assembly that was built with this package and whose code has run.
 
-.NET loads a referenced library when it is first used. If a library holds handlers and nothing has used it yet when you call `AddWarpMediator()`, name it:
+A referenced library's code first runs when something uses it. If a library holds handlers and nothing has used it yet when you call `AddWarpMediator()`, name it:
 
 ```csharp
 services.AddWarpMediator(null, typeof(SomeLibraryRequest).Assembly);

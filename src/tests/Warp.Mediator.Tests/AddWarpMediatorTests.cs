@@ -80,6 +80,25 @@ public class AddWarpMediatorTests
         tenant.ShouldBe("acme");
     }
 
+    // The second call may be there to add a library, long after the application decorated the mediator.
+    [TimedFact]
+    public async Task AddWarpMediator_CalledAgainAfterADecorator_KeepsTheDecorator()
+    {
+        await using var provider = Build(x =>
+        {
+            x.AddWarpMediator();
+            x.Count(y => y.ServiceType == typeof(IMediator)).ShouldBe(1);
+            x.AddScoped<IMediator, DecoratedMediator>();
+            WarpGeneratedMediatorRegistry.Add(y => AddLateLibrary(y, x));
+            x.AddWarpMediator();
+        });
+        await using var scope = provider.CreateAsyncScope();
+
+        scope.ServiceProvider.GetServices<IMediator>().Count().ShouldBe(2);
+        Mediator(scope).ShouldBeOfType<DecoratedMediator>();
+        scope.ServiceProvider.GetService<LateLibraryService>().ShouldNotBeNull();
+    }
+
     // One test for both halves: the library's assembly loads once per process.
     [TimedFact]
     public async Task AddWarpMediator_LibraryNotLoadedYet_FoundOnlyWhenItsAssemblyIsPassed()
@@ -111,6 +130,19 @@ public class AddWarpMediatorTests
         send.Message.ShouldContain("AddWarpMediator(null, typeof(SomeTypeInThatAssembly).Assembly)");
         stream.Message.ShouldStartWith("No stream handler registered for UnhandledStream.");
         stream.Message.ShouldContain("AddWarpMediator(null, typeof(SomeTypeInThatAssembly).Assembly)");
+    }
+
+    // What generated code hands over for an assembly with handlers: them, and a mediator of its own. The registry is
+    // the process's, so only for the host under test.
+    private static void AddLateLibrary(IServiceCollection services, IServiceCollection host)
+    {
+        if (!ReferenceEquals(services, host))
+        {
+            return;
+        }
+
+        services.AddTransient<LateLibraryService>();
+        services.AddScoped<IMediator, LateLibraryMediator>();
     }
 
     private static bool IsFromTheLibrary(Type serviceType) =>

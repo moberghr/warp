@@ -326,7 +326,7 @@ internal static class MediatorDispatcher
     }
 
     private static InvalidOperationException NoHandler(string kind, Type requestType) =>
-        new($"No {kind} registered for {requestType.Name}. If it has one in another assembly, that assembly was probably "
-            + "not loaded yet when AddWarp or AddWarpMediator ran: pass it, AddWarpMediator(null, "
+        new($"No {kind} registered for {requestType.Name}. If it has one in another assembly, that assembly had probably "
+            + "not been used yet when AddWarp or AddWarpMediator ran: pass it, AddWarpMediator(null, "
             + "typeof(SomeTypeInThatAssembly).Assembly), before AddWarp, or call something from it before registration.");
 }

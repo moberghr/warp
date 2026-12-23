@@ -89,3 +89,16 @@ public sealed class CopyTenant : ISendScopeInitializer
 public sealed record Unhandled : IRequest<string>;
 
 public sealed record UnhandledStream : IStreamRequest<int>;
+
+public sealed class LateLibraryService;
+
+public class DecoratedMediator : IMediator
+{
+    public Task<TResponse> Send<TResponse>(IRequest<TResponse> request, CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException();
+
+    public IAsyncEnumerable<TResponse> CreateStream<TResponse>(IStreamRequest<TResponse> request, CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException();
+}
+
+public sealed class LateLibraryMediator : DecoratedMediator;

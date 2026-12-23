@@ -7,6 +7,7 @@ using Warp.Core.Handlers;
 using Warp.Core.Logging;
 using Warp.Mediator.Tests.Library;
 using Warp.Provider.PostgreSql;
+using Warp.Tests.Http;
 using Warp.Tests.TestData.Handlers;
 using Warp.Worker;
 
@@ -110,7 +111,7 @@ public class MediatorPackageCompositionTests
         await using var scope = provider.CreateAsyncScope();
         var failure = await Should.ThrowAsync<InvalidOperationException>(() => SendToLibrary(scope.ServiceProvider));
         failure.Message.ShouldContain("No handler registered for LibraryPing");
-        failure.Message.ShouldContain("not loaded yet when AddWarp or AddWarpMediator ran");
+        failure.Message.ShouldContain("not been used yet when AddWarp or AddWarpMediator ran");
 
         var withTheLibrary = CreateServices();
         PassLibrary(withTheLibrary);
@@ -118,6 +119,44 @@ public class MediatorPackageCompositionTests
         await using var secondProvider = withTheLibrary.BuildServiceProvider();
         await using var secondScope = secondProvider.CreateAsyncScope();
         (await SendToLibrary(secondScope.ServiceProvider)).ShouldBe("library");
+    }
+
+    [TimedTheory]
+    [InlineData(true, 0)]
+    [InlineData(false, 2)]
+    public void AddWarpMediator_AfterAddWarpExcludedTheAssembly_LeavesItsHandlersOut(bool excluded, int expected)
+    {
+        var services = CreateServices();
+        services.AddWarp<TestContext>(x =>
+        {
+            x.UsePostgreSql();
+            if (excluded)
+            {
+                x.ExcludeHandlersFromAssembly(typeof(EchoHandler).Assembly);
+            }
+        });
+
+        // As an assembly whose code first runs after AddWarp does. The registry is the process's, so only for this host.
+        WarpGeneratedMediatorRegistry.Add(x =>
+        {
+            if (ReferenceEquals(x, services))
+            {
+                x.AddTransient<IRequestHandler<EchoRequest, EchoResponse>, EchoHandler>();
+            }
+        });
+        services.AddWarpMediator();
+
+        services.Count(x => x.ServiceType == typeof(IRequestHandler<EchoRequest, EchoResponse>)).ShouldBe(expected);
+    }
+
+    [TimedFact]
+    public void AddWarpAndAddWarpServer_OnOneHost_RegisterTheMediatorOnce()
+    {
+        var services = CreateServices();
+        services.AddWarp<TestContext>(x => x.UsePostgreSql());
+        services.AddWarpServer<TestContext>(_ => { });
+
+        services.Count(x => x.ServiceType == typeof(IMediator)).ShouldBe(1);
     }
 
     // Outside the test method: compiling a method that names a library type may load the library.
