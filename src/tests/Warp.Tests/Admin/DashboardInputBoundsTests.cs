@@ -23,6 +23,7 @@ public class DashboardInputBoundsTests
 {
     private readonly Mock<IJobCommandService> _commands = new(MockBehavior.Strict);
     private readonly Mock<IJobGroupQueryService> _groups = new(MockBehavior.Strict);
+    private readonly Mock<IConcurrencyLimitManager> _concurrency = new(MockBehavior.Strict);
 
     [TimedTheory]
     [InlineData("delete")]
@@ -51,6 +52,54 @@ public class DashboardInputBoundsTests
 
         response.StatusCode.ShouldBe(HttpStatusCode.OK);
         _commands.Verify(x => x.BulkDeleteJobs(It.Is<Guid[]>(y => y.Length == WarpEndpoints.MaxBulkJobIds)), Times.Once);
+    }
+
+    [TimedFact]
+    public async Task BulkRequeue_AtTheCap_CallsTheService()
+    {
+        _commands.Setup(x => x.BulkRequeueJobs(It.IsAny<Guid[]>())).ReturnsAsync(new BulkResultModel());
+        await using var app = await StartAsync();
+        using var client = app.GetDashboardTestClient();
+        var body = new BulkJobRequest { JobIds = [.. Enumerable.Range(0, WarpEndpoints.MaxBulkJobIds).Select(_ => Guid.NewGuid())] };
+
+        var response = await client.PostAsJsonAsync("/warp/api/jobs/bulk/requeue", body, Ct);
+
+        response.StatusCode.ShouldBe(HttpStatusCode.OK);
+        _commands.Verify(x => x.BulkRequeueJobs(It.Is<Guid[]>(y => y.Length == WarpEndpoints.MaxBulkJobIds)), Times.Once);
+    }
+
+    [TimedTheory]
+    [InlineData("POST")]
+    [InlineData("PUT")]
+    [InlineData("GET")]
+    [InlineData("DELETE")]
+    public async Task ConcurrencyRoutes_NameExactlyAsLongAsTheColumn_ReachTheManager(string method)
+    {
+        var name = new string('n', WarpEndpoints.MaxConcurrencyNameLength);
+        var info = new ConcurrencyLimitInfo(name, 5, DateTime.UtcNow);
+        _concurrency.Setup(x => x.AddOrUpdateLimit(name, 5, It.IsAny<CancellationToken>())).Returns(Task.CompletedTask);
+        _concurrency.Setup(x => x.GetLimit(name, It.IsAny<CancellationToken>())).ReturnsAsync(info);
+        _concurrency.Setup(x => x.RemoveLimit(name, It.IsAny<CancellationToken>())).ReturnsAsync(true);
+        await using var app = await StartAsync();
+        using var client = app.GetDashboardTestClient();
+
+        var response = method switch
+        {
+            "POST" => await client.PostAsJsonAsync("/warp/api/concurrency", new UpsertConcurrencyLimitRequest(name, 5), Ct),
+            "PUT" => await client.PutAsJsonAsync($"/warp/api/concurrency/{name}", new UpdateConcurrencyLimitRequest(5), Ct),
+            "GET" => await client.GetAsync($"/warp/api/concurrency/{name}", Ct),
+            _ => await client.DeleteAsync($"/warp/api/concurrency/{name}", Ct),
+        };
+
+        response.StatusCode.ShouldBe(HttpStatusCode.OK);
+        if (string.Equals(method, "DELETE", StringComparison.Ordinal))
+        {
+            _concurrency.Verify(x => x.RemoveLimit(name, It.IsAny<CancellationToken>()), Times.Once);
+        }
+        else
+        {
+            _concurrency.Verify(x => x.GetLimit(name, It.IsAny<CancellationToken>()), Times.Once);
+        }
     }
 
     [TimedFact]
@@ -130,7 +179,7 @@ public class DashboardInputBoundsTests
         builder.WebHost.UseTestServer();
         builder.Services.AddSingleton(_commands.Object);
         builder.Services.AddSingleton(_groups.Object);
-        builder.Services.AddSingleton(new Mock<IConcurrencyLimitManager>(MockBehavior.Strict).Object);
+        builder.Services.AddSingleton(_concurrency.Object);
 
         var app = builder.Build();
         app.MapWarpApiEndpoints(new WarpDashboardOptions(), []);

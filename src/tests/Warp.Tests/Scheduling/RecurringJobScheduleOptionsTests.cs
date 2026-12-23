@@ -523,6 +523,48 @@ public abstract class RecurringJobScheduleOptionsTestsBase : IAsyncLifetime
     }
 
     [TimedFact]
+    public async Task BulkRequeueJobs_RecurringRunWithNoOtherRunAlive_RequeuesAndClaimsTheDefinition()
+    {
+        var failed = await SeedPreviousRunAsync("hourly", State.Failed);
+        var before = (await ReadAsync("hourly")).Version;
+        var svc = TestTasks.CreateJobCommandService(_fixture.CreateContext(), new FakeTimeProvider(Now));
+
+        var result = await svc.BulkRequeueJobs([failed]);
+
+        result.Succeeded.ShouldBe(1);
+        (await StateOfAsync(failed)).ShouldBe(State.Enqueued);
+        (await ReadAsync("hourly")).Version.ShouldNotBe(before);
+    }
+
+    [TimedFact]
+    public async Task BulkRequeueJobs_DefinitionClaimLostOnce_RetriesTheChunkAndRequeues()
+    {
+        // The chunk's first save finds the definition's Version moved, as when a scheduler pass or a trigger claimed it
+        // first, and fails on it. The chunk is run again from the lock and its save goes through.
+        var failed = await SeedPreviousRunAsync("hourly", State.Failed);
+        var before = (await ReadAsync("hourly")).Version;
+        var context = _fixture.CreateContext();
+        var lost = 0;
+        context.SavingChanges += (_, _) =>
+        {
+            if (Interlocked.Exchange(ref lost, 1) == 0)
+            {
+                context.ChangeTracker.Entries<RecurringJob>().ShouldHaveSingleItem().Property(x => x.Version).OriginalValue = Guid.NewGuid();
+            }
+        };
+        var svc = TestTasks.CreateJobCommandService(context, new FakeTimeProvider(Now));
+
+        var result = await svc.BulkRequeueJobs([failed]);
+
+        lost.ShouldBe(1);
+        result.Succeeded.ShouldBe(1);
+        result.Skipped.ShouldBe(0);
+        (await StateOfAsync(failed)).ShouldBe(State.Enqueued);
+        (await ReadAsync("hourly")).Version.ShouldNotBe(before);
+        (await _fixture.CreateContext().Set<JobLog>().CountAsync(x => x.JobId == failed, Ct)).ShouldBe(1);
+    }
+
+    [TimedFact]
     public async Task BulkRequeueJobs_ARefusedRunPassedTwice_CountsBothAsSkipped()
     {
         await SeedPreviousRunAsync("hourly", State.Processing);
@@ -729,6 +771,45 @@ public abstract class RecurringJobScheduleOptionsTestsBase : IAsyncLifetime
         await publisher.AddOrUpdateRecurringJob(new UnitRequest(), "over", "0 * * * *", new RecurringJobOptions { EndAt = Now.AddDays(-1) });
 
         (await ReadAsync("over")).NextExecution.ShouldBeNull();
+    }
+
+    [TimedFact]
+    public async Task AddOrUpdateRecurringJob_MaxRunsAndEndAtWithAnOffset_StoresThemWithEndAtInUtc()
+    {
+        var publisher = new RecurringJobPublisher<TestContext>(_fixture.CreateContext(), new FakeTimeProvider(Now), new FakeLockProvider());
+        var endAt = new DateTimeOffset(2026, 12, 31, 23, 0, 0, TimeSpan.FromHours(2));
+
+        await publisher.AddOrUpdateRecurringJob(new UnitRequest(), "bounded", "0 * * * *", new RecurringJobOptions { MaxRuns = 5, EndAt = endAt });
+
+        var stored = await ReadAsync("bounded");
+        stored.MaxRuns.ShouldBe(5);
+        stored.EndAt.ShouldBe(Utc(2026, 12, 31, 21, 0));
+        stored.NextExecution.ShouldBe(Utc(2026, 11, 30, 13, 0));
+    }
+
+    [TimedFact]
+    public async Task AddOrUpdateRecurringJob_EndAtExactlyOnTheNextOccurrence_KeepsThatOccurrence()
+    {
+        // The end is inclusive: an occurrence at the end instant still runs.
+        var publisher = new RecurringJobPublisher<TestContext>(_fixture.CreateContext(), new FakeTimeProvider(Now), new FakeLockProvider());
+
+        await publisher.AddOrUpdateRecurringJob(new UnitRequest(), "last", "0 * * * *", new RecurringJobOptions { EndAt = new DateTimeOffset(Utc(2026, 11, 30, 13, 0)) });
+
+        (await ReadAsync("last")).NextExecution.ShouldBe(Utc(2026, 11, 30, 13, 0));
+    }
+
+    [TimedFact]
+    public async Task AddOrUpdateRecurringJob_OnlyTheTimeZoneChanges_RecomputesThePendingOccurrenceInTheNewZone()
+    {
+        // Same cron, pending 09:00 UTC occurrence: a new zone is a new schedule, so 09:00 in Zagreb (08:00 UTC) is next.
+        await SeedAsync("morning", "0 9 * * *", Utc(2026, 12, 1, 9, 0), _ => { });
+        var publisher = new RecurringJobPublisher<TestContext>(_fixture.CreateContext(), new FakeTimeProvider(Now), new FakeLockProvider());
+
+        await publisher.AddOrUpdateRecurringJob(new UnitRequest(), "morning", "0 9 * * *", new RecurringJobOptions { TimeZone = Zagreb });
+
+        var stored = await ReadAsync("morning");
+        stored.TimeZoneId.ShouldBe(Zagreb.Id);
+        stored.NextExecution.ShouldBe(Utc(2026, 12, 1, 8, 0));
     }
 
     [TimedFact]

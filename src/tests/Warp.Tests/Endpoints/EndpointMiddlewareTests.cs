@@ -575,6 +575,32 @@ public class EndpointMiddlewareTests
     }
 
     [TimedFact]
+    public async Task Headers_CaptureAlways_RedactsResponseHeaders()
+    {
+        var (app, client, recorder) = await CreateHost(o => o.CaptureHeaders = CaptureMode.Always);
+
+        try
+        {
+            var response = await client.GetAsync("/resphdr", Xunit.TestContext.Current.CancellationToken);
+
+            response.IsSuccessStatusCode.ShouldBeTrue();
+
+            var headers = recorder.Records.ShouldHaveSingleItem().ResponseHeaders;
+            headers.ShouldNotBeNull();
+            headers.ShouldContain("X-Api-Key: ***");
+            headers.ShouldContain("X-Session-Token: ***");
+            headers.ShouldContain("X-Trace: trace-value");
+            headers.ShouldNotContain("response-secret");
+            headers.ShouldNotContain("response-token");
+        }
+        finally
+        {
+            client.Dispose();
+            await app.DisposeAsync();
+        }
+    }
+
+    [TimedFact]
     public async Task WarpEndpoint_ClientError4xx_CountedSuccess()
     {
         // 4xx is a client error, not a server failure — it is classified Success (outcome Failed is reserved
@@ -731,6 +757,14 @@ public class EndpointMiddlewareTests
         }).WithMetadata(new WarpEndpointIdentity("GET", "/midstream", "MidStream"));
         app.MapPost("/hdr", () => Results.Ok())
             .WithMetadata(new WarpEndpointIdentity("POST", "/hdr", "Hdr"));
+        app.MapGet("/resphdr", (HttpContext context) =>
+        {
+            context.Response.Headers["X-Api-Key"] = "response-secret";
+            context.Response.Headers["X-Session-Token"] = "response-token";
+            context.Response.Headers["X-Trace"] = "trace-value";
+
+            return Results.Ok();
+        }).WithMetadata(new WarpEndpointIdentity("GET", "/resphdr", "RespHdr"));
         app.MapGet("/notfound", () => Results.NotFound())
             .WithMetadata(new WarpEndpointIdentity("GET", "/notfound", "NotFound"));
 

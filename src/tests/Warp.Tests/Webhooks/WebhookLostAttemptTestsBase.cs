@@ -130,7 +130,52 @@ public abstract class WebhookLostAttemptTestsBase : IntegrationTestBase
         endpoint.LastFailureAt.ShouldBeNull();
     }
 
-    private Task<WarpTestServer> StartServerAsync()
+    // The last recorded attempt's status code and failure reason are what the dashboard shows for the dead delivery.
+    // Ending it without a send records no attempt, so they stay as that attempt wrote them.
+    [TimedFact]
+    public async Task Execute_PastTheResend_KeepsTheLastAttemptsStatusCodeAndFailureReason()
+    {
+        await using var server = await StartServerAsync();
+        var deliveryId = await SeedPendingAsync(server, attemptCount: 3, trackEndpointHealth: false);
+        await server.CreateContext().Set<WebhookDelivery>()
+            .Where(x => x.Id == deliveryId)
+            .ExecuteUpdateAsync(
+                s => s
+                    .SetProperty(x => x.LastStatusCode, 503)
+                    .SetProperty(x => x.LastFailureReason, WebhookFailureReason.Timeout),
+                Ct);
+
+        var jobId = await RunExecutorAsync(server, deliveryId);
+
+        await server.WaitForJobState(jobId, State.Completed);
+        var delivery = await GetDeliveryAsync(server, deliveryId);
+        delivery.Status.ShouldBe(WebhookDeliveryStatus.Exhausted);
+        delivery.LastStatusCode.ShouldBe(503);
+        delivery.LastFailureReason.ShouldBe(WebhookFailureReason.Timeout);
+    }
+
+    // A callback that redelivers moves the row past the exhaustion this run settled: its attempt count is reset and its
+    // expiry moved forward. The clear after the callback matches only that exhaustion, so the flag Redeliver carried over stays for
+    // the redelivered run. The redelivered executor waits on a queue this server does not drain.
+    [TimedFact]
+    public async Task Execute_PastTheResendWithACallbackThatRedelivers_LeavesTheCarriedFlagSet()
+    {
+        await using var server = await StartServerAsync(services => services.AddScoped<IWebhookDeliveryExhaustedHandler, RedeliveringExhaustedHandler>());
+        var deliveryId = await SeedPendingAsync(server, attemptCount: 3, trackEndpointHealth: false);
+        await server.CreateContext().Set<WebhookDelivery>()
+            .Where(x => x.Id == deliveryId)
+            .ExecuteUpdateAsync(s => s.SetProperty(x => x.Queue, "held"), Ct);
+
+        var jobId = await RunExecutorAsync(server, deliveryId);
+
+        await server.WaitForJobState(jobId, State.Completed);
+        var delivery = await GetDeliveryAsync(server, deliveryId);
+        delivery.Status.ShouldBe(WebhookDeliveryStatus.Pending);
+        delivery.AttemptCount.ShouldBe(0);
+        delivery.ExhaustedCallbackPending.ShouldBeTrue();
+    }
+
+    private Task<WarpTestServer> StartServerAsync(Action<IServiceCollection>? extra = null)
     {
         return WarpTestServer.StartAsync(
             Fixture,
@@ -148,6 +193,7 @@ public abstract class WebhookLostAttemptTestsBase : IntegrationTestBase
                 services.AddSingleton<IWarpNotifier>(sp => new RecordingNotifier(sp.GetRequiredService<NotifierEventRecorder>()));
                 services.AddHttpClient("warp-webhooks")
                     .ConfigurePrimaryHttpMessageHandler(() => _calls);
+                extra?.Invoke(services);
             });
     }
 
@@ -252,6 +298,23 @@ internal sealed class TrackedStatusReadingHandler : IWebhookDeliveryExhaustedHan
         if (row is not null)
         {
             _recorder.Record(delivery.DeliveryId, row.Status);
+        }
+    }
+}
+
+/// <summary>Exhausted handler that redelivers the delivery it is told about, as an application retrying a dead delivery would.</summary>
+internal sealed class RedeliveringExhaustedHandler : IWebhookDeliveryExhaustedHandler
+{
+    private readonly IWebhookCommandService _commands;
+
+    public RedeliveringExhaustedHandler(IWebhookCommandService commands) => _commands = commands;
+
+    public async Task OnDeliveryExhaustedAsync(WebhookDeliveryExhausted delivery, CancellationToken cancellationToken)
+    {
+        var result = await _commands.Redeliver(delivery.DeliveryId, cancellationToken);
+        if (result != WebhookRedeliveryResult.Enqueued)
+        {
+            throw new InvalidOperationException($"Redeliver returned {result}.");
         }
     }
 }
