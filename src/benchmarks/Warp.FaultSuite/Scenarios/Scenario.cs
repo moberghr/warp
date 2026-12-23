@@ -40,11 +40,19 @@ public interface IScenario
 
 public static class ScenarioCatalog
 {
+    /// <summary>The suite a run without <c>--suite</c> or <c>--scenarios</c> runs, and the weekly workflow's.</summary>
+    public const string WeeklySuite = "weekly";
+
+    // Named once, so a suite holds the scenario itself, not its name: a renamed scenario stays in its suites.
+    private static readonly IScenario Control = new ControlScenario();
+    private static readonly IScenario KillBusy = new KillBusyWorkerScenario();
+    private static readonly IScenario KillAll = new KillAllWorkersScenario();
+
     public static readonly IReadOnlyList<IScenario> All =
     [
-        new ControlScenario(),
-        new KillBusyWorkerScenario(),
-        new KillAllWorkersScenario(),
+        Control,
+        KillBusy,
+        KillAll,
         new KillBusyWorkerScenario(dispatcher: false),
         new PauseLateAttemptScenario(),
         new PauseLateAttemptScenario(dispatcher: false),
@@ -75,4 +83,16 @@ public static class ScenarioCatalog
         new PushListenerScenario(silent: true),
         new BridgeKillScenario(),
     ];
+
+    /// <summary>
+    /// The suites <c>--suite</c> names and the fault workflow passes: <c>short</c> (the no-fault control and the two
+    /// kills, minutes) and <c>weekly</c> (every scenario).
+    /// </summary>
+    public static readonly IReadOnlyDictionary<string, IReadOnlyList<IScenario>> Suites = new Dictionary<string, IReadOnlyList<IScenario>>(StringComparer.Ordinal)
+    {
+        ["short"] = [Control, KillBusy, KillAll],
+        [WeeklySuite] = All,
+    };
+
+    public static IScenario? Find(string name) => All.FirstOrDefault(x => string.Equals(x.Name, name, StringComparison.Ordinal));
 }

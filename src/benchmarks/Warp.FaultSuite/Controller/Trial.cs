@@ -38,9 +38,10 @@ public sealed partial class Trial : IAsyncDisposable
     private readonly HashSet<int> _stopped = [];
     private readonly Stopwatch _clock = Stopwatch.StartNew();
 
-    internal Trial(string folder, string connectionString, IHost host)
+    internal Trial(string folder, string connectionString, IHost host, CancellationToken stopping)
     {
         Folder = folder;
+        Stopping = stopping;
         ConnectionString = connectionString;
         _host = host;
         Effects = new EffectStore(Path.Combine(folder, "effects.db"));
@@ -50,6 +51,9 @@ public sealed partial class Trial : IAsyncDisposable
     public string Folder { get; }
 
     public string ConnectionString { get; }
+
+    /// <summary>Cancelled when the run is stopped (Ctrl+C, SIGTERM): every wait ends, and the trial unwinds through its disposal.</summary>
+    public CancellationToken Stopping { get; }
 
     public EffectStore Effects { get; }
 
@@ -63,7 +67,7 @@ public sealed partial class Trial : IAsyncDisposable
 
     public IReadOnlyList<(string Name, string Value)> Measurements => _measurements;
 
-    public static async Task<Trial> CreateAsync(string folder, string connectionString)
+    public static async Task<Trial> CreateAsync(string folder, string connectionString, CancellationToken stopping)
     {
         Directory.CreateDirectory(folder);
         var host = Host.CreateDefaultBuilder()
@@ -82,7 +86,7 @@ public sealed partial class Trial : IAsyncDisposable
         }
 
         await host.StartAsync();
-        var trial = new Trial(folder, connectionString, host);
+        var trial = new Trial(folder, connectionString, host, stopping);
         trial.Effects.Initialize();
 
         return trial;
@@ -490,12 +494,13 @@ public sealed partial class Trial : IAsyncDisposable
         var watch = Stopwatch.StartNew();
         while (!await condition())
         {
+            Stopping.ThrowIfCancellationRequested();
             if (watch.Elapsed > deadline)
             {
                 throw new TimeoutException($"Timed out after {deadline.TotalSeconds:F0}s waiting for: {what}");
             }
 
-            await Task.Delay(PollInterval);
+            await Task.Delay(PollInterval, Stopping);
         }
 
         Note($"reached: {what} ({watch.Elapsed.TotalSeconds:F1}s)");

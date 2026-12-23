@@ -6,11 +6,14 @@ name: Fault suite
 #
 # One job per database, each with its own report in its step summary and its own artifact: PostgreSQL and
 # SQL Server. The suite picks the provider from --image (a name containing "mssql" is SQL Server) and itself
-# reports a scenario that does not apply on that database (the PostgreSQL push listener's) as MISSED; the
-# workflow keeps no list of its own.
+# reports a scenario that does not apply on that database (the PostgreSQL push listener's) as N/A. The suites
+# (short, weekly) are defined in the suite (ScenarioCatalog.Suites) and passed by name: the workflow keeps no
+# scenario list of its own, so a renamed scenario cannot leave it running nothing.
 #
 # REPORT-ONLY: this workflow never fails because a trial failed. The verdict, every finding and the measured
-# numbers are in the step summary and the uploaded report; a release that calls it is never held back by it.
+# numbers are in the step summary and the uploaded report; a release that calls it is never held back by it. A run
+# that did not finish (exit code other than 0 or 1: a usage error, a signal, a failure outside any trial) turns the
+# job red, which continue-on-error keeps from failing a calling workflow.
 # Scenarios known to fail today run and are checked like the rest, and the report lists them as XFAIL.
 #
 # - weekly (schedule): every scenario, three repetitions.
@@ -110,11 +113,12 @@ jobs:
           IMAGE: ${{ matrix.image }}
         run: |
           # One argument per option, the selection quoted whole: names may be written with spaces after the commas.
+          # The suite is passed by name; the suite itself rejects a name it does not know (exit code 2).
           args=(run --repeat="$REPEAT" --output=artifacts/fault-suite --image="$IMAGE")
           if [ -n "$SCENARIOS" ]; then
             args+=("--scenarios=$SCENARIOS")
-          elif [ "$SUITE" = "short" ]; then
-            args+=("--scenarios=control,kill-busy,kill-all")
+          else
+            args+=("--suite=$SUITE")
           fi
 
           # Report-only: the exit code is recorded, never returned.
@@ -128,16 +132,31 @@ jobs:
         env:
           EXIT: ${{ steps.run.outputs.exit }}
         run: |
-          # No report is a valid outcome (a usage error, a build that never ran): the fallback below says so.
+          # 0 (no unexpected failure) and 1 (an unexpected failure) are a finished run's verdict, which is report-only.
+          # Anything else is a run that did not finish (2: a usage error; 3: stopped, or failed outside any trial;
+          # none: the run step never ran; another: the process crashed): flagged at the top and the job turned red.
+          finished=false
+          case "${EXIT:-none}" in 0|1) finished=true ;; esac
+          if [ "$finished" != true ]; then
+            echo "::error::The fault suite did not finish (exit code ${EXIT:-none}); its report, if any, is not a verdict."
+            echo "> [!CAUTION]" >> "$GITHUB_STEP_SUMMARY"
+            echo "> The fault suite did not finish (exit code ${EXIT:-none}). Whatever report follows is partial and not a verdict." >> "$GITHUB_STEP_SUMMARY"
+            echo "" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+          # No report: a usage error or a build that never ran.
           report=$(ls -t artifacts/fault-suite/*/report.md 2>/dev/null | head -1 || true)
           if [ -z "$report" ]; then
             echo "The suite wrote no report (exit code ${EXIT:-none})." >> "$GITHUB_STEP_SUMMARY"
-            exit 0
+          else
+            cat "$report" >> "$GITHUB_STEP_SUMMARY"
+            echo "" >> "$GITHUB_STEP_SUMMARY"
+            echo "Suite exit code: ${EXIT:-none} (0: no unexpected failure; 1: an unexpected failure; anything else: the run did not finish). A finished run is report-only: its job stays green." >> "$GITHUB_STEP_SUMMARY"
           fi
 
-          cat "$report" >> "$GITHUB_STEP_SUMMARY"
-          echo "" >> "$GITHUB_STEP_SUMMARY"
-          echo "Suite exit code: ${EXIT:-none} (0: no unexpected failure; 1: an unexpected failure). Report-only: this job stays green." >> "$GITHUB_STEP_SUMMARY"
+          if [ "$finished" != true ]; then
+            exit 1
+          fi
 
       - name: Upload the report and the evidence
         if: always()

@@ -56,28 +56,56 @@ public sealed record TrialOutcome(
 /// </summary>
 public static class SuiteRunner
 {
+    /// <summary>The exit code of a run that did not finish (stopped by a signal, or a failure outside any trial).</summary>
+    public const int Unfinished = 3;
+
     private static readonly JsonSerializerOptions Json = new() { WriteIndented = true };
 
-    public static async Task<int> RunAsync(IReadOnlyList<IScenario> scenarios, int repetitions, string output, string image)
+    public static async Task<int> RunAsync(IReadOnlyList<IScenario> scenarios, int repetitions, string output, string image, RunStop stop)
     {
         var runFolder = Path.Combine(output, DateTime.UtcNow.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture));
         Directory.CreateDirectory(runFolder);
         Console.WriteLine($"fault suite: {string.Join(", ", scenarios.Select(x => x.Name))} x {repetitions} on {image}");
         Console.WriteLine($"output: {Path.GetFullPath(runFolder)}");
 
+        var planned = scenarios.Count * repetitions;
         var outcomes = new List<TrialOutcome>();
-        await using (var database = await SuiteDatabase.StartAsync(image))
+        var report = Path.Combine(runFolder, "report.md");
+
+        // Every report written while the run goes on says so in its first line; only the last one, written once every
+        // planned trial has an outcome, may say PASS.
+        await File.WriteAllTextAsync(report, ReportWriter.Render(outcomes, image, new RunProgress(planned, null)));
+        string? stopped = null;
+        try
         {
+            await using var database = await SuiteDatabase.StartAsync(image);
             for (var repetition = 1; repetition <= repetitions; repetition++)
             {
                 foreach (var scenario in scenarios)
                 {
-                    var outcome = await RunTrialAsync(database, scenario, repetition, runFolder);
+                    var outcome = await RunTrialAsync(database, scenario, repetition, runFolder, stop.Token);
                     outcomes.Add(outcome);
                     Console.WriteLine(ReportWriter.OneLine(outcome));
-                    await File.WriteAllTextAsync(Path.Combine(runFolder, "report.md"), ReportWriter.Render(outcomes, image));
+                    await File.WriteAllTextAsync(report, ReportWriter.Render(outcomes, image, new RunProgress(planned, null)));
                 }
             }
+        }
+        catch (OperationCanceledException) when (stop.Token.IsCancellationRequested)
+        {
+            stopped = $"stopped by {stop.Reason}";
+        }
+        catch (Exception ex)
+        {
+            // Outside any trial (the container, the run folder): the run cannot go on, and the report must say so.
+            stopped = $"the run itself failed: {ex.GetType().FullName}: {ex.Message}";
+        }
+
+        if (stopped is not null)
+        {
+            await File.WriteAllTextAsync(report, ReportWriter.Render(outcomes, image, new RunProgress(planned, stopped)));
+            Console.WriteLine($"UNFINISHED: {outcomes.Count} of {planned} trials ran; {stopped}");
+
+            return Unfinished;
         }
 
         var unexpected = outcomes.Count(x => x.Unexpected);
@@ -89,52 +117,90 @@ public static class SuiteRunner
         return unexpected == 0 ? 0 : 1;
     }
 
-    private static async Task<TrialOutcome> RunTrialAsync(SuiteDatabase database, IScenario scenario, int repetition, string runFolder)
+    // A cancellation of the run itself is let through, so the run stops; anything else a trial throws is that trial's
+    // FAIL, and the run goes on with the next one.
+    private static bool Stopping(Exception ex, CancellationToken stopping) =>
+        ex is OperationCanceledException && stopping.IsCancellationRequested;
+
+    private static string Describe(string step, Exception ex) => $"{step}: {ex.GetType().FullName}: {ex.Message}";
+
+    private static async Task<TrialOutcome> RunTrialAsync(SuiteDatabase database, IScenario scenario, int repetition, string runFolder, CancellationToken stopping)
     {
         var name = $"{scenario.Name}-{repetition:D2}";
         var databaseName = $"fault_{scenario.Name.Replace('-', '_')}_{repetition:D2}";
         var folder = Path.Combine(runFolder, name);
-        var connectionString = await database.CreateAsync(databaseName);
 
-        TrialOutcome outcome;
-        await using (var trial = await Trial.CreateAsync(folder, connectionString))
+        TrialOutcome? outcome = null;
+        try
         {
-            trial.Database = database;
-            await trial.MarkDeadlocksAsync();
-            outcome = await ExecuteAsync(trial, scenario, repetition, folder, databaseName);
-        }
+            var connectionString = await database.CreateAsync(databaseName);
+            await using (var trial = await Trial.CreateAsync(folder, connectionString, stopping))
+            {
+                trial.Database = database;
+                await trial.MarkDeadlocksAsync();
+                outcome = await ExecuteAsync(trial, scenario, repetition, folder, databaseName, stopping);
+            }
 
-        if (outcome.Passed)
+            if (outcome.Passed)
+            {
+                await database.DropAsync(databaseName);
+            }
+
+            return outcome;
+        }
+        catch (Exception ex) when (!Stopping(ex, stopping))
         {
-            await database.DropAsync(databaseName);
-        }
+            // Setting the trial up or tearing it down failed: the trial did not run to its end, whatever it found.
+            var error = Describe(outcome is null ? "trial setup" : "trial teardown", ex);
 
-        return outcome;
+            if (outcome is null)
+            {
+                return new TrialOutcome(scenario.Name, repetition, folder, databaseName, null, [], error, null, [], null, scenario.ExpectedViolations, []);
+            }
+
+            return outcome with { Error = outcome.Error is null ? error : $"{outcome.Error}; {error}" };
+        }
     }
 
-    private static async Task<TrialOutcome> ExecuteAsync(Trial trial, IScenario scenario, int repetition, string folder, string databaseName)
+    private static async Task<TrialOutcome> ExecuteAsync(Trial trial, IScenario scenario, int repetition, string folder, string databaseName, CancellationToken stopping)
     {
         ScenarioRun? run = null;
-        string? error = null;
+        var errors = new List<string>();
         try
         {
             run = await scenario.RunAsync(trial);
         }
-        catch (Exception ex) when (ex is TimeoutException or InvalidOperationException)
+        catch (Exception ex) when (!Stopping(ex, stopping))
         {
-            error = ex.Message;
+            errors.Add(Describe("scenario", ex));
         }
 
         // Every survivor stops cleanly before the ledger is read, so its counters are flushed and nothing folds
         // counter rows while they are summed.
-        await trial.StopAllAsync();
+        try
+        {
+            await trial.StopAllAsync();
+        }
+        catch (Exception ex) when (!Stopping(ex, stopping))
+        {
+            errors.Add(Describe("stopping the workers", ex));
+        }
 
         LedgerResult? ledger = null;
         if (run is not null)
         {
-            var (snapshot, result) = await trial.CheckAsync(run);
-            ledger = result;
-            await WriteEvidenceAsync(folder, result, snapshot, run);
+            try
+            {
+                var (snapshot, result) = await trial.CheckAsync(run);
+                ledger = result;
+                await WriteEvidenceAsync(folder, result, snapshot, run);
+            }
+            catch (Exception ex) when (!Stopping(ex, stopping))
+            {
+                // Without a ledger the trial cannot pass (TrialOutcome.Passed needs one).
+                ledger = null;
+                errors.Add(Describe("checking the ledger", ex));
+            }
         }
 
         var outcome = new TrialOutcome(
@@ -144,7 +210,7 @@ public static class SuiteRunner
             databaseName,
             ledger,
             run?.Stuck ?? [],
-            error,
+            errors.Count == 0 ? null : string.Join("; ", errors),
             run?.Recovery,
             trial.Journal,
             run?.Landed,

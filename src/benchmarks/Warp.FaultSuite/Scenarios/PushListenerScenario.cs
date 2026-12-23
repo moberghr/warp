@@ -146,7 +146,7 @@ public sealed class PushListenerScenario(bool silent) : IScenario
                 return (replaced, DateTime.UtcNow);
             }
 
-            await Task.Delay(ReplacementPoll);
+            await Task.Delay(ReplacementPoll, trial.Stopping);
         }
 
         return null;

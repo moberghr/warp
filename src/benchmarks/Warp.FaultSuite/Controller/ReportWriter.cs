@@ -18,7 +18,7 @@ public static class ReportWriter
             $"{outcome.Verdict,-6}  {outcome.Scenario,-26} #{outcome.Repetition:D2}  jobs {numbers?.Jobs ?? 0}  re-runs {numbers?.Reruns ?? 0}  requeues {numbers?.RecoveryRequeues ?? 0}  hand-backs {numbers?.HandBacks ?? 0}  overlaps {numbers?.ExplainedOverlaps ?? 0}  recovery {Seconds(outcome.Recovery)}  stats deficit {numbers?.StatsDeficit ?? 0}{Extra(outcome)}");
     }
 
-    public static string Render(IReadOnlyList<TrialOutcome> outcomes, string image)
+    public static string Render(IReadOnlyList<TrialOutcome> outcomes, string image, RunProgress progress)
     {
         var text = new StringBuilder();
         var unexpected = outcomes.Count(x => x.Unexpected);
@@ -26,9 +26,7 @@ public static class ReportWriter
         var missed = outcomes.Count(x => string.Equals(x.Verdict, "MISSED", StringComparison.Ordinal));
         text.AppendLine("# Fault suite report");
         text.AppendLine();
-        text.AppendLine(unexpected == 0
-            ? $"**PASS** — {outcomes.Count} trials, no unexpected failure."
-            : $"**FAIL** — {unexpected} of {outcomes.Count} trials failed unexpectedly.");
+        text.AppendLine(Verdict(outcomes.Count, unexpected, progress));
         text.AppendLine();
         text.AppendLine(CultureInfo.InvariantCulture, $"Known failures (XFAIL): {known}. Trials whose fault missed its moment (MISSED, inconclusive): {missed}.");
         text.AppendLine();
@@ -70,9 +68,32 @@ public static class ReportWriter
         return text.ToString();
     }
 
+    // PASS only for a run every planned trial of which has an outcome; a report written while the run goes on, or by
+    // a run that stopped, says so and gives no verdict.
+    private static string Verdict(int ran, int unexpected, RunProgress progress)
+    {
+        var failures = unexpected == 0 ? string.Empty : $" {unexpected} of the {ran} trials that ran failed unexpectedly.";
+        if (progress.Stopped is not null)
+        {
+            return $"**UNFINISHED** — {ran} of {progress.Planned} trials ran; {progress.Stopped}. No verdict.{failures}";
+        }
+
+        if (ran < progress.Planned)
+        {
+            return $"**RUNNING** — {ran} of {progress.Planned} trials done; no verdict until the run finishes.{failures}";
+        }
+
+        return unexpected == 0
+            ? $"**PASS** — {ran} trials, no unexpected failure."
+            : $"**FAIL** — {unexpected} of {ran} trials failed unexpectedly.";
+    }
+
     private static string Extra(TrialOutcome outcome) =>
         string.Concat(outcome.Measurements.Select(x => $"  {x.Name} {x.Value}"));
 
     private static string Seconds(TimeSpan? value) =>
         value is { } time ? time.TotalSeconds.ToString("F1", CultureInfo.InvariantCulture) + " s" : "-";
 }
+
+/// <summary>How far the run is: the trials it planned, and why it stopped early (null while it runs or once it finished).</summary>
+public sealed record RunProgress(int Planned, string? Stopped);
