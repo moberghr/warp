@@ -479,6 +479,47 @@ describe('recurring detail', () => {
     expect(screen.getByRole('heading', { name: 'Daily Report' })).toBeTruthy();
   });
 
+  // Per-call mutation callbacks run only for the latest call: a second delete sent while the first was in flight
+  // (refused 404 once the first had gone through) kept the page open on a deleted definition.
+  it('sends nothing more while a delete is in flight, and leaves once it went through', async () => {
+    const demo = createDemoAdapter(false);
+    let deletes = 0;
+    let release: (() => void) | null = null;
+    api.defaults.adapter = (config: InternalAxiosRequestConfig) => {
+      if (config.method === 'delete') {
+        deletes++;
+        if (deletes > 1) {
+          const response = { status: 404, statusText: 'Not Found', headers: {}, config, data: {} } as AxiosResponse;
+
+          return Promise.reject(new AxiosError('Request failed with status code 404', 'ERR_BAD_REQUEST', config, null, response));
+        }
+
+        return new Promise<AxiosResponse>((resolve) => {
+          release = () => resolve({ status: 204, statusText: 'No Content', headers: {}, config, data: null } as AxiosResponse);
+        });
+      }
+
+      return demo(config);
+    };
+    vi.spyOn(toast, 'error').mockImplementation(() => 0);
+    renderAt(`/recurring/${encode('Daily Report')}`);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Delete' }));
+    fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Remove' }));
+    await waitFor(() => expect(deletes).toBe(1));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
+    const dialog = screen.queryByRole('alertdialog');
+    if (dialog) {
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Remove' }));
+    }
+
+    await act(async () => release!());
+
+    expect(deletes).toBe(1);
+    expect(await screen.findByRole('columnheader', { name: /Next Execution/ })).toBeTruthy();
+  });
+
   it('reports a definition only ever triggered manually the way the list does', async () => {
     renderAt(`/recurring/${encode('Nightly Summary')}`);
 

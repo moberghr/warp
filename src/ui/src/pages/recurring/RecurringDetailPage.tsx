@@ -39,6 +39,9 @@ export default function RecurringDetailPage() {
   const disable = useDisableRecurringJob();
   const trigger = useTriggerRecurringJob();
   const remove = useDeleteRecurringJob();
+  // A mutation runs its per-call callbacks only for its latest call, so calls must not overlap: a second delete
+  // refused after the first went through would keep this page open on a deleted definition.
+  const busy = enable.isPending || disable.isPending || trigger.isPending || remove.isPending;
 
   useEffect(() => {
     if (name) {
@@ -123,11 +126,12 @@ export default function RecurringDetailPage() {
           variant="outline"
           size="sm"
           onClick={detail.disabledAt ? handleEnable : () => setPending('disable')}
+          disabled={busy}
         >
           {detail.disabledAt ? 'Enable' : 'Disable'}
         </Button>
-        <Button variant="outline" size="sm" onClick={() => setPending('trigger')}>Trigger</Button>
-        <Button variant="destructive" size="sm" onClick={() => setPending('delete')}>Delete</Button>
+        <Button variant="outline" size="sm" onClick={() => setPending('trigger')} disabled={busy}>Trigger</Button>
+        <Button variant="destructive" size="sm" onClick={() => setPending('delete')} disabled={busy}>Delete</Button>
       </div>
 
       <ConfirmDialog
