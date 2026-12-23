@@ -3,10 +3,10 @@ using Microsoft.Extensions.Options;
 namespace Warp.Worker.Services;
 
 /// <summary>
-/// Runs <see cref="IdleCollection"/> on this server (no lock key: every server checks its own workers, on its own
+/// Runs <see cref="IdleCollection"/> on this server (not cluster-wide: every server checks its own workers, on its own
 /// <see cref="PerServerTaskLoop{TContext}"/>). Registered only with a worker and
 /// <see cref="WarpServerConfiguration.CollectWhenIdleAfter"/> set. No database work: the runner opens no
-/// transaction for a task without a lock key.
+/// transaction for a task that is not cluster-wide.
 /// <para>
 /// A run that collected returns the heap sizes as its message, and <see cref="LogOnSuccess"/> makes the loop record
 /// it as a <c>ServerLog</c> row (task <c>IdleCollection</c>, status <c>Completed</c>). The checks that collect
@@ -26,7 +26,7 @@ internal sealed class IdleCollectionTask : IServerTask
 
     public string Name => "IdleCollection";
 
-    public string? LockKey => null;
+    public bool ClusterWide => false;
 
     // Twice per monitor tick, so no job's monitor loop starts and ends between two checks.
     public TimeSpan? DefaultInterval =>

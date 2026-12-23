@@ -229,7 +229,7 @@ public abstract class PerServerTaskLoopTestsBase : IAsyncLifetime
 
         public string Name => TaskName;
 
-        public string? LockKey => null;
+        public bool ClusterWide => false;
 
         public TimeSpan? DefaultInterval => interval ?? TimeSpan.FromSeconds(1);
 

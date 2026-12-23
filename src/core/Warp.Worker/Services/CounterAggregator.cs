@@ -55,7 +55,7 @@ internal sealed class CounterAggregator<TContext> : IServerTask
 
     public string Name => "AggregateCounters";
 
-    public string? LockKey => "warp:counter-aggregation";
+    public bool ClusterWide => true;
 
     public TimeSpan? DefaultInterval => _configuration.CounterAggregationInterval;
 

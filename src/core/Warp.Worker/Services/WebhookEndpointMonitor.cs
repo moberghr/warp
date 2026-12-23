@@ -69,7 +69,7 @@ internal sealed class WebhookEndpointMonitor<TContext> : IServerTask
 
     public string Name => "WebhookEndpointMonitor";
 
-    public string? LockKey => "warp:webhook-endpoints";
+    public bool ClusterWide => true;
 
     public TimeSpan? DefaultInterval => _configuration.WebhookEndpointMonitorInterval;
 

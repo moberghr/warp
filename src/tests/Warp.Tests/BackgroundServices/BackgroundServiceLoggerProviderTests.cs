@@ -1,6 +1,5 @@
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
-using Moq;
 using Shouldly;
 using Warp.Core.BackgroundServices;
 
@@ -15,8 +14,8 @@ public sealed class BackgroundServiceLoggerProviderTests
     public void Resolve_TwoServicesAndNoServiceOnTheFlow_RoutesNowhere()
     {
         var provider = new BackgroundServiceLoggerProvider("Acme.Worker");
-        provider.AddService("a", LogLevel.Information, Mock.Of<IBackgroundServiceLogCollector>());
-        provider.AddService("b", LogLevel.Information, Mock.Of<IBackgroundServiceLogCollector>());
+        provider.AddService("a", LogLevel.Information, new NullCollector());
+        provider.AddService("b", LogLevel.Information, new NullCollector());
 
         provider.Resolve().ShouldBeNull();
     }
@@ -25,7 +24,7 @@ public sealed class BackgroundServiceLoggerProviderTests
     public void Resolve_OneService_RoutesToItWithoutAFlow()
     {
         var provider = new BackgroundServiceLoggerProvider("Acme.Worker");
-        var collector = Mock.Of<IBackgroundServiceLogCollector>();
+        var collector = new NullCollector();
         provider.AddService("a", LogLevel.Information, collector);
 
         provider.Resolve().ShouldNotBeNull().Collector.ShouldBeSameAs(collector);
@@ -35,5 +34,12 @@ public sealed class BackgroundServiceLoggerProviderTests
     public void CreateLogger_AnotherCategory_IsTheNullLogger()
     {
         new BackgroundServiceLoggerProvider("Acme.Worker").CreateLogger("Acme.Other").ShouldBeSameAs(NullLogger.Instance);
+    }
+
+    private sealed class NullCollector : IBackgroundServiceLogCollector
+    {
+        public void Enqueue(BackgroundServiceLogSource source, LogLevel level, string message, Exception? exception)
+        {
+        }
     }
 }

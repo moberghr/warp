@@ -1,49 +1,53 @@
+using System.Runtime.CompilerServices;
+using Microsoft.EntityFrameworkCore;
 using Shouldly;
 using Warp.Worker.Services;
 
 namespace Warp.Tests.Worker;
 
-// IServerTask.ClusterWide replaces LockKey in 11.0. Until then its default follows LockKey, so a task written before
-// it existed keeps its shape, and a task that overrides it is read by it alone.
+// IServerTask.ClusterWide decides where a task runs: cluster-wide (one server at a time, under its lease), or every
+// server for itself (the heartbeat). It has no default: every task states it.
 [Trait("Category", "NoDb")]
 public class ServerTaskClusterWideTests
 {
-    [TimedTheory]
-    [InlineData("warp:some-task", false)]
-    [InlineData(null, true)]
-    public void From_TaskWithOnlyALockKey_IsLocalExactlyWhenTheKeyIsNull(string? lockKey, bool expectedLocal)
-    {
-        var info = ServerTaskInfo.From(new KeyOnlyTask(lockKey));
-
-        info.IsLocal.ShouldBe(expectedLocal);
-    }
+    private static readonly string[] PerServerTasks = ["Heartbeat", "IdleCollectionTask"];
 
     [TimedTheory]
     [InlineData(true, false)]
     [InlineData(false, true)]
-    public void From_TaskOverridingClusterWide_IsReadByItAloneWhateverItsLockKey(bool clusterWide, bool expectedLocal)
+    public void From_ATask_ReadsItsClusterWide(bool clusterWide, bool expectedLocal)
     {
-        var info = ServerTaskInfo.From(new ClusterWideTask(clusterWide, lockKey: clusterWide ? null : "warp:ignored"));
+        var info = ServerTaskInfo.From(new ClusterWideTask(clusterWide));
 
         info.IsLocal.ShouldBe(expectedLocal);
     }
 
-    private sealed class KeyOnlyTask(string? lockKey) : IServerTask
+    [TimedFact]
+    public void ClusterWide_WarpsOwnTasks_OnlyTheHeartbeatAndIdleCollectionRunOnEveryServer()
     {
-        public string Name => "key-only";
+        var tasks = typeof(IServerTask).Assembly
+            .GetTypes()
+            .Where(x => typeof(IServerTask).IsAssignableFrom(x))
+            .Where(x => x is { IsClass: true, IsAbstract: false })
+            .Select(x =>
+                new
+                {
+                    Name = x.IsGenericTypeDefinition ? x.Name[..x.Name.IndexOf('`', StringComparison.Ordinal)] : x.Name,
+                    Task = (IServerTask)RuntimeHelpers.GetUninitializedObject(
+                        x.IsGenericTypeDefinition ? x.MakeGenericType(typeof(DbContext)) : x),
+                })
+            .ToList();
 
-        public string? LockKey => lockKey;
-
-        public TimeSpan? DefaultInterval => TimeSpan.FromMinutes(1);
-
-        public Task<string?> ExecuteAsync(CancellationToken ct) => Task.FromResult<string?>(null);
+        tasks.Count.ShouldBe(16);
+        tasks.Where(x => !x.Task.ClusterWide)
+            .Select(x => x.Name)
+            .Order(StringComparer.Ordinal)
+            .ShouldBe(PerServerTasks);
     }
 
-    private sealed class ClusterWideTask(bool clusterWide, string? lockKey) : IServerTask
+    private sealed class ClusterWideTask(bool clusterWide) : IServerTask
     {
         public string Name => "cluster-wide";
-
-        public string? LockKey => lockKey;
 
         public bool ClusterWide => clusterWide;
 

@@ -5,10 +5,7 @@ namespace Warp.Core.BackgroundServices;
 /// for singleton service coordination. Renewal is handled in the heartbeat batch query and
 /// is therefore not part of this interface.
 /// </summary>
-#pragma warning disable S1133 // Removed in 11.0; kept until then so code that names it still compiles.
-[Obsolete("Warp's own background-service machinery: an application registers services with opt.AddBackgroundService<T>() and reads their state through IBackgroundServiceQueryService. Will be internal in 11.0.")]
-#pragma warning restore S1133
-public interface IBackgroundServiceLeaseCoordinator
+internal interface IBackgroundServiceLeaseCoordinator
 {
     /// <summary>
     /// Attempts to acquire the lease for <paramref name="serviceName"/>. Returns <c>true</c>

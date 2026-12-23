@@ -191,7 +191,7 @@ public class ServerTaskHostTests
     {
         public string Name => "Throwing";
 
-        public string? LockKey => null;
+        public bool ClusterWide => false;
 
         public TimeSpan? DefaultInterval => TimeSpan.FromSeconds(1);
 
@@ -203,7 +203,7 @@ public class ServerTaskHostTests
     {
         public string Name => "Noop";
 
-        public string? LockKey => "test-lock";
+        public bool ClusterWide => true;
 
         public TimeSpan? DefaultInterval => TimeSpan.FromSeconds(1);
 
@@ -219,7 +219,7 @@ public class ServerTaskHostTests
     {
         public string Name => "NullInterval";
 
-        public string? LockKey => null;
+        public bool ClusterWide => false;
 
         public TimeSpan? DefaultInterval => null;
 
@@ -231,7 +231,7 @@ public class ServerTaskHostTests
     {
         public string Name => "SignalSubscribing";
 
-        public string? LockKey => null;
+        public bool ClusterWide => false;
 
         public TimeSpan? DefaultInterval => TimeSpan.FromSeconds(1);
 
@@ -249,7 +249,7 @@ public class ServerTaskHostTests
 
         public string Name => "Capturing";
 
-        public string? LockKey => null;
+        public bool ClusterWide => false;
 
         public TimeSpan? DefaultInterval => TimeSpan.FromHours(1);
 

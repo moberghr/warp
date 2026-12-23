@@ -85,7 +85,7 @@ internal sealed class StatisticRollup<TContext> : IServerTask
 
     public string Name => "RollupStatistics";
 
-    public string? LockKey => "warp:stat-rollup";
+    public bool ClusterWide => true;
 
     public TimeSpan? DefaultInterval => _configuration.StatisticRollupInterval;
 
