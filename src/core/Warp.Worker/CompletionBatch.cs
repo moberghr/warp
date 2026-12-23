@@ -356,12 +356,7 @@ internal sealed class CompletionBatch
                     var entry = entries[start + i];
                     finished[i] = entry;
                     logs.AddRange(entry.Logs);
-
-                    if (entry.Occurrence is { } occurrence)
-                    {
-                        context.Set<ErrorOccurrence>().Add(occurrence);
-                        occurrences = true;
-                    }
+                    occurrences |= entry.Occurrence != null;
                 }
 
                 // A transaction only when an error occurrence has to commit with the batch. The completion
@@ -380,6 +375,19 @@ internal sealed class CompletionBatch
                 var written = await _completeJobs(context, [.. finished.Select(x => x.Job)], [.. finished.Select(x => x.Owner)], logs, cancellationToken);
                 if (transaction is not null)
                 {
+                    // Only for the jobs the statement wrote, as their log rows (rule 8.5): a refused completion records
+                    // nothing, its resend (AsCancelledAsync) carries the occurrence on. A retry after a COMMIT whose
+                    // reply was lost writes none of its jobs, so it saves none of them again: no duplicate key, and no
+                    // second count of an error ErrorGroupAggregator has meanwhile folded and deleted from the inbox.
+                    var wrote = written as IReadOnlySet<Guid> ?? written.ToHashSet();
+                    foreach (var entry in finished)
+                    {
+                        if (entry.Occurrence is { } occurrence && wrote.Contains(entry.Job.Id))
+                        {
+                            context.Set<ErrorOccurrence>().Add(occurrence);
+                        }
+                    }
+
                     await context.SaveChangesAsync(cancellationToken);
                     await transaction.CommitAsync(cancellationToken);
                 }
@@ -660,17 +668,18 @@ internal sealed class CompletionBatch
                 continue;
             }
 
-            // Either way without the error occurrence: the refused write's transaction has already saved it.
+            // Either way with the error occurrence, which the refused write did not save: the handler did throw, and the
+            // single worker saves it with its own second write (rule 8.33 lockstep).
             resend.Add(PendingCancellation.Overrides(entry.Job.CurrentState, row.Mode)
                 ? AsCancelled(entry, entry.IfCancelled!, row.Mode)
-                : entry with { IfCancelled = null, Occurrence = null });
+                : entry with { IfCancelled = null });
         }
 
         return [.. resend];
     }
 
-    // The dispatcher half of WarpWorkerService.FinalizeAsCancelled: the two move together. The error occurrence
-    // is left out because the refused write's transaction has already saved it.
+    // The dispatcher half of WarpWorkerService.FinalizeAsCancelled: the two move together. The error occurrence stays,
+    // since the handler did throw; the refused write saved none.
     private PendingCompletion AsCancelled(PendingCompletion entry, PendingCancellation ifCancelled, CancellationMode mode)
     {
         var cancelled = ifCancelled.Apply(entry.Job, mode, _timeProvider.GetUtcNow().UtcDateTime);
@@ -689,6 +698,7 @@ internal sealed class CompletionBatch
                     }),
             ],
             [.. entry.Logs.Where(x => !ifCancelled.IsReplaced(x)), cancelled.Log],
+            entry.Occurrence,
             IfCancelled: ifCancelled.After(cancelled),
             RetryUntil: entry.RetryUntil);
     }
