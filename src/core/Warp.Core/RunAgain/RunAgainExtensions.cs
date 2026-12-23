@@ -17,7 +17,9 @@ public static class RunAgainExtensions
     /// </summary>
     /// <exception cref="ArgumentOutOfRangeException"><paramref name="delay"/> is zero or negative.</exception>
     /// <exception cref="InvalidOperationException">
-    /// The run-again addon is not registered, or the handler is not running as a job (an in-memory send).
+    /// The run-again addon is not registered, or the call is not inside a running job (a standalone in-memory send,
+    /// or a nested one with <c>Mediator.ScopePerSend</c> on). A send made from inside a job's handler shares that
+    /// job's context, so the call asks for the enclosing job to run again.
     /// </exception>
     public static void RunAgainIn(this IJobContext context, TimeSpan delay)
     {
