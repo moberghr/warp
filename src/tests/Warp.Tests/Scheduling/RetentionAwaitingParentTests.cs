@@ -192,6 +192,37 @@ public abstract class RetentionAwaitingParentTestsBase : IAsyncLifetime
     }
 
     [TimedFact]
+    public async Task RunCountBasedCleanup_TwoParentsFreedByOneBatchAndRoomForOne_TakesTheOlderAndKeepsTheOther()
+    {
+        var ct = Xunit.TestContext.Current.CancellationToken;
+        var ctx = _fixture.CreateContext();
+
+        // The newer parent has the lower id and is written first, so a read in id or insertion order returns it first:
+        // only the sort by expiry puts the older one first.
+        var newerParent = FinishedBatch(2);
+        newerParent.Id = new Guid("00000000-0000-0000-0000-000000000001");
+        var olderParent = FinishedBatch(1);
+        olderParent.Id = new Guid("00000000-0000-0000-0000-000000000002");
+        ctx.Set<Job>().Add(newerParent);
+        await ctx.SaveChangesAsync(ct);
+        ctx.Set<Job>().AddRange(olderParent, Child(olderParent.Id, State.Completed, 3), Child(newerParent.Id, State.Completed, 4));
+        var newer = new[] { Standalone(5), Standalone(6) };
+        ctx.Set<Job>().AddRange(newer);
+        await ctx.SaveChangesAsync(ct);
+
+        // Two rows a batch, three over a limit of three. The first batch takes both children and frees both parents
+        // behind the cursor; the second has room for one of them.
+        var deleted = await Warp.Tests.Helpers.TestTasks.CreateExpirationCleanup(_fixture.CreateContext(), TimeProvider.System)
+            .RunCountBasedCleanupAsync(maxCount: 3, batchSize: 2, CancellationToken.None);
+
+        deleted.ShouldBe(3);
+        var remaining = await _fixture.CreateContext().Set<Job>()
+            .Select(x => x.Id)
+            .ToListAsync(ct);
+        remaining.ShouldBe([newerParent.Id, .. newer.Select(x => x.Id)], ignoreOrder: true);
+    }
+
+    [TimedFact]
     public async Task RunCleanup_ExpiredChildOfAnAwaitingParent_KeepsIt()
     {
         var ct = Xunit.TestContext.Current.CancellationToken;
