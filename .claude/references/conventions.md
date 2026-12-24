@@ -22,12 +22,12 @@ mtk-version: 9.10.2
 - Layered by package, then feature-per-folder inside `Warp.Core`; server tasks and worker pieces in `Warp.Worker` (`Services/`, `BackgroundServices/`).
 - Each addon owns one `{Addon}ServiceConfiguration.cs` extension class in its feature folder (`Retry/RetryServiceConfiguration.cs`, `RateLimit/RateLimitServiceConfiguration.cs`). New addons follow that shape.
 - Tests: one project `src/tests/Warp.Tests` organised by feature folder (`Admin/`, `Core/`, `Features/`, `Worker/`, `Notifications/`), not by unit/integration; shared fixtures in `Fixtures/`, data in `TestData/`.
-- Provider-specific code lives only in `src/core/providers/Warp.Provider.{PostgreSql,SqlServer}`; a statement changed in one provider has a twin in the other (`PostgresWarpSqlQueries.cs` / `SqlServerWarpSqlQueries.cs`).
+- Provider-specific code lives only in `src/core/providers/Warp.Provider.{PostgreSql,SqlServer,Sqlite}`; a statement changed in one provider has a twin in the others (`PostgresWarpSqlQueries.cs` / `SqlServerWarpSqlQueries.cs` / `SqliteWarpSqlQueries.cs`).
 
 ## DI Registration
 - Per-feature static extension classes `{Feature}ServiceConfiguration` exposing `Add{Feature}` / `Use{Feature}` on `IWarpBuilder` or `IWarpBuilder<TContext>`; entry points `AddWarp<TContext>` (`src/core/Warp.Core/ServiceConfiguration.cs:52`) and `AddWarpServer<TContext>` (`src/core/Warp.Worker/ServiceConfiguration.cs:46`).
 - Library defaults use `TryAdd*` (33 `TryAddScoped`, 69 `TryAddSingleton`; vs 43 `AddScoped`, 25 `AddSingleton`, 17 `AddTransient`): `grep -rhoE "(TryAdd|Add)(Scoped|Singleton|Transient)" --include='*.cs' src/core | sort | uniq -c`.
-- The provider is chosen with `UsePostgreSql()` / `UseSqlServer()`, called before provider-dependent addons such as `UseDatabasePush()`.
+- The provider is chosen with `UsePostgreSql()` / `UseSqlServer()` / `UseSqlite()`, called before provider-dependent addons such as `UseDatabasePush()`.
 
 ## Response & Error Handling
 - Exceptions, not a result envelope: no `Result<T>` type (`grep -rnE "\bResult<" --include='*.cs' src/core/Warp.Core | grep -v "InterceptionResult<" | grep -v /obj/ | wc -l` = 0); one library exception `WarpException` (`src/core/Warp.Core/WarpException.cs`), misuse via `InvalidOperationException` / `ArgumentException`.
@@ -35,7 +35,7 @@ mtk-version: 9.10.2
 
 ## Test Conventions
 - xUnit v3 (`xunit.v3.mtp-v2`), Shouldly (433 files; FluentAssertions 0), Moq (32 files), Testcontainers (PostgreSQL + SQL Server), Respawn for reset.
-- Abstract base + `[GenerateDatabaseTests]` emits `_PostgreSql`/`_SqlServer` subclasses (226 files); full-host tests derive `IntegrationTestBase` over `WarpTestServer` (67 files).
+- Abstract base + `[GenerateDatabaseTests]` emits `_PostgreSql`/`_SqlServer`/`_Sqlite` subclasses; full-host tests derive `IntegrationTestBase` over `WarpTestServer`.
 - `[TimedFact]`/`[TimedTheory]` with a 10 s default (`src/tests/Warp.Tests/TestData/TimedFactAttribute.cs:11`).
 - `BarrierSignal` pins handlers in concurrency tests (47 files).
 - Test code may use `DateTime.UtcNow`; production uses `TimeProvider`.
