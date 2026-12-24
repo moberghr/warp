@@ -20,7 +20,7 @@ dotnet build src/Warp.slnx
 # All tests on both target frameworks, about 5 minutes per framework
 dotnet test --project src/tests/Warp.Tests/Warp.Tests.csproj
 
-# One framework and one category (NoDb, PostgreSql or SqlServer)
+# One framework and one category (NoDb, PostgreSql, SqlServer or Sqlite)
 dotnet test --project src/tests/Warp.Tests/Warp.Tests.csproj -f net11.0 -- --filter-trait "Category=NoDb"
 
 # Dashboard, on :5173
@@ -32,7 +32,7 @@ cd website && npm install && npm start
 
 | Folder | Contents |
 |---|---|
-| `src/core` | The libraries and the PostgreSQL and SQL Server providers |
+| `src/core` | The libraries and the PostgreSQL, SQL Server and SQLite providers |
 | `src/ui` | The dashboard (React) |
 | `src/tests` | The test suite |
 | `src/benchmarks` | Benchmarks and the Hangfire comparison |
@@ -41,9 +41,9 @@ cd website && npm install && npm start
 
 ## What a pull request needs
 
-- **A clean build.** Warnings are errors, and StyleCop, Roslynator, SonarAnalyzer and Meziantou all run in the build. Run `dotnet format --verbosity quiet` before you commit.
-- **Tests on both databases.** Write one abstract test class with `[GenerateDatabaseTests]`; the generator produces the PostgreSQL and SQL Server versions.
-- **What CI runs.** A pull request is tested on the newest stack only: `net11.0` on NoDb, PostgreSQL 18 and SQL Server 2025. The full matrix (`net10.0` and `net11.0`, each on PostgreSQL 17 and 18, SQL Server 2022 and 2025, and NoDb) runs weekly, before every release (a release is not packed unless it is green), and on demand from Actions > Test. If your change touches something version-specific (EF Core 10 vs 11, an older database), run that row locally with `-f net10.0` and `WARP_TEST_POSTGRES_IMAGE` / `WARP_TEST_SQLSERVER_IMAGE`, or start the full workflow on your branch.
+- **A clean build.** Warnings are errors, and StyleCop, Roslynator, SonarAnalyzer and Meziantou all run in the build. Run `dotnet format src/Warp.slnx --verbosity quiet` before you commit.
+- **Tests on every database.** Write one abstract test class with `[GenerateDatabaseTests]`; the generator produces the PostgreSQL, SQL Server and SQLite versions.
+- **What CI runs.** A pull request is tested on the newest stack only: `net11.0` on NoDb, PostgreSQL 18, SQL Server 2025 and SQLite. The full matrix (`net10.0` and `net11.0`, each on PostgreSQL 17 and 18, SQL Server 2022 and 2025, SQLite, and NoDb) runs weekly, before every release (a release is not packed unless it is green), and on demand from Actions > Test. If your change touches something version-specific (EF Core 10 vs 11, an older database), run that row locally with `-f net10.0` and `WARP_TEST_POSTGRES_IMAGE` / `WARP_TEST_SQLSERVER_IMAGE`, or start the full workflow on your branch.
 - **Deterministic tests.** No `Task.Delay`, no mocked handlers, and no raising a `[TimedFact]` budget to get past a flaky test. Find the race.
 - **Docs for anything a user can see.** Update the page under `website/docs`. If you add a page, add it to `website/sidebars.ts` and `website/static/llms.txt`; the docs build fails if `llms.txt` is missing a page.
 - **One concern per pull request**, on a branch named like `fix/short-description` or `feat/short-description`, with commit messages in the imperative ("Add retry jitter").
