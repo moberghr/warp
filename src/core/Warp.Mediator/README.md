@@ -111,9 +111,9 @@ Each send and stream reports an activity and two metrics, `warp.mediator.duratio
 
 ## Compared with other in-process mediators
 
-Two other packages, at the versions Warp's benchmark measures:
+Two other packages, at these versions:
 
-- **MediatR 12.5.0.** The newest version is 15.0.0. Since 13.0.0 MediatR is under the Reciprocal Public License 1.5 or a commercial license, and its [FAQ](https://luckypennysoftware.com/faq) says that production use needs a license key; without one the library runs and logs a warning. 12.5.0 is the last version under Apache-2.0, so that is the one measured.
+- **MediatR 12.5.0.** The newest version is 15.0.0. Since 13.0.0 MediatR is under the Reciprocal Public License 1.5 or a commercial license, and its [FAQ](https://luckypennysoftware.com/faq) says that production use needs a license key; without one the library runs and logs a warning. 12.5.0 is the last version under Apache-2.0, so that is the one compared here.
 - **Mediator 3.0.2** (`Mediator.SourceGenerator` with `Mediator.Abstractions`). The newest stable version.
 
 Versions and licenses were checked on 23 December 2026.
@@ -139,28 +139,6 @@ Versions and licenses were checked on 23 December 2026.
 | License | MIT | Apache-2.0 | MIT |
 
 If you need notifications in memory or Native AOT, one of the others fits better. Warp's mediator is meant for applications that want requests, streams and behaviors now, and the same handler model for background jobs later.
-
-### Measured
-
-Moberg.Warp.Mediator is the slowest of the three per call in this benchmark.
-
-Time and allocated memory for one `Send` to a handler that returns a cached object, with 0, 1 and 5 behaviors that only call the next one. Each package is registered with its own default lifetimes; the behaviors are transient in all three. Streams are not measured.
-
-| Behaviors | Moberg.Warp.Mediator | MediatR 12.5.0 | Mediator 3.0.2 |
-|---|---|---|---|
-| 0 | 136 ns / 376 B | 56 ns / 200 B | 7.8 ns / 0 B |
-| 1 | 186 ns / 560 B | 116 ns / 440 B | 10 ns / 0 B |
-| 5 | 389 ns / 1,104 B | 214 ns / 1,016 B | 23 ns / 0 B |
-
-One run of Warp 11.0 (commit `0133b9bc`) on a cloud VM: Intel Xeon 6973P-C, 8 logical cores, Ubuntu 26.04 in a container, .NET 10.0.16 (SDK 11.0.101), BenchmarkDotNet 0.14.0.
-
-To run it yourself, from a clone of the [repository](https://github.com/moberghr/warp):
-
-```shell
-dotnet run -c Release --project src/benchmarks/Warp.Benchmarks -- --filter "*MediatorBenchmark*"
-```
-
-The `Warp_SourceGen` row of its output is an internal variant that applications do not get.
 
 ## Documentation
 
