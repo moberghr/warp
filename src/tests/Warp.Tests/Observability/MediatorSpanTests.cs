@@ -18,16 +18,14 @@ namespace Warp.Tests.Observability;
 [Collection("Telemetry")]
 public class MediatorSpanTests
 {
-    private static Mediator BuildMediator(Action<IServiceCollection>? configure = null)
+    private static IMediator BuildMediator(Action<IServiceCollection>? configure = null)
     {
-        // Use the reflection-based Mediator (not the generated one) so the test only registers
-        // the handlers it actually uses — the generated mediator's eager wrapper creation
-        // would force every IRequest<T> in the assembly to have a registered handler.
         var services = new ServiceCollection();
+        services.AddBareMediator();
         configure?.Invoke(services);
         var provider = services.BuildServiceProvider();
 
-        return new Mediator(provider);
+        return provider.GetRequiredService<IMediator>();
     }
 
     public sealed class MedSpanEcho : IRequest<string>

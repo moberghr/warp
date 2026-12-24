@@ -5,6 +5,7 @@ using Shouldly;
 using Warp.Core;
 using Warp.Core.Handlers;
 using Warp.Http.Dispatch;
+using Warp.Tests.Helpers;
 
 namespace Warp.Tests.Core;
 
@@ -19,7 +20,7 @@ public class ScopePerSendMediatorTests
     {
         await using var provider = BuildProvider();
         await using var outer = provider.CreateAsyncScope();
-        var mediator = CreateMediator(outer.ServiceProvider);
+        var mediator = outer.ServiceProvider.GetRequiredService<IMediator>();
         var ct = Xunit.TestContext.Current.CancellationToken;
 
         var first = await mediator.Send(new ProbeRequest(), ct);
@@ -34,7 +35,7 @@ public class ScopePerSendMediatorTests
     {
         await using var provider = BuildProvider();
         await using var outer = provider.CreateAsyncScope();
-        var mediator = CreateMediator(outer.ServiceProvider);
+        var mediator = outer.ServiceProvider.GetRequiredService<IMediator>();
 
         var result = await mediator.Send(new ProbeRequest(), Xunit.TestContext.Current.CancellationToken);
 
@@ -47,7 +48,7 @@ public class ScopePerSendMediatorTests
         await using var provider = BuildProvider(x => x.AddSingleton<ISendScopeInitializer, TenantInitializer>());
         await using var outer = provider.CreateAsyncScope();
         outer.ServiceProvider.GetRequiredService<Probe>().Tenant = "acme";
-        var mediator = CreateMediator(outer.ServiceProvider);
+        var mediator = outer.ServiceProvider.GetRequiredService<IMediator>();
 
         var result = await mediator.Send(new ProbeRequest(), Xunit.TestContext.Current.CancellationToken);
 
@@ -59,7 +60,7 @@ public class ScopePerSendMediatorTests
     {
         await using var provider = BuildProvider();
         await using var outer = provider.CreateAsyncScope();
-        var mediator = CreateMediator(outer.ServiceProvider);
+        var mediator = outer.ServiceProvider.GetRequiredService<IMediator>();
 
         var result = await mediator.Send(new NestedRequest(), Xunit.TestContext.Current.CancellationToken);
 
@@ -72,7 +73,7 @@ public class ScopePerSendMediatorTests
         var created = new ProbeCounter();
         await using var provider = BuildProvider(x => x.AddSingleton(created));
         await using var outer = provider.CreateAsyncScope();
-        var mediator = CreateMediator(outer.ServiceProvider);
+        var mediator = outer.ServiceProvider.GetRequiredService<IMediator>();
 
         _ = mediator.CreateStream(new ProbeStreamRequest(), Xunit.TestContext.Current.CancellationToken);
 
@@ -84,7 +85,7 @@ public class ScopePerSendMediatorTests
     {
         await using var provider = BuildProvider();
         await using var outer = provider.CreateAsyncScope();
-        var mediator = CreateMediator(outer.ServiceProvider);
+        var mediator = outer.ServiceProvider.GetRequiredService<IMediator>();
         var items = new List<ProbeResult>();
 
         await foreach (var item in mediator.CreateStream(new ProbeStreamRequest(), Xunit.TestContext.Current.CancellationToken))
@@ -103,7 +104,7 @@ public class ScopePerSendMediatorTests
     {
         await using var provider = BuildProvider();
         await using var outer = provider.CreateAsyncScope();
-        var mediator = CreateMediator(outer.ServiceProvider);
+        var mediator = outer.ServiceProvider.GetRequiredService<IMediator>();
         Probe probe;
 
         // Take the first item and dispose the enumerator, as an abandoned await foreach does.
@@ -122,9 +123,9 @@ public class ScopePerSendMediatorTests
     {
         await using var provider = BuildProvider();
         await using var outer = provider.CreateAsyncScope();
-        var mediator = CreateMediator(outer.ServiceProvider);
+        var mediator = outer.ServiceProvider.GetRequiredService<IMediator>();
 
-        var result = await mediator.InCurrentScope.Send(new ProbeRequest(), Xunit.TestContext.Current.CancellationToken);
+        var result = await mediator.ShouldBeAssignableTo<ISendScopeBypass>()!.InCurrentScope.Send(new ProbeRequest(), Xunit.TestContext.Current.CancellationToken);
 
         result.ProbeId.ShouldBe(outer.ServiceProvider.GetRequiredService<Probe>().Id);
     }
@@ -147,9 +148,9 @@ public class ScopePerSendMediatorTests
     }
 
     [TimedTheory]
-    [InlineData(false, typeof(Mediator))]
-    [InlineData(true, typeof(ScopePerSendMediator))]
-    public async Task AddWarp_MediatorScopePerSend_SelectsTheMediator(bool scopePerSend, Type expected)
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AddWarp_MediatorScopePerSend_SelectsTheMediator(bool scopePerSend)
     {
         var services = new ServiceCollection();
         services.AddLogging();
@@ -158,11 +159,8 @@ public class ScopePerSendMediatorTests
         await using var provider = services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true });
         await using var scope = provider.CreateAsyncScope();
 
-        scope.ServiceProvider.GetRequiredService<IMediator>().ShouldBeOfType(expected);
+        (scope.ServiceProvider.GetRequiredService<IMediator>() is ISendScopeBypass).ShouldBe(scopePerSend);
     }
-
-    private static ScopePerSendMediator CreateMediator(IServiceProvider scope) =>
-        new(scope, scope.GetRequiredService<IServiceScopeFactory>(), scope.GetServices<ISendScopeInitializer>());
 
     private static ServiceProvider BuildProvider(Action<IServiceCollection>? configure = null)
     {
@@ -174,7 +172,7 @@ public class ScopePerSendMediatorTests
         services.AddTransient<IStreamRequestHandler<ProbeStreamRequest, ProbeResult>, ProbeStreamHandler>();
 
         // What AddWarp registers when the option is on, so a handler's own IMediator scopes its sends too.
-        services.AddScoped<IMediator>(x => CreateMediator(x));
+        services.AddBareMediator(scopePerSend: true);
         configure?.Invoke(services);
 
         return services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true });

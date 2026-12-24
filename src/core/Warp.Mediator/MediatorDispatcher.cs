@@ -2,7 +2,6 @@ using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Reflection;
 using Microsoft.Extensions.DependencyInjection;
-using Warp.Core.Logging;
 
 namespace Warp.Core.Handlers;
 
@@ -46,10 +45,10 @@ internal static class MediatorDispatcher
     {
         var requestTypeName = typeof(TRequest).Name;
         var responseTypeName = typeof(TResponse).Name;
-        using var mediatorActivity = WarpTelemetry.StartMediatorActivity(
+        using var mediatorActivity = WarpMediatorTelemetry.StartActivity(
             requestTypeName,
             responseTypeName,
-            WarpTelemetryAttributes.MediatorKindRequest);
+            WarpMediatorTelemetry.KindRequest);
 
         // Hot-path guard: skip the per-call Stopwatch allocation and KVP-array allocations
         // (params arrays for Add/Record) when no MeterListener is attached. `Instrument.Enabled`
@@ -57,13 +56,13 @@ internal static class MediatorDispatcher
         // the instrument, so `Mediator.Send` runs allocation-free in deployments that don't
         // wire `meterBuilder.AddMeter("Warp")`. Mediator is HTTP-request-frequency in
         // Warp.Http hosts, so this is the most allocation-sensitive call site in the library.
-        var metricsEnabled = WarpTelemetry.MediatorDuration.Enabled || WarpTelemetry.MediatorInFlight.Enabled;
+        var metricsEnabled = WarpMediatorTelemetry.Duration.Enabled || WarpMediatorTelemetry.InFlight.Enabled;
         Stopwatch? stopwatch = null;
         if (metricsEnabled)
         {
-            WarpTelemetry.MediatorInFlight.Add(
+            WarpMediatorTelemetry.InFlight.Add(
                 1,
-                new KeyValuePair<string, object?>("kind", WarpTelemetryAttributes.MediatorKindRequest),
+                new KeyValuePair<string, object?>("kind", WarpMediatorTelemetry.KindRequest),
                 new KeyValuePair<string, object?>("request_type", requestTypeName));
             stopwatch = Stopwatch.StartNew();
         }
@@ -73,7 +72,7 @@ internal static class MediatorDispatcher
         try
         {
             var handler = provider.GetService<IRequestHandler<TRequest, TResponse>>()
-                ?? throw new InvalidOperationException($"No handler registered for {typeof(TRequest).Name}");
+                ?? throw NoHandler("handler", typeof(TRequest));
 
             var typedRequest = (TRequest)request;
             RequestHandlerDelegate<TRequest, TResponse> chain = handler.HandleAsync;
@@ -98,8 +97,7 @@ internal static class MediatorDispatcher
         catch (Exception ex)
         {
             status = "failed";
-            mediatorActivity?.SetStatus(ActivityStatusCode.Error, WarpTelemetry.TruncateMessage(ex.Message, 256));
-            mediatorActivity?.SetTag(WarpTelemetryAttributes.ErrorType, ex.GetType().FullName);
+            WarpMediatorTelemetry.Fail(mediatorActivity, ex);
 
             throw;
         }
@@ -108,14 +106,14 @@ internal static class MediatorDispatcher
             if (metricsEnabled)
             {
                 stopwatch!.Stop();
-                WarpTelemetry.MediatorDuration.Record(
+                WarpMediatorTelemetry.Duration.Record(
                     stopwatch.Elapsed.TotalMilliseconds,
-                    new KeyValuePair<string, object?>("kind", WarpTelemetryAttributes.MediatorKindRequest),
+                    new KeyValuePair<string, object?>("kind", WarpMediatorTelemetry.KindRequest),
                     new KeyValuePair<string, object?>("request_type", requestTypeName),
                     new KeyValuePair<string, object?>("status", status));
-                WarpTelemetry.MediatorInFlight.Add(
+                WarpMediatorTelemetry.InFlight.Add(
                     -1,
-                    new KeyValuePair<string, object?>("kind", WarpTelemetryAttributes.MediatorKindRequest),
+                    new KeyValuePair<string, object?>("kind", WarpMediatorTelemetry.KindRequest),
                     new KeyValuePair<string, object?>("request_type", requestTypeName));
             }
         }
@@ -158,7 +156,7 @@ internal static class MediatorDispatcher
         where TRequest : IStreamRequest<TResponse>
     {
         var handler = provider.GetService<IStreamRequestHandler<TRequest, TResponse>>()
-            ?? throw new InvalidOperationException($"No stream handler registered for {typeof(TRequest).Name}");
+            ?? throw NoHandler("stream handler", typeof(TRequest));
 
         var typedRequest = (TRequest)request;
 
@@ -220,20 +218,20 @@ internal static class MediatorDispatcher
     {
         var requestTypeName = typeof(TRequest).Name;
         var responseTypeName = typeof(TResponse).Name;
-        var activity = WarpTelemetry.StartMediatorActivity(
+        var activity = WarpMediatorTelemetry.StartActivity(
             requestTypeName,
             responseTypeName,
-            WarpTelemetryAttributes.MediatorKindStream);
+            WarpMediatorTelemetry.KindStream);
 
         // Same hot-path guard as ExecuteTypedPipeline — skip Stopwatch + KVP allocs when no
         // MeterListener is attached. Mediator streams are HTTP-frequency in Warp.Http.
-        var metricsEnabled = WarpTelemetry.MediatorDuration.Enabled || WarpTelemetry.MediatorInFlight.Enabled;
+        var metricsEnabled = WarpMediatorTelemetry.Duration.Enabled || WarpMediatorTelemetry.InFlight.Enabled;
         Stopwatch? stopwatch = null;
         if (metricsEnabled)
         {
-            WarpTelemetry.MediatorInFlight.Add(
+            WarpMediatorTelemetry.InFlight.Add(
                 1,
-                new KeyValuePair<string, object?>("kind", WarpTelemetryAttributes.MediatorKindStream),
+                new KeyValuePair<string, object?>("kind", WarpMediatorTelemetry.KindStream),
                 new KeyValuePair<string, object?>("request_type", requestTypeName));
             stopwatch = Stopwatch.StartNew();
         }
@@ -258,8 +256,7 @@ internal static class MediatorDispatcher
             catch (Exception ex)
             {
                 status = "failed";
-                activity?.SetStatus(ActivityStatusCode.Error, WarpTelemetry.TruncateMessage(ex.Message, 256));
-                activity?.SetTag(WarpTelemetryAttributes.ErrorType, ex.GetType().FullName);
+                WarpMediatorTelemetry.Fail(activity, ex);
 
                 throw;
             }
@@ -280,8 +277,7 @@ internal static class MediatorDispatcher
                 catch (Exception ex)
                 {
                     status = "failed";
-                    activity?.SetStatus(ActivityStatusCode.Error, WarpTelemetry.TruncateMessage(ex.Message, 256));
-                    activity?.SetTag(WarpTelemetryAttributes.ErrorType, ex.GetType().FullName);
+                    WarpMediatorTelemetry.Fail(activity, ex);
 
                     throw;
                 }
@@ -309,14 +305,14 @@ internal static class MediatorDispatcher
             if (metricsEnabled)
             {
                 stopwatch!.Stop();
-                WarpTelemetry.MediatorDuration.Record(
+                WarpMediatorTelemetry.Duration.Record(
                     stopwatch.Elapsed.TotalMilliseconds,
-                    new KeyValuePair<string, object?>("kind", WarpTelemetryAttributes.MediatorKindStream),
+                    new KeyValuePair<string, object?>("kind", WarpMediatorTelemetry.KindStream),
                     new KeyValuePair<string, object?>("request_type", requestTypeName),
                     new KeyValuePair<string, object?>("status", status));
-                WarpTelemetry.MediatorInFlight.Add(
+                WarpMediatorTelemetry.InFlight.Add(
                     -1,
-                    new KeyValuePair<string, object?>("kind", WarpTelemetryAttributes.MediatorKindStream),
+                    new KeyValuePair<string, object?>("kind", WarpMediatorTelemetry.KindStream),
                     new KeyValuePair<string, object?>("request_type", requestTypeName));
             }
 
@@ -328,4 +324,9 @@ internal static class MediatorDispatcher
             }
         }
     }
+
+    private static InvalidOperationException NoHandler(string kind, Type requestType) =>
+        new($"No {kind} registered for {requestType.Name}. If it has one in another assembly, that assembly had probably "
+            + "not been used yet when AddWarp or AddWarpMediator ran: pass it, AddWarpMediator(null, "
+            + "typeof(SomeTypeInThatAssembly).Assembly), before AddWarp, or call something from it before registration.");
 }

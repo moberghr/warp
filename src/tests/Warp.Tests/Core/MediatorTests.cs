@@ -1,6 +1,7 @@
 using Microsoft.Extensions.DependencyInjection;
 using Shouldly;
 using Warp.Core.Handlers;
+using Warp.Tests.Helpers;
 using Warp.Tests.TestData.Handlers;
 
 namespace Warp.Tests.Core;
@@ -13,7 +14,7 @@ public class MediatorTests
     {
         var services = new ServiceCollection();
         services.AddTransient<IRequestHandler<GetGreetingRequest, string>, GetGreetingHandler>();
-        services.AddScoped<IMediator>(x => new Mediator(x));
+        services.AddBareMediator();
         var provider = services.BuildServiceProvider();
 
         var mediator = provider.GetRequiredService<IMediator>();
@@ -26,7 +27,7 @@ public class MediatorTests
     public async Task Send_WithNoHandler_ThrowsInvalidOperationException()
     {
         var services = new ServiceCollection();
-        services.AddScoped<IMediator>(x => new Mediator(x));
+        services.AddBareMediator();
         var provider = services.BuildServiceProvider();
 
         var mediator = provider.GetRequiredService<IMediator>();
@@ -44,7 +45,7 @@ public class MediatorTests
         services.AddTransient<IRequestHandler<GetGreetingRequest, string>, GetGreetingHandler>();
         services.AddTransient<IPipelineBehavior<GetGreetingRequest, string>>(
             _ => new TrackingBehavior<GetGreetingRequest, string>(log));
-        services.AddScoped<IMediator>(x => new Mediator(x));
+        services.AddBareMediator();
         var provider = services.BuildServiceProvider();
 
         var mediator = provider.GetRequiredService<IMediator>();
@@ -59,7 +60,7 @@ public class MediatorTests
     {
         var services = new ServiceCollection();
         services.AddTransient<IStreamRequestHandler<GetNumbersStreamRequest, int>, GetNumbersStreamHandler>();
-        services.AddScoped<IMediator>(x => new Mediator(x));
+        services.AddBareMediator();
         var provider = services.BuildServiceProvider();
 
         var mediator = provider.GetRequiredService<IMediator>();
@@ -76,7 +77,7 @@ public class MediatorTests
     public void CreateStream_WithNoHandler_ThrowsInvalidOperationException()
     {
         var services = new ServiceCollection();
-        services.AddScoped<IMediator>(x => new Mediator(x));
+        services.AddBareMediator();
         var provider = services.BuildServiceProvider();
 
         var mediator = provider.GetRequiredService<IMediator>();
@@ -94,7 +95,7 @@ public class MediatorTests
         services.AddTransient<IStreamRequestHandler<GetNumbersStreamRequest, int>, GetNumbersStreamHandler>();
         services.AddTransient<IStreamPipelineBehavior<GetNumbersStreamRequest, int>>(
             _ => new StreamTrackingBehavior<GetNumbersStreamRequest, int>(log));
-        services.AddScoped<IMediator>(x => new Mediator(x));
+        services.AddBareMediator();
         var provider = services.BuildServiceProvider();
 
         var mediator = provider.GetRequiredService<IMediator>();
@@ -113,7 +114,7 @@ public class MediatorTests
     {
         var services = new ServiceCollection();
         services.AddTransient<IStreamRequestHandler<GetNumbersStreamRequest, int>, GetNumbersStreamHandler>();
-        services.AddScoped<IMediator>(x => new Mediator(x));
+        services.AddBareMediator();
         var provider = services.BuildServiceProvider();
 
         var mediator = provider.GetRequiredService<IMediator>();
@@ -140,7 +141,7 @@ public class MediatorTests
     {
         var services = new ServiceCollection();
         services.AddTransient<IStreamRequestHandler<GetNumbersStreamRequest, int>, GetNumbersStreamHandler>();
-        services.AddScoped<IMediator>(x => new Mediator(x));
+        services.AddBareMediator();
         var provider = services.BuildServiceProvider();
 
         var mediator = provider.GetRequiredService<IMediator>();
@@ -164,7 +165,7 @@ public class MediatorTests
             _ => new StreamTrackingBehavior<GetNumbersStreamRequest, int>(log, "outer"));
         services.AddTransient<IStreamPipelineBehavior<GetNumbersStreamRequest, int>>(
             _ => new StreamTrackingBehavior<GetNumbersStreamRequest, int>(log, "inner"));
-        services.AddScoped<IMediator>(x => new Mediator(x));
+        services.AddBareMediator();
         var provider = services.BuildServiceProvider();
 
         var mediator = provider.GetRequiredService<IMediator>();
@@ -183,7 +184,7 @@ public class MediatorTests
     {
         var services = new ServiceCollection();
         services.AddTransient<IStreamRequestHandler<GetNumbersStreamRequest, int>, FailingStreamHandler>();
-        services.AddScoped<IMediator>(x => new Mediator(x));
+        services.AddBareMediator();
         var provider = services.BuildServiceProvider();
 
         var mediator = provider.GetRequiredService<IMediator>();
@@ -209,7 +210,7 @@ public class MediatorTests
         services.AddTransient<IStreamRequestHandler<GetNumbersStreamRequest, int>, GetNumbersStreamHandler>();
         services.AddTransient<IPipelineBehavior<GetNumbersStreamRequest, IAsyncEnumerable<int>>>(
             _ => new TrackingBehavior<GetNumbersStreamRequest, IAsyncEnumerable<int>>(log));
-        services.AddScoped<IMediator>(x => new Mediator(x));
+        services.AddBareMediator();
         var provider = services.BuildServiceProvider();
 
         var mediator = provider.GetRequiredService<IMediator>();

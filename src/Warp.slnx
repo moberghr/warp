@@ -20,6 +20,7 @@
     <Project Path="core/Warp.Core/Warp.Core.csproj" />
     <Project Path="core/Warp.Http/Warp.Http.csproj" />
     <Project Path="core/Warp.Http.SourceGenerator/Warp.Http.SourceGenerator.csproj" />
+    <Project Path="core/Warp.Mediator/Warp.Mediator.csproj" />
     <Project Path="core/Warp.SourceGenerator/Warp.SourceGenerator.csproj" />
     <Project Path="core/Warp.Dashboard/Warp.Dashboard.csproj" />
     <Project Path="core/Warp.Worker/Warp.Worker.csproj" />
@@ -31,6 +32,8 @@
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/Warp.Adapters.Refit.Refit11Tests/Warp.Adapters.Refit.Refit11Tests.csproj" />
+    <Project Path="tests/Warp.Mediator.Tests.Library/Warp.Mediator.Tests.Library.csproj" />
+    <Project Path="tests/Warp.Mediator.Tests/Warp.Mediator.Tests.csproj" />
     <Project Path="tests/Warp.Tests/Warp.Tests.csproj" />
     <Project Path="tests/Warp.Tests.Contracts/Warp.Tests.Contracts.csproj" />
     <Project Path="tests/Warp.Tests.Mutation/Warp.Tests.Mutation.csproj" />

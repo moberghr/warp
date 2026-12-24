@@ -9,6 +9,7 @@
     "Register with AddWarpServer<TContext> in a process that runs jobs and AddWarp<TContext> in one that only publishes. AddWarpWorker was removed.",
     "Call opt.UsePostgreSql() or opt.UseSqlServer(); a provider package is required.",
     "Publish through IPublisher, then call SaveChangesAsync on the same DbContext so the job commits with the data.",
+    "For in-process requests and streams without jobs or a database, use Moberg.Warp.Mediator alone and call AddWarpMediator(); Moberg.Warp.Core includes it.",
     "Do not register handlers by hand; a source generator finds IJobHandler<T>, IMessageHandler<T>, IRequestHandler<T, TResponse> and IStreamRequestHandler<T, TResponse>.",
     "Register AddRetry() before AddTimeout(), and AddConcurrency() before AddRateLimit().",
     "Enums in Warp start at 1; do not rely on default(T)."

@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using Warp.Core.Handlers;
 using Warp.Http;
 
 namespace Warp.Tests.Http;
@@ -51,10 +52,8 @@ public sealed class WarpHttpTestApp : IAsyncDisposable
         builder.Services.AddSingleton<ConcurrencyIsolationTests.AsyncLocalLeakRecorder>();
         builder.Services.AddSingleton<ConcurrencyIsolationTests.BehaviorInvocationSink>();
 
-        // Register the source-gen mediator for this test assembly so IMediator and the
-        // closed IRequestHandler<,> services resolve. The Warp.SourceGenerator emits
-        // AddWarpMediator() into Warp.Core.Handlers.Generated of the consuming assembly.
-        Warp.Core.Handlers.Generated.WarpMediatorServiceExtensions.AddWarpMediator(builder.Services);
+        // IMediator and this test assembly's request handlers.
+        builder.Services.AddWarpMediator();
 
         configureServices?.Invoke(builder.Services);
 

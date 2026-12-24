@@ -116,6 +116,7 @@
 
 	<ItemGroup>
 		<ProjectReference Include="..\Warp.Tests.Contracts\Warp.Tests.Contracts.csproj" />
+		<ProjectReference Include="..\Warp.Mediator.Tests.Library\Warp.Mediator.Tests.Library.csproj" />
 		<ProjectReference Include="..\..\core\Warp.Core\Warp.Core.csproj" />
 		<ProjectReference Include="..\..\core\Warp.Adapters.Http\Warp.Adapters.Http.csproj" />
 		<ProjectReference Include="..\..\core\Warp.Adapters.Refit\Warp.Adapters.Refit.csproj" />

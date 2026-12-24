@@ -4,7 +4,7 @@
 
 > **Using Warp in another project, not changing this one?** Read <https://moberghr.github.io/warp/llms.txt> (index) or <https://moberghr.github.io/warp/llms-full.txt> (full reference) instead. This file is for work inside this repository.
 
-Distributed job processing and message queue library for .NET 10 and .NET 11. Provider-agnostic core + Postgres / SQL Server providers, and a single-host SQLite provider. Ships as `Warp.Core` (includes durable outbound webhook delivery — `Warp.Core.Webhooks`, always-on, no opt-in), `Warp.Worker`, `Warp.Dashboard`, `Warp.Http` (inbound HTTP endpoints), `Warp.Adapters.Http` + `Warp.Adapters.Refit` (outbound service-call observability), `Warp.Bridge.Aws` (SQS / SNS message broker bridge), `Warp.Provider.PostgreSql`, `Warp.Provider.SqlServer`, `Warp.Provider.Sqlite` (single host).
+Distributed job processing and message queue library for .NET 10 and .NET 11. Provider-agnostic core + Postgres / SQL Server providers, and a single-host SQLite provider. Ships as `Warp.Mediator` (the in-memory mediator alone, no EF Core; Core depends on it), `Warp.Core` (includes durable outbound webhook delivery — `Warp.Core.Webhooks`, always-on, no opt-in), `Warp.Worker`, `Warp.Dashboard`, `Warp.Http` (inbound HTTP endpoints), `Warp.Adapters.Http` + `Warp.Adapters.Refit` (outbound service-call observability), `Warp.Bridge.Aws` (SQS / SNS message broker bridge), `Warp.Provider.PostgreSql`, `Warp.Provider.SqlServer`, `Warp.Provider.Sqlite` (single host).
 
 ## Critical rules (always apply)
 
