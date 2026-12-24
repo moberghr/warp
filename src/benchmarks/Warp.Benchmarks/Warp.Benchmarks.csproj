@@ -17,8 +17,8 @@
 
   <ItemGroup>
     <PackageReference Include="BenchmarkDotNet" Version="0.14.0" />
-    <!-- The versions src/core/Warp.Mediator/README.md compares with; change both together. MediatR stays on 12.5.0,
-         the last one under Apache-2.0. -->
+    <!-- The versions whose features src/core/Warp.Mediator/README.md compares; it has no measured numbers. Change both
+         together. MediatR stays on 12.5.0, the last one under Apache-2.0. -->
     <PackageReference Include="MediatR" Version="12.5.0" />
     <PackageReference Include="Mediator.Abstractions" Version="3.0.2" />
     <PackageReference Include="Mediator.SourceGenerator" Version="3.0.2" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
