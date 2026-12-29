@@ -3,6 +3,7 @@ import {
   DEFAULT_JOB_LIST_PARAMS,
   expectedJobListTotal,
   parseJobListParams,
+  queueJobsLink,
   parseMetricsDimension,
   writeJobListParams,
   writeMetricsDimension,
@@ -14,9 +15,10 @@ const write = (list: JobListParams) => writeJobListParams(new URLSearchParams(),
 
 describe('jobs list URL parameters', () => {
   it.each<[JobListParams, string]>([
-    [{ page: 3, type: null }, 'page=3'],
-    [{ page: 0, type: 'Acme.SendInvoice' }, 'type=Acme.SendInvoice'],
-    [{ page: 2, type: 'Acme.Orders+Ship, Acme' }, 'type=Acme.Orders%2BShip%2C+Acme&page=2'],
+    [{ page: 3, type: null, queues: [] }, 'page=3'],
+    [{ page: 0, type: 'Acme.SendInvoice', queues: [] }, 'type=Acme.SendInvoice'],
+    [{ page: 2, type: 'Acme.Orders+Ship, Acme', queues: [] }, 'type=Acme.Orders%2BShip%2C+Acme&page=2'],
+    [{ page: 0, type: null, queues: ['io', 'reports'] }, 'queue=io&queue=reports'],
   ])('round-trips %j', (list, query) => {
     expect(write(list).toString()).toBe(query);
     expect(parseJobListParams(write(list))).toEqual(list);
@@ -25,16 +27,20 @@ describe('jobs list URL parameters', () => {
   it('leaves the defaults out of the URL and lists every key it writes', () => {
     expect(write(DEFAULT_JOB_LIST_PARAMS).toString()).toBe('');
     expect(parseJobListParams(new URLSearchParams())).toEqual(DEFAULT_JOB_LIST_PARAMS);
-    expect(new Set(write({ page: 1, type: 'T' }).keys())).toEqual(new Set(['page', 'type']));
+    expect(new Set(write({ page: 1, type: 'T', queues: ['q'] }).keys())).toEqual(new Set(['page', 'type', 'queue']));
   });
 
   it('keeps other parameters', () => {
-    expect(writeJobListParams(new URLSearchParams('x=1&page=9'), { page: 0, type: 'T' }).toString()).toBe('x=1&type=T');
+    expect(writeJobListParams(new URLSearchParams('x=1&page=9'), { page: 0, type: 'T', queues: [] }).toString()).toBe('x=1&type=T');
   });
 
-  it.each(['page=abc', 'page=-2', 'page=1.5', 'page=', 'type=', 'type=%20%20'])('ignores the invalid %s and reads the default', (query) => {
+  it.each(['page=abc', 'page=-2', 'page=1.5', 'page=', 'type=', 'type=%20%20', 'queue=', 'queue=%20'])('ignores the invalid %s and reads the default', (query) => {
     expect(parseJobListParams(new URLSearchParams(query))).toEqual(DEFAULT_JOB_LIST_PARAMS);
   });
+});
+
+it('reads a repeated queue once', () => {
+  expect(parseJobListParams(new URLSearchParams('queue=io&queue=io&queue=b')).queues).toEqual(['io', 'b']);
 });
 
 describe('jobs-by-type metrics dimension', () => {
@@ -92,5 +98,17 @@ describe('expected job list total', () => {
 
   it('ignores a type on any other state, as the list does', () => {
     expect(expectedJobListTotal('completed', 'Acme.A', counts, types)).toBe(4);
+  });
+});
+
+describe('worker group jobs link', () => {
+  it.each<[string, string | null]>([
+    ['default', null],
+    ['', null],
+    ['default, high-priority', '/jobs/enqueued?queue=default&queue=high-priority'],
+    ['reports', '/jobs/enqueued?queue=reports'],
+    ['a&b', '/jobs/enqueued?queue=a%26b'],
+  ])('%j links to %j', (queues, link) => {
+    expect(queueJobsLink(queues)).toBe(link);
   });
 });

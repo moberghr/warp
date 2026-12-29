@@ -11,17 +11,21 @@ namespace Warp.Core.Services;
 
 public interface IJobQueryService
 {
-    Task<PagedList<JobModel>> GetJobsList(BaseListRequest request, State state, string? application = null);
+    /// <summary>
+    /// Jobs in <paramref name="state"/>. <paramref name="queues"/> narrows Enqueued, Awaiting and Failed to those
+    /// queues (null or empty: every queue); it is ignored for the other states, whose listing index has no queue.
+    /// </summary>
+    Task<PagedList<JobModel>> GetJobsList(BaseListRequest request, State state, string? application = null, IReadOnlyList<string>? queues = null);
 
-    Task<PagedList<JobModel>> GetScheduledJobs(BaseListRequest request);
+    Task<PagedList<JobModel>> GetScheduledJobs(BaseListRequest request, IReadOnlyList<string>? queues = null);
 
     Task<PagedList<JobModel>> GetRetryingJobs(BaseListRequest request);
 
     Task<int> CountRetryingJobs();
 
-    Task<PagedList<JobModel>> GetJobStatesInProcess(BaseListRequest request);
+    Task<PagedList<JobModel>> GetJobStatesInProcess(BaseListRequest request, IReadOnlyList<string>? queues = null);
 
-    Task<PagedList<JobModel>> GetAwaitingJobs(BaseListRequest request);
+    Task<PagedList<JobModel>> GetAwaitingJobs(BaseListRequest request, IReadOnlyList<string>? queues = null);
 
     Task<PagedList<JobModel>> GetSiblingJobs(Guid jobId, BaseListRequest request);
 
@@ -56,7 +60,13 @@ public interface IJobQueryService
 
     Task<List<TypeCountModel>> GetFailedJobTypeCounts();
 
-    Task<PagedList<JobModel>> GetFailedJobsByType(BaseListRequest request, string type);
+    Task<PagedList<JobModel>> GetFailedJobsByType(BaseListRequest request, string type, IReadOnlyList<string>? queues = null);
+
+    /// <summary>
+    /// How many jobs each queue holds in <paramref name="state"/>, by queue name. Only for the states whose lists offer
+    /// the queue filter (Enqueued, Scheduled, Processing, Awaiting, Failed); empty for any other.
+    /// </summary>
+    Task<List<QueueCountModel>> GetQueueCounts(State state);
 
     /// <summary>
     /// Jobs of one type in every state, or in <paramref name="state"/>. <paramref name="type"/> is the stored
@@ -107,9 +117,14 @@ internal sealed class JobQueryService<TContext> : IJobQueryService
         _finishedOrderLimit = finishedOrderLimit;
     }
 
-    public async Task<PagedList<JobModel>> GetJobsList(BaseListRequest request, State state, string? application = null)
+    public async Task<PagedList<JobModel>> GetJobsList(BaseListRequest request, State state, string? application = null, IReadOnlyList<string>? queues = null)
     {
         var jobs = JobsInState(state, application);
+
+        if (IsQueueFilterState(state))
+        {
+            jobs = InQueues(jobs, queues);
+        }
 
         if (IsTerminalState(state))
         {
@@ -120,9 +135,9 @@ internal sealed class JobQueryService<TContext> : IJobQueryService
             .ToPagedListAsync(request);
     }
 
-    public async Task<PagedList<JobModel>> GetScheduledJobs(BaseListRequest request)
+    public async Task<PagedList<JobModel>> GetScheduledJobs(BaseListRequest request, IReadOnlyList<string>? queues = null)
     {
-        var jobs = await GetScheduledJobsQuery()
+        var jobs = await GetScheduledJobsQuery(queues)
             .ToPagedListAsync(request);
 
         return jobs;
@@ -166,9 +181,9 @@ internal sealed class JobQueryService<TContext> : IJobQueryService
             .CountAsync();
     }
 
-    public async Task<PagedList<JobModel>> GetJobStatesInProcess(BaseListRequest request)
+    public async Task<PagedList<JobModel>> GetJobStatesInProcess(BaseListRequest request, IReadOnlyList<string>? queues = null)
     {
-        var processing = Jobs().Where(x => x.CurrentState == State.Processing);
+        var processing = InQueues(Jobs().Where(x => x.CurrentState == State.Processing), queues);
 
         var jobs = await OrderByCreateTimeDescending(processing)
             .Select(x => new JobModel
@@ -181,14 +196,15 @@ internal sealed class JobQueryService<TContext> : IJobQueryService
                 Message = x.Message,
                 ScheduleTime = x.ScheduleTime,
                 Type = x.Type,
+                Queue = x.Queue,
             })
             .ToPagedListAsync(request);
         return jobs;
     }
 
-    public async Task<PagedList<JobModel>> GetAwaitingJobs(BaseListRequest request)
+    public async Task<PagedList<JobModel>> GetAwaitingJobs(BaseListRequest request, IReadOnlyList<string>? queues = null)
     {
-        return await SelectListModel(OrderByCreateTimeDescending(JobsInState(State.Awaiting, application: null)))
+        return await SelectListModel(OrderByCreateTimeDescending(InQueues(JobsInState(State.Awaiting, application: null), queues)))
             .ToPagedListAsync(request);
     }
 
@@ -549,13 +565,34 @@ internal sealed class JobQueryService<TContext> : IJobQueryService
             .ToListAsync();
     }
 
-    public async Task<PagedList<JobModel>> GetFailedJobsByType(BaseListRequest request, string type)
+    public async Task<PagedList<JobModel>> GetFailedJobsByType(BaseListRequest request, string type, IReadOnlyList<string>? queues = null)
     {
         var failed = Jobs()
             .Where(x => x.CurrentState == State.Failed)
             .Where(x => x.Type == type);
 
-        return await ToFinishedPageAsync(failed, request);
+        return await ToFinishedPageAsync(InQueues(failed, queues), request);
+    }
+
+    public async Task<List<QueueCountModel>> GetQueueCounts(State state)
+    {
+        if (!IsQueueFilterState(state))
+        {
+            return [];
+        }
+
+        var counts = await JobsInState(state, application: null)
+            .GroupBy(x => x.Queue)
+            .Select(x =>
+                new QueueCountModel
+                {
+                    Queue = x.Key,
+                    Count = x.Count(),
+                })
+            .ToListAsync();
+
+        // Ordered here, not in SQL: the database's collation would sort differently per provider.
+        return [.. counts.OrderBy(x => x.Queue, StringComparer.Ordinal)];
     }
 
     // #1: all jobs of a given type across states (newest-first by create time), with an optional state
@@ -829,9 +866,9 @@ internal sealed class JobQueryService<TContext> : IJobQueryService
         };
     }
 
-    private IQueryable<JobModel> GetScheduledJobsQuery()
+    private IQueryable<JobModel> GetScheduledJobsQuery(IReadOnlyList<string>? queues)
     {
-        var jobs = Jobs().Where(x => x.CurrentState == State.Scheduled);
+        var jobs = InQueues(Jobs().Where(x => x.CurrentState == State.Scheduled), queues);
 
         return OrderByCreateTimeDescending(jobs)
             .Select(x =>
@@ -845,6 +882,7 @@ internal sealed class JobQueryService<TContext> : IJobQueryService
                     Message = x.Message,
                     ScheduleTime = x.ScheduleTime,
                     Type = x.Type,
+                    Queue = x.Queue,
                 });
     }
 
@@ -1083,6 +1121,23 @@ internal sealed class JobQueryService<TContext> : IJobQueryService
         return jobs;
     }
 
+    // The states whose lists offer the queue filter: the others are read through the listing index, which has no queue,
+    // so a queue predicate there would read every row in the state.
+    private static bool IsQueueFilterState(State state)
+        => state is State.Enqueued or State.Scheduled or State.Processing or State.Awaiting or State.Failed;
+
+    private static IQueryable<Job> InQueues(IQueryable<Job> jobs, IReadOnlyList<string>? queues)
+    {
+        if (queues is null || queues.Count == 0)
+        {
+            return jobs;
+        }
+
+        var names = queues.ToArray();
+
+        return jobs.Where(x => EF.Parameter(names).Contains(x.Queue));
+    }
+
     private static IQueryable<JobModel> SelectListModel(IQueryable<Job> jobs)
     {
         return jobs
@@ -1097,6 +1152,7 @@ internal sealed class JobQueryService<TContext> : IJobQueryService
                     Message = x.Message,
                     ScheduleTime = x.ScheduleTime,
                     Type = x.Type,
+                    Queue = x.Queue,
                 });
     }
 

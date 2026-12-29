@@ -20,10 +20,12 @@ import {
   DELETED_CAN_BE_REQUEUED_ONE,
   PROCESSING_TOTAL_HINT,
   PROCESSING_TOTAL_HINT_LABEL,
+  QUEUE_FILTER_STATES,
   expectedJobListTotal,
 } from './jobsModel';
 import {
   useJobList,
+  useJobQueueCounts,
   useFailedJobTypes,
   useRequeueJob,
   useDeleteJob,
@@ -33,7 +35,7 @@ import {
   useDeleteFailedJobsByType,
 } from '@/api/hooks/useJobs';
 import { State } from '@/types';
-import type { JobModel } from '@/types';
+import type { JobModel, QueueCountModel } from '@/types';
 import { Info } from 'lucide-react';
 import { Hint } from '@/components/ui/tooltip';
 import { isTabHidden, onTabVisible } from '@/lib/visibility';
@@ -52,7 +54,7 @@ export default function JobListPage() {
   const activeState = state ?? 'enqueued';
   const isFailed = activeState === 'failed';
 
-  const { page, setPage, type: selectedType, setType: setSelectedType } = useListParams();
+  const { page, setPage, type: selectedType, setType: setSelectedType, queues, setQueues } = useListParams();
   const [pageSize, setPageSize] = usePersistedPageSize();
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
 
@@ -61,8 +63,13 @@ export default function JobListPage() {
     setSelectedIds(new Set());
   }, [state]);
 
-  const active = useJobList(activeState, selectedType, page, pageSize);
+  const takesQueueFilter = QUEUE_FILTER_STATES.includes(activeState);
+  const activeQueues = takesQueueFilter ? queues : [];
+  const active = useJobList(activeState, selectedType, page, pageSize, activeQueues);
   const typeCounts = useFailedJobTypes(isFailed);
+  const queueCounts = useJobQueueCounts(activeState);
+  // One queue in use: nothing to choose between, so neither the filter nor the column is shown.
+  const showsQueues = takesQueueFilter && ((queueCounts.data?.length ?? 0) > 1 || activeQueues.length > 0);
 
   const requeue = useRequeueJob();
   const remove = useDeleteJob();
@@ -110,9 +117,9 @@ export default function JobListPage() {
   // selection made earlier stays, as it always has across a page change; it is a set of job ids, not of rows.
   const isReplacingPage = active.isPlaceholderData;
   // The shared live count of this state (stores/jobCounts), which this list's own answers write too. A list filtered
-  // by type has a total of its own and neither writes nor reads it. Only this state's NUMBER is subscribed to, so a
+  // by type or queue has a total of its own and neither writes nor reads it. Only this state's NUMBER is subscribed to, so a
   // status update that moves another state's count, or restamps this one unchanged, does not re-render the page.
-  const countState = selectedType === null || !isFailed ? activeState : null;
+  const countState = (selectedType === null || !isFailed) && activeQueues.length === 0 ? activeState : null;
   const sharedCount = useJobCountsStore((x) => (countState && isLiveCountState(countState) ? x.counts[countState]?.count : undefined));
   const totalCount = data && sharedCount !== undefined ? sharedCount : data?.totalCount;
   const pageCount = data && sharedCount !== undefined ? Math.ceil(sharedCount / pageSize) : (data?.pageCount ?? 0);
@@ -250,6 +257,15 @@ export default function JobListPage() {
           ),
         },
       },
+      ...(showsQueues
+        ? [
+            {
+              accessorKey: 'queue',
+              header: 'Queue',
+              cell: ({ row }) => <span className="font-mono text-xs">{row.original.queue}</span>,
+            } as ColumnDef<JobModel>,
+          ]
+        : []),
       {
         accessorKey: 'currentState',
         header: 'State',
@@ -334,7 +350,7 @@ export default function JobListPage() {
         meta: { headerClassName: 'text-right', cellClassName: 'text-right' },
       },
     ],
-    [data, selectedIds, activeState, isReplacingPage, showsHandler],
+    [data, selectedIds, activeState, isReplacingPage, showsHandler, showsQueues],
   );
 
   if (active.isError) return <ErrorState message="Unable to load jobs" />;
@@ -369,6 +385,42 @@ export default function JobListPage() {
           )}
         </span>
       </div>
+
+      {/* Queue filter: several queues can be picked; jobs belong to a queue whichever worker group drains it. */}
+      {showsQueues && (
+        <div className="flex flex-wrap items-center gap-2 mb-3">
+          <span className="text-sm text-muted-foreground">Queue</span>
+          <Button
+            variant={activeQueues.length === 0 ? 'default' : 'outline'}
+            size="sm"
+            onClick={() => {
+              setQueues([]);
+              setSelectedIds(new Set());
+            }}
+          >
+            All queues
+          </Button>
+          {queueOptions(queueCounts.data ?? [], activeQueues).map((qc) => {
+            const selected = activeQueues.includes(qc.queue);
+
+            return (
+              <Button
+                key={qc.queue}
+                variant={selected ? 'default' : 'outline'}
+                size="sm"
+                aria-pressed={selected}
+                className="font-mono"
+                onClick={() => {
+                  setQueues(selected ? activeQueues.filter((x) => x !== qc.queue) : [...activeQueues, qc.queue]);
+                  setSelectedIds(new Set());
+                }}
+              >
+                {qc.queue} ({qc.count})
+              </Button>
+            );
+          })}
+        </div>
+      )}
 
       {/* Failed type filter bar */}
       {isFailed && (typeCounts.data?.length ?? 0) > 0 && (
@@ -408,7 +460,8 @@ export default function JobListPage() {
             size="sm"
             onClick={() => setPending({ kind: 'requeue-by-type', type: selectedType })}
           >
-            Requeue All
+            {/* By type acts on every queue, whatever the queue filter shows. */}
+            {activeQueues.length > 0 ? 'Requeue All (every queue)' : 'Requeue All'}
           </Button>
           <Button
             variant="outline"
@@ -416,7 +469,7 @@ export default function JobListPage() {
             className="text-destructive"
             onClick={() => setPending({ kind: 'delete-by-type', type: selectedType })}
           >
-            Delete All
+            {activeQueues.length > 0 ? 'Delete All (every queue)' : 'Delete All'}
           </Button>
         </div>
       )}
@@ -520,4 +573,12 @@ function pendingConfirmLabel(p: PendingAction): string {
 // Deleting a job moves it to Deleted, so on the Deleted list it would change nothing (#474).
 function offersDelete(listState: string): boolean {
   return listState !== 'deleted';
+}
+
+// The queues to offer: the state's counts, plus a selected queue that holds no job now (it stays visible, at 0, so the
+// filter can be taken off).
+function queueOptions(counts: QueueCountModel[], selected: readonly string[]): QueueCountModel[] {
+  const missing = selected.filter((x) => !counts.some((y) => y.queue === x)).map((queue) => ({ queue, count: 0 }));
+
+  return [...counts, ...missing];
 }

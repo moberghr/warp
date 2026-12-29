@@ -103,6 +103,8 @@ export interface JobModel {
   currentState: State;
   cancellationMode: CancellationMode;
   handlerType: string | null;
+  /** The job's queue; set by the lists that take the queue filter. */
+  queue?: string | null;
   /** Attempts already spent. Null/absent means the listing didn't compute it, not "never retried". */
   retryCount?: number | null;
 }
@@ -401,6 +403,11 @@ export interface WorkerJobLogModel {
 
 export interface TypeCountModel {
   type: string;
+  count: number;
+}
+
+export interface QueueCountModel {
+  queue: string;
   count: number;
 }
 

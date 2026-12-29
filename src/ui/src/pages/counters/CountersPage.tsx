@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef, useMemo } from 'react';
-import { Navigate, useNavigate, useParams } from 'react-router-dom';
+import { Link, Navigate, useNavigate, useParams } from 'react-router-dom';
 import { Chart, LineController, LineElement, PointElement, LinearScale, CategoryScale, Filler, Tooltip as ChartTooltip, Legend } from 'chart.js';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { LoadingState, ErrorState } from '@/components/PageState';
@@ -297,7 +297,15 @@ function FamilyBody({
             </thead>
             <tbody>
               {visible.map((row) => (
-                <MetricTableRow key={row.id} row={row} columns={table.columns} hasApplication={table.hasApplication} hasAvg={table.hasAvg} hasPercentile={table.hasPercentile} />
+                <MetricTableRow
+                  key={row.id}
+                  row={row}
+                  columns={table.columns}
+                  hasApplication={table.hasApplication}
+                  hasAvg={table.hasAvg}
+                  hasPercentile={table.hasPercentile}
+                  jobsLink={family.id === 'queues' ? `/jobs/enqueued?queue=${encodeURIComponent(row.subject)}` : undefined}
+                />
               ))}
             </tbody>
           </table>
@@ -313,18 +321,29 @@ function MetricTableRow({
   hasApplication,
   hasAvg,
   hasPercentile,
+  jobsLink,
 }: {
   row: MetricRow;
   columns: string[];
   hasApplication: boolean;
   hasAvg: boolean;
   hasPercentile: boolean;
+  /** Where the row's subject links to: a queue row opens that queue's enqueued jobs. */
+  jobsLink?: string;
 }) {
   return (
     <tr className="border-b last:border-b-0 hover:bg-muted/30">
       <Hint text={row.subject}>
         <td className="px-4 py-2">
-          <div className="font-mono font-medium">{row.label}</div>
+          <div className="font-mono font-medium">
+            {jobsLink ? (
+              <Link to={jobsLink} className="text-primary hover:underline">
+                {row.label}
+              </Link>
+            ) : (
+              row.label
+            )}
+          </div>
           {row.sub && <div className="font-mono text-xs text-muted-foreground">{row.sub}</div>}
         </td>
       </Hint>

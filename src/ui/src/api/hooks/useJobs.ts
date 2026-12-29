@@ -7,12 +7,13 @@ import { errorMessage } from '@/lib/apiError';
 import { PAGED_LIST_GC_TIME, samePagedList } from '@/lib/pagedList';
 import { nextCountVersion } from '@/lib/countVersion';
 import { isLiveCountState, useJobCountsStore } from '@/stores/jobCounts';
+import { QUEUE_FILTER_STATES } from '@/pages/jobs/jobsModel';
 import type { BulkResult, JobModel, PagedList } from '@/types';
 
 /** A job list page, with its request's version (lib/countVersion; the page compares it with the shared count's). */
 export type JobListPage = PagedList<JobModel> & { version: number };
 
-type StateFetcher = (page: number, pageSize: number, signal?: AbortSignal) => Promise<PagedList<JobModel>>;
+type StateFetcher = (page: number, pageSize: number, signal?: AbortSignal, queues?: readonly string[]) => Promise<PagedList<JobModel>>;
 
 const stateEndpoints: Record<string, StateFetcher> = {
   enqueued: api.getEnqueuedJobs,
@@ -39,11 +40,14 @@ const stateEndpoints: Record<string, StateFetcher> = {
  * The query function passes its `signal` on, which is what lets React Query cancel the fetch of a page the table
  * left: a query still fetching is never collected.
  */
-export function useJobList(state: string, type: string | null, page: number, pageSize: number) {
+export function useJobList(state: string, type: string | null, page: number, pageSize: number, queues: readonly string[] = []) {
   const failedType = state === 'failed' ? type : null;
-  const queryKey = failedType === null
-    ? queryKeys.jobs(state, page, pageSize)
-    : queryKeys.failedJobsByType(failedType, page, pageSize);
+  const inQueues = QUEUE_FILTER_STATES.includes(state) ? queues : [];
+  const queryKey = failedType !== null
+    ? queryKeys.failedJobsByType(failedType, inQueues, page, pageSize)
+    : inQueues.length > 0
+      ? queryKeys.jobsInQueues(state, inQueues, page, pageSize)
+      : queryKeys.jobs(state, page, pageSize);
 
   return useQuery({
     queryKey,
@@ -51,7 +55,7 @@ export function useJobList(state: string, type: string | null, page: number, pag
       const version = nextCountVersion();
       if (failedType !== null) {
         // Filtered by type: its total is the type's, so it does not write the state's shared count.
-        return { ...(await api.getFailedJobsByType(failedType, page, pageSize, signal)), version };
+        return { ...(await api.getFailedJobsByType(failedType, page, pageSize, signal, inQueues)), version };
       }
 
       const fetcher = stateEndpoints[state];
@@ -59,8 +63,9 @@ export function useJobList(state: string, type: string | null, page: number, pag
         return { items: [], totalCount: 0, pageCount: 0, version };
       }
 
-      const list = await fetcher(page, pageSize, signal);
-      if (isLiveCountState(state)) {
+      const list = await fetcher(page, pageSize, signal, inQueues);
+      // Filtered by queue: like the type filter, its total is not the state's, so it leaves the shared count alone.
+      if (isLiveCountState(state) && inQueues.length === 0) {
         useJobCountsStore.getState().write(state, list.totalCount, version);
       }
 
@@ -115,6 +120,16 @@ export function useJobsByType(type: string, page: number, pageSize: number, stat
   });
 }
 
+/** Per-queue job counts of a state, for the queue filter; polled like the failed types (a GROUP BY over the state). */
+export function useJobQueueCounts(state: string) {
+  return useQuery({
+    queryKey: queryKeys.jobQueueCounts(state),
+    queryFn: ({ signal }) => api.getJobQueueCounts(state, signal),
+    refetchInterval: FAILED_TYPES_POLL_MS,
+    enabled: QUEUE_FILTER_STATES.includes(state),
+  });
+}
+
 export function useFailedJobTypes(enabled: boolean) {
   return useQuery({
     queryKey: queryKeys.failedJobTypes,
@@ -135,6 +150,7 @@ export function useJobDetail(id: string | undefined) {
 function invalidateJobs(qc: ReturnType<typeof useQueryClient>) {
   qc.invalidateQueries({ queryKey: queryScopes.jobs });
   qc.invalidateQueries({ queryKey: queryKeys.failedJobTypes });
+  qc.invalidateQueries({ queryKey: queryScopes.jobQueueCounts });
   qc.invalidateQueries({ queryKey: queryScopes.detail });
   qc.invalidateQueries({ queryKey: queryScopes.dashboard });
 }

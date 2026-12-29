@@ -4,7 +4,8 @@ import { queryKeys, queryScopes, queryClient } from './queryClient';
 describe('queryKeys', () => {
   it('builds stable, structured keys', () => {
     expect(queryKeys.jobs('failed', 0, 20)).toEqual(['jobs', 'failed', 0, 20]);
-    expect(queryKeys.failedJobsByType('T', 1, 50)).toEqual(['jobs', 'failed', 'by-type', 'T', 1, 50]);
+    expect(queryKeys.failedJobsByType('T', [], 1, 50)).toEqual(['jobs', 'failed', 'by-type', 'T', [], 1, 50]);
+    expect(queryKeys.jobsInQueues('enqueued', ['io'], 0, 20)).toEqual(['jobs', 'enqueued', 'in-queues', ['io'], 0, 20]);
     expect(queryKeys.batchJobs('b', 0, 20, 'processing')).toEqual(['batches', 'b', 'jobs', 'processing', 0, 20]);
     expect(queryKeys.trace('x')).toEqual(['trace', 'x']);
   });

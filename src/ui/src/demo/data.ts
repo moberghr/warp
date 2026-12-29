@@ -146,6 +146,7 @@ function makeJob(seed: number, state: number, timeOffset: number, scheduled = fa
     currentState: state as typeof State.Enqueued,
     cancellationMode: CancellationMode.None,
     handlerType: t.handler,
+    queue: seed % 4 === 3 ? 'high-priority' : 'default',
   };
 }
 
