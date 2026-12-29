@@ -26,8 +26,8 @@ public class DashboardPagingTests
         BaseListRequest? received = null;
         var queryService = new Mock<IJobQueryService>();
         queryService
-            .Setup(x => x.GetJobsList(It.IsAny<BaseListRequest>(), State.Failed, null))
-            .Callback<BaseListRequest, State, string?>((request, _, _) => received = request)
+            .Setup(x => x.GetJobsList(It.IsAny<BaseListRequest>(), State.Failed, null, It.IsAny<IReadOnlyList<string>?>()))
+            .Callback<BaseListRequest, State, string?, IReadOnlyList<string>?>((request, _, _, _) => received = request)
             .ReturnsAsync(new PagedList<JobModel>(0, [], 0));
         var (app, client) = await CreateApp(queryService.Object);
         try
