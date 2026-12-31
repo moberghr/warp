@@ -9,8 +9,8 @@ Fast checks before every commit. Skipped only on `git commit --no-verify` (don't
 - [ ] `CancellationToken` propagated through async EF calls
 
 ## Architecture
-- [ ] No new logic in worker fetch/execute path (`WarpWorkerService`, `WarpDispatcherWorker`) — orchestration goes in `IServerTask` (§6.1, §2.3)
-- [ ] No raw SQL outside `Warp.Provider.PostgreSql` / `Warp.Provider.SqlServer` (§5.1)
+- [ ] No new logic in worker fetch/execute path (`WarpWorkerService`, `WarpDispatcher`, `WarpDispatcherWorker`) — orchestration goes in `IServerTask` (§6.1, §2.3)
+- [ ] No raw SQL outside `Warp.Provider.PostgreSql` / `Warp.Provider.SqlServer` / `Warp.Provider.Sqlite` (§5.1)
 - [ ] No `DateTime.UtcNow` in production code — use injected `TimeProvider` (§5.7)
 - [ ] No `IServiceProvider` injection — inject specific deps or `IServiceScopeFactory` (§2.4)
 - [ ] No `InternalsVisibleTo` to reach Core internals from addons (§2.11)

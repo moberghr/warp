@@ -1,24 +1,23 @@
 ---
 paths:
-  - "src/core/Warp.Core/Notifications/**"
-  - "src/core/Warp.Core/Locking/**"
-  - "src/core/Warp.Core/IWarp{Lock,Semaphore}Provider.cs"
-  - "src/core/Warp.Core/{DatabaseClock,ApplicationHeartbeatHost,WarpDatabaseConnection}.cs"
+  - "src/core/Warp.Core/{Notifications,Locking}/**"
+  - "src/core/Warp.Core/{IWarpLockProvider,IWarpSemaphoreProvider,DatabaseClock,ApplicationHeartbeatHost,WarpDatabaseConnection}.cs"
   - "src/core/Warp.Worker/{DatabasePushServiceConfiguration,DispatcherRegistry,WarpServerRegistration}.cs"
   - "src/core/Warp.Worker/Services/*{Heartbeat,ClockSkew,ServerCleanup,StaleJob}*.cs"
   - "src/core/providers/**"
-  - "src/core/Warp.Dashboard/**"
-  - "src/ui/src/lib/realtimeFeed*.ts"
-  - "src/tests/Warp.Tests/{Notifications,DashboardPush}/**"
+  - "src/core/Warp.Dashboard/Push/**"
+  - "src/ui/src/lib/realtime*.ts"
+  - "src/ui/src/stores/realtime*.ts"
+  - "src/tests/Warp.Tests/{Notifications,DashboardPush,Providers}/**"
   - "src/tests/Warp.Tests/Features/Locking/**"
   - "src/tests/Warp.Tests/**/*{Clock,Heartbeat}*.cs"
 ---
 
-# Architecture — push, lock pool, clock (§2.9, §2.10, §2.18, §2.20)
+# Push, connection pools, clock (§2.9, §2.10, §2.18, §2.20, §6.22)
 
-> Loaded only when touching the paths above. Rules only — rationale, history, measurements and full rot-guard lists live in `.claude/references/design-notes/<section>-*.md`; **read the note before changing a section's area**.
+> Rules only. Why, history, measurements and full guard lists: `.claude/references/design-notes/<section>-*.md`. Read the note, where there is one, before you change a section's area.
 
-## DB Push
+## DB push
 
 - **§2.9** **DB push** is opt-in: `opt.UseDatabasePush()` (Postgres LISTEN/NOTIFY, SQL Server Service Broker) via `IWarpNotificationTransportFactory` — **call the provider first, push second**.
   - **Every listening process receives every notification on both providers.** On SQL Server each listening process has its own queue and service (`{channel}/queue/{id}`, `{channel}/service/{id}`) and `PublishAsync` sends to every `{channel}/service/` service; dead processes' queues are swept; the listener ends each conversation it receives; setup is serialized with `sp_getapplock`. Do not go back to one shared queue.
@@ -32,9 +31,10 @@ paths:
   - Guards: `SqlServerNotificationTransportTests`, `DatabasePushIntegrationTests`, `EnqueueNotificationRelayTests`.
 - **§2.10** **Realtime dashboard push** is opt-in: `opt.AddDashboardPush()` registers `WarpDashboardHub` (SignalR, `${RoutePrefix}/api/hub`) and `DashboardBroadcaster<TContext>`, the third consumer of the signal pipe. Broadcasts are spaced `MinBroadcastInterval` apart (1s) and the `DashboardStatistics` snapshot is fetched once per broadcast and **only while this process's hub has a connected client** (`DashboardConnectionCounter`) — **do not drop either guard** (~20 stats queries per broadcast). Per-view data is not pushed. Multi-server fanout reuses §2.9. The frontend reads `${RoutePrefix}/api/addons` (`push` flag); without a connected hub `src/ui/src/lib/realtimeFeed.ts` polls `/status` every 1 s. A non-server dashboard host (`AddWarp` + provider + `UseDatabasePush()` + `AddDashboardPush()`) drives realtime push.
 
-## Distributed Locking
+## Connection pools
 
 - **§2.18** **On PostgreSQL the lock providers get their own Npgsql pool** (`ResolveLockConnectionString`: `Application Name` suffixed `:warp-locks`, `MinPoolSize` 0) — Medallion's prepared statements otherwise flip every EF connector to the seven-statement reset. The connection string is read from `TContext` through `WarpDatabaseConnection<TContext>` (never constructs Warp's interceptors, never `IWarpServerContext`; must resolve in `AddWarp`-only processes). The data-source path is not split — those hosts pass `UsePostgreSql(lockDataSource)`. Two pools RAISE peak connections (budget `peak(TContext) + peak(locks)`); ceilings are inherited, not capped. **`PostgresLockProvider` acquires with a timeout on a NON-multiplexed Medallion provider** (#383): the multiplexed one tries `pg_try_advisory_lock`, then reopens for `pg_advisory_lock` when the lock is busy (two lock calls, two resets: 17 statements per acquisition, now 9). Zero-timeout acquires stay multiplexed. **The connection reset stays on** — `pg_advisory_unlock_all()` in it is the only backstop for a lock left on a healthy returned connection. Guards: `LockConnectionPoolIsolationTests`, `LockConnectionPoolWiringTests`, `PostgresLockProviderAcquireTests`.
+- **§6.22** **On PostgreSQL the server context opens on Warp's own pool, without the connection reset** (`BuildServerConnectionString`: `Application Name` suffixed `:warp-server`, `No Reset On Close`, `MinPoolSize` 0). **Do not add session state to server-context connections without restoring the reset.** Raises peak connections; not applied to a host's own `NpgsqlDataSource`. Guard: `ServerConnectionPoolTests`. **On SQL Server, Warp's own contexts open on the DbContext's string with the pool blocking period off** (`SqlServerServiceConfiguration.BuildServerConnectionString`: `Pool Blocking Period=NeverBlock`, the string kept as given when the application sets that keyword), a pool of its own; with the default, opens kept failing from cache for seconds after an outage and a retried finalizing write failed with them. Guard: `SqlServerServerConnectionStringTests`.
 
 ## Time
 

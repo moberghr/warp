@@ -14,6 +14,10 @@ claims-delta: +66 ~0 -0
 > Based on analysis of 1122 .cs files (core + tests) across 24 projects (`find src -name "*.csproj" -not -path "*/obj/*" -not -path "*/node_modules/*" | wc -l`).
 > This document captures the ACTUAL architectural patterns in this codebase.
 
+> **Changed since this audit** (checked against the code on 2026-12-23; the rules in `.claude/rules/` are current, this file is a snapshot):
+> - Packages and `Warp.Tests` target `net10.0;net11.0`; `src/Warp.slnx` holds 28 projects. `Warp.Bridge.Aws` and the single-host `Warp.Provider.Sqlite` were added, so statements about "two providers" now mean three.
+> - Section 3.18: there is no separate `WarpServerContext` any more. One type, `WarpContext<TContext>`, backs both `IWarpServerContext` and `IWarpContext`, and the dashboard queries run on it, not on `TContext` (§2.14 in `server-context.md`).
+
 > **Confidence legend:**
 > `[EXTRACTED]` = directly observed in code (high trust — drift detection blocks).
 > `[INFERRED:0.0–1.0]` = pattern inference with confidence score (drift detection flags).

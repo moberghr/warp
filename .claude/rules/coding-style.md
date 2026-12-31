@@ -1,3 +1,8 @@
+---
+paths:
+  - "src/**/*.cs"
+---
+
 # Coding Style (Project-Specific Overrides)
 
 > Full Moberg style guide: `.claude/references/coding-guidelines.md`.
