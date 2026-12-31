@@ -4,7 +4,11 @@ sidebar_position: 6
 
 # Releases
 
-## Unreleased
+## 11.1.0
+
+*2026-12-31*
+
+**The dashboard's job lists can be filtered by queue. No migration and no configuration. `IJobQueryService` gains a method and optional parameters, which matters only to an implementation of your own or a library compiled against 11.0 (see [Upgrading from 11.0](#upgrading-from-110)).**
 
 ### Dashboard: filter job lists by queue
 
