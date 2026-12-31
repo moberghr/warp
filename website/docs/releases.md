@@ -4,6 +4,21 @@ sidebar_position: 6
 
 # Releases
 
+## Unreleased
+
+### Dashboard: filter job lists by queue
+
+- **Enqueued, Scheduled, Processing, Awaiting and Failed can be filtered by queue**, one or several, kept in the URL (`?queue=a&queue=b`). Opening the filter counts the state's jobs per queue; the counts are not polled. Only the Enqueued filter can use an index; on the other states it reads every job in the state.
+
+### API
+
+- `IJobQueryService.GetQueueCounts(State)` with `QueueCountModel`, `JobModel.Queue`, and an optional `queues` parameter on `GetJobsList`, `GetScheduledJobs`, `GetJobStatesInProcess`, `GetAwaitingJobs` and `GetFailedJobsByType`.
+
+### Upgrading from 11.0
+
+1. **An `IJobQueryService` of your own** (a decorator, a test double) stops compiling until it adds `GetQueueCounts` and the `queues` parameters. Nothing to do for an application that only calls the interface.
+2. **Recompile a library that calls `IJobQueryService`.** The new optional parameters change the signatures of the five methods above, so a library compiled against 11.0 fails with `MissingMethodException` when it calls one of them. Its source needs no change, except where a mock sets one of them up.
+
 ## 11.0.0
 
 *2026-12-24*

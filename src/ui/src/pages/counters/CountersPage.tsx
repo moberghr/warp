@@ -4,6 +4,8 @@ import { Chart, LineController, LineElement, PointElement, LinearScale, Category
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { LoadingState, ErrorState } from '@/components/PageState';
 import { useCounters, useCountersHistory } from '@/api/hooks/useCounters';
+import { useJobQueueCounts } from '@/api/hooks/useJobs';
+import { counterQueueJobsLink, isAmbiguousCounterQueue } from '@/pages/jobs/jobsModel';
 import {
   buildFamilySeries,
   buildFamilyTable,
@@ -215,6 +217,11 @@ function FamilyBody({
     [family, counters],
   );
 
+  // A queue row links to its jobs by the queue's real name, which a counter key does not always keep. Asked once per
+  // visit, and only when a name is in doubt.
+  const hasAmbiguousQueue = family.id === 'queues' && (table?.rows.some((x) => isAmbiguousCounterQueue(x.subject)) ?? false);
+  const enqueuedQueues = useJobQueueCounts('enqueued', hasAmbiguousQueue).data?.map((x) => x.queue) ?? [];
+
   if (family.id === 'outcomes' || family.id === 'other') {
     const rows: CounterRow[] =
       family.id === 'outcomes'
@@ -304,7 +311,7 @@ function FamilyBody({
                   hasApplication={table.hasApplication}
                   hasAvg={table.hasAvg}
                   hasPercentile={table.hasPercentile}
-                  jobsLink={family.id === 'queues' ? `/jobs/enqueued?queue=${encodeURIComponent(row.subject)}` : undefined}
+                  jobsLink={family.id === 'queues' ? counterQueueJobsLink(row.subject, enqueuedQueues) : undefined}
                 />
               ))}
             </tbody>

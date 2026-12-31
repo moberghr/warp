@@ -120,13 +120,15 @@ export function useJobsByType(type: string, page: number, pageSize: number, stat
   });
 }
 
-/** Per-queue job counts of a state, for the queue filter; polled like the failed types (a GROUP BY over the state). */
-export function useJobQueueCounts(state: string) {
+/**
+ * Per-queue job counts of a state, for the queue filter. A GROUP BY that, except on Enqueued, reads every job in the
+ * state, so it is asked for only while `enabled` (the filter is open) and is not polled.
+ */
+export function useJobQueueCounts(state: string, enabled: boolean) {
   return useQuery({
     queryKey: queryKeys.jobQueueCounts(state),
     queryFn: ({ signal }) => api.getJobQueueCounts(state, signal),
-    refetchInterval: FAILED_TYPES_POLL_MS,
-    enabled: QUEUE_FILTER_STATES.includes(state),
+    enabled: enabled && QUEUE_FILTER_STATES.includes(state),
   });
 }
 

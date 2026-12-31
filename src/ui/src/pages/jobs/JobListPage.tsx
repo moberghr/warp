@@ -36,7 +36,7 @@ import {
 } from '@/api/hooks/useJobs';
 import { State } from '@/types';
 import type { JobModel, QueueCountModel } from '@/types';
-import { Info } from 'lucide-react';
+import { ChevronDown, ChevronRight, Info } from 'lucide-react';
 import { Hint } from '@/components/ui/tooltip';
 import { isTabHidden, onTabVisible } from '@/lib/visibility';
 import { retentionHint } from '@/lib/allTimeTotals';
@@ -58,18 +58,24 @@ export default function JobListPage() {
   const [pageSize, setPageSize] = usePersistedPageSize();
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
 
+  // The state whose queue filter is open. Held by state, so the counts are never asked for a list just switched to.
+  const [queueFilterFor, setQueueFilterFor] = useState<string | null>(null);
+
   // Page and type ride the URL, so a state switch via the nav already lands on a clean query.
   useEffect(() => {
     setSelectedIds(new Set());
+    setQueueFilterFor(null);
   }, [state]);
 
   const takesQueueFilter = QUEUE_FILTER_STATES.includes(activeState);
   const activeQueues = takesQueueFilter ? queues : [];
   const active = useJobList(activeState, selectedType, page, pageSize, activeQueues);
   const typeCounts = useFailedJobTypes(isFailed);
-  const queueCounts = useJobQueueCounts(activeState);
-  // One queue in use: nothing to choose between, so neither the filter nor the column is shown.
-  const showsQueues = takesQueueFilter && ((queueCounts.data?.length ?? 0) > 1 || activeQueues.length > 0);
+  const queueFilterOpen = takesQueueFilter && queueFilterFor === activeState;
+  // Asked for only once the filter is opened: on most states the counts read every job in the state.
+  const queueCounts = useJobQueueCounts(activeState, queueFilterOpen);
+  // The column, only where it tells rows apart: the page's jobs are on several queues, or the list is filtered.
+  const showsQueueColumn = takesQueueFilter && (activeQueues.length > 0 || new Set(active.data?.items.map((x) => x.queue)).size > 1);
 
   const requeue = useRequeueJob();
   const remove = useDeleteJob();
@@ -257,7 +263,7 @@ export default function JobListPage() {
           ),
         },
       },
-      ...(showsQueues
+      ...(showsQueueColumn
         ? [
             {
               accessorKey: 'queue',
@@ -350,7 +356,7 @@ export default function JobListPage() {
         meta: { headerClassName: 'text-right', cellClassName: 'text-right' },
       },
     ],
-    [data, selectedIds, activeState, isReplacingPage, showsHandler, showsQueues],
+    [data, selectedIds, activeState, isReplacingPage, showsHandler, showsQueueColumn],
   );
 
   if (active.isError) return <ErrorState message="Unable to load jobs" />;
@@ -386,21 +392,32 @@ export default function JobListPage() {
         </span>
       </div>
 
-      {/* Queue filter: several queues can be picked; jobs belong to a queue whichever worker group drains it. */}
-      {showsQueues && (
+      {/* Queue filter: several queues can be picked; jobs belong to a queue whichever worker group drains it. Closed, it
+          offers only the queues already picked (from the URL), without counts. */}
+      {takesQueueFilter && (
         <div className="flex flex-wrap items-center gap-2 mb-3">
-          <span className="text-sm text-muted-foreground">Queue</span>
           <Button
-            variant={activeQueues.length === 0 ? 'default' : 'outline'}
+            variant="ghost"
             size="sm"
-            onClick={() => {
-              setQueues([]);
-              setSelectedIds(new Set());
-            }}
+            aria-expanded={queueFilterOpen}
+            onClick={() => setQueueFilterFor(queueFilterOpen ? null : activeState)}
           >
-            All queues
+            Filter by queue
+            {queueFilterOpen ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
           </Button>
-          {queueOptions(queueCounts.data ?? [], activeQueues).map((qc) => {
+          {(queueFilterOpen || activeQueues.length > 0) && (
+            <Button
+              variant={activeQueues.length === 0 ? 'default' : 'outline'}
+              size="sm"
+              onClick={() => {
+                setQueues([]);
+                setSelectedIds(new Set());
+              }}
+            >
+              All queues
+            </Button>
+          )}
+          {queueOptions(queueFilterOpen ? queueCounts.data : undefined, activeQueues).map((qc) => {
             const selected = activeQueues.includes(qc.queue);
 
             return (
@@ -415,10 +432,12 @@ export default function JobListPage() {
                   setSelectedIds(new Set());
                 }}
               >
-                {qc.queue} ({qc.count})
+                {qc.count === undefined ? qc.queue : `${qc.queue} (${qc.count})`}
               </Button>
             );
           })}
+          {queueFilterOpen && queueCounts.isPending && <span className="text-sm text-muted-foreground">Loading queues…</span>}
+          {queueFilterOpen && queueCounts.isError && <span className="text-sm text-destructive">Unable to load queues</span>}
         </div>
       )}
 
@@ -576,8 +595,12 @@ function offersDelete(listState: string): boolean {
 }
 
 // The queues to offer: the state's counts, plus a selected queue that holds no job now (it stays visible, at 0, so the
-// filter can be taken off).
-function queueOptions(counts: QueueCountModel[], selected: readonly string[]): QueueCountModel[] {
+// filter can be taken off). Without counts (undefined: not asked for, or not answered), the selected queues alone.
+function queueOptions(counts: QueueCountModel[] | undefined, selected: readonly string[]): { queue: string; count?: number }[] {
+  if (!counts) {
+    return selected.map((queue) => ({ queue }));
+  }
+
   const missing = selected.filter((x) => !counts.some((y) => y.queue === x)).map((queue) => ({ queue, count: 0 }));
 
   return [...counts, ...missing];

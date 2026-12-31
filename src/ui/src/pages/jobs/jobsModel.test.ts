@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   DEFAULT_JOB_LIST_PARAMS,
+  counterQueueJobsLink,
   expectedJobListTotal,
   parseJobListParams,
   queueJobsLink,
@@ -110,5 +111,18 @@ describe('worker group jobs link', () => {
     ['a&b', '/jobs/enqueued?queue=a%26b'],
   ])('%j links to %j', (queues, link) => {
     expect(queueJobsLink(queues)).toBe(link);
+  });
+});
+
+describe('queue counter jobs link', () => {
+  it.each<[string, string[], string]>([
+    ['default', [], '/jobs/enqueued?queue=default'],
+    ['high-priority', ['default', 'high-priority'], '/jobs/enqueued?queue=high-priority'],
+    // The counter key wrote the queue `eu:orders` as `eu-orders`.
+    ['eu-orders', ['default', 'eu:orders'], '/jobs/enqueued?queue=eu%3Aorders'],
+    ['eu-orders', ['eu-orders', 'eu:orders'], '/jobs/enqueued?queue=eu-orders&queue=eu%3Aorders'],
+    ['eu-orders', ['default'], '/jobs/enqueued?queue=eu-orders'],
+  ])('%j with %j enqueued links to %j', (name, enqueued, link) => {
+    expect(counterQueueJobsLink(name, enqueued)).toBe(link);
   });
 });

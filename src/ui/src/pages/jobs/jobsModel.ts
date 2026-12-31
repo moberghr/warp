@@ -14,7 +14,7 @@ export interface JobListParams {
 
 export const DEFAULT_JOB_LIST_PARAMS: JobListParams = { page: 0, type: null, queues: [] };
 
-/** The states whose lists take the queue filter: the others are read through an index that has no queue. */
+/** The states whose lists take the queue filter (JobQueryService.IsQueueFilterState): not the finished history. */
 export const QUEUE_FILTER_STATES: readonly string[] = ['enqueued', 'scheduled', 'processing', 'awaiting', 'failed'];
 
 export function parsePage(value: string | null): number {
@@ -147,5 +147,27 @@ export function queueJobsLink(queues: string): string | null {
     return null;
   }
 
+  return enqueuedInQueuesLink(names);
+}
+
+function enqueuedInQueuesLink(names: readonly string[]): string {
   return `/jobs/enqueued?${names.map((x) => `queue=${encodeURIComponent(x)}`).join('&')}`;
+}
+
+/**
+ * Whether a queue name read from a counter key may stand for another one: the keys write ':' as '-'
+ * (QueueWaitKeys.Sanitize), so `a-b` is the queue `a-b`, the queue `a:b`, or both.
+ */
+export function isAmbiguousCounterQueue(name: string): boolean {
+  return name.includes('-');
+}
+
+/**
+ * The enqueued jobs behind a queue's counter row. `enqueuedQueues` are the real names of the queues holding enqueued
+ * jobs: every one the counter name can stand for is in the link. When none is, the list is empty under any name.
+ */
+export function counterQueueJobsLink(name: string, enqueuedQueues: readonly string[]): string {
+  const names = enqueuedQueues.filter((x) => x.replaceAll(':', '-') === name);
+
+  return enqueuedInQueuesLink(names.length > 0 ? names : [name]);
 }

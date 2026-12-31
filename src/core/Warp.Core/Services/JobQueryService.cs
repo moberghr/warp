@@ -13,7 +13,7 @@ public interface IJobQueryService
 {
     /// <summary>
     /// Jobs in <paramref name="state"/>. <paramref name="queues"/> narrows Enqueued, Awaiting and Failed to those
-    /// queues (null or empty: every queue); it is ignored for the other states, whose listing index has no queue.
+    /// queues (null or empty: every queue); it is ignored for the other states.
     /// </summary>
     Task<PagedList<JobModel>> GetJobsList(BaseListRequest request, State state, string? application = null, IReadOnlyList<string>? queues = null);
 
@@ -1121,8 +1121,9 @@ internal sealed class JobQueryService<TContext> : IJobQueryService
         return jobs;
     }
 
-    // The states whose lists offer the queue filter: the others are read through the listing index, which has no queue,
-    // so a queue predicate there would read every row in the state.
+    // The states whose lists offer the queue filter. Completed and Deleted are left out as the finished history, usually
+    // the largest states. The filter is NOT index-backed in general: only Enqueued's claim index has the queue. On
+    // Scheduled, Processing, Awaiting and Failed, a queue predicate or a count per queue reads every row in the state.
     private static bool IsQueueFilterState(State state)
         => state is State.Enqueued or State.Scheduled or State.Processing or State.Awaiting or State.Failed;
 
