@@ -9,9 +9,11 @@ const SCREENSHOTS_DIR = '../../website/static/img/screenshots';
 // fullPage default is true for every entry — list pages, detail pages, dashboards.
 // 1920px viewport + fullPage means horizontal cropping is gone and vertical scroll
 // content (job logs, exception stacks, batch child tables) is captured end-to-end.
-const pages = [
+const pages: { name: string; path: string; click?: string }[] = [
   { name: '01-dashboard', path: '/' },
   { name: '02-jobs-failed', path: '/jobs/failed' },
+  // The queue filter, opened (its counts are asked for only then), with one queue picked.
+  { name: '49-jobs-queue-filter', path: '/jobs/enqueued?queue=high-priority', click: 'Filter by queue' },
   { name: '03-job-detail-trace', path: `/detail/${DEMO_IDS.completedJobWithTrace}` },
   { name: '04-jobs-completed', path: '/jobs/completed' },
   { name: '05-messages', path: '/messages/enqueued' },
@@ -98,7 +100,7 @@ for (const pg of pages) {
           (window as unknown as Record<string, unknown>).hasBuiltInLogin = true;
         });
       }
-      const demoParam = isLogin ? '?demo&login' : '?demo';
+      const demoParam = `${pg.path.includes('?') ? '&' : '?'}${isLogin ? 'demo&login' : 'demo'}`;
       const url = `/warp${pg.path}${demoParam}`;
 
       await page.goto(url);
@@ -111,6 +113,10 @@ for (const pg of pages) {
         await page.locator('h1').first().waitFor({ timeout: 10000 });
         // Wait for charts to render if present
         await page.locator('canvas').first().waitFor({ state: 'visible', timeout: 1500 }).catch(() => {});
+      }
+
+      if (pg.click) {
+        await page.getByRole('button', { name: pg.click }).click();
       }
 
       // Brief settle for animations

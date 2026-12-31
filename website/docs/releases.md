@@ -8,7 +8,10 @@ sidebar_position: 6
 
 ### Dashboard: filter job lists by queue
 
-- **Enqueued, Scheduled, Processing, Awaiting and Failed can be filtered by queue**, one or several, kept in the URL (`?queue=a&queue=b`). Opening the filter counts the state's jobs per queue; the counts are not polled. Only the Enqueued filter can use an index; on the other states it reads every job in the state.
+- **Enqueued, Scheduled, Processing, Awaiting and Failed can be filtered by queue**, one or several, kept in the URL (`?queue=a&queue=b`). **Filter by queue** opens it, with a count per queue, read when it is opened and not polled. Only the Enqueued filter can use an index; on the other states it reads every job in the state. See [Queue filter](./dashboard/jobs.md#queue-filter).
+- **A Queue column** on those lists, when the page's jobs are on several queues or the list is filtered.
+- **Links to a queue's enqueued jobs:** a queue's name on Counters › Queues, and **View jobs on these queues** on a worker group of the server page (not on a group that drains only `default`).
+- **"Requeue All" and "Delete All" on the Failed list filtered by type** still act on every queue. While a queue filter is on, they say "(every queue)".
 
 ### API
 

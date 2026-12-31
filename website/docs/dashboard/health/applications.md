@@ -98,6 +98,8 @@ The server detail page shows each task's last status, duration and run time, alo
 
 <Screenshot light="/img/screenshots/15-server-detail.png" dark="/img/screenshots/15-server-detail-dark.png" alt="Server detail with worker groups and background task status" />
 
+**View jobs on these queues** on a worker group opens the enqueued jobs of the queues it drains. A group that drains only `default` has no such link.
+
 Individual workers have their own page — see [Workers](/docs/dashboard/workers).
 
 ### Frontends
