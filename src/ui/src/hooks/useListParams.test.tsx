@@ -28,6 +28,13 @@ describe('useListParams', () => {
     expect(result.current.search).toBe('?type=B');
   });
 
+  it('changing queues clears the page and writes each queue', () => {
+    const { result } = render('/jobs/enqueued?page=4');
+    act(() => result.current.params.setQueues(['io', 'reports']));
+    expect(result.current.search).toBe('?queue=io&queue=reports');
+    expect(result.current.params.queues).toEqual(['io', 'reports']);
+  });
+
   it('page 0 and a null type drop their params', () => {
     const { result } = render('/jobs/failed?type=A&page=4');
     act(() => result.current.params.setPage(0));

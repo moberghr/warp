@@ -16,6 +16,7 @@ import * as api from '@/api';
 import { clockSkewLabel } from '@/pages/applications/instanceModel';
 import { Hint } from '@/components/ui/tooltip';
 import { LastIdleCollection, IdleCollectionTaskName } from './LastIdleCollection';
+import { queueJobsLink } from '@/pages/jobs/jobsModel';
 
 const statusColors: Record<string, string> = {
   Completed: 'text-green-700 dark:text-green-400 bg-green-50 dark:bg-green-950/30',
@@ -188,6 +189,7 @@ function WorkerGroupSection({ queues, pollingMs, workers, activeCount, groupId, 
   onTogglePause: () => void;
 }) {
   const [expanded, setExpanded] = useState(false);
+  const jobsLink = queueJobsLink(queues);
 
   const handleToggleGroupPause = async () => {
     if (!groupId) return;
@@ -207,7 +209,7 @@ function WorkerGroupSection({ queues, pollingMs, workers, activeCount, groupId, 
         <button
           type="button"
           aria-expanded={expanded}
-          className={`w-full text-left px-4 py-3 hover:bg-accent/50 rounded-t-lg transition-colors ${groupId ? 'pr-14' : ''}`}
+          className={`w-full text-left px-4 py-3 hover:bg-accent/50 rounded-t-lg transition-colors ${jobsLink ? 'pr-44' : groupId ? 'pr-14' : ''}`}
           onClick={() => setExpanded(!expanded)}
         >
           <div className="flex items-center gap-3">
@@ -228,19 +230,26 @@ function WorkerGroupSection({ queues, pollingMs, workers, activeCount, groupId, 
             {groupPausedAt && <span className="ml-3">· Paused since <RelativeTime date={groupPausedAt} /></span>}
           </div>
         </button>
-        {groupId && (
-          <div className="absolute right-4 top-2.5">
-            <Hint text={groupPausedAt ? 'Resume group' : 'Pause group'}>
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={handleToggleGroupPause}
-                aria-label={groupPausedAt ? 'Resume group' : 'Pause group'}
-                className="h-7 px-2"
-              >
-                {groupPausedAt ? <Play className="h-3.5 w-3.5" /> : <Pause className="h-3.5 w-3.5" />}
-              </Button>
-            </Hint>
+        {(groupId || jobsLink) && (
+          <div className="absolute right-4 top-2.5 flex items-center gap-2">
+            {jobsLink && (
+              <Link to={jobsLink} className="text-xs text-primary hover:underline">
+                View jobs on these queues
+              </Link>
+            )}
+            {groupId && (
+              <Hint text={groupPausedAt ? 'Resume group' : 'Pause group'}>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={handleToggleGroupPause}
+                  aria-label={groupPausedAt ? 'Resume group' : 'Pause group'}
+                  className="h-7 px-2"
+                >
+                  {groupPausedAt ? <Play className="h-3.5 w-3.5" /> : <Pause className="h-3.5 w-3.5" />}
+                </Button>
+              </Hint>
+            )}
           </div>
         )}
       </div>

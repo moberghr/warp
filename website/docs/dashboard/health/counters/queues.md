@@ -24,6 +24,8 @@ gauge as an observation cannot deflate the average wait.
 A rising backlog with a growing oldest-age is the classic "not enough worker capacity for this queue"
 signal. Wait is measured from the moment a job became *eligible*, so a requeue restarts the clock.
 
+A queue's name opens its enqueued jobs, with the [queue filter](/docs/dashboard/jobs#queue-filter) set to that queue.
+
 See [Queue metrics](/docs/features/queue-metrics) for how the numbers are produced.
 
 <Screenshot light="/img/screenshots/39-counters-queues.png" dark="/img/screenshots/39-counters-queues-dark.png" alt="The Queues counter tab" />

@@ -22,7 +22,7 @@ import { DEMO_DEFAULT_BOARD, demoBoards, demoBoardTiles, demoMetricBoard } from 
 import { demoAnnotationList } from './data/annotations';
 import { demoTopology } from './data/topology';
 import { WebhookDeliveryStatus, type WebhookGroupModel } from '@/types/webhooks';
-import type { AuthStatus, ConcurrencyLimitInfo, RateLimitInfo, SagaDetail, SagaStats, WarpAddonsInfo } from '@/types';
+import type { AuthStatus, ConcurrencyLimitInfo, JobModel, RateLimitInfo, SagaDetail, SagaStats, WarpAddonsInfo } from '@/types';
 import type { BackgroundServiceLeaseDto } from '@/types/backgroundServices';
 
 /** Set on the response to a GET no demo route answers. */
@@ -1055,13 +1055,13 @@ function routeGet(url: string, params: Record<string, unknown>): unknown {
 
   // Jobs by state
   if (url === '/jobs/enqueued') {
-    return data.paginate(data.enqueuedJobs, page, pageSize);
+    return data.paginate(inQueues(data.enqueuedJobs, params), page, pageSize);
   }
   if (url === '/jobs/processing') {
-    return data.paginate(data.processingJobs, page, pageSize);
+    return data.paginate(inQueues(data.processingJobs, params), page, pageSize);
   }
   if (url === '/jobs/scheduled') {
-    return data.paginate(data.scheduledJobs, page, pageSize);
+    return data.paginate(inQueues(data.scheduledJobs, params), page, pageSize);
   }
   if (url === '/jobs/retrying') {
     return data.paginate(data.retryingJobs, page, pageSize);
@@ -1073,7 +1073,10 @@ function routeGet(url: string, params: Record<string, unknown>): unknown {
     return data.paginate(data.completedJobs, page, pageSize);
   }
   if (url === '/jobs/failed') {
-    return data.paginate(data.failedJobs, page, pageSize);
+    return data.paginate(inQueues(data.failedJobs, params), page, pageSize);
+  }
+  if (url === '/jobs/queues') {
+    return demoQueueCounts(state);
   }
   if (url === '/jobs/failed/types') {
     return data.failedJobTypes;
@@ -1082,7 +1085,7 @@ function routeGet(url: string, params: Record<string, unknown>): unknown {
     const type = params.type as string;
 
     return data.paginate(
-      data.failedJobs.filter((j) => j.type === type),
+      inQueues(data.failedJobs, params).filter((j) => j.type === type),
       page,
       pageSize,
     );
@@ -1109,7 +1112,7 @@ function routeGet(url: string, params: Record<string, unknown>): unknown {
     return demoJobMetrics;
   }
   if (url === '/jobs/awaiting') {
-    return data.paginate(data.awaitingJobs, page, pageSize);
+    return data.paginate(inQueues(data.awaitingJobs, params), page, pageSize);
   }
   if (url === '/jobs/deleted') {
     return data.paginate(data.deletedJobs, page, pageSize);
@@ -1265,4 +1268,28 @@ function demoJobDetail(id: string) {
   }
 
   return { ...data.jobDetailCompleted, id };
+}
+
+// The queue filter's `queue` parameter (one value or several), applied to a demo list.
+function inQueues(jobs: JobModel[], params: Record<string, unknown>): JobModel[] {
+  const queues = ([] as unknown[]).concat(params.queue ?? []).map(String);
+
+  return queues.length === 0 ? jobs : jobs.filter((x) => queues.includes(x.queue ?? 'default'));
+}
+
+function demoQueueCounts(state: string | undefined): { queue: string; count: number }[] {
+  const lists: Record<string, JobModel[]> = {
+    enqueued: data.enqueuedJobs,
+    scheduled: data.scheduledJobs,
+    processing: data.processingJobs,
+    awaiting: data.awaitingJobs,
+    failed: data.failedJobs,
+  };
+  const counts = new Map<string, number>();
+  for (const job of lists[state ?? ''] ?? []) {
+    const queue = job.queue ?? 'default';
+    counts.set(queue, (counts.get(queue) ?? 0) + 1);
+  }
+
+  return [...counts].sort(([a], [b]) => (a < b ? -1 : 1)).map(([queue, count]) => ({ queue, count }));
 }

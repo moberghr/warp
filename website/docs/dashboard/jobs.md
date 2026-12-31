@@ -2,6 +2,8 @@
 sidebar_position: 2
 ---
 
+import Screenshot from '@site/src/components/Screenshot';
+
 # Jobs
 
 Browse jobs by state using the left sidebar: Enqueued, Scheduled, Processing, Completed, Failed, Awaiting, Deleted.
@@ -47,11 +49,23 @@ Processing jobs with a cancel or a delete pending display a **"Cancelling..."** 
 
 The Failed state includes a type count bar at the top of the job list. Each bar segment represents a job type with its failure count. Click a type to filter the list to only that type. When a type filter is active, **"Delete All"** and **"Requeue All"** buttons appear, allowing bulk operations on all failed jobs of that specific type.
 
+While a [queue filter](#queue-filter) is on, the two buttons read **"(every queue)"**: they act on every failed job of the type, not only on the queues shown.
+
+### Queue Filter
+
+Enqueued, Scheduled, Processing, Awaiting and Failed can be narrowed to one or more queues. **Filter by queue** opens the filter: one button per queue that holds jobs in that state, with its count. Pick as many as you need; **All queues** clears the filter. The selection is in the URL (`/jobs/enqueued?queue=emails&queue=reports`), so a link or a refresh keeps it. Completed and Deleted have no queue filter.
+
+A **Queue** column appears when the jobs on the page are on several queues, or when the list is filtered.
+
+The counts are read when you open the filter and are not refreshed on a timer. Only on Enqueued can the database use an index for the queue. On the other four states, the counts and a filtered list read every job in the state, which can take seconds with around a million jobs in one state.
+
+Two other pages link here: a queue's name on [Counters › Queues](/docs/dashboard/health/counters/queues), and **View jobs on these queues** on a worker group of the server page.
+
+<Screenshot light="/img/screenshots/49-jobs-queue-filter.png" dark="/img/screenshots/49-jobs-queue-filter-dark.png" alt="Enqueued jobs with the queue filter open and one queue picked" />
+
 ### Requeue Behavior
 
 Requeueing a job resets its `ScheduleTime` to now, so the job executes immediately rather than retaining its original schedule time.
-
-import Screenshot from '@site/src/components/Screenshot';
 
 <Screenshot light="/img/screenshots/02-jobs-failed.png" dark="/img/screenshots/02-jobs-failed-dark.png" alt="Failed Jobs" />
 

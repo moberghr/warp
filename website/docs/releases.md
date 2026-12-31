@@ -4,6 +4,28 @@ sidebar_position: 6
 
 # Releases
 
+## 11.1.0
+
+*2026-12-31*
+
+**The dashboard's job lists can be filtered by queue. No migration and no configuration. `IJobQueryService` gains a method and optional parameters, which matters only to an implementation of your own or a library compiled against 11.0 (see [Upgrading from 11.0](#upgrading-from-110)).**
+
+### Dashboard: filter job lists by queue
+
+- **Enqueued, Scheduled, Processing, Awaiting and Failed can be filtered by queue**, one or several, kept in the URL (`?queue=a&queue=b`). **Filter by queue** opens it, with a count per queue, read when it is opened and not polled. Only the Enqueued filter can use an index; on the other states it reads every job in the state. See [Queue filter](./dashboard/jobs.md#queue-filter).
+- **A Queue column** on those lists, when the page's jobs are on several queues or the list is filtered.
+- **Links to a queue's enqueued jobs:** a queue's name on Counters › Queues, and **View jobs on these queues** on a worker group of the server page (not on a group that drains only `default`).
+- **"Requeue All" and "Delete All" on the Failed list filtered by type** still act on every queue. While a queue filter is on, they say "(every queue)".
+
+### API
+
+- `IJobQueryService.GetQueueCounts(State)` with `QueueCountModel`, `JobModel.Queue`, and an optional `queues` parameter on `GetJobsList`, `GetScheduledJobs`, `GetJobStatesInProcess`, `GetAwaitingJobs` and `GetFailedJobsByType`.
+
+### Upgrading from 11.0
+
+1. **An `IJobQueryService` of your own** (a decorator, a test double) stops compiling until it adds `GetQueueCounts` and the `queues` parameters. Nothing to do for an application that only calls the interface.
+2. **Recompile a library that calls `IJobQueryService`.** The new optional parameters change the signatures of the five methods above, so a library compiled against 11.0 fails with `MissingMethodException` when it calls one of them. Its source needs no change, except where a mock sets one of them up.
+
 ## 11.0.0
 
 *2026-12-24*

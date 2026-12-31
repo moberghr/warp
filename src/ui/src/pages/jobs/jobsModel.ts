@@ -1,16 +1,21 @@
 // The Jobs list pages' URL state, pure. The state is the path (`/jobs/:state`); the query string carries the rest, so
 // a shared link or a refresh reproduces the list. Defaults are left out of the URL, and an unknown
-// value reads as the default. The job list API filters by state only, plus the job type on the failed list, so those
-// and the page are the whole of it (no queue, application or search filter exists to keep).
+// value reads as the default. The job list API filters by state, the job type on the failed list and the queue on the
+// states in QUEUE_FILTER_STATES, so those and the page are the whole of it (no application or search filter exists to keep).
 
 export interface JobListParams {
   /** Zero-based. */
   page: number;
   /** The failed list's job-type filter; null = every type. */
   type: string | null;
+  /** The queue filter (`?queue=a&queue=b`); empty = every queue. */
+  queues: string[];
 }
 
-export const DEFAULT_JOB_LIST_PARAMS: JobListParams = { page: 0, type: null };
+export const DEFAULT_JOB_LIST_PARAMS: JobListParams = { page: 0, type: null, queues: [] };
+
+/** The states whose lists take the queue filter (JobQueryService.IsQueueFilterState): not the finished history. */
+export const QUEUE_FILTER_STATES: readonly string[] = ['enqueued', 'scheduled', 'processing', 'awaiting', 'failed'];
 
 export function parsePage(value: string | null): number {
   const parsed = Number(value);
@@ -21,7 +26,9 @@ export function parsePage(value: string | null): number {
 export function parseJobListParams(params: URLSearchParams): JobListParams {
   const type = params.get('type');
 
-  return { page: parsePage(params.get('page')), type: type !== null && type.trim() !== '' ? type : null };
+  const queues = [...new Set(params.getAll('queue').filter((x) => x.trim() !== ''))];
+
+  return { page: parsePage(params.get('page')), type: type !== null && type.trim() !== '' ? type : null, queues };
 }
 
 /** A copy of `params` carrying `list` (defaults left out) and every other parameter unchanged. */
@@ -29,9 +36,14 @@ export function writeJobListParams(params: URLSearchParams, list: JobListParams)
   const next = new URLSearchParams(params);
   next.delete('page');
   next.delete('type');
+  next.delete('queue');
 
   if (list.type) {
     next.set('type', list.type);
+  }
+
+  for (const queue of list.queues) {
+    next.append('queue', queue);
   }
 
   if (Number.isInteger(list.page) && list.page > 0) {
@@ -126,3 +138,36 @@ export const DELETE_ONE_DESCRIPTION = `The job will move to Deleted. ${DELETED_C
 export const PROCESSING_TOTAL_HINT =
   'A finished job stays Processing until its worker group writes its completed jobs in one batch, usually within 100 ms (CompletionFlushInterval), and a prefetched job (PrefetchCount) is Processing before a worker starts it. So for a moment this total can be higher than the number of workers. Running counts the jobs a worker is executing, pipeline included, as each server reported with its last heartbeat (every 5 s by default, HealthCheckInterval); with the refresh of this page it can trail a change by up to about 10 s.';
 export const PROCESSING_TOTAL_HINT_LABEL = 'Why this total can be higher than the number of workers';
+
+// The enqueued jobs on a worker group's queues. None for a group that drains only the default queue: that list is the
+// plain Enqueued page. Groups have no name and several can share a queue, so the link names the queues, not the group.
+export function queueJobsLink(queues: string): string | null {
+  const names = queues.split(',').map((x) => x.trim()).filter((x) => x !== '');
+  if (names.length === 0 || (names.length === 1 && names[0] === 'default')) {
+    return null;
+  }
+
+  return enqueuedInQueuesLink(names);
+}
+
+function enqueuedInQueuesLink(names: readonly string[]): string {
+  return `/jobs/enqueued?${names.map((x) => `queue=${encodeURIComponent(x)}`).join('&')}`;
+}
+
+/**
+ * Whether a queue name read from a counter key may stand for another one: the keys write ':' as '-'
+ * (QueueWaitKeys.Sanitize), so `a-b` is the queue `a-b`, the queue `a:b`, or both.
+ */
+export function isAmbiguousCounterQueue(name: string): boolean {
+  return name.includes('-');
+}
+
+/**
+ * The enqueued jobs behind a queue's counter row. `enqueuedQueues` are the real names of the queues holding enqueued
+ * jobs: every one the counter name can stand for is in the link. When none is, the list is empty under any name.
+ */
+export function counterQueueJobsLink(name: string, enqueuedQueues: readonly string[]): string {
+  const names = enqueuedQueues.filter((x) => x.replaceAll(':', '-') === name);
+
+  return enqueuedInQueuesLink(names.length > 0 ? names : [name]);
+}

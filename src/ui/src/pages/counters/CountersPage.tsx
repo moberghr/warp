@@ -1,9 +1,11 @@
 import { useState, useEffect, useRef, useMemo } from 'react';
-import { Navigate, useNavigate, useParams } from 'react-router-dom';
+import { Link, Navigate, useNavigate, useParams } from 'react-router-dom';
 import { Chart, LineController, LineElement, PointElement, LinearScale, CategoryScale, Filler, Tooltip as ChartTooltip, Legend } from 'chart.js';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { LoadingState, ErrorState } from '@/components/PageState';
 import { useCounters, useCountersHistory } from '@/api/hooks/useCounters';
+import { useJobQueueCounts } from '@/api/hooks/useJobs';
+import { counterQueueJobsLink, isAmbiguousCounterQueue } from '@/pages/jobs/jobsModel';
 import {
   buildFamilySeries,
   buildFamilyTable,
@@ -215,6 +217,11 @@ function FamilyBody({
     [family, counters],
   );
 
+  // A queue row links to its jobs by the queue's real name, which a counter key does not always keep. Asked once per
+  // visit, and only when a name is in doubt.
+  const hasAmbiguousQueue = family.id === 'queues' && (table?.rows.some((x) => isAmbiguousCounterQueue(x.subject)) ?? false);
+  const enqueuedQueues = useJobQueueCounts('enqueued', hasAmbiguousQueue).data?.map((x) => x.queue) ?? [];
+
   if (family.id === 'outcomes' || family.id === 'other') {
     const rows: CounterRow[] =
       family.id === 'outcomes'
@@ -297,7 +304,15 @@ function FamilyBody({
             </thead>
             <tbody>
               {visible.map((row) => (
-                <MetricTableRow key={row.id} row={row} columns={table.columns} hasApplication={table.hasApplication} hasAvg={table.hasAvg} hasPercentile={table.hasPercentile} />
+                <MetricTableRow
+                  key={row.id}
+                  row={row}
+                  columns={table.columns}
+                  hasApplication={table.hasApplication}
+                  hasAvg={table.hasAvg}
+                  hasPercentile={table.hasPercentile}
+                  jobsLink={family.id === 'queues' ? counterQueueJobsLink(row.subject, enqueuedQueues) : undefined}
+                />
               ))}
             </tbody>
           </table>
@@ -313,18 +328,29 @@ function MetricTableRow({
   hasApplication,
   hasAvg,
   hasPercentile,
+  jobsLink,
 }: {
   row: MetricRow;
   columns: string[];
   hasApplication: boolean;
   hasAvg: boolean;
   hasPercentile: boolean;
+  /** Where the row's subject links to: a queue row opens that queue's enqueued jobs. */
+  jobsLink?: string;
 }) {
   return (
     <tr className="border-b last:border-b-0 hover:bg-muted/30">
       <Hint text={row.subject}>
         <td className="px-4 py-2">
-          <div className="font-mono font-medium">{row.label}</div>
+          <div className="font-mono font-medium">
+            {jobsLink ? (
+              <Link to={jobsLink} className="text-primary hover:underline">
+                {row.label}
+              </Link>
+            ) : (
+              row.label
+            )}
+          </div>
           {row.sub && <div className="font-mono text-xs text-muted-foreground">{row.sub}</div>}
         </td>
       </Hint>

@@ -32,14 +32,19 @@ export const queryKeys = {
    * sweeps queryScopes.jobs on every finalized job, and this query backs an unindexed backlog scan.
    */
   retryingJobsCount: ['jobs-retrying-count'] as const,
-  failedJobsByType: (type: string, page: number, pageSize: number) =>
-    ['jobs', 'failed', 'by-type', type, page, pageSize] as const,
+  failedJobsByType: (type: string, queues: readonly string[], page: number, pageSize: number) =>
+    ['jobs', 'failed', 'by-type', type, queues, page, pageSize] as const,
+  /** A state's list narrowed to some queues (JobListPage's queue filter). */
+  jobsInQueues: (state: string, queues: readonly string[], page: number, pageSize: number) =>
+    ['jobs', state, 'in-queues', queues, page, pageSize] as const,
   /**
    * Not under the 'jobs' prefix, for the same reason as retryingJobsCount: a GROUP BY over every failed job,
    * which JobFinalized would otherwise rerun up to once a second while the Failed tab is open. It polls on
    * its own (FAILED_TYPES_POLL_MS) and the job mutations invalidate it directly.
    */
   failedJobTypes: ['jobs-failed-types'] as const,
+  /** Per-queue counts of one state, the queue filter's options. Off the 'jobs' prefix for failedJobTypes' reason. */
+  jobQueueCounts: (state: string) => [...queryScopes.jobQueueCounts, state] as const,
   /** Under ['jobs'] on purpose for now: moving it needs the metrics read narrowed first (see JobsByTypePage). */
   jobMetrics: ['jobs', 'metrics', 'global'] as const,
   jobsByType: (type: string, state: string | null, edge: unknown, page: number, pageSize: number) =>
@@ -177,6 +182,7 @@ export const queryScopes = {
   // Every annotation list: an SLO's and each instrument's (a note on a metric can cover an SLO's window).
   annotations: ['annotations'] as const,
   jobs: ['jobs'] as const,
+  jobQueueCounts: ['jobs-queue-counts'] as const,
   messages: ['messages'] as const,
   batches: ['batches'] as const,
   recurring: ['recurring'] as const,

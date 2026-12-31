@@ -139,7 +139,7 @@ public class DashboardJsonContractTests
                 }
                 : null);
         queryService
-            .Setup(x => x.GetJobsList(It.IsAny<BaseListRequest>(), State.Failed, null))
+            .Setup(x => x.GetJobsList(It.IsAny<BaseListRequest>(), State.Failed, null, It.IsAny<IReadOnlyList<string>?>()))
             .ReturnsAsync(new PagedList<JobModel>(
                 1,
                 [new JobModel { Id = JobId, Type = "SyncDirectoryUsersJob", CurrentState = State.Failed }],

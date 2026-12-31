@@ -59,15 +59,21 @@ internal static class WarpEndpoints
 
         apiGroup.MapGet("status", async ([FromServices] IDashboardStatsService statsService) => await statsService.GetWarpStatus());
 
-        apiGroup.MapGet("jobs/enqueued", async ([FromServices] IJobQueryService jobQueryService, [AsParameters] BaseListRequest request, [FromQuery] string? application) => await jobQueryService.GetJobsList(request, State.Enqueued, application));
+        apiGroup.MapGet("jobs/enqueued", async ([FromServices] IJobQueryService jobQueryService, [AsParameters] BaseListRequest request, [FromQuery] string? application, [FromQuery(Name = "queue")] string[]? queue) => await jobQueryService.GetJobsList(request, State.Enqueued, application, queue));
 
         apiGroup.MapGet("jobs/completed", async ([FromServices] IJobQueryService jobQueryService, [AsParameters] BaseListRequest request, [FromQuery] string? application) => await jobQueryService.GetJobsList(request, State.Completed, application));
 
-        apiGroup.MapGet("jobs/failed", async ([FromServices] IJobQueryService jobQueryService, [AsParameters] BaseListRequest request, [FromQuery] string? application) => await jobQueryService.GetJobsList(request, State.Failed, application));
+        apiGroup.MapGet("jobs/failed", async ([FromServices] IJobQueryService jobQueryService, [AsParameters] BaseListRequest request, [FromQuery] string? application, [FromQuery(Name = "queue")] string[]? queue) => await jobQueryService.GetJobsList(request, State.Failed, application, queue));
+
+        // Per-queue job counts for one state's list (the queue filter); an unknown state or one without the filter gives none.
+        apiGroup.MapGet("jobs/queues", async ([FromServices] IJobQueryService jobQueryService, [FromQuery] string? state) =>
+            Enum.TryParse<State>(state, ignoreCase: true, out var parsed) && Enum.IsDefined(parsed)
+                ? await jobQueryService.GetQueueCounts(parsed)
+                : []);
 
         apiGroup.MapGet("jobs/failed/types", async ([FromServices] IJobQueryService jobQueryService) => await jobQueryService.GetFailedJobTypeCounts());
 
-        apiGroup.MapGet("jobs/failed/by-type", async ([FromServices] IJobQueryService jobQueryService, [AsParameters] BaseListRequest request, [FromQuery] string type) => await jobQueryService.GetFailedJobsByType(request, type));
+        apiGroup.MapGet("jobs/failed/by-type", async ([FromServices] IJobQueryService jobQueryService, [AsParameters] BaseListRequest request, [FromQuery] string type, [FromQuery(Name = "queue")] string[]? queue) => await jobQueryService.GetFailedJobsByType(request, type, queue));
 
         // The optional edge filters (§8.35) narrow the list to one topology edge; without them the list is unchanged.
         apiGroup.MapGet("jobs/by-type", async ([FromServices] IJobQueryService jobQueryService, [AsParameters] BaseListRequest request, [FromQuery] string type, [FromQuery] string? state, [FromQuery] string? application, [AsParameters] JobEdgeFilterQuery edge) =>
@@ -100,9 +106,9 @@ internal static class WarpEndpoints
 
         apiGroup.MapPost("jobs/failed/requeue-by-type", async ([FromServices] IJobCommandService jobCommandService, [FromQuery] string type) => await jobCommandService.RequeueFailedJobsByType(type));
 
-        apiGroup.MapGet("jobs/processing", async ([FromServices] IJobQueryService jobQueryService, [AsParameters] BaseListRequest request) => await jobQueryService.GetJobStatesInProcess(request));
+        apiGroup.MapGet("jobs/processing", async ([FromServices] IJobQueryService jobQueryService, [AsParameters] BaseListRequest request, [FromQuery(Name = "queue")] string[]? queue) => await jobQueryService.GetJobStatesInProcess(request, queue));
 
-        apiGroup.MapGet("jobs/scheduled", async ([FromServices] IJobQueryService jobQueryService, [AsParameters] BaseListRequest request) => await jobQueryService.GetScheduledJobs(request));
+        apiGroup.MapGet("jobs/scheduled", async ([FromServices] IJobQueryService jobQueryService, [AsParameters] BaseListRequest request, [FromQuery(Name = "queue")] string[]? queue) => await jobQueryService.GetScheduledJobs(request, queue));
 
         apiGroup.MapGet("jobs/retrying", async ([FromServices] IJobQueryService jobQueryService, [AsParameters] BaseListRequest request) => await jobQueryService.GetRetryingJobs(request));
 
@@ -110,7 +116,7 @@ internal static class WarpEndpoints
         // (CountAsync + the page query) and materialise a row the badge discards.
         apiGroup.MapGet("jobs/retrying/count", async ([FromServices] IJobQueryService jobQueryService) => await jobQueryService.CountRetryingJobs());
 
-        apiGroup.MapGet("jobs/awaiting", async ([FromServices] IJobQueryService jobQueryService, [AsParameters] BaseListRequest request) => await jobQueryService.GetAwaitingJobs(request));
+        apiGroup.MapGet("jobs/awaiting", async ([FromServices] IJobQueryService jobQueryService, [AsParameters] BaseListRequest request, [FromQuery(Name = "queue")] string[]? queue) => await jobQueryService.GetAwaitingJobs(request, queue));
 
         apiGroup.MapGet("jobs/deleted", async ([FromServices] IJobQueryService jobQueryService, [AsParameters] BaseListRequest request, [FromQuery] string? application) => await jobQueryService.GetJobsList(request, State.Deleted, application));
 

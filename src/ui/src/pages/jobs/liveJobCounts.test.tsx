@@ -209,6 +209,13 @@ describe('shared live job counts', () => {
     expect(useJobCountsStore.getState().counts.failed).toBeUndefined();
   });
 
+  it('a list filtered by queue does not write the shared count', async () => {
+    renderAt('/jobs/enqueued?queue=io', false);
+    await screen.findByText(/ total$/);
+
+    expect(useJobCountsStore.getState().counts.enqueued).toBeUndefined();
+  });
+
   it('the unfiltered failed list does write it', async () => {
     renderAt('/jobs/failed', false);
     const total = await screen.findByText(/ total$/);

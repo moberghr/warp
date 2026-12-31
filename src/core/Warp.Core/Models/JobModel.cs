@@ -22,6 +22,9 @@ public sealed class JobModel
 
     public string? HandlerType { get; set; }
 
+    /// <summary>The queue the job is on. Set by the state lists that offer the queue filter.</summary>
+    public string? Queue { get; set; }
+
     /// <summary>
     /// Attempts already spent, read from <c>Job.Metadata</c>. Null means "not computed for this
     /// listing" rather than "never retried" — only the retrying list populates it, so a zero here

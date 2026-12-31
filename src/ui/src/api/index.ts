@@ -2,7 +2,7 @@ import type { JobEdgeFilter, TopologyGraph, TopologyQuery } from '@/types/topolo
 import axios from 'axios';
 import api from './client';
 import { encodeUrlSafeId } from '@/lib/urlSafeId';
-import type { DashboardStatistics, JobModel, JobGroupModel, JobGroupDetailModel, RecurringJobModel, RecurringJobDetailModel, RecurringJobHistoryModel, ServerModel, ServerTaskSummary, ServerLogModel, PagedList, BulkResult, StatsHistoryPoint, CounterModel, CounterHistoryPoint, ConcurrencyLimitInfo, RateLimitInfo, TypeCountModel, WorkerDetailModel, WorkerJobLogModel, JobLogModel, PagedSlice, JobProgressModel, TraceGraph, UnifiedJobDetailModel, SagaListItem, SagaDetail, SagaActivityResponse, SagaStats, AuthStatus, WarpAddonsInfo } from '@/types';
+import type { DashboardStatistics, JobModel, JobGroupModel, JobGroupDetailModel, RecurringJobModel, RecurringJobDetailModel, RecurringJobHistoryModel, ServerModel, ServerTaskSummary, ServerLogModel, PagedList, BulkResult, StatsHistoryPoint, CounterModel, CounterHistoryPoint, ConcurrencyLimitInfo, RateLimitInfo, TypeCountModel, QueueCountModel, WorkerDetailModel, WorkerJobLogModel, JobLogModel, PagedSlice, JobProgressModel, TraceGraph, UnifiedJobDetailModel, SagaListItem, SagaDetail, SagaActivityResponse, SagaStats, AuthStatus, WarpAddonsInfo } from '@/types';
 import type { AdapterListItem, AdapterDetail, AdapterCallDetail, AdapterHistoryPoint } from '@/types/adapters';
 import type { BridgeQueue, BridgeQueueDetail, BridgeReceivedPage, BridgeSentPage } from '@/types/bridges';
 import type {
@@ -36,20 +36,27 @@ export const getStatus = () => api.get<DashboardStatistics>('/status').then(r =>
 export const getAddons = () => api.get<WarpAddonsInfo>('/addons').then(r => r.data);
 
 // Jobs by state
-export const getEnqueuedJobs = (page = 0, pageSize = 20, signal?: AbortSignal) =>
-  api.get<PagedList<JobModel>>('/jobs/enqueued', { params: { page, pageSize }, signal }).then(r => r.data);
+export const getEnqueuedJobs = (page = 0, pageSize = 20, signal?: AbortSignal, queues: readonly string[] = []) =>
+  api.get<PagedList<JobModel>>('/jobs/enqueued', { params: { page, pageSize, queue: queues }, paramsSerializer: REPEAT_KEYS, signal }).then(r => r.data);
 
 export const getCompletedJobs = (page = 0, pageSize = 20, signal?: AbortSignal) =>
   api.get<PagedList<JobModel>>('/jobs/completed', { params: { page, pageSize }, signal }).then(r => r.data);
 
-export const getFailedJobs = (page = 0, pageSize = 20, signal?: AbortSignal) =>
-  api.get<PagedList<JobModel>>('/jobs/failed', { params: { page, pageSize }, signal }).then(r => r.data);
+export const getFailedJobs = (page = 0, pageSize = 20, signal?: AbortSignal, queues: readonly string[] = []) =>
+  api.get<PagedList<JobModel>>('/jobs/failed', { params: { page, pageSize, queue: queues }, paramsSerializer: REPEAT_KEYS, signal }).then(r => r.data);
 
 export const getFailedJobTypes = () =>
   api.get<TypeCountModel[]>('/jobs/failed/types').then(r => r.data);
 
-export const getFailedJobsByType = (type: string, page = 0, pageSize = 20, signal?: AbortSignal) =>
-  api.get<PagedList<JobModel>>('/jobs/failed/by-type', { params: { type, page, pageSize }, signal }).then(r => r.data);
+// `queue=a&queue=b`, as the endpoints bind a repeated key (axios writes `queue[]=a` by default).
+const REPEAT_KEYS = { indexes: null };
+
+export const getFailedJobsByType = (type: string, page = 0, pageSize = 20, signal?: AbortSignal, queues: readonly string[] = []) =>
+  api.get<PagedList<JobModel>>('/jobs/failed/by-type', { params: { type, page, pageSize, queue: queues }, paramsSerializer: REPEAT_KEYS, signal }).then(r => r.data);
+
+/** How many jobs each queue holds in a state, for the queue filter. */
+export const getJobQueueCounts = (state: string, signal?: AbortSignal) =>
+  api.get<QueueCountModel[]>('/jobs/queues', { params: { state }, signal }).then(r => r.data);
 
 export const getJobsByType = (type: string, page = 0, pageSize = 20, state?: string, edge?: JobEdgeFilter, signal?: AbortSignal) =>
   api.get<PagedList<JobModel>>('/jobs/by-type', { params: { type, page, pageSize, state, ...edge }, signal }).then(r => r.data);
@@ -98,11 +105,11 @@ export const deleteFailedJobsByType = (type: string) =>
 export const requeueFailedJobsByType = (type: string) =>
   api.post<BulkResult>('/jobs/failed/requeue-by-type', null, { params: { type } }).then(r => r.data);
 
-export const getProcessingJobs = (page = 0, pageSize = 20, signal?: AbortSignal) =>
-  api.get<PagedList<JobModel>>('/jobs/processing', { params: { page, pageSize }, signal }).then(r => r.data);
+export const getProcessingJobs = (page = 0, pageSize = 20, signal?: AbortSignal, queues: readonly string[] = []) =>
+  api.get<PagedList<JobModel>>('/jobs/processing', { params: { page, pageSize, queue: queues }, paramsSerializer: REPEAT_KEYS, signal }).then(r => r.data);
 
-export const getScheduledJobs = (page = 0, pageSize = 20, signal?: AbortSignal) =>
-  api.get<PagedList<JobModel>>('/jobs/scheduled', { params: { page, pageSize }, signal }).then(r => r.data);
+export const getScheduledJobs = (page = 0, pageSize = 20, signal?: AbortSignal, queues: readonly string[] = []) =>
+  api.get<PagedList<JobModel>>('/jobs/scheduled', { params: { page, pageSize, queue: queues }, paramsSerializer: REPEAT_KEYS, signal }).then(r => r.data);
 
 export const getRetryingJobs = (page = 0, pageSize = 20, signal?: AbortSignal) =>
   api.get<PagedList<JobModel>>('/jobs/retrying', { params: { page, pageSize }, signal }).then(r => r.data);
@@ -110,8 +117,8 @@ export const getRetryingJobs = (page = 0, pageSize = 20, signal?: AbortSignal) =
 export const getRetryingJobsCount = () =>
   api.get<number>('/jobs/retrying/count').then(r => r.data);
 
-export const getAwaitingJobs = (page = 0, pageSize = 20, signal?: AbortSignal) =>
-  api.get<PagedList<JobModel>>('/jobs/awaiting', { params: { page, pageSize }, signal }).then(r => r.data);
+export const getAwaitingJobs = (page = 0, pageSize = 20, signal?: AbortSignal, queues: readonly string[] = []) =>
+  api.get<PagedList<JobModel>>('/jobs/awaiting', { params: { page, pageSize, queue: queues }, paramsSerializer: REPEAT_KEYS, signal }).then(r => r.data);
 
 export const getDeletedJobs = (page = 0, pageSize = 20, signal?: AbortSignal) =>
   api.get<PagedList<JobModel>>('/jobs/deleted', { params: { page, pageSize }, signal }).then(r => r.data);
